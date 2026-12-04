@@ -6,6 +6,8 @@ For one user: 20+ years on Adobe Audition. Voice/podcast/radio, restoration, mus
 
 - `crates/engine` (`fm-studio-engine`): no UI dependency. Decode (symphonia), peak pyramid, session model (tracks, clips), mixer, cpal player. Tested by offline render.
 - `crates/app` (`fm-studio`): Rune UI. `editor.rs` viewport/selection math (tested), `app.rs` state and actions, `view.rs` layout, `wave.rs` waveform shape, `theme.rs` tokens.
+- `crates/app/src/update.rs`: Velopack startup hooks (install, update, uninstall), background update check and download.
+- `crates/app/src/assoc.rs`: HKCU "Open with" registration for the audio file types; removed on uninstall.
 - One non-destructive edit model (clips over immutable sources) serves both the waveform and multitrack views.
 - Audio thread: no allocation, locks or file I/O. Snapshots go in over an `rtrb` queue; old snapshots come back to the UI thread to drop.
 
@@ -22,6 +24,7 @@ For one user: 20+ years on Adobe Audition. Voice/podcast/radio, restoration, mus
 - [ ] 7. Noise reduction (Audition-style noise print)
 - [ ] 8. `.sesx` import
 - [ ] 9. VST3 hosting behind the effect trait
+- [x] Release: installer (Velopack, per-user), background updates, Open with registration, icon, static CRT
 - [ ] ASIO: the `asio` feature only enables cpal's ASIO backend; `Player` still opens the default (WASAPI) host. Needs host selection, LLVM (`LIBCLANG_PATH`) to build, and the interface to test
 
 ## Shortcuts (Audition defaults, done so far)
