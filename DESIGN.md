@@ -15,3 +15,11 @@
 ## Decisions
 
 - Audition shortcuts and mouse behaviour, so 20 years of habit carry over (user's choice).
+- Edits are non-destructive: each edit builds a new Session (clip ranges over the immutable decoded sources) and undo/redo swap whole snapshots. Silence is a clip with no source, so it costs no sample memory. No undo limit beyond memory.
+- Undo restores the selection that was active before the edit; redo restores the one active when undo was pressed.
+- After Delete or Cut the cursor sits at the start of the removed range with nothing selected. After Paste the pasted audio is selected. Silence keeps the selection.
+- The clipboard is internal and outlives the open file, so audio copied from one file pastes into the next. Paste refuses a clipboard at another sample rate (no resampling yet); differing channel counts map by channel index modulo the source count.
+- Ctrl+S overwrites the opened WAV, as Audition does: a temp file in the same folder, flushed to disk, then renamed over the original. A non-WAV source makes Ctrl+S act as Save As, defaulting to `<name>.wav` beside it. Saves run on a background thread; the snapshot written is the one marked saved, so edits made during a save stay unsaved.
+- Save keeps the source WAV's bit depth; new and non-WAV saves default to 24-bit. 16-bit saves get TPDF dither, except samples already on the 16-bit grid, so an unedited 16-bit file saves sample-identical instead of gaining noise on every save. Float saves are not clipped.
+- Unsaved state: the window title gains `*` after the file name, and the Save button dims when there is nothing to save. Closing the window or opening another file with unsaved changes asks Save / Don't Save / Cancel.
+- Narrow windows hide the zoom group below 880 pt and the time readout below 760 pt so the edit buttons stay reachable at the 640 pt minimum.
