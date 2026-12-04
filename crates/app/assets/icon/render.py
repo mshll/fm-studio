@@ -1,10 +1,10 @@
-"""Render the FM Studio icon: candidate previews, the chosen icon's preview, and the .ico.
+"""Render the FM Studio icon to crates/app/assets/fm-studio.ico.
 
 Run from the repo root:
 
-    uv run --with resvg-py==0.5.0 --with pillow==13.0.0 python docs/icon/render.py
+    uv run --with resvg-py==0.5.0 --with pillow==13.0.0 python crates/app/assets/icon/render.py
 
-Each design is a master SVG (`<stem>.svg`, 256 viewBox) plus optional hand-tuned
+The icon is a master SVG (`<stem>.svg`, 256 viewBox) plus optional hand-tuned
 small drawings `<stem>-<n>.svg`, each on its own n x n pixel grid. A size s renders
 from the variant with n == s, else the smallest variant with n > s, else the master.
 """
@@ -14,19 +14,14 @@ import struct
 from pathlib import Path
 
 import resvg_py
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
-REPO = ROOT.parent.parent
-CANDIDATES = ROOT / "candidates"
+REPO = ROOT.parents[3]
 MASTER = ROOT / "fm-studio.svg"
-ICO = REPO / "crates" / "app" / "assets" / "fm-studio.ico"
+ICO = ROOT.parent / "fm-studio.ico"
 
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
-PREVIEW_SIZES = [256, 64, 32, 24, 16]
-ENLARGED = [32, 24, 16]
-ZOOM = 4
-BACKGROUNDS = [("dark", (0x20, 0x20, 0x20)), ("light", (0xF3, 0xF3, 0xF3))]
 
 
 def variants(master: Path) -> dict[int, Path]:
@@ -52,36 +47,6 @@ def render(master: Path, size: int) -> Image.Image:
     img = Image.open(io.BytesIO(png)).convert("RGBA")
     assert img.size == (size, size), (master, size, img.size)
     return img
-
-
-def preview(master: Path, out: Path) -> None:
-    pad, gap = 24, 24
-    label_h = 22
-    font = ImageFont.load_default(size=13)
-    icons = {s: render(master, s) for s in PREVIEW_SIZES}
-
-    row_w = pad + sum(s + gap for s in PREVIEW_SIZES) + sum(s * ZOOM + gap for s in ENLARGED) + pad - gap
-    row_h = pad + label_h + 256 + pad
-    sheet = Image.new("RGB", (row_w, row_h * len(BACKGROUNDS)))
-    draw = ImageDraw.Draw(sheet)
-
-    for i, (name, bg) in enumerate(BACKGROUNDS):
-        y0 = i * row_h
-        draw.rectangle([0, y0, row_w, y0 + row_h], fill=bg)
-        ink = (0xE6, 0xE7, 0xEA) if name == "dark" else (0x30, 0x30, 0x30)
-        base = y0 + pad + label_h + 256  # icons sit on a shared baseline
-        x = pad
-        tiles = [(s, icons[s], f"{s}") for s in PREVIEW_SIZES]
-        tiles += [
-            (s * ZOOM, icons[s].resize((s * ZOOM, s * ZOOM), Image.NEAREST), f"{s} x{ZOOM}")
-            for s in ENLARGED
-        ]
-        for w, img, label in tiles:
-            draw.text((x, y0 + pad), label, fill=ink, font=font)
-            sheet.paste(img, (x, base - w), img)
-            x += w + gap
-    out.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(out)
 
 
 def bmp_entry(img: Image.Image) -> bytes:
@@ -130,14 +95,8 @@ def write_ico(master: Path, out: Path) -> None:
 
 
 def main() -> None:
-    for svg in sorted(CANDIDATES.glob("?.svg")):
-        preview(svg, svg.with_suffix(".png"))
-        print("preview", svg.with_suffix(".png").relative_to(REPO))
-    if MASTER.exists():
-        preview(MASTER, ROOT / "preview.png")
-        print("preview", (ROOT / "preview.png").relative_to(REPO))
-        write_ico(MASTER, ICO)
-        print("ico", ICO.relative_to(REPO))
+    write_ico(MASTER, ICO)
+    print("ico", ICO.relative_to(REPO))
 
 
 if __name__ == "__main__":
