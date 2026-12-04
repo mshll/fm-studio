@@ -42,3 +42,9 @@ fn a_save_that_leaves_the_doc_dirty_saves_again_before_the_pending_action() {
     assert_eq!(after_save(Some(Pending::Close), false), AfterSave::Run(Pending::Close));
     assert_eq!(after_save(None, true), AfterSave::Nothing);
 }
+
+#[test]
+fn restart_to_update_asks_to_save_first_only_when_dirty() {
+    assert_eq!(after_save(Some(Pending::Update), true), AfterSave::Ask(Pending::Update));
+    assert_eq!(after_save(Some(Pending::Update), false), AfterSave::Run(Pending::Update));
+}

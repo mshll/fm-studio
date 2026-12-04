@@ -1,9 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(all(not(debug_assertions), not(feature = "tooling")), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(windows)]
+mod assoc;
 mod editor;
 mod keys;
 mod theme;
+mod update;
 mod view;
 mod wave;
 
@@ -25,6 +29,7 @@ fn init() -> State {
 
 fn setup(s: &mut State, waker: Waker) {
     let _ = s.shared.waker.set(waker.clone());
+    s.check_for_updates();
     let shared = s.shared.clone();
     std::thread::spawn(move || {
         loop {
@@ -88,6 +93,9 @@ fn on_close_request(s: &mut State, tx: &mut Tx) -> CloseResponse {
 }
 
 fn main() {
+    update::startup();
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
     App::new(AppSpec::<State> {
         min_size: Some((640.0, 360.0)),
         setup: Some(setup),
