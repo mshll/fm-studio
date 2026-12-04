@@ -11,13 +11,14 @@ mod update;
 mod view;
 mod wave;
 
-use app::State;
+use app::{Pending, State};
 use keys::Command;
-use rune::{App, AppSpec, CloseResponse, Key, KeyEvent, Tx, Waker};
+use rune::{App, AppSpec, CloseResponse, Key, KeyEvent, LaunchArgs, Tx, Waker};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 const TICK: Duration = Duration::from_millis(16);
+const INSTANCE_ID: &str = "com.mshll.fmstudio";
 
 fn init() -> State {
     let mut s = State::new();
@@ -94,15 +95,25 @@ fn on_close_request(s: &mut State, tx: &mut Tx) -> CloseResponse {
 
 fn main() {
     update::startup();
+    if !rune::single_instance(INSTANCE_ID) {
+        return;
+    }
     #[cfg(windows)]
     rune::set_app_icon_resource(1);
-    App::new(AppSpec::<State> {
+    let app = App::new(AppSpec::<State> {
         min_size: Some((640.0, 360.0)),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new("FM Studio", (1280.0, 760.0), init, view::view)
     })
-    .on_close_request(on_close_request)
+    .on_close_request(on_close_request);
+    let window = app.handle();
+    app.on_open_args(move |s: &mut State, launch: LaunchArgs, tx: &mut Tx| {
+        window.open();
+        if let Some(path) = app::launch_path(launch.args(), launch.cwd()) {
+            s.request(Pending::Open(path), tx);
+        }
+    })
     .run();
 }

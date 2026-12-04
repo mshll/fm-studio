@@ -1,6 +1,7 @@
 use crate::editor::{Selection, Viewport, timecode};
 use crate::update::{self, Update};
 use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, Tx, Waker};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -82,7 +83,7 @@ pub struct State {
     pub cursor: u64,
     pub playhead: Option<u64>,
     pub player: Option<Player>,
-    pub opening: Option<String>,
+    pub opening: Option<PathBuf>,
     pub error: Option<String>,
     pub drag_anchor: Option<u64>,
     pub clipboard: Option<Clipboard>,
@@ -162,7 +163,7 @@ impl State {
 
     pub fn open(&mut self, path: PathBuf) {
         self.stop();
-        self.opening = Some(file_name(&path));
+        self.opening = Some(path.clone());
         self.error = None;
         let shared = self.shared.clone();
         std::thread::spawn(move || {
@@ -312,15 +313,20 @@ impl State {
         match action {
             Pending::Close => tx.close_window(),
             Pending::Open(path) => self.open(path),
-            Pending::Update if self.saving => self.pending = Some(Pending::Update),
             Pending::Update => self.restart_to_update(),
+        }
+    }
+
+    pub fn request_update(&mut self, tx: &mut Tx) {
+        if update_allowed(self.saving, self.pending.as_ref()) {
+            self.request(Pending::Update, tx);
         }
     }
 
     fn restart_to_update(&mut self) {
         self.stop();
         let Some(update) = &self.update else { return };
-        let file = self.doc.as_ref().map(|d| d.path.as_path());
+        let file = self.opening.as_deref().or(self.doc.as_ref().map(|d| d.path.as_path()));
         if let Err(e) = update.restart(file) {
             self.error = Some(format!("The update could not start: {e}"));
         }
@@ -600,6 +606,18 @@ pub fn after_save(pending: Option<Pending>, dirty: bool) -> AfterSave {
         Some(action) if dirty => AfterSave::Ask(action),
         Some(action) => AfterSave::Run(action),
     }
+}
+
+pub fn update_allowed(saving: bool, pending: Option<&Pending>) -> bool {
+    !saving && pending.is_none()
+}
+
+pub fn launch_path(args: &[OsString], cwd: Option<&Path>) -> Option<PathBuf> {
+    let path = PathBuf::from(args.first()?);
+    Some(match cwd {
+        Some(cwd) if path.is_relative() => cwd.join(path),
+        _ => path,
+    })
 }
 
 pub fn title(doc: Option<(&str, bool)>) -> String {
