@@ -82,13 +82,30 @@ fn register_writes_exactly_the_association_keys() {
 }
 
 #[test]
-fn register_then_unregister_leaves_an_empty_root() {
+fn register_then_unregister_removes_every_value_it_wrote() {
     let root = Root::new("roundtrip");
 
     register_in(&root.key, Path::new(EXE)).unwrap();
     unregister_in(&root.key).unwrap();
 
-    assert_eq!(root.tree(), Vec::<String>::new());
+    let mut left = vec![r"\Applications".to_string()];
+    for ext in EXTENSIONS {
+        left.push(format!(r"\.{ext}"));
+        left.push(format!(r"\.{ext}\OpenWithProgids"));
+    }
+    left.sort();
+    assert_eq!(root.tree(), left);
+}
+
+#[test]
+fn unregister_keeps_an_existing_empty_open_with_key() {
+    let root = Root::new("empty");
+    root.key.create_subkey(r".wav\OpenWithProgids").unwrap();
+
+    register_in(&root.key, Path::new(EXE)).unwrap();
+    unregister_in(&root.key).unwrap();
+
+    assert!(root.tree().contains(&r"\.wav\OpenWithProgids".to_string()));
 }
 
 #[test]
@@ -110,8 +127,9 @@ fn unregister_keeps_another_apps_extension_data() {
     register_in(&root.key, Path::new(EXE)).unwrap();
     unregister_in(&root.key).unwrap();
 
+    let wav: Vec<String> = root.tree().into_iter().filter(|k| k.starts_with(r"\.wav")).collect();
     assert_eq!(
-        root.tree(),
+        wav,
         vec![r"\.wav".to_string(), r"\.wav[]=Other.wav".to_string(), r"\.wav\OpenWithProgids".to_string(), r"\.wav\OpenWithProgids[Other.Audio]=".to_string()]
     );
 }

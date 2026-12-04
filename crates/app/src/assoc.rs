@@ -5,7 +5,6 @@ use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS};
 
 pub const EXTENSIONS: [&str; 7] = ["wav", "mp3", "flac", "ogg", "m4a", "aif", "aiff"];
 pub const PROG_ID: &str = "FMStudio.Audio";
-const APPLICATIONS: &str = "Applications";
 const APP_KEY: &str = r"Applications\fm-studio.exe";
 const CLASSES: &str = r"Software\Classes";
 
@@ -40,29 +39,12 @@ pub fn register_in(classes: &RegKey, exe: &Path) -> io::Result<()> {
 pub fn unregister_in(classes: &RegKey) -> io::Result<()> {
     missing_ok(classes.delete_subkey_all(PROG_ID))?;
     missing_ok(classes.delete_subkey_all(APP_KEY))?;
-    prune(classes, APPLICATIONS)?;
     for ext in EXTENSIONS {
-        let ext = format!(".{ext}");
-        let with = format!(r"{ext}\OpenWithProgids");
-        match classes.open_subkey_with_flags(&with, KEY_ALL_ACCESS) {
+        match classes.open_subkey_with_flags(format!(r".{ext}\OpenWithProgids"), KEY_ALL_ACCESS) {
             Ok(key) => missing_ok(key.delete_value(PROG_ID))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        prune(classes, &with)?;
-        prune(classes, &ext)?;
-    }
-    Ok(())
-}
-
-fn prune(parent: &RegKey, path: &str) -> io::Result<()> {
-    let info = match parent.open_subkey(path) {
-        Ok(key) => key.query_info()?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    if info.values == 0 && info.sub_keys == 0 {
-        missing_ok(parent.delete_subkey(path))?;
     }
     Ok(())
 }
