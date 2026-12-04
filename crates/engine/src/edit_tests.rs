@@ -1,0 +1,184 @@
+use super::*;
+use crate::{AudioData, Peaks, Track, render_all};
+use std::sync::Arc;
+
+fn source(values: impl Iterator<Item = f32>) -> Arc<Peaks> {
+    Arc::new(Peaks::build(Arc::new(AudioData { rate: 48_000, channels: vec![values.collect()] })))
+}
+
+fn two_clips() -> Session {
+    let mut track = Track::new("a");
+    track.clips.push(Clip::whole(source((1..=10).map(|v| v as f32)), 0));
+    track.clips.push(Clip::whole(source((101..=110).map(|v| v as f32)), 10));
+    Session { rate: 48_000, channels: 1, tracks: vec![track] }
+}
+
+fn timeline() -> Vec<f32> {
+    (1..=10).chain(101..=110).map(|v| v as f32).collect()
+}
+
+fn rendered(session: &Session) -> Vec<f32> {
+    let mut out = vec![0.0; session.frames() as usize];
+    render_all(session, 0, &mut out, 1);
+    out
+}
+
+fn rendered_clipboard(clipboard: &Clipboard) -> Vec<f32> {
+    let tracks = clipboard.tracks.iter().map(|clips| Track { clips: clips.clone(), ..Track::new("c") }).collect();
+    let mut out = rendered(&Session { rate: clipboard.rate, channels: 1, tracks });
+    out.resize(clipboard.len as usize, 0.0);
+    out
+}
+
+fn assert_invariant(session: &Session) {
+    for track in &session.tracks {
+        let mut end = 0;
+        for clip in &track.clips {
+            assert_eq!(clip.at, end, "clips must be sorted and gap-free");
+            assert!(clip.len > 0, "zero-length clip kept");
+            if let Some(source) = &clip.source {
+                assert!(clip.offset + clip.len <= source.data().frames() as u64);
+            }
+            end = clip.end();
+        }
+    }
+}
+
+const SPANS: [(u64, u64); 6] = [(0, 3), (4, 7), (16, 20), (8, 13), (0, 20), (15, 100)];
+
+fn clamped(a: u64, b: u64) -> std::ops::Range<usize> {
+    a.min(20) as usize..b.min(20) as usize
+}
+
+#[test]
+fn delete_removes_the_span_and_ripples_later_audio_left() {
+    for (a, b) in SPANS {
+        let mut session = two_clips();
+        session.delete(Span::between(a, b));
+
+        let mut expected = timeline();
+        expected.drain(clamped(a, b));
+        assert_eq!(rendered(&session), expected, "{a}..{b}");
+        assert_invariant(&session);
+    }
+}
+
+#[test]
+fn silence_zeroes_the_span_without_moving_anything() {
+    for (a, b) in SPANS {
+        let mut session = two_clips();
+        session.silence(Span::between(a, b));
+
+        let mut expected = timeline();
+        expected[clamped(a, b)].fill(0.0);
+        assert_eq!(rendered(&session), expected, "{a}..{b}");
+        assert_invariant(&session);
+    }
+}
+
+#[test]
+fn copy_takes_the_span_and_leaves_the_session_alone() {
+    for (a, b) in SPANS {
+        let session = two_clips();
+        let clipboard = session.copy(Span::between(a, b));
+
+        assert_eq!(rendered_clipboard(&clipboard), timeline()[clamped(a, b)].to_vec(), "{a}..{b}");
+        assert_eq!(clipboard.len, clamped(a, b).len() as u64);
+        assert!(clipboard.tracks[0].first().is_none_or(|c| c.at == 0));
+        assert_eq!(rendered(&session), timeline());
+    }
+}
+
+#[test]
+fn cut_returns_the_span_and_deletes_it() {
+    for (a, b) in SPANS {
+        let mut session = two_clips();
+        let clipboard = session.cut(Span::between(a, b));
+
+        let mut expected = timeline();
+        let taken: Vec<f32> = expected.drain(clamped(a, b)).collect();
+        assert_eq!(rendered_clipboard(&clipboard), taken, "{a}..{b}");
+        assert_eq!(rendered(&session), expected, "{a}..{b}");
+        assert_invariant(&session);
+    }
+}
+
+#[test]
+fn paste_into_an_empty_target_inserts_at_the_cursor() {
+    let clipboard = two_clips().copy(Span::between(7, 13));
+    for at in [0, 5, 10, 20, 99] {
+        let mut session = two_clips();
+        let pasted = session.paste(Span::at(at), &clipboard).unwrap();
+
+        let at = at.min(20);
+        let mut expected = timeline();
+        expected.splice(at as usize..at as usize, timeline()[7..13].iter().copied());
+        assert_eq!(pasted, Span::between(at, at + 6));
+        assert_eq!(rendered(&session), expected, "at {at}");
+        assert_invariant(&session);
+    }
+}
+
+#[test]
+fn paste_over_a_selection_replaces_it() {
+    let clipboard = two_clips().copy(Span::between(7, 13));
+    for (a, b) in SPANS {
+        let mut session = two_clips();
+        let pasted = session.paste(Span::between(a, b), &clipboard).unwrap();
+
+        let mut expected = timeline();
+        let range = clamped(a, b);
+        let start = range.start as u64;
+        expected.splice(range, timeline()[7..13].iter().copied());
+        assert_eq!(pasted, Span::between(start, start + 6));
+        assert_eq!(rendered(&session), expected, "{a}..{b}");
+        assert_invariant(&session);
+    }
+}
+
+#[test]
+fn paste_of_a_different_rate_leaves_the_session_unchanged() {
+    let mut clipboard = two_clips().copy(Span::between(0, 5));
+    clipboard.rate = 44_100;
+    let mut session = two_clips();
+
+    let err = session.paste(Span::between(2, 8), &clipboard).unwrap_err();
+
+    assert_eq!(err, EditError::RateMismatch { clipboard: 44_100, session: 48_000 });
+    assert_eq!(rendered(&session), timeline());
+    assert_eq!(session.tracks[0].clips.len(), 2);
+}
+
+#[test]
+fn empty_spans_and_empty_clipboards_change_nothing() {
+    let mut session = two_clips();
+    session.delete(Span::at(5));
+    session.silence(Span::at(10));
+    let empty = session.copy(Span::at(3));
+    let pasted = session.paste(Span::at(4), &empty).unwrap();
+
+    assert_eq!(pasted, Span::at(4));
+    assert_eq!(empty.len, 0);
+    assert_eq!(rendered(&session), timeline());
+    assert_eq!(session.tracks[0].clips.len(), 2);
+}
+
+#[test]
+fn paste_fills_tracks_the_clipboard_does_not_cover_with_silence() {
+    let mut session = two_clips();
+    let mut short = Track::new("b");
+    short.clips.push(Clip::whole(source((1..=4).map(|v| -v as f32)), 0));
+    session.tracks.push(short);
+    let clipboard = two_clips().copy(Span::between(0, 3));
+
+    let pasted = session.paste(Span::at(8), &clipboard).unwrap();
+
+    assert_eq!(pasted, Span::between(8, 11));
+    assert_invariant(&session);
+    let second = &session.tracks[1].clips;
+    assert_eq!(second.iter().map(|c| (c.at, c.len, c.source.is_some())).collect::<Vec<_>>(), vec![
+        (0, 4, true),
+        (4, 4, false),
+        (8, 3, false)
+    ]);
+}

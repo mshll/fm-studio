@@ -1,6 +1,14 @@
 use crate::Session;
 
 pub fn render(session: &Session, start: u64, out: &mut [f32], channels: usize) {
+    mix(session, start, out, channels, channels.min(2));
+}
+
+pub fn render_all(session: &Session, start: u64, out: &mut [f32], channels: usize) {
+    mix(session, start, out, channels, channels);
+}
+
+fn mix(session: &Session, start: u64, out: &mut [f32], channels: usize, used: usize) {
     out.fill(0.0);
     let frames = (out.len() / channels) as u64;
     let end = start + frames;
@@ -11,12 +19,13 @@ pub fn render(session: &Session, start: u64, out: &mut [f32], channels: usize) {
             if from >= to {
                 continue;
             }
-            let data = clip.source.data();
+            let Some(source) = &clip.source else { continue };
+            let data = source.data();
             let src_channels = data.channels.len();
             for t in from..to {
                 let src = (clip.offset + t - clip.at) as usize;
                 let dst = (t - start) as usize * channels;
-                for c in 0..channels.min(2) {
+                for c in 0..used {
                     out[dst + c] += data.channels[c % src_channels][src] * track.gain;
                 }
             }

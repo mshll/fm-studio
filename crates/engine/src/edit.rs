@@ -1,0 +1,119 @@
+use crate::{Clip, Session, Span};
+use std::fmt;
+
+#[derive(Clone)]
+pub struct Clipboard {
+    pub rate: u32,
+    pub channels: usize,
+    pub len: u64,
+    pub tracks: Vec<Vec<Clip>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditError {
+    RateMismatch { clipboard: u32, session: u32 },
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EditError::RateMismatch { clipboard, session } => {
+                write!(f, "the copied audio is {clipboard} Hz and this file is {session} Hz")
+            }
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+impl Session {
+    pub fn copy(&self, span: Span) -> Clipboard {
+        let span = self.clamp(span);
+        let tracks = self
+            .tracks
+            .iter()
+            .map(|t| pieces(&t.clips, span.start, span.end).map(|c| Clip { at: c.at - span.start, ..c }).collect())
+            .collect();
+        Clipboard { rate: self.rate, channels: self.channels, len: span.len(), tracks }
+    }
+
+    pub fn delete(&mut self, span: Span) {
+        let span = self.clamp(span);
+        if span.is_empty() {
+            return;
+        }
+        for track in &mut self.tracks {
+            let clips = pieces(&track.clips, 0, span.start)
+                .chain(pieces(&track.clips, span.end, u64::MAX).map(|c| Clip { at: c.at - span.len(), ..c }))
+                .collect();
+            track.clips = clips;
+        }
+    }
+
+    pub fn cut(&mut self, span: Span) -> Clipboard {
+        let clipboard = self.copy(span);
+        self.delete(span);
+        clipboard
+    }
+
+    pub fn paste(&mut self, target: Span, clipboard: &Clipboard) -> Result<Span, EditError> {
+        if clipboard.rate != self.rate {
+            return Err(EditError::RateMismatch { clipboard: clipboard.rate, session: self.rate });
+        }
+        let at = self.clamp(target).start;
+        self.delete(target);
+        let len = clipboard.len;
+        if len == 0 {
+            return Ok(Span::at(at));
+        }
+        for (i, track) in self.tracks.iter_mut().enumerate() {
+            let mut clips: Vec<Clip> = pieces(&track.clips, 0, at).collect();
+            pad(&mut clips, at);
+            if let Some(inserted) = clipboard.tracks.get(i) {
+                clips.extend(inserted.iter().map(|c| Clip { at: c.at + at, ..c.clone() }));
+            }
+            pad(&mut clips, at + len);
+            clips.extend(pieces(&track.clips, at, u64::MAX).map(|c| Clip { at: c.at + len, ..c }));
+            track.clips = clips;
+        }
+        Ok(Span { start: at, end: at + len })
+    }
+
+    pub fn silence(&mut self, span: Span) {
+        let span = self.clamp(span);
+        if span.is_empty() {
+            return;
+        }
+        for track in &mut self.tracks {
+            let mut clips: Vec<Clip> = pieces(&track.clips, 0, span.start).collect();
+            pad(&mut clips, span.start);
+            clips.push(Clip::silence(span.len(), span.start));
+            clips.extend(pieces(&track.clips, span.end, u64::MAX));
+            track.clips = clips;
+        }
+    }
+
+    fn clamp(&self, span: Span) -> Span {
+        let frames = self.frames();
+        Span { start: span.start.min(frames), end: span.end.min(frames) }
+    }
+}
+
+fn pieces(clips: &[Clip], from: u64, to: u64) -> impl Iterator<Item = Clip> + '_ {
+    clips.iter().filter_map(move |c| {
+        let a = c.at.max(from);
+        let b = c.end().min(to);
+        (a < b).then(|| Clip { source: c.source.clone(), offset: c.offset + (a - c.at), len: b - a, at: a })
+    })
+}
+
+fn pad(clips: &mut Vec<Clip>, to: u64) {
+    let end = clips.last().map_or(0, Clip::end);
+    if end < to {
+        clips.push(Clip::silence(to - end, end));
+    }
+}
+
+#[cfg(test)]
+#[path = "edit_tests.rs"]
+mod tests;

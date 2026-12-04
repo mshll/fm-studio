@@ -10,17 +10,17 @@ pub struct Peak {
 }
 
 impl Peak {
-    const EMPTY: Peak = Peak { min: f32::INFINITY, max: f32::NEG_INFINITY };
+    pub(crate) const EMPTY: Peak = Peak { min: f32::INFINITY, max: f32::NEG_INFINITY };
 
-    fn merge(self, other: Peak) -> Peak {
+    pub(crate) fn merge(self, other: Peak) -> Peak {
         Peak { min: self.min.min(other.min), max: self.max.max(other.max) }
     }
 
-    fn of(v: f32) -> Peak {
+    pub(crate) fn of(v: f32) -> Peak {
         Peak { min: v, max: v }
     }
 
-    fn or_silence(self) -> Peak {
+    pub(crate) fn or_silence(self) -> Peak {
         if self.min > self.max { Peak { min: 0.0, max: 0.0 } } else { self }
     }
 }
@@ -76,6 +76,34 @@ impl Peaks {
                 .or_silence()
             })
             .collect()
+    }
+
+    pub fn range(&self, channel: usize, a: usize, b: usize) -> Option<Peak> {
+        let b = b.min(self.data.frames());
+        if a >= b {
+            return None;
+        }
+        let mut peak = Peak::EMPTY;
+        let mut i = a;
+        while i < b {
+            match self.block_at(i, b) {
+                Some(level) => {
+                    let size = BASE_BLOCK << level;
+                    peak = peak.merge(self.levels[level][channel][i / size]);
+                    i += size;
+                }
+                None => {
+                    let next = ((i / BASE_BLOCK + 1) * BASE_BLOCK).min(b);
+                    peak = peak.merge(self.raw(channel, i, next));
+                    i = next;
+                }
+            }
+        }
+        Some(peak)
+    }
+
+    fn block_at(&self, i: usize, b: usize) -> Option<usize> {
+        (0..self.levels.len()).take_while(|&l| i.is_multiple_of(BASE_BLOCK << l) && i + (BASE_BLOCK << l) <= b).last()
     }
 
     fn level_for(&self, frames_per_px: f64) -> Option<usize> {
