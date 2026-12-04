@@ -84,4 +84,4 @@ To sign later, pass `--signParams` to `vpk pack`.
 
 ## Update source
 
-The app reads releases from the `REPO` constant in `crates/app/src/update.rs`, with no token. GitHub answers 404 for a private repo's releases without a token, so installed copies only see releases of a public repo.
+The app reads releases from the `REPO` constant in `crates/app/src/update.rs`, with no token. The repo must stay public: GitHub answers 404 for a private repo's releases without a token, and installed copies then stop finding updates.
