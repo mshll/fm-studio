@@ -139,3 +139,22 @@ fn unregister_keeps_another_apps_extension_data() {
         vec![r"\.wav".to_string(), r"\.wav[]=Other.wav".to_string(), r"\.wav\OpenWithProgids".to_string(), r"\.wav\OpenWithProgids[Other.Audio]=".to_string()]
     );
 }
+
+#[test]
+fn reinstall_over_existing_keys_keeps_them_on_uninstall() {
+    let root = Root::new("existing");
+    let mut before = vec![r"\Applications".to_string()];
+    root.key.create_subkey("Applications").unwrap();
+    for ext in EXTENSIONS {
+        root.key.create_subkey(format!(r".{ext}\OpenWithProgids")).unwrap();
+        before.push(format!(r"\.{ext}"));
+        before.push(format!(r"\.{ext}\OpenWithProgids"));
+    }
+    before.sort();
+
+    register_in(&root.key, Path::new(EXE)).unwrap();
+    register_in(&root.key, Path::new(EXE)).unwrap();
+    unregister_in(&root.key).unwrap();
+
+    assert_eq!(root.tree(), before);
+}

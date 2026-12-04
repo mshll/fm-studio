@@ -111,7 +111,7 @@ fn main() {
     let window = app.handle();
     app.on_open_args(move |s: &mut State, launch: LaunchArgs, tx: &mut Tx| {
         window.open();
-        if let Some(path) = app::launch_path(launch.args(), launch.cwd()) {
+        if let Some(path) = app::launch_path(launch.args(), launch.cwd()).filter(|p| p.is_file()) {
             s.request(Pending::Open(path), tx);
         }
     })
