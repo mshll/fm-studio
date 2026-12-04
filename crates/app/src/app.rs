@@ -1,9 +1,13 @@
 use crate::editor::{Selection, Viewport, timecode};
+use crate::update::{self, Update};
 use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, Tx, Waker};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use fm_studio_engine::{Clipboard, Document, Peaks, Player, Session, Span, WavFormat};
+
+const UPDATE_DELAY: Duration = Duration::from_secs(3);
 
 pub struct Doc {
     pub id: u64,
@@ -46,6 +50,7 @@ pub struct Shared {
     pub waker: OnceLock<Waker>,
     inbox: Mutex<Option<Result<Opened, String>>>,
     saves: Mutex<Option<Saved>>,
+    update: Mutex<Option<Update>>,
     pub ticking: AtomicBool,
 }
 
@@ -61,6 +66,7 @@ impl Shared {
 pub enum Pending {
     Close,
     Open(PathBuf),
+    Update,
 }
 
 enum Answer {
@@ -82,6 +88,7 @@ pub struct State {
     pub clipboard: Option<Clipboard>,
     pub saving: bool,
     pub pending: Option<Pending>,
+    pub update: Option<Update>,
     pub shared: Arc<Shared>,
     pub live_marker: Live<[f32; 2]>,
     pub live_time: LiveText,
@@ -104,6 +111,7 @@ impl State {
             clipboard: None,
             saving: false,
             pending: None,
+            update: None,
             shared: Arc::new(Shared::default()),
             live_marker: Live::new([0.0, 0.0]),
             live_time: LiveText::new(timecode(0, 1)),
@@ -175,7 +183,11 @@ impl State {
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let opened = self.shared.inbox.lock().ok().and_then(|mut i| i.take());
         let saved = self.shared.saves.lock().ok().and_then(|mut i| i.take());
-        let mut changed = opened.is_some() || saved.is_some();
+        let update = self.shared.update.lock().ok().and_then(|mut i| i.take());
+        let mut changed = opened.is_some() || saved.is_some() || update.is_some();
+        if update.is_some() {
+            self.update = update;
+        }
         if let Some(opened) = opened {
             self.opening = None;
             match opened {
@@ -300,7 +312,30 @@ impl State {
         match action {
             Pending::Close => tx.close_window(),
             Pending::Open(path) => self.open(path),
+            Pending::Update if self.saving => self.pending = Some(Pending::Update),
+            Pending::Update => self.restart_to_update(),
         }
+    }
+
+    fn restart_to_update(&mut self) {
+        self.stop();
+        let Some(update) = &self.update else { return };
+        let file = self.doc.as_ref().map(|d| d.path.as_path());
+        if let Err(e) = update.restart(file) {
+            self.error = Some(format!("The update could not start: {e}"));
+        }
+    }
+
+    pub fn check_for_updates(&self) {
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(UPDATE_DELAY);
+            let Some(found) = update::find() else { return };
+            if let Ok(mut slot) = shared.update.lock() {
+                *slot = Some(found);
+            }
+            shared.wake();
+        });
     }
 
     pub fn save(&mut self, tx: &mut Tx) {

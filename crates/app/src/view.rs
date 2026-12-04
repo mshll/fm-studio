@@ -12,6 +12,9 @@ const TICK_STEPS: [f64; 22] = [
 const MIN_TICK_GAP: f64 = 90.0;
 const TOOLBAR_ZOOM_MIN_W: f32 = 880.0;
 const TOOLBAR_TIME_MIN_W: f32 = 760.0;
+const STATUS_UPDATE_NOTE_MIN_W: f32 = 760.0;
+const STATUS_UPDATE_SELECTION_BUTTON_MIN_W: f32 = 960.0;
+const STATUS_UPDATE_SELECTION_NOTE_MIN_W: f32 = 1100.0;
 
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     s.sync_live();
@@ -232,7 +235,7 @@ fn waveform(s: &State, doc: &Doc) -> El {
 
 fn status(s: &State) -> El {
     let mut bar = row().w_full().h(theme::STATUS_H).px(12.0).gap(20.0).items_center();
-    let Some(doc) = &s.doc else { return bar };
+    let Some(doc) = &s.doc else { return with_update(s, bar.child(el().grow(1.0))) };
     let rate = doc.rate();
     let fact = |label: &str, value: String| {
         row().gap(6.0).child(text(label.to_string()).font(theme::NUM).color(theme::INK_DIM)).child(text(value).font(theme::NUM).color(theme::INK))
@@ -263,5 +266,55 @@ fn status(s: &State) -> El {
     if let Some(e) = &s.error {
         bar = bar.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).truncate());
     }
-    bar
+    with_update(s, bar)
 }
+
+fn with_update(s: &State, bar: El) -> El {
+    let Some(update) = &s.update else { return bar };
+    let selecting = s.doc.is_some() && s.selection.is_some();
+    let note = match update_line(update.version(), s.viewport.width, selecting) {
+        UpdateLine::Hidden => return bar,
+        UpdateLine::Button => None,
+        UpdateLine::Note(note) => Some(text(note).font(theme::SMALL).color(theme::INK_DIM)),
+    };
+    let restart = el()
+        .key("restart-update")
+        .role("button")
+        .label("Restart to update")
+        .focusable(true)
+        .h(20.0)
+        .px(6.0)
+        .items_center()
+        .radius(theme::RADIUS)
+        .hover_fill(theme::CONTROL_HOVER)
+        .press_fill(theme::CONTROL_PRESS)
+        .on_press_tx(|s: &mut State, tx: &mut Tx| s.request(Pending::Update, tx))
+        .child(text("Restart to update").font(theme::SMALL).color(theme::INK));
+    bar.child(note.into_iter().fold(row().gap(6.0).items_center(), El::child).child(restart))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum UpdateLine {
+    Hidden,
+    Button,
+    Note(String),
+}
+
+pub fn update_line(version: &str, width: f32, selecting: bool) -> UpdateLine {
+    let (button_min, note_min) = if selecting {
+        (STATUS_UPDATE_SELECTION_BUTTON_MIN_W, STATUS_UPDATE_SELECTION_NOTE_MIN_W)
+    } else {
+        (0.0, STATUS_UPDATE_NOTE_MIN_W)
+    };
+    if width >= note_min {
+        UpdateLine::Note(format!("FM Studio {version} is ready"))
+    } else if width >= button_min {
+        UpdateLine::Button
+    } else {
+        UpdateLine::Hidden
+    }
+}
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;
