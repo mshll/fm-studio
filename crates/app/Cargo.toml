@@ -1,0 +1,12 @@
+[package]
+name = "takes"
+edition.workspace = true
+version.workspace = true
+
+[features]
+asio = ["takes-engine/asio"]
+tooling = ["rune/tooling"]
+
+[dependencies]
+takes-engine.workspace = true
+rune.workspace = true

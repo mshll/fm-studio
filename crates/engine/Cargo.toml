@@ -1,0 +1,13 @@
+[package]
+name = "takes-engine"
+edition.workspace = true
+version.workspace = true
+
+[features]
+asio = ["cpal/asio"]
+
+[dependencies]
+cpal = "0.18"
+symphonia = { version = "0.6", features = ["all"] }
+hound = "3.5"
+rtrb = "0.4"
