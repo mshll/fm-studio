@@ -120,20 +120,36 @@ impl State {
         self.doc.as_ref().is_some_and(|d| d.document.is_dirty())
     }
 
+    fn ready(&self) -> Option<&Doc> {
+        self.doc.as_ref().filter(|_| self.opening.is_none())
+    }
+
     pub fn can_undo(&self) -> bool {
-        self.doc.as_ref().is_some_and(|d| d.document.can_undo())
+        self.ready().is_some_and(|d| d.document.can_undo())
     }
 
     pub fn can_redo(&self) -> bool {
-        self.doc.as_ref().is_some_and(|d| d.document.can_redo())
+        self.ready().is_some_and(|d| d.document.can_redo())
     }
 
     pub fn has_selection(&self) -> bool {
         self.doc.is_some() && self.selection.is_some_and(|s| !s.is_empty())
     }
 
+    pub fn can_edit_selection(&self) -> bool {
+        self.ready().is_some() && self.has_selection()
+    }
+
     pub fn can_paste(&self) -> bool {
-        self.doc.is_some() && self.clipboard.is_some()
+        self.ready().is_some() && self.clipboard.is_some()
+    }
+
+    pub fn can_save(&self) -> bool {
+        self.can_save_as() && self.is_dirty()
+    }
+
+    pub fn can_save_as(&self) -> bool {
+        self.ready().is_some() && !self.saving
     }
 
     pub fn open(&mut self, path: PathBuf) {
@@ -247,8 +263,13 @@ impl State {
     }
 
     pub fn close_request(&mut self, tx: &mut Tx) -> CloseResponse {
-        if !self.is_dirty() {
-            return CloseResponse::Close;
+        match close_step(self.saving, self.is_dirty()) {
+            CloseStep::Close => return CloseResponse::Close,
+            CloseStep::AfterSave => {
+                self.pending = Some(Pending::Close);
+                return CloseResponse::Defer;
+            }
+            CloseStep::Ask => {}
         }
         match self.ask() {
             Answer::Save => {
@@ -349,8 +370,13 @@ impl State {
         doc.name = file_name(&saved.path);
         doc.path = saved.path;
         doc.format = Some(saved.format);
-        if let Some(action) = pending.filter(|_| !doc.document.is_dirty()) {
-            self.run(action, tx);
+        match after_save(pending, doc.document.is_dirty()) {
+            AfterSave::Run(action) => self.run(action, tx),
+            AfterSave::SaveAgain(action) => {
+                self.pending = Some(action);
+                self.save(tx);
+            }
+            AfterSave::Nothing => {}
         }
     }
 
@@ -359,7 +385,7 @@ impl State {
     }
 
     fn edited(&self) -> Option<Session> {
-        self.doc.as_ref().map(|d| Session::clone(d.session()))
+        self.ready().map(|d| Session::clone(d.session()))
     }
 
     pub fn cut(&mut self) {
@@ -371,14 +397,14 @@ impl State {
 
     pub fn copy(&mut self) {
         let Some(sel) = self.selection.filter(|s| !s.is_empty()) else { return };
-        if let Some(doc) = &self.doc {
+        if let Some(doc) = self.ready() {
             self.clipboard = Some(doc.session().copy(sel));
         }
     }
 
     pub fn paste(&mut self) {
         let target = self.span();
-        let (Some(doc), Some(clipboard)) = (&self.doc, &self.clipboard) else { return };
+        let (Some(doc), Some(clipboard)) = (self.ready(), &self.clipboard) else { return };
         let mut next = Session::clone(doc.session());
         match next.paste(target, clipboard) {
             Ok(pasted) => self.commit(next, pasted),
@@ -401,6 +427,9 @@ impl State {
     }
 
     pub fn undo(&mut self) {
+        if self.ready().is_none() {
+            return;
+        }
         let span = self.span();
         if let Some(back) = self.doc.as_mut().and_then(|d| d.document.undo(span)) {
             self.show(back);
@@ -408,6 +437,9 @@ impl State {
     }
 
     pub fn redo(&mut self) {
+        if self.ready().is_none() {
+            return;
+        }
         let span = self.span();
         if let Some(back) = self.doc.as_mut().and_then(|d| d.document.redo(span)) {
             self.show(back);
@@ -506,6 +538,36 @@ impl State {
 
 pub fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+#[derive(Debug, PartialEq)]
+pub enum CloseStep {
+    Close,
+    AfterSave,
+    Ask,
+}
+
+pub fn close_step(saving: bool, dirty: bool) -> CloseStep {
+    match (saving, dirty) {
+        (true, _) => CloseStep::AfterSave,
+        (false, true) => CloseStep::Ask,
+        (false, false) => CloseStep::Close,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum AfterSave {
+    Nothing,
+    Run(Pending),
+    SaveAgain(Pending),
+}
+
+pub fn after_save(pending: Option<Pending>, dirty: bool) -> AfterSave {
+    match pending {
+        None => AfterSave::Nothing,
+        Some(action) if dirty => AfterSave::SaveAgain(action),
+        Some(action) => AfterSave::Run(action),
+    }
 }
 
 pub fn title(doc: Option<(&str, bool)>) -> String {
