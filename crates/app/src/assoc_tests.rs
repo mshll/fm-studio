@@ -47,6 +47,7 @@ fn expected() -> Vec<String> {
     let mut out = vec![
         r"\FMStudio.Audio".to_string(),
         r"\FMStudio.Audio[]=Audio file".to_string(),
+        format!(r"\FMStudio.Audio[CreatedKeys]=Applications{}", EXTENSIONS.map(|e| format!("\n.{e}\n.{e}\\OpenWithProgids")).concat()),
         r"\FMStudio.Audio\DefaultIcon".to_string(),
         format!(r#"\FMStudio.Audio\DefaultIcon[]="{EXE}",0"#),
         r"\FMStudio.Audio\shell".to_string(),
@@ -82,19 +83,24 @@ fn register_writes_exactly_the_association_keys() {
 }
 
 #[test]
-fn register_then_unregister_removes_every_value_it_wrote() {
+fn register_then_unregister_leaves_an_empty_root() {
     let root = Root::new("roundtrip");
 
     register_in(&root.key, Path::new(EXE)).unwrap();
     unregister_in(&root.key).unwrap();
 
-    let mut left = vec![r"\Applications".to_string()];
-    for ext in EXTENSIONS {
-        left.push(format!(r"\.{ext}"));
-        left.push(format!(r"\.{ext}\OpenWithProgids"));
-    }
-    left.sort();
-    assert_eq!(root.tree(), left);
+    assert_eq!(root.tree(), Vec::<String>::new());
+}
+
+#[test]
+fn registering_again_keeps_the_record_of_created_keys() {
+    let root = Root::new("again");
+
+    register_in(&root.key, Path::new(EXE)).unwrap();
+    register_in(&root.key, Path::new(EXE)).unwrap();
+    unregister_in(&root.key).unwrap();
+
+    assert_eq!(root.tree(), Vec::<String>::new());
 }
 
 #[test]
