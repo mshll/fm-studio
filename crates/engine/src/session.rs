@@ -37,15 +37,14 @@ impl Track {
         Track { name: name.into(), clips: Vec::new(), gain: 1.0, mute: false }
     }
 
-    fn peak(&self, channel: usize, a: u64, b: u64) -> Peak {
-        let first = self.clips.partition_point(|c| c.end() <= a);
+    fn peak(&self, channel: usize, first: usize, a: u64, b: u64, level: Option<usize>) -> Peak {
         self.clips[first..].iter().take_while(|c| c.at < b).fold(Peak::EMPTY, |p, c| {
-            let from = c.at.max(a);
-            let to = c.end().min(b);
             let Some(source) = &c.source else { return p.merge(Peak::of(0.0)) };
-            let src = (c.offset + from - c.at) as usize;
+            let from = (c.offset + c.at.max(a) - c.at) as usize;
+            let to = (c.offset + c.end().min(b) - c.at) as usize;
+            let within = c.offset as usize..(c.offset + c.len) as usize;
             let ch = channel % source.data().channels.len();
-            source.range(ch, src, src + (to - from) as usize).map_or(p, |q| p.merge(q))
+            source.rounded(ch, from..to, within, level).map_or(p, |q| p.merge(q))
         })
     }
 }
@@ -72,22 +71,29 @@ impl Session {
 
     pub fn columns(&self, channel: usize, start: f64, frames_per_px: f64, n: usize) -> Vec<Peak> {
         let frames = self.frames();
-        (0..n)
+        let level = Peaks::zoom_level(frames_per_px);
+        let bounds: Vec<Option<(u64, u64)>> = (0..n)
             .map(|i| {
                 let a = start + i as f64 * frames_per_px;
                 let b = a + frames_per_px;
                 if b <= 0.0 || a >= frames as f64 {
-                    return Peak { min: 0.0, max: 0.0 };
+                    return None;
                 }
                 let a = a.max(0.0) as u64;
-                let b = (b.ceil() as u64).min(frames).max(a + 1);
-                self.tracks
-                    .iter()
-                    .filter(|t| !t.mute)
-                    .fold(Peak::EMPTY, |p, t| p.merge(t.peak(channel, a, b)))
-                    .or_silence()
+                Some((a, (b.ceil() as u64).min(frames).max(a + 1)))
             })
-            .collect()
+            .collect();
+        let mut peaks = vec![Peak::EMPTY; n];
+        for track in self.tracks.iter().filter(|t| !t.mute) {
+            let mut first = 0;
+            for (peak, &(a, b)) in peaks.iter_mut().zip(&bounds).filter_map(|(p, b)| Some((p, b.as_ref()?))) {
+                while track.clips.get(first).is_some_and(|c| c.end() <= a) {
+                    first += 1;
+                }
+                *peak = peak.merge(track.peak(channel, first, a, b, level));
+            }
+        }
+        peaks.into_iter().map(Peak::or_silence).collect()
     }
 }
 

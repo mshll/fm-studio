@@ -182,3 +182,20 @@ fn paste_fills_tracks_the_clipboard_does_not_cover_with_silence() {
         (8, 3, false)
     ]);
 }
+
+#[test]
+fn reversed_spans_act_like_their_forward_twins() {
+    let mut session = two_clips();
+    let clipboard = session.copy(Span { start: 13, end: 8 });
+    session.delete(Span { start: 13, end: 8 });
+    session.silence(Span { start: 3, end: 1 });
+    let pasted = session.paste(Span { start: 6, end: 4 }, &clipboard).unwrap();
+
+    let mut expected = timeline();
+    expected.drain(8..13);
+    expected[1..3].fill(0.0);
+    expected.splice(4..6, timeline()[8..13].iter().copied());
+    assert_eq!(pasted, Span::between(4, 9));
+    assert_eq!(rendered(&session), expected);
+    assert_invariant(&session);
+}

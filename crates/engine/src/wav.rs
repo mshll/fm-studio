@@ -1,8 +1,10 @@
 use crate::{Session, render_all};
-use std::io;
+use std::fs::File;
+use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 
 const BLOCK: usize = 65_536;
+const MAX_DATA_BYTES: u64 = u32::MAX as u64 - 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WavFormat {
@@ -14,6 +16,10 @@ pub enum WavFormat {
 
 impl WavFormat {
     pub const DEFAULT: WavFormat = WavFormat::Int24;
+
+    fn bytes_per_sample(self) -> u16 {
+        self.spec(0, 0).bits_per_sample / 8
+    }
 
     fn spec(self, rate: u32, channels: usize) -> hound::WavSpec {
         let (bits_per_sample, sample_format) = match self {
@@ -37,6 +43,10 @@ pub fn wav_format(path: &Path) -> Option<WavFormat> {
 }
 
 pub fn save_wav(session: &Session, format: WavFormat, path: &Path) -> io::Result<()> {
+    let bytes = session.frames() * session.channels as u64 * u64::from(format.bytes_per_sample());
+    if bytes > MAX_DATA_BYTES {
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, "too long for a WAV file (4 GB limit)"));
+    }
     let tmp = temp_path(path);
     match write(session, format, &tmp).and_then(|()| std::fs::rename(&tmp, path)) {
         Ok(()) => Ok(()),
@@ -56,7 +66,8 @@ fn temp_path(path: &Path) -> PathBuf {
 
 fn write(session: &Session, format: WavFormat, path: &Path) -> io::Result<()> {
     let channels = session.channels;
-    let mut writer = hound::WavWriter::create(path, format.spec(session.rate, channels)).map_err(to_io)?;
+    let file = File::create(path)?;
+    let mut writer = hound::WavWriter::new(BufWriter::new(&file), format.spec(session.rate, channels)).map_err(to_io)?;
     let mut dither = Dither(0x9E37_79B9_7F4A_7C15);
     let mut buf = vec![0.0; BLOCK * channels];
     let frames = session.frames();
@@ -76,7 +87,8 @@ fn write(session: &Session, format: WavFormat, path: &Path) -> io::Result<()> {
         }
         pos += n as u64;
     }
-    writer.finalize().map_err(to_io)
+    writer.finalize().map_err(to_io)?;
+    file.sync_all()
 }
 
 fn quantise(v: f32, scale: f64) -> i32 {
