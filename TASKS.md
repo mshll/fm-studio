@@ -52,6 +52,6 @@ Space play/stop · Home/End cursor to start/end · Ctrl+A select all · Esc dese
 | Save 1 h stereo 48 kHz 24-bit WAV (background thread) | 3.3 s |
 | Frame CPU during playback after an edit, release + `tooling`, 2x | p50 0.25 ms, p99 1.29 ms |
 
-Measure frame cost: `cargo build --release -p fm-studio --features tooling`, then `fm-studio.exe FILE --realtime --snap out.png --at 4`.
+Measure frame cost: `cargo build --release -p fm-studio --features tooling`, then `fm-studio.exe FILE --realtime --snap out.png --at 4`. Close FM Studio first: a running copy takes over the launch.
 
 Measure waveform columns: `cargo run --release -p fm-studio-engine --example columns_bench`.
