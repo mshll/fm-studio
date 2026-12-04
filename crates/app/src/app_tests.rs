@@ -38,7 +38,7 @@ fn close_asks_only_when_dirty() {
 
 #[test]
 fn a_save_that_leaves_the_doc_dirty_saves_again_before_the_pending_action() {
-    assert_eq!(after_save(Some(Pending::Close), true), AfterSave::SaveAgain(Pending::Close));
+    assert_eq!(after_save(Some(Pending::Close), true), AfterSave::Ask(Pending::Close));
     assert_eq!(after_save(Some(Pending::Close), false), AfterSave::Run(Pending::Close));
     assert_eq!(after_save(None, true), AfterSave::Nothing);
 }

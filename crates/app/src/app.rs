@@ -372,10 +372,7 @@ impl State {
         doc.format = Some(saved.format);
         match after_save(pending, doc.document.is_dirty()) {
             AfterSave::Run(action) => self.run(action, tx),
-            AfterSave::SaveAgain(action) => {
-                self.pending = Some(action);
-                self.save(tx);
-            }
+            AfterSave::Ask(action) => self.request(action, tx),
             AfterSave::Nothing => {}
         }
     }
@@ -559,13 +556,13 @@ pub fn close_step(saving: bool, dirty: bool) -> CloseStep {
 pub enum AfterSave {
     Nothing,
     Run(Pending),
-    SaveAgain(Pending),
+    Ask(Pending),
 }
 
 pub fn after_save(pending: Option<Pending>, dirty: bool) -> AfterSave {
     match pending {
         None => AfterSave::Nothing,
-        Some(action) if dirty => AfterSave::SaveAgain(action),
+        Some(action) if dirty => AfterSave::Ask(action),
         Some(action) => AfterSave::Run(action),
     }
 }

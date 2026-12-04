@@ -66,3 +66,13 @@ fn timecode_formats_minutes_and_hours() {
     assert_eq!(timecode(66_150, 44_100), "0:01.500");
     assert_eq!(timecode(48_000 * 3725, 48_000), "1:02:05.000");
 }
+
+#[test]
+fn clamp_narrows_the_view_when_the_file_shrinks() {
+    let mut v = viewport(1000.0, 480_000);
+
+    v.clamp(330_000);
+
+    assert_eq!(v.frames_per_point, 330.0);
+    assert_eq!(v.frame_at(1000.0), 330_000.0);
+}

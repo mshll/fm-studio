@@ -53,6 +53,8 @@ impl Viewport {
     }
 
     pub fn clamp(&mut self, frames: u64) {
+        let widest = (frames as f64 / f64::from(self.width.max(1.0))).max(MIN_FRAMES_PER_POINT);
+        self.frames_per_point = self.frames_per_point.min(widest);
         let last = (frames as f64 - self.visible()).max(0.0);
         self.start = self.start.clamp(0.0, last);
     }
