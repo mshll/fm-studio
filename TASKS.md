@@ -26,7 +26,7 @@ For one user: 20+ years on Adobe Audition. Voice/podcast/radio, restoration, mus
 
 ## Shortcuts (Audition defaults, done so far)
 
-Space play/stop · Home/End cursor to start/end · Ctrl+A select all · Esc deselect · `=` / `-` zoom in/out · Ctrl+O open · mouse wheel zooms at pointer, Shift+wheel scrolls · Ctrl+X cut · Ctrl+C copy · Ctrl+V paste (inserts at cursor, replaces selection) · Del delete · Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save · Ctrl+Shift+S save as. Silence: toolbar only (Audition has no default shortcut)
+Space play/stop · Home/End cursor to start/end · Ctrl+A select all · Esc deselect · `=` / `-` zoom in/out · Ctrl+O open · mouse wheel zooms at pointer, Shift+wheel scrolls · Ctrl+X cut · Ctrl+C copy · Ctrl+V paste (inserts at cursor, replaces selection) · Del delete · Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save · Ctrl+Shift+S save as. Silence: toolbar only
 
 ## Measured (this PC: RTX 4070 Ti, 16 threads, 32 GB)
 
