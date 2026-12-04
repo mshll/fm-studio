@@ -3,7 +3,7 @@ use crate::{AudioData, Clip, Peaks, Span, Track, load};
 use std::sync::Arc;
 
 fn dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("takes-wav-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fm-studio-wav-{name}-{}", std::process::id()));
     if dir.exists() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -124,7 +124,7 @@ fn a_failed_save_leaves_the_original_intact() {
     let dir = dir("intact");
     let path = dir.join("song.wav");
     std::fs::write(&path, b"original bytes").unwrap();
-    std::fs::create_dir(dir.join(".song.wav.takes-tmp")).unwrap();
+    std::fs::create_dir(dir.join(".song.wav.fm-studio-tmp")).unwrap();
 
     assert!(save_wav(&edited_stereo(), WavFormat::Int24, &path).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"original bytes");

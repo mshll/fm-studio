@@ -1,12 +1,12 @@
 [package]
-name = "takes"
+name = "fm-studio"
 edition.workspace = true
 version.workspace = true
 
 [features]
-asio = ["takes-engine/asio"]
+asio = ["fm-studio-engine/asio"]
 tooling = ["rune/tooling"]
 
 [dependencies]
-takes-engine.workspace = true
+fm-studio-engine.workspace = true
 rune.workspace = true

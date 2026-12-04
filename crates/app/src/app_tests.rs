@@ -2,13 +2,13 @@ use super::*;
 
 #[test]
 fn title_names_the_app_without_a_file() {
-    assert_eq!(title(None), "Takes");
+    assert_eq!(title(None), "FM Studio");
 }
 
 #[test]
 fn title_marks_unsaved_changes() {
-    assert_eq!(title(Some(("take.wav", false))), "take.wav - Takes");
-    assert_eq!(title(Some(("take.wav", true))), "take.wav* - Takes");
+    assert_eq!(title(Some(("take.wav", false))), "take.wav - FM Studio");
+    assert_eq!(title(Some(("take.wav", true))), "take.wav* - FM Studio");
 }
 
 #[test]

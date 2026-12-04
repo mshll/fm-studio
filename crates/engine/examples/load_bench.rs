@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::time::Instant;
-use takes_engine::{Peaks, load};
+use fm_studio_engine::{Peaks, load};
 
 fn main() {
     for path in std::env::args().skip(1) {

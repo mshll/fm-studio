@@ -61,7 +61,7 @@ pub fn save_wav(session: &Session, format: WavFormat, path: &Path) -> io::Result
 
 fn temp_path(path: &Path) -> PathBuf {
     let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
-    path.with_file_name(format!(".{name}.takes-tmp"))
+    path.with_file_name(format!(".{name}.fm-studio-tmp"))
 }
 
 fn write(session: &Session, format: WavFormat, path: &Path) -> io::Result<()> {

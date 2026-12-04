@@ -1,4 +1,4 @@
-pub use takes_engine::Span as Selection;
+pub use fm_studio_engine::Span as Selection;
 
 pub const MIN_FRAMES_PER_POINT: f64 = 1.0 / 32.0;
 
