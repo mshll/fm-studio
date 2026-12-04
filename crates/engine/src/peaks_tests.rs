@@ -47,3 +47,23 @@ fn columns_past_the_end_are_silent() {
     assert_eq!(cols[0], Peak { min: 0.5, max: 0.5 });
     assert_eq!(cols[1], Peak { min: 0.0, max: 0.0 });
 }
+
+#[test]
+fn range_equals_brute_force_for_unaligned_and_multi_level_spans() {
+    let samples: Vec<f32> = (0..20_000).map(|i| ((i * 7919) % 2003) as f32 / 1000.0 - 1.0).collect();
+    let p = peaks_of(samples.clone());
+    let spans = [(0, 1), (5, 63), (63, 65), (64, 128), (1, 20_000), (100, 9_000), (4_095, 12_289), (19_999, 20_000)];
+
+    for (a, b) in spans {
+        assert_eq!(p.range(0, a, b), Some(brute(&samples, a, b)), "{a}..{b}");
+    }
+}
+
+#[test]
+fn range_is_clamped_to_the_source_and_empty_ranges_are_none() {
+    let p = peaks_of(vec![0.5, -0.25, 0.75]);
+
+    assert_eq!(p.range(0, 1, 100), Some(Peak { min: -0.25, max: 0.75 }));
+    assert_eq!(p.range(0, 2, 2), None);
+    assert_eq!(p.range(0, 3, 9), None);
+}

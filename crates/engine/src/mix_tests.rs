@@ -10,7 +10,7 @@ fn source(samples: Vec<f32>) -> Arc<Peaks> {
 fn a_mono_clip_plays_on_both_channels_at_its_position() {
     let mut track = Track::new("a");
     track.clips.push(Clip::whole(source(vec![1.0, 2.0, 3.0]), 2));
-    let session = Session { rate: 48_000, tracks: vec![track] };
+    let session = Session { rate: 48_000, channels: 1, tracks: vec![track] };
     let mut out = vec![9.0; 12];
 
     render(&session, 0, &mut out, 2);
@@ -28,7 +28,7 @@ fn tracks_sum_with_gain_and_mute_silences() {
     let mut c = Track::new("c");
     c.clips.push(Clip::whole(source(vec![7.0; 4]), 0));
     c.mute = true;
-    let session = Session { rate: 48_000, tracks: vec![a, b, c] };
+    let session = Session { rate: 48_000, channels: 1, tracks: vec![a, b, c] };
     let mut out = vec![0.0; 4];
 
     render(&session, 1, &mut out, 1);
@@ -39,11 +39,69 @@ fn tracks_sum_with_gain_and_mute_silences() {
 #[test]
 fn a_trimmed_clip_reads_from_its_offset() {
     let mut track = Track::new("a");
-    track.clips.push(Clip { source: source(vec![1.0, 2.0, 3.0, 4.0, 5.0]), offset: 2, len: 2, at: 0 });
-    let session = Session { rate: 48_000, tracks: vec![track] };
+    track.clips.push(Clip { source: Some(source(vec![1.0, 2.0, 3.0, 4.0, 5.0])), offset: 2, len: 2, at: 0 });
+    let session = Session { rate: 48_000, channels: 1, tracks: vec![track] };
     let mut out = vec![0.0; 3];
 
     render(&session, 0, &mut out, 1);
 
     assert_eq!(out, vec![3.0, 4.0, 0.0]);
+}
+
+fn multi(channels: Vec<Vec<f32>>) -> Arc<Peaks> {
+    Arc::new(Peaks::build(Arc::new(AudioData { rate: 48_000, channels })))
+}
+
+fn one_clip(source: Arc<Peaks>, channels: usize) -> Session {
+    let mut track = Track::new("a");
+    track.clips.push(Clip::whole(source, 0));
+    Session { rate: 48_000, channels, tracks: vec![track] }
+}
+
+#[test]
+fn render_all_duplicates_mono_into_every_output_channel() {
+    let session = one_clip(source(vec![1.0, 2.0]), 1);
+    let mut out = vec![0.0; 6];
+
+    render_all(&session, 0, &mut out, 3);
+
+    assert_eq!(out, vec![1.0, 1.0, 1.0, 2.0, 2.0, 2.0]);
+}
+
+#[test]
+fn render_all_takes_the_left_channel_of_stereo_into_mono() {
+    let session = one_clip(multi(vec![vec![1.0, 2.0], vec![-1.0, -2.0]]), 2);
+    let mut out = vec![0.0; 2];
+
+    render_all(&session, 0, &mut out, 1);
+
+    assert_eq!(out, vec![1.0, 2.0]);
+}
+
+#[test]
+fn render_all_maps_six_channels_one_to_one() {
+    let channels: Vec<Vec<f32>> = (0..6).map(|c| vec![c as f32, 10.0 + c as f32]).collect();
+    let session = one_clip(multi(channels), 6);
+    let mut out = vec![0.0; 12];
+
+    render_all(&session, 0, &mut out, 6);
+
+    assert_eq!(out, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0]);
+}
+
+#[test]
+fn render_all_applies_gain_and_skips_muted_tracks_and_silence() {
+    let mut a = Track::new("a");
+    a.clips.push(Clip::silence(1, 0));
+    a.clips.push(Clip::whole(source(vec![1.0; 2]), 1));
+    a.gain = 0.5;
+    let mut b = Track::new("b");
+    b.clips.push(Clip::whole(source(vec![7.0; 3]), 0));
+    b.mute = true;
+    let session = Session { rate: 48_000, channels: 1, tracks: vec![a, b] };
+    let mut out = vec![9.0; 8];
+
+    render_all(&session, 0, &mut out, 2);
+
+    assert_eq!(out, vec![0.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.0, 0.0]);
 }

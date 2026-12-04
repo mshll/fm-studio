@@ -1,13 +1,21 @@
 mod buffer;
 mod decode;
+mod document;
+mod edit;
 mod mix;
 mod peaks;
 mod player;
 mod session;
+mod span;
+mod wav;
 
 pub use buffer::AudioData;
 pub use decode::{LoadError, load};
-pub use mix::render;
+pub use document::Document;
+pub use edit::{Clipboard, EditError};
+pub use mix::{render, render_all};
 pub use peaks::{Peak, Peaks};
 pub use player::{Player, PlayerError};
 pub use session::{Clip, Session, Track};
+pub use span::Span;
+pub use wav::{WavFormat, save_wav, wav_format};
