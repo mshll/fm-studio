@@ -6,9 +6,11 @@ The vpk version (1.2.161) must match the `velopack = "=1.2.161"` pin in `crates/
 
 ## One-time setup
 
+You need Rust (rustup picks the toolchain from `rust-toolchain.toml`), the Visual Studio Build Tools with the C++ workload, git, and push rights to `mshll/fm-studio`.
+
 1. Install the .NET 8 SDK: `winget install Microsoft.DotNet.SDK.8`
 2. Install vpk: `dotnet tool install -g vpk --version 1.2.161`
-3. Get a GitHub token for the upload. Use `gh auth token`, or a fine-grained PAT with Contents read/write on the repo. Put it in `$env:GITHUB_TOKEN`:
+3. Get a GitHub token for the upload: `gh auth token`, or a fine-grained PAT with Contents read/write on the repo. Set it in each new PowerShell window:
 
 ```powershell
 $env:GITHUB_TOKEN = gh auth token
@@ -16,13 +18,13 @@ $env:GITHUB_TOKEN = gh auth token
 
 ## Ship a release
 
-Edit the first line only.
+Set `$v` first. The steps use it.
 
 ```powershell
 $v = "0.1.1"
 ```
 
-1. Set `version = "<version>"` under `[workspace.package]` in the root `Cargo.toml`.
+1. Set `version = "<version>"` under `[workspace.package]` in the root `Cargo.toml`. For the very first release, leave it at `0.1.0` and set `$v = "0.1.0"`.
 2. Run the tests:
    ```powershell
    cargo test --workspace
@@ -43,9 +45,9 @@ $v = "0.1.1"
    ```powershell
    vpk pack --packId FMStudio --packVersion $v --packDir pack --mainExe fm-studio.exe --packTitle "FM Studio" --packAuthors mshll --icon crates\app\assets\fm-studio.ico --runtime win-x64 --outputDir releases
    ```
-7. Commit the version bump, tag it and push both:
+7. On a clean `main`, commit the version bump, tag it and push both:
    ```powershell
-   git commit -am "chore: release $v"
+   git commit Cargo.toml Cargo.lock -m "chore: release $v"
    git tag "v$v"
    git push origin main "v$v"
    ```
@@ -57,15 +59,15 @@ $v = "0.1.1"
 
 ## Test an update locally
 
-Do this before you publish. The dev-only env var `FM_STUDIO_UPDATE_SOURCE` points the app at a folder instead of GitHub.
+Do this before you publish. The env var `FM_STUDIO_UPDATE_SOURCE` points the app at a folder instead of GitHub. Release builds read it too, so only set it for a test.
 
 ```powershell
 $feed = "$env:TEMP\fm-feed"
 ```
 
 1. Build and stage the old version (steps 3 and 4 above). Pack it into the folder: run step 6 with `--outputDir $feed`.
-2. Install it: run `$feed\FMStudio-win-Setup.exe`.
-3. Set a higher version in `Cargo.toml` and in `$v`. Build, stage and pack the new version into the same folder.
+2. Install it: `& "$feed\FMStudio-win-Setup.exe"`.
+3. Set a higher version in `Cargo.toml` and in `$v`, so the app reports the new version. Build, stage and pack the new version into the same folder.
 4. Close FM Studio (Setup starts it after install). A running copy takes over any new launch, so the override below would be ignored. Then start the installed app with the override:
    ```powershell
    $env:FM_STUDIO_UPDATE_SOURCE = $feed; & "$env:LOCALAPPDATA\FMStudio\current\fm-studio.exe"
@@ -82,4 +84,4 @@ To sign later, pass `--signParams` to `vpk pack`.
 
 ## Update source
 
-The app reads releases from the `REPO` constant in `crates/app/src/update.rs`. While the repo is private, installed copies cannot see its releases without a token, and this decision is open (see the PR).
+The app reads releases from the `REPO` constant in `crates/app/src/update.rs`, with no token. GitHub answers 404 for a private repo's releases without a token, so installed copies only see releases of a public repo.

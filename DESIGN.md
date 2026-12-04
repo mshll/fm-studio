@@ -25,6 +25,6 @@
 - Narrow windows hide the zoom group below 880 pt and the time readout below 760 pt so the edit buttons stay reachable at the 640 pt minimum.
 - The update line sits on the right of the status bar: "FM Studio x.y.z is ready" and a "Restart to update" button.
 - Narrow windows shorten the update line. With no selection: note and button at 760 pt or more, button only below 760 pt. With a selection shown: note and button at 1100 pt or more, button only from 960 to 1100 pt, hidden below 960 pt.
-- One window, one process (Rune `single_instance`): a later launch or "Open with" hands its file to the running window through the usual Save prompt. Velopack stops every process in the install folder when it applies an update, so a second process could lose unsaved edits.
+- One window, one process (Rune `single_instance`): a later launch or "Open with" hands its file to the running window through the usual Save prompt. Velopack's apply step stops every process in the install folder, so a second process could lose unsaved edits.
 - Updates never apply at startup. They apply only when the user clicks "Restart to update", after the usual Save prompt for unsaved edits.
 - Icon: green waveform bars and a red playhead on the dark ground. Sizes 16, 20, 24 and 32 are hand-drawn variants. Sources and the render command are in `docs/icon`.
