@@ -2,11 +2,13 @@
 
 mod app;
 mod editor;
+mod keys;
 mod theme;
 mod view;
 mod wave;
 
 use app::State;
+use keys::Command;
 use rune::{App, AppSpec, CloseResponse, Key, KeyEvent, Tx, Waker};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -47,35 +49,22 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
-    if e.is_command('o') {
-        view::open_dialog(tx);
-        return true;
-    }
-    if e.is_command('a') {
-        s.select_all();
-        return true;
-    }
-    if s.doc.is_none() {
-        return false;
-    }
-    if e.mods.shift {
-        if e.is_command('z') {
-            s.redo();
-            return true;
-        }
-        if e.is_command('s') {
-            s.save_as(tx);
-            return true;
-        }
-    }
-    match ['x', 'c', 'v', 'z', 's'].into_iter().find(|c| e.is_command(*c)) {
-        Some('x') => s.cut(),
-        Some('c') => s.copy(),
-        Some('v') => s.paste(),
-        Some('z') => s.undo(),
-        Some(_) if s.is_dirty() => s.save(tx),
-        Some(_) => {}
-        None => return handle_plain_key(s, e),
+    let Some(command) = keys::command(e) else {
+        return s.doc.is_some() && handle_plain_key(s, e);
+    };
+    match command {
+        Command::Open => view::open_dialog(tx),
+        Command::SelectAll => s.select_all(),
+        _ if s.doc.is_none() => return false,
+        Command::Cut => s.cut(),
+        Command::Copy => s.copy(),
+        Command::Paste => s.paste(),
+        Command::Undo => s.undo(),
+        Command::Redo => s.redo(),
+        Command::Save if s.can_save() => s.save(tx),
+        Command::Save => {}
+        Command::SaveAs if s.can_save_as() => s.save_as(tx),
+        Command::SaveAs => {}
     }
     true
 }

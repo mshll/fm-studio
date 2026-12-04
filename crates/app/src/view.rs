@@ -83,7 +83,7 @@ fn toolbar(s: &State) -> El {
     let bar = row().w_full().h(theme::BAR_H).px(12.0).gap(12.0).items_center();
     let open = button("open", "Open", true, |_, tx| open_dialog(tx));
     let Some(doc) = &s.doc else { return bar.child(open) };
-    let selected = s.has_selection();
+    let selected = s.can_edit_selection();
     let width = s.viewport.width;
     let mut transport = vec![button("play", if playing { "Stop" } else { "Play" }, true, |s, _| s.toggle_play())];
     if width >= TOOLBAR_TIME_MIN_W {
@@ -96,7 +96,7 @@ fn toolbar(s: &State) -> El {
         );
     }
     let bar = bar
-        .child(group([open, button("save", "Save", s.is_dirty() && !s.saving, |s, tx| s.save(tx))]))
+        .child(group([open, button("save", "Save", s.can_save(), |s, tx| s.save(tx))]))
         .child(group(transport))
         .child(group([
             button("undo", "Undo", s.can_undo(), |s, _| s.undo()),
