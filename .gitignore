@@ -1,3 +1,4 @@
 /target
 /releases
 /pack
+__pycache__/
