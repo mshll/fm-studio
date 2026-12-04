@@ -93,7 +93,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Takes", (1280.0, 760.0), init, view::view)
+        ..AppSpec::new("FM Studio", (1280.0, 760.0), init, view::view)
     })
     .on_close_request(on_close_request)
     .run();

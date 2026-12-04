@@ -1,5 +1,5 @@
 [package]
-name = "takes-engine"
+name = "fm-studio-engine"
 edition.workspace = true
 version.workspace = true
 

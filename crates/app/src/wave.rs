@@ -2,7 +2,7 @@ use crate::editor::{Selection, Viewport};
 use crate::theme;
 use rune::{LineCap, Shape};
 use std::sync::Arc;
-use takes_engine::Session;
+use fm_studio_engine::Session;
 
 pub struct WaveView {
     pub session: Arc<Session>,

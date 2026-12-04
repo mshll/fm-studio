@@ -1,11 +1,11 @@
-# Takes: lightweight audio editor
+# FM Studio: lightweight audio editor
 
 For one user: 20+ years on Adobe Audition. Voice/podcast/radio, restoration, music. Windows, ASIO interface. English UI. Audition shortcuts.
 
 ## Architecture
 
-- `crates/engine` (`takes-engine`): no UI dependency. Decode (symphonia), peak pyramid, session model (tracks, clips), mixer, cpal player. Tested by offline render.
-- `crates/app` (`takes`): Rune UI. `editor.rs` viewport/selection math (tested), `app.rs` state and actions, `view.rs` layout, `wave.rs` waveform shape, `theme.rs` tokens.
+- `crates/engine` (`fm-studio-engine`): no UI dependency. Decode (symphonia), peak pyramid, session model (tracks, clips), mixer, cpal player. Tested by offline render.
+- `crates/app` (`fm-studio`): Rune UI. `editor.rs` viewport/selection math (tested), `app.rs` state and actions, `view.rs` layout, `wave.rs` waveform shape, `theme.rs` tokens.
 - One non-destructive edit model (clips over immutable sources) serves both the waveform and multitrack views.
 - Audio thread: no allocation, locks or file I/O. Snapshots go in over an `rtrb` queue; old snapshots come back to the UI thread to drop.
 
@@ -49,6 +49,6 @@ Space play/stop · Home/End cursor to start/end · Ctrl+A select all · Esc dese
 | Save 1 h stereo 48 kHz 24-bit WAV (background thread) | 3.3 s |
 | Frame CPU during playback after an edit, release + `tooling`, 2x | p50 0.25 ms, p99 1.29 ms |
 
-Measure frame cost: `cargo build --release -p takes --features tooling`, then `takes.exe FILE --realtime --snap out.png --at 4`.
+Measure frame cost: `cargo build --release -p fm-studio --features tooling`, then `fm-studio.exe FILE --realtime --snap out.png --at 4`.
 
-Measure waveform columns: `cargo run --release -p takes-engine --example columns_bench`.
+Measure waveform columns: `cargo run --release -p fm-studio-engine --example columns_bench`.

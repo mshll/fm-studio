@@ -18,7 +18,7 @@ fn write_wav(path: &Path, rate: u32, channels: &[Vec<f32>]) {
 
 #[test]
 fn loads_a_stereo_float_wav_sample_exact() {
-    let dir = std::env::temp_dir().join("takes-decode-test");
+    let dir = std::env::temp_dir().join("fm-studio-decode-test");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("stereo.wav");
     let left: Vec<f32> = (0..10_000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();

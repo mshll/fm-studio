@@ -3,7 +3,7 @@ use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, Mess
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use takes_engine::{Clipboard, Document, Peaks, Player, Session, Span, WavFormat};
+use fm_studio_engine::{Clipboard, Document, Peaks, Player, Session, Span, WavFormat};
 
 pub struct Doc {
     pub id: u64,
@@ -158,10 +158,10 @@ impl State {
         self.error = None;
         let shared = self.shared.clone();
         std::thread::spawn(move || {
-            let opened = takes_engine::load(&path)
+            let opened = fm_studio_engine::load(&path)
                 .map(|data| Opened {
                     peaks: Arc::new(Peaks::build(Arc::new(data))),
-                    format: takes_engine::wav_format(&path),
+                    format: fm_studio_engine::wav_format(&path),
                     path: path.clone(),
                 })
                 .map_err(|e| format!("{}: {e}", file_name(&path)));
@@ -350,7 +350,7 @@ impl State {
         let snapshot = doc.session().clone();
         let shared = self.shared.clone();
         std::thread::spawn(move || {
-            let result = takes_engine::save_wav(&snapshot, format, &path).map_err(|e| format!("{}: {e}", file_name(&path)));
+            let result = fm_studio_engine::save_wav(&snapshot, format, &path).map_err(|e| format!("{}: {e}", file_name(&path)));
             if let Ok(mut saves) = shared.saves.lock() {
                 *saves = Some(Saved { doc: id, snapshot, path, format, result });
             }
@@ -569,9 +569,9 @@ pub fn after_save(pending: Option<Pending>, dirty: bool) -> AfterSave {
 
 pub fn title(doc: Option<(&str, bool)>) -> String {
     match doc {
-        None => "Takes".to_string(),
-        Some((name, false)) => format!("{name} - Takes"),
-        Some((name, true)) => format!("{name}* - Takes"),
+        None => "FM Studio".to_string(),
+        Some((name, false)) => format!("{name} - FM Studio"),
+        Some((name, true)) => format!("{name}* - FM Studio"),
     }
 }
 
