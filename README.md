@@ -6,7 +6,7 @@ A lightweight audio editor for Windows. It uses Adobe Audition shortcuts.
 
 ## Install
 
-Run `FMStudio-win-Setup.exe`.
+Run `FMStudio-win-Setup.exe` (from the GitHub release, or from whoever sent it).
 
 - It installs for the current user only. It needs no admin rights.
 - It adds a Start menu shortcut and a desktop shortcut.
