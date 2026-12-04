@@ -49,7 +49,7 @@ struct Saved {
 #[derive(Default)]
 pub struct Shared {
     pub waker: OnceLock<Waker>,
-    inbox: Mutex<Option<Result<Opened, String>>>,
+    inbox: Mutex<Option<(PathBuf, Result<Opened, String>)>>,
     saves: Mutex<Option<Saved>>,
     update: Mutex<Option<Update>>,
     pub ticking: AtomicBool,
@@ -175,14 +175,14 @@ impl State {
                 })
                 .map_err(|e| format!("{}: {e}", file_name(&path)));
             if let Ok(mut inbox) = shared.inbox.lock() {
-                *inbox = Some(opened);
+                *inbox = Some((path, opened));
             }
             shared.wake();
         });
     }
 
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
-        let opened = self.shared.inbox.lock().ok().and_then(|mut i| i.take());
+        let opened = self.shared.inbox.lock().ok().and_then(|mut i| i.take()).and_then(|(path, opened)| self.latest_open(&path).then_some(opened));
         let saved = self.shared.saves.lock().ok().and_then(|mut i| i.take());
         let update = self.shared.update.lock().ok().and_then(|mut i| i.take());
         let mut changed = opened.is_some() || saved.is_some() || update.is_some();
@@ -217,6 +217,10 @@ impl State {
         }
         self.sync_live();
         changed
+    }
+
+    fn latest_open(&self, path: &Path) -> bool {
+        self.opening.as_deref() == Some(path)
     }
 
     pub fn sync_title(&mut self, tx: &mut Tx) {

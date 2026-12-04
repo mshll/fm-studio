@@ -60,7 +60,14 @@ pub fn unregister_in(classes: &RegKey) -> io::Result<()> {
 }
 
 fn recorded(classes: &RegKey) -> Vec<String> {
-    classes.open_subkey(PROG_ID).and_then(|prog| prog.get_value(CREATED)).unwrap_or_default()
+    match classes.open_subkey(PROG_ID).and_then(|prog| prog.get_value::<Vec<String>, _>(CREATED)) {
+        Ok(paths) => paths.into_iter().filter(|p| !p.is_empty()).collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            log::warn!("Reading the created file-type keys failed: {e}");
+            Vec::new()
+        }
+    }
 }
 
 fn create_noted(classes: &RegKey, path: &str, created: &mut Vec<String>) -> io::Result<RegKey> {
