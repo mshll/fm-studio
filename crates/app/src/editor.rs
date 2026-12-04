@@ -1,20 +1,6 @@
+pub use takes_engine::Span as Selection;
+
 pub const MIN_FRAMES_PER_POINT: f64 = 1.0 / 32.0;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Selection {
-    pub start: u64,
-    pub end: u64,
-}
-
-impl Selection {
-    pub fn between(a: u64, b: u64) -> Selection {
-        Selection { start: a.min(b), end: a.max(b) }
-    }
-
-    pub fn len(&self) -> u64 {
-        self.end - self.start
-    }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Viewport {
@@ -66,7 +52,7 @@ impl Viewport {
         }
     }
 
-    fn clamp(&mut self, frames: u64) {
+    pub fn clamp(&mut self, frames: u64) {
         let last = (frames as f64 - self.visible()).max(0.0);
         self.start = self.start.clamp(0.0, last);
     }

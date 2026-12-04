@@ -1,33 +1,72 @@
 use crate::editor::{Selection, Viewport, timecode};
-use rune::{Live, LiveText, Waker};
+use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, Tx, Waker};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use takes_engine::{Peaks, Player, Session};
+use takes_engine::{Clipboard, Document, Peaks, Player, Session, Span, WavFormat};
 
 pub struct Doc {
+    pub id: u64,
     pub name: String,
-    pub peaks: Arc<Peaks>,
-    pub session: Arc<Session>,
+    pub path: PathBuf,
+    pub document: Document,
+    pub format: Option<WavFormat>,
 }
 
 impl Doc {
+    pub fn session(&self) -> &Arc<Session> {
+        self.document.session()
+    }
+
     pub fn frames(&self) -> u64 {
-        self.session.frames()
+        self.session().frames()
     }
 
     pub fn rate(&self) -> u32 {
-        self.session.rate
+        self.session().rate
     }
 }
 
-type Loaded = Result<(String, Arc<Peaks>), String>;
+struct Opened {
+    path: PathBuf,
+    peaks: Arc<Peaks>,
+    format: Option<WavFormat>,
+}
+
+struct Saved {
+    doc: u64,
+    snapshot: Arc<Session>,
+    path: PathBuf,
+    format: WavFormat,
+    result: Result<(), String>,
+}
 
 #[derive(Default)]
 pub struct Shared {
     pub waker: OnceLock<Waker>,
-    pub inbox: Mutex<Option<Loaded>>,
+    inbox: Mutex<Option<Result<Opened, String>>>,
+    saves: Mutex<Option<Saved>>,
     pub ticking: AtomicBool,
+}
+
+impl Shared {
+    fn wake(&self) {
+        if let Some(wake) = self.waker.get() {
+            wake();
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pending {
+    Close,
+    Open(PathBuf),
+}
+
+enum Answer {
+    Save,
+    Discard,
+    Cancel,
 }
 
 pub struct State {
@@ -40,9 +79,14 @@ pub struct State {
     pub opening: Option<String>,
     pub error: Option<String>,
     pub drag_anchor: Option<u64>,
+    pub clipboard: Option<Clipboard>,
+    pub saving: bool,
+    pub pending: Option<Pending>,
     pub shared: Arc<Shared>,
     pub live_marker: Live<[f32; 2]>,
     pub live_time: LiveText,
+    title: String,
+    next_id: u64,
 }
 
 impl State {
@@ -57,14 +101,39 @@ impl State {
             opening: None,
             error: None,
             drag_anchor: None,
+            clipboard: None,
+            saving: false,
+            pending: None,
             shared: Arc::new(Shared::default()),
             live_marker: Live::new([0.0, 0.0]),
             live_time: LiveText::new(timecode(0, 1)),
+            title: title(None),
+            next_id: 0,
         }
     }
 
     pub fn frames(&self) -> u64 {
         self.doc.as_ref().map_or(0, Doc::frames)
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.document.is_dirty())
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.document.can_undo())
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.document.can_redo())
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.doc.is_some() && self.selection.is_some_and(|s| !s.is_empty())
+    }
+
+    pub fn can_paste(&self) -> bool {
+        self.doc.is_some() && self.clipboard.is_some()
     }
 
     pub fn open(&mut self, path: PathBuf) {
@@ -73,27 +142,36 @@ impl State {
         self.error = None;
         let shared = self.shared.clone();
         std::thread::spawn(move || {
-            let loaded = takes_engine::load(&path)
-                .map(|data| (file_name(&path), Arc::new(Peaks::build(Arc::new(data)))))
+            let opened = takes_engine::load(&path)
+                .map(|data| Opened {
+                    peaks: Arc::new(Peaks::build(Arc::new(data))),
+                    format: takes_engine::wav_format(&path),
+                    path: path.clone(),
+                })
                 .map_err(|e| format!("{}: {e}", file_name(&path)));
             if let Ok(mut inbox) = shared.inbox.lock() {
-                *inbox = Some(loaded);
+                *inbox = Some(opened);
             }
-            if let Some(wake) = shared.waker.get() {
-                wake();
-            }
+            shared.wake();
         });
     }
 
-    pub fn poll(&mut self) -> bool {
-        let loaded = self.shared.inbox.lock().ok().and_then(|mut i| i.take());
-        let mut changed = loaded.is_some();
-        if let Some(loaded) = loaded {
+    pub fn poll(&mut self, tx: &mut Tx) -> bool {
+        let opened = self.shared.inbox.lock().ok().and_then(|mut i| i.take());
+        let saved = self.shared.saves.lock().ok().and_then(|mut i| i.take());
+        let mut changed = opened.is_some() || saved.is_some();
+        if let Some(opened) = opened {
             self.opening = None;
-            match loaded {
-                Ok((name, peaks)) => self.set_doc(name, peaks),
+            match opened {
+                Ok(opened) => self.set_doc(opened),
                 Err(e) => self.error = Some(e),
             }
+        }
+        if let Some(saved) = saved {
+            self.finish_save(saved, tx);
+        }
+        if changed {
+            self.sync_title(tx);
         }
         if let (Some(player), Some(_)) = (&self.player, self.playhead) {
             let frames = self.frames();
@@ -112,6 +190,14 @@ impl State {
         changed
     }
 
+    pub fn sync_title(&mut self, tx: &mut Tx) {
+        let next = title(self.doc.as_ref().map(|d| (d.name.as_str(), d.document.is_dirty())));
+        if next != self.title {
+            tx.set_title(next.clone());
+            self.title = next;
+        }
+    }
+
     pub fn marker(&self) -> u64 {
         self.playhead.unwrap_or(self.cursor)
     }
@@ -123,8 +209,9 @@ impl State {
         self.live_time.set(timecode(self.marker(), rate));
     }
 
-    fn set_doc(&mut self, name: String, peaks: Arc<Peaks>) {
-        let session = Arc::new(Session::single(peaks.clone(), name.clone()));
+    fn set_doc(&mut self, opened: Opened) {
+        let name = file_name(&opened.path);
+        let session = Session::single(opened.peaks, name.clone());
         let rate = session.rate;
         if self.player.as_ref().is_none_or(|p| p.rate != rate) {
             self.player = None;
@@ -133,13 +220,223 @@ impl State {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
+        let document = Document::new(session);
         if let Some(p) = &mut self.player {
-            p.set_session(session.clone());
+            p.set_session(document.session().clone());
         }
-        self.doc = Some(Doc { name, peaks, session });
+        self.next_id += 1;
+        self.doc = Some(Doc { id: self.next_id, name, path: opened.path, document, format: opened.format });
         self.selection = None;
         self.cursor = 0;
         self.viewport.fit(self.frames());
+    }
+
+    pub fn request(&mut self, action: Pending, tx: &mut Tx) {
+        if !self.is_dirty() {
+            self.run(action, tx);
+            return;
+        }
+        match self.ask() {
+            Answer::Save => {
+                self.pending = Some(action);
+                self.save(tx);
+            }
+            Answer::Discard => self.run(action, tx),
+            Answer::Cancel => {}
+        }
+    }
+
+    pub fn close_request(&mut self, tx: &mut Tx) -> CloseResponse {
+        if !self.is_dirty() {
+            return CloseResponse::Close;
+        }
+        match self.ask() {
+            Answer::Save => {
+                self.pending = Some(Pending::Close);
+                self.save(tx);
+                CloseResponse::Defer
+            }
+            Answer::Discard => CloseResponse::Close,
+            Answer::Cancel => CloseResponse::Defer,
+        }
+    }
+
+    fn ask(&self) -> Answer {
+        let name = self.doc.as_ref().map_or("", |d| d.name.as_str());
+        let answer = MessageDialog::warning(format!("Save changes to {name}?"))
+            .button(MessageButton::default_action("Save"))
+            .button(MessageButton::destructive("Don't Save"))
+            .button(MessageButton::cancel("Cancel"))
+            .try_show();
+        match answer {
+            MessageResult::Clicked(0) => Answer::Save,
+            MessageResult::Clicked(1) => Answer::Discard,
+            _ => Answer::Cancel,
+        }
+    }
+
+    fn run(&mut self, action: Pending, tx: &mut Tx) {
+        match action {
+            Pending::Close => tx.close_window(),
+            Pending::Open(path) => self.open(path),
+        }
+    }
+
+    pub fn save(&mut self, tx: &mut Tx) {
+        if self.saving {
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        match doc.format {
+            Some(format) => {
+                let path = doc.path.clone();
+                self.start_save(path, format);
+            }
+            None => self.save_as(tx),
+        }
+    }
+
+    pub fn save_as(&mut self, tx: &mut Tx) {
+        if self.saving {
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let options = FileDialogOptions {
+            title: "Save as".into(),
+            file_name: Some(save_name(&doc.path)),
+            directory: doc.path.parent().map(Path::to_path_buf),
+            filters: vec![("WAV".into(), vec!["wav".into()])],
+            ..FileDialogOptions::default()
+        };
+        tx.save_file(options, |s: &mut State, picked, _| match picked {
+            Ok(Some(path)) => {
+                let format = s.doc.as_ref().and_then(|d| d.format).unwrap_or(WavFormat::DEFAULT);
+                s.start_save(with_wav_extension(path), format);
+            }
+            Ok(None) => s.pending = None,
+            Err(e) => {
+                s.pending = None;
+                s.error = Some(format!("The file dialog failed: {e}"));
+            }
+        });
+    }
+
+    fn start_save(&mut self, path: PathBuf, format: WavFormat) {
+        let Some(doc) = &self.doc else { return };
+        self.saving = true;
+        self.error = None;
+        let id = doc.id;
+        let snapshot = doc.session().clone();
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let result = takes_engine::save_wav(&snapshot, format, &path).map_err(|e| format!("{}: {e}", file_name(&path)));
+            if let Ok(mut saves) = shared.saves.lock() {
+                *saves = Some(Saved { doc: id, snapshot, path, format, result });
+            }
+            shared.wake();
+        });
+    }
+
+    fn finish_save(&mut self, saved: Saved, tx: &mut Tx) {
+        self.saving = false;
+        let pending = self.pending.take();
+        if let Err(e) = saved.result {
+            self.error = Some(e);
+            return;
+        }
+        let Some(doc) = self.doc.as_mut().filter(|d| d.id == saved.doc) else { return };
+        doc.document.mark_saved(&saved.snapshot);
+        doc.name = file_name(&saved.path);
+        doc.path = saved.path;
+        doc.format = Some(saved.format);
+        if let Some(action) = pending.filter(|_| !doc.document.is_dirty()) {
+            self.run(action, tx);
+        }
+    }
+
+    fn span(&self) -> Span {
+        self.selection.unwrap_or(Span::at(self.cursor))
+    }
+
+    fn edited(&self) -> Option<Session> {
+        self.doc.as_ref().map(|d| Session::clone(d.session()))
+    }
+
+    pub fn cut(&mut self) {
+        let Some(sel) = self.selection.filter(|s| !s.is_empty()) else { return };
+        let Some(mut next) = self.edited() else { return };
+        self.clipboard = Some(next.cut(sel));
+        self.commit(next, Span::at(sel.start));
+    }
+
+    pub fn copy(&mut self) {
+        let Some(sel) = self.selection.filter(|s| !s.is_empty()) else { return };
+        if let Some(doc) = &self.doc {
+            self.clipboard = Some(doc.session().copy(sel));
+        }
+    }
+
+    pub fn paste(&mut self) {
+        let target = self.span();
+        let (Some(doc), Some(clipboard)) = (&self.doc, &self.clipboard) else { return };
+        let mut next = Session::clone(doc.session());
+        match next.paste(target, clipboard) {
+            Ok(pasted) => self.commit(next, pasted),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    pub fn delete(&mut self) {
+        let Some(sel) = self.selection.filter(|s| !s.is_empty()) else { return };
+        let Some(mut next) = self.edited() else { return };
+        next.delete(sel);
+        self.commit(next, Span::at(sel.start));
+    }
+
+    pub fn silence(&mut self) {
+        let Some(sel) = self.selection.filter(|s| !s.is_empty()) else { return };
+        let Some(mut next) = self.edited() else { return };
+        next.silence(sel);
+        self.commit(next, sel);
+    }
+
+    pub fn undo(&mut self) {
+        let span = self.span();
+        if let Some(back) = self.doc.as_mut().and_then(|d| d.document.undo(span)) {
+            self.show(back);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        let span = self.span();
+        if let Some(back) = self.doc.as_mut().and_then(|d| d.document.redo(span)) {
+            self.show(back);
+        }
+    }
+
+    fn commit(&mut self, next: Session, after: Span) {
+        let span = self.span();
+        let Some(doc) = &mut self.doc else { return };
+        doc.document.commit(span, next);
+        self.error = None;
+        self.show(after);
+    }
+
+    fn show(&mut self, span: Span) {
+        let Some(doc) = &self.doc else { return };
+        let session = doc.session().clone();
+        let frames = session.frames();
+        if let Some(p) = &mut self.player {
+            p.set_session(session);
+        }
+        let span = Span::between(span.start.min(frames), span.end.min(frames));
+        self.selection = (!span.is_empty()).then_some(span);
+        self.cursor = span.start;
+        if let Some(at) = self.playhead {
+            self.playhead = Some(at.min(frames));
+        }
+        self.viewport.clamp(frames);
+        self.viewport.reveal(self.cursor, frames);
     }
 
     pub fn toggle_play(&mut self) {
@@ -210,3 +507,30 @@ impl State {
 pub fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
+
+pub fn title(doc: Option<(&str, bool)>) -> String {
+    match doc {
+        None => "Takes".to_string(),
+        Some((name, false)) => format!("{name} - Takes"),
+        Some((name, true)) => format!("{name}* - Takes"),
+    }
+}
+
+pub fn save_name(path: &Path) -> String {
+    let stem = path.file_stem().map_or_else(|| "Untitled".into(), |s| s.to_string_lossy());
+    format!("{stem}.wav")
+}
+
+pub fn with_wav_extension(path: PathBuf) -> PathBuf {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+        path
+    } else {
+        let mut name = path.into_os_string();
+        name.push(".wav");
+        PathBuf::from(name)
+    }
+}
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod tests;
