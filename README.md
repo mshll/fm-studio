@@ -1,6 +1,6 @@
 # FM Studio
 
-![FM Studio icon](docs/icon/preview.png)
+<img src="docs/icon/fm-studio.svg" width="128" alt="FM Studio icon">
 
 A lightweight audio editor for Windows. It uses Adobe Audition shortcuts.
 
