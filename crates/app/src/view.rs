@@ -1,4 +1,4 @@
-use crate::app::{Doc, Pending, State};
+use crate::app::{Doc, Pending, State, file_name};
 use crate::editor::timecode;
 use crate::theme;
 use crate::wave::{self, WaveView};
@@ -181,7 +181,7 @@ fn body(s: &State) -> El {
             }
         });
     match (&s.doc, &s.opening, &s.error) {
-        (_, Some(name), _) => area.center().child(text(format!("Opening {name}…")).font(theme::BODY).color(theme::INK_DIM)),
+        (_, Some(path), _) => area.center().child(text(format!("Opening {}…", file_name(path))).font(theme::BODY).color(theme::INK_DIM)),
         (None, None, Some(e)) => area.center().child(text(e.clone()).font(theme::BODY).color(theme::DANGER)),
         (None, None, None) => area
             .center()
@@ -288,7 +288,7 @@ fn with_update(s: &State, bar: El) -> El {
         .radius(theme::RADIUS)
         .hover_fill(theme::CONTROL_HOVER)
         .press_fill(theme::CONTROL_PRESS)
-        .on_press_tx(|s: &mut State, tx: &mut Tx| s.request(Pending::Update, tx))
+        .on_press_tx(|s: &mut State, tx: &mut Tx| s.request_update(tx))
         .child(text("Restart to update").font(theme::SMALL).color(theme::INK));
     bar.child(note.into_iter().fold(row().gap(6.0).items_center(), El::child).child(restart))
 }

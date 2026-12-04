@@ -48,3 +48,25 @@ fn restart_to_update_asks_to_save_first_only_when_dirty() {
     assert_eq!(after_save(Some(Pending::Update), true), AfterSave::Ask(Pending::Update));
     assert_eq!(after_save(Some(Pending::Update), false), AfterSave::Run(Pending::Update));
 }
+
+#[test]
+fn restart_to_update_waits_for_a_save_or_another_pending_action() {
+    assert!(update_allowed(false, None));
+    assert!(!update_allowed(true, None));
+    assert!(!update_allowed(false, Some(&Pending::Close)));
+    assert!(!update_allowed(false, Some(&Pending::Update)));
+}
+
+#[test]
+fn a_later_launch_opens_its_first_argument_against_its_own_folder() {
+    let args = [OsString::from("take.wav"), OsString::from("other.wav")];
+    assert_eq!(launch_path(&args, Some(Path::new("C:/audio"))), Some(PathBuf::from("C:/audio/take.wav")));
+    assert_eq!(launch_path(&args, None), Some(PathBuf::from("take.wav")));
+}
+
+#[test]
+fn a_later_launch_keeps_an_absolute_path_and_ignores_an_empty_one() {
+    let args = [OsString::from("D:/mix/final.wav")];
+    assert_eq!(launch_path(&args, Some(Path::new("C:/audio"))), Some(PathBuf::from("D:/mix/final.wav")));
+    assert_eq!(launch_path(&[], Some(Path::new("C:/audio"))), None);
+}

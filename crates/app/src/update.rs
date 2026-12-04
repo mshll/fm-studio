@@ -1,5 +1,7 @@
 use std::path::Path;
 use velopack::sources::{AutoSource, GithubSource, UpdateSource};
+use velopack::locator::{LocationContext, auto_locate_app_manifest};
+use velopack::logging::{default_logfile_path, init_logging};
 use velopack::{UpdateCheck, UpdateManager, VelopackApp, VelopackAsset};
 
 pub const REPO: &str = "https://github.com/mshll/fm-studio";
@@ -24,7 +26,15 @@ impl Update {
 }
 
 pub fn startup() {
+    start_logging();
     with_hooks(VelopackApp::build().set_auto_apply_on_startup(false)).run();
+}
+
+fn start_logging() {
+    match auto_locate_app_manifest(LocationContext::FromCurrentExe) {
+        Ok(locator) => init_logging("fm-studio", Some(&default_logfile_path(locator)), false, false, None),
+        Err(_) => init_logging("fm-studio", None, cfg!(debug_assertions), false, None),
+    }
 }
 
 #[cfg(windows)]
@@ -33,7 +43,7 @@ fn with_hooks(app: VelopackApp<'static>) -> VelopackApp<'static> {
         .on_after_update_fast_callback(|_| register_types())
         .on_before_uninstall_fast_callback(|_| {
             if let Err(e) = crate::assoc::unregister() {
-                eprintln!("Removing the file types failed: {e}");
+                log::error!("Removing the file types failed: {e}");
             }
         })
 }
@@ -46,28 +56,32 @@ fn with_hooks(app: VelopackApp<'static>) -> VelopackApp<'static> {
 #[cfg(windows)]
 fn register_types() {
     if let Err(e) = std::env::current_exe().and_then(|exe| crate::assoc::register(&exe)) {
-        eprintln!("Registering the file types failed: {e}");
+        log::error!("Registering the file types failed: {e}");
     }
 }
 
 pub fn find() -> Option<Update> {
     let manager = UpdateManager::new_boxed(source(), None, None).ok()?;
-    if let Some(asset) = manager.get_update_pending_restart() {
-        return Some(Update { manager, asset });
-    }
+    let asset = download_newest(&manager).or_else(|| manager.get_update_pending_restart())?;
+    Some(Update { manager, asset })
+}
+
+fn download_newest(manager: &UpdateManager) -> Option<VelopackAsset> {
     let info = match manager.check_for_updates() {
         Ok(UpdateCheck::UpdateAvailable(info)) => info,
         Ok(UpdateCheck::NoUpdateAvailable | UpdateCheck::RemoteIsEmpty) => return None,
         Err(e) => {
-            eprintln!("The update check failed: {e}");
+            log::warn!("The update check failed: {e}");
             return None;
         }
     };
-    if let Err(e) = manager.download_updates(&info, None) {
-        eprintln!("The update download failed: {e}");
-        return None;
+    match manager.download_updates(&info, None) {
+        Ok(()) => Some(info.TargetFullRelease),
+        Err(e) => {
+            log::warn!("The update download failed: {e}");
+            None
+        }
     }
-    Some(Update { manager, asset: info.TargetFullRelease })
 }
 
 fn source() -> Box<dyn UpdateSource> {
