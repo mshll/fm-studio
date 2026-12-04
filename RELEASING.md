@@ -66,7 +66,7 @@ $feed = "$env:TEMP\fm-feed"
 1. Build and stage the old version (steps 3 and 4 above). Pack it into the folder: run step 6 with `--outputDir $feed`.
 2. Install it: run `$feed\FMStudio-win-Setup.exe`.
 3. Set a higher version in `Cargo.toml` and in `$v`. Build, stage and pack the new version into the same folder.
-4. Start the installed app with the override:
+4. Close FM Studio (Setup starts it after install). A running copy takes over any new launch, so the override below would be ignored. Then start the installed app with the override:
    ```powershell
    $env:FM_STUDIO_UPDATE_SOURCE = $feed; & "$env:LOCALAPPDATA\FMStudio\current\fm-studio.exe"
    ```
