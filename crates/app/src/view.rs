@@ -1,4 +1,4 @@
-use crate::app::{Doc, State};
+use crate::app::{Doc, Pending, State};
 use crate::editor::timecode;
 use crate::theme;
 use crate::wave::{self, WaveView};
@@ -10,6 +10,8 @@ const TICK_STEPS: [f64; 22] = [
     600.0, 900.0, 1800.0, 3600.0,
 ];
 const MIN_TICK_GAP: f64 = 90.0;
+const TOOLBAR_ZOOM_MIN_W: f32 = 880.0;
+const TOOLBAR_TIME_MIN_W: f32 = 760.0;
 
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     s.sync_live();
@@ -34,10 +36,10 @@ pub fn open_dialog(tx: &mut Tx) {
         )],
         ..FileDialogOptions::default()
     };
-    tx.open_files(options, |s: &mut State, picked, _| match picked {
+    tx.open_files(options, |s: &mut State, picked, tx| match picked {
         Ok(Some(paths)) => {
             if let Some(p) = paths.into_iter().next() {
-                s.open(p);
+                s.request(Pending::Open(p), tx);
             }
         }
         Ok(None) => {}
@@ -49,45 +51,75 @@ fn hairline() -> El {
     el().w_full().h(1.0).fill(theme::HAIRLINE)
 }
 
-fn button(key: &str, label: &str, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    el().key(key)
+fn button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let b = el()
+        .key(key)
         .role("button")
         .label(label)
-        .focusable(true)
         .h(28.0)
-        .px(12.0)
+        .px(10.0)
         .items_center()
         .radius(theme::RADIUS)
-        .fill(theme::CONTROL)
+        .fill(theme::CONTROL);
+    if !enabled {
+        return b.disabled(true).child(text(label).font(theme::LABEL).color(theme::INK_DIM));
+    }
+    b.focusable(true)
         .hover_fill(theme::CONTROL_HOVER)
         .press_fill(theme::CONTROL_PRESS)
-        .on_press_tx(on)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            on(s, tx);
+            s.sync_title(tx);
+        })
         .child(text(label).font(theme::LABEL).color(theme::INK))
+}
+
+fn group(children: impl IntoIterator<Item = El>) -> El {
+    children.into_iter().fold(row().gap(4.0).items_center(), El::child)
 }
 
 fn toolbar(s: &State) -> El {
     let playing = s.playhead.is_some();
-    let mut bar = row()
-        .w_full()
-        .h(theme::BAR_H)
-        .px(12.0)
-        .gap(8.0)
-        .items_center()
-        .child(button("open", "Open", |_, tx| open_dialog(tx)));
-    if s.doc.is_some() {
-        bar = bar
-            .child(button("play", if playing { "Stop" } else { "Play" }, |s, _| s.toggle_play()))
-            .child(el().w(12.0))
-            .child(text(timecode(s.marker(), s.doc.as_ref().map_or(1, Doc::rate))).live_text(&s.live_time).min_w(150.0).font(theme::TIME).color(if playing { theme::PLAYHEAD } else { theme::INK }))
-            .child(el().grow(1.0))
-            .child(button("zoom-out", "−", |s, _| s.zoom(2.0)))
-            .child(button("zoom-in", "+", |s, _| s.zoom(0.5)))
-            .child(button("zoom-fit", "Fit", |s, _| {
-                let frames = s.frames();
-                s.viewport.fit(frames);
-            }));
+    let bar = row().w_full().h(theme::BAR_H).px(12.0).gap(12.0).items_center();
+    let open = button("open", "Open", true, |_, tx| open_dialog(tx));
+    let Some(doc) = &s.doc else { return bar.child(open) };
+    let selected = s.has_selection();
+    let width = s.viewport.width;
+    let mut transport = vec![button("play", if playing { "Stop" } else { "Play" }, true, |s, _| s.toggle_play())];
+    if width >= TOOLBAR_TIME_MIN_W {
+        transport.push(
+            text(timecode(s.marker(), doc.rate()))
+                .live_text(&s.live_time)
+                .min_w(150.0)
+                .font(theme::TIME)
+                .color(if playing { theme::PLAYHEAD } else { theme::INK }),
+        );
     }
-    bar
+    let bar = bar
+        .child(group([open, button("save", "Save", s.is_dirty() && !s.saving, |s, tx| s.save(tx))]))
+        .child(group(transport))
+        .child(group([
+            button("undo", "Undo", s.can_undo(), |s, _| s.undo()),
+            button("redo", "Redo", s.can_redo(), |s, _| s.redo()),
+        ]))
+        .child(group([
+            button("cut", "Cut", selected, |s, _| s.cut()),
+            button("copy", "Copy", selected, |s, _| s.copy()),
+            button("paste", "Paste", s.can_paste(), |s, _| s.paste()),
+            button("delete", "Delete", selected, |s, _| s.delete()),
+            button("silence", "Silence", selected, |s, _| s.silence()),
+        ]));
+    if width < TOOLBAR_ZOOM_MIN_W {
+        return bar;
+    }
+    bar.child(el().grow(1.0)).child(group([
+        button("zoom-out", "−", true, |s, _| s.zoom(2.0)),
+        button("zoom-in", "+", true, |s, _| s.zoom(0.5)),
+        button("zoom-fit", "Fit", true, |s, _| {
+            let frames = s.frames();
+            s.viewport.fit(frames);
+        }),
+    ]))
 }
 
 fn ruler(s: &State) -> El {
@@ -140,9 +172,9 @@ fn body(s: &State) -> El {
                 s.viewport.fit(frames);
             }
         })
-        .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _| {
+        .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], tx: &mut Tx| {
             if let Some(p) = paths.first() {
-                s.open(p.clone());
+                s.request(Pending::Open(p.clone()), tx);
             }
         });
     match (&s.doc, &s.opening, &s.error) {
@@ -157,14 +189,15 @@ fn body(s: &State) -> El {
 
 fn waveform(s: &State, doc: &Doc) -> El {
     let v = &s.viewport;
+    let session = doc.session();
     let version = (
-        Arc::as_ptr(&doc.peaks) as usize,
+        Arc::as_ptr(session) as usize,
         v.start.to_bits(),
         v.frames_per_point.to_bits(),
         v.width.to_bits(),
         s.selection.map(|x| (x.start, x.end)),
     );
-    let wave = WaveView { peaks: doc.peaks.clone(), viewport: v.clone(), selection: s.selection };
+    let wave = WaveView { session: session.clone(), viewport: v.clone(), selection: s.selection };
     let lanes = memo("wave-lanes", version, move || {
         canvas_with(move |size, scale| wave::shape(&wave, size, scale)).w_full().h_full()
     });
@@ -201,7 +234,6 @@ fn status(s: &State) -> El {
     let mut bar = row().w_full().h(theme::STATUS_H).px(12.0).gap(20.0).items_center();
     let Some(doc) = &s.doc else { return bar };
     let rate = doc.rate();
-    let data = doc.peaks.data();
     let fact = |label: &str, value: String| {
         row().gap(6.0).child(text(label.to_string()).font(theme::NUM).color(theme::INK_DIM)).child(text(value).font(theme::NUM).color(theme::INK))
     };
@@ -213,7 +245,7 @@ fn status(s: &State) -> El {
             .child(fact("Duration", timecode(sel.len(), rate)));
     }
     bar = bar.child(el().grow(1.0));
-    let channels = match data.channels.len() {
+    let channels = match doc.session().channels {
         1 => "Mono".to_string(),
         2 => "Stereo".to_string(),
         n => format!("{n} ch"),
@@ -224,6 +256,9 @@ fn status(s: &State) -> El {
         .child(text(timecode(doc.frames(), rate)).font(theme::NUM).color(theme::INK_DIM));
     if let Some(p) = &s.player {
         bar = bar.child(text(p.device.clone()).font(theme::NUM).color(theme::INK_DIM).truncate());
+    }
+    if s.saving {
+        bar = bar.child(text("Saving…").font(theme::NUM).color(theme::INK_DIM));
     }
     if let Some(e) = &s.error {
         bar = bar.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).truncate());

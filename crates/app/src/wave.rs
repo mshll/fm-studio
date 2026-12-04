@@ -2,16 +2,16 @@ use crate::editor::{Selection, Viewport};
 use crate::theme;
 use rune::{LineCap, Shape};
 use std::sync::Arc;
-use takes_engine::Peaks;
+use takes_engine::Session;
 
 pub struct WaveView {
-    pub peaks: Arc<Peaks>,
+    pub session: Arc<Session>,
     pub viewport: Viewport,
     pub selection: Option<Selection>,
 }
 
 pub fn shape(v: &WaveView, [w, h]: [f32; 2], scale: f32) -> Shape {
-    let channels = v.peaks.data().channels.len().max(1);
+    let channels = v.session.channels.max(1);
     let columns = (w * scale).ceil().max(1.0) as usize;
     let step = 1.0 / scale;
     let frames_per_px = v.viewport.frames_per_point / f64::from(scale);
@@ -28,7 +28,7 @@ pub fn shape(v: &WaveView, [w, h]: [f32; 2], scale: f32) -> Shape {
         let top = ch as f32 * lane_h;
         let mid = top + lane_h / 2.0;
         let amp = lane_h / 2.0 - 2.0;
-        let cols = v.peaks.columns(ch, v.viewport.start, frames_per_px, columns);
+        let cols = v.session.columns(ch, v.viewport.start, frames_per_px, columns);
         s = s.line([0.0, mid], [w, mid], step, LineCap::Butt, theme::CENTER_LINE);
         for (i, p) in cols.iter().enumerate() {
             let hi = mid - p.max.clamp(-1.0, 1.0) * amp;
