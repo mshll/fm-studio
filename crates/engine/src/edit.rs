@@ -95,7 +95,7 @@ impl Session {
 
     fn clamp(&self, span: Span) -> Span {
         let frames = self.frames();
-        Span { start: span.start.min(frames), end: span.end.min(frames) }
+        Span::between(span.start.min(frames), span.end.min(frames))
     }
 }
 

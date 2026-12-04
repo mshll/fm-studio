@@ -1,4 +1,5 @@
 use crate::AudioData;
+use std::ops::Range;
 use std::sync::Arc;
 
 const BASE_BLOCK: usize = 64;
@@ -83,35 +84,63 @@ impl Peaks {
         if a >= b {
             return None;
         }
-        let mut peak = Peak::EMPTY;
-        let mut i = a;
-        while i < b {
-            match self.block_at(i, b) {
-                Some(level) => {
-                    let size = BASE_BLOCK << level;
-                    peak = peak.merge(self.levels[level][channel][i / size]);
-                    i += size;
-                }
-                None => {
-                    let next = ((i / BASE_BLOCK + 1) * BASE_BLOCK).min(b);
-                    peak = peak.merge(self.raw(channel, i, next));
-                    i = next;
-                }
-            }
+        let lo = a.div_ceil(BASE_BLOCK);
+        let hi = b / BASE_BLOCK;
+        if lo >= hi {
+            return Some(self.raw(channel, a, b));
         }
-        Some(peak)
+        let edges = self.raw(channel, a, lo * BASE_BLOCK).merge(self.raw(channel, hi * BASE_BLOCK, b));
+        Some(self.walk(channel, 0, lo, hi, edges))
     }
 
-    fn block_at(&self, i: usize, b: usize) -> Option<usize> {
-        (0..self.levels.len()).take_while(|&l| i.is_multiple_of(BASE_BLOCK << l) && i + (BASE_BLOCK << l) <= b).last()
+    pub(crate) fn rounded(&self, channel: usize, span: Range<usize>, within: Range<usize>, level: Option<usize>) -> Option<Peak> {
+        let Some(level) = level.map(|l| l.min(self.levels.len() - 1)) else {
+            return self.range(channel, span.start.max(within.start), span.end.min(within.end));
+        };
+        let shift = BASE_BLOCK.trailing_zeros() as usize + level;
+        let a = (span.start >> shift << shift).max(within.start);
+        let b = ((span.end + (1 << shift) - 1) >> shift << shift).min(within.end).min(self.data.frames());
+        let lo = (a + (1 << shift) - 1) >> shift;
+        let hi = b >> shift;
+        if lo >= hi {
+            return self.range(channel, a, b);
+        }
+        let mut peak = Peak::EMPTY;
+        if a < lo << shift {
+            peak = peak.merge(self.range(channel, a, lo << shift).unwrap_or(Peak::EMPTY));
+        }
+        if hi << shift < b {
+            peak = peak.merge(self.range(channel, hi << shift, b).unwrap_or(Peak::EMPTY));
+        }
+        Some(self.walk(channel, level, lo, hi, peak))
+    }
+
+    pub(crate) fn zoom_level(frames_per_px: f64) -> Option<usize> {
+        (frames_per_px >= BASE_BLOCK as f64).then(|| (frames_per_px / BASE_BLOCK as f64).log2().floor() as usize)
+    }
+
+    fn walk(&self, channel: usize, level: usize, mut lo: usize, mut hi: usize, mut peak: Peak) -> Peak {
+        for level in &self.levels[level..] {
+            if lo >= hi {
+                break;
+            }
+            let blocks = &level[channel];
+            if lo % 2 == 1 {
+                peak = peak.merge(blocks[lo]);
+                lo += 1;
+            }
+            if hi % 2 == 1 {
+                hi -= 1;
+                peak = peak.merge(blocks[hi]);
+            }
+            lo /= 2;
+            hi /= 2;
+        }
+        peak
     }
 
     fn level_for(&self, frames_per_px: f64) -> Option<usize> {
-        if frames_per_px < BASE_BLOCK as f64 {
-            return None;
-        }
-        let ratio = frames_per_px / BASE_BLOCK as f64;
-        Some((ratio.log2().floor() as usize).min(self.levels.len() - 1))
+        Peaks::zoom_level(frames_per_px).map(|l| l.min(self.levels.len() - 1))
     }
 
     fn raw(&self, channel: usize, a: usize, b: usize) -> Peak {

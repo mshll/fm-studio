@@ -1,5 +1,5 @@
 use super::*;
-use crate::{AudioData, Peaks, Span, load};
+use crate::{AudioData, Clip, Peaks, Span, Track, load};
 use std::sync::Arc;
 
 fn dir(name: &str) -> PathBuf {
@@ -141,4 +141,45 @@ fn a_successful_save_replaces_the_file_and_leaves_no_temp_file() {
     assert_eq!(decoded(&path), expected(&edited_stereo()));
     let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names, vec!["song.wav"]);
+}
+
+#[test]
+fn int16_dither_spreads_off_grid_samples_but_leaves_grid_samples_alone() {
+    let mut dither = Dither(0x2545_F491_4F6C_DD1D);
+    let v = 0.3 / 32_768.0;
+    let errors: Vec<f64> = (0..10_000).map(|_| f64::from(dither.quantise16(v)) - f64::from(v) * 32_768.0).collect();
+
+    assert!(errors.iter().any(|e| e.abs() > 0.5));
+    assert!(errors.iter().all(|e| e.abs() <= 1.5));
+    assert!((errors.iter().sum::<f64>() / errors.len() as f64).abs() < 0.05);
+    assert!((0..1_000).all(|_| dither.quantise16(-1234.0 / 32_768.0) == -1234));
+}
+
+#[test]
+fn a_mix_over_full_scale_clamps_in_every_integer_format() {
+    let source = Arc::new(Peaks::build(Arc::new(AudioData { rate: 48_000, channels: vec![vec![0.9, -0.9, 0.2]] })));
+    let mut session = Session::single(source, "loud");
+    session.tracks[0].gain = 2.0;
+    let dir = dir("clamp");
+    for (format, max) in [(WavFormat::Int16, 32_767), (WavFormat::Int24, 8_388_607), (WavFormat::Int32, i32::MAX)] {
+        let path = dir.join(format!("{format:?}.wav"));
+        save_wav(&session, format, &path).unwrap();
+
+        let samples: Vec<i32> = hound::WavReader::open(&path).unwrap().samples::<i32>().map(Result::unwrap).collect();
+        assert_eq!(samples[..2], [max, -max - 1], "{format:?}");
+    }
+}
+
+#[test]
+fn a_session_too_long_for_wav_fails_before_writing_anything() {
+    let mut track = Track::new("long");
+    track.clips.push(Clip::silence(1 << 31, 0));
+    let session = Session { rate: 48_000, channels: 2, tracks: vec![track] };
+    let dir = dir("too-long");
+    let path = dir.join("out.wav");
+
+    let err = save_wav(&session, WavFormat::Int16, &path).unwrap_err();
+
+    assert_eq!(err.to_string(), "too long for a WAV file (4 GB limit)");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }
