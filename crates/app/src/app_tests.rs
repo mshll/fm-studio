@@ -199,3 +199,33 @@ fn opening_an_audio_file_from_multitrack_shows_the_waveform() {
     s.open(missing_wav());
     assert_eq!(s.mode, Mode::Waveform);
 }
+
+#[test]
+fn a_new_doc_closes_the_effect_dialog() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.run_effect(Kind::Eq);
+    s.load_generated("B.wav", generated(48_000, 4_800));
+    assert!(s.dialog.is_none());
+}
+
+#[test]
+fn switching_views_closes_the_effect_dialog() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.run_effect(Kind::Eq);
+    s.set_mode(Mode::Multitrack);
+    assert!(s.dialog.is_none());
+}
+
+#[test]
+fn noise_reduction_refuses_a_print_of_another_rate_on_apply() {
+    let mut s = simulated();
+    let a = Session::single(generated(48_000, 48_000), "A");
+    s.noise_print = NoisePrint::capture(&a, Span::between(0, 48_000)).map(Arc::new);
+    s.load_generated("B.wav", generated(44_100, 44_100));
+    s.dialog = Some(Dialog::new(Kind::NoiseReduction));
+    s.apply_dialog();
+    assert!(!s.fx.busy());
+    assert_eq!(s.error.as_deref(), Some("The noise print is 48000 Hz and this file is 44100 Hz"));
+}

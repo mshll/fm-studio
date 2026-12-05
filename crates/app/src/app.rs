@@ -217,6 +217,7 @@ impl State {
 
     pub fn open(&mut self, path: PathBuf) {
         self.finish_record();
+        self.close_dialog();
         self.stop();
         if is_session(&path) {
             self.set_mode(Mode::Multitrack);
@@ -362,6 +363,7 @@ impl State {
             return;
         }
         self.finish_record();
+        self.close_dialog();
         self.stop();
         self.mode = mode;
     }
@@ -386,6 +388,7 @@ impl State {
     }
 
     fn set_doc(&mut self, opened: Opened) {
+        self.close_dialog();
         let name = file_name(&opened.path);
         let document = Document::new(Session::single(opened.peaks, name.clone()));
         if self.mode == Mode::Waveform {
@@ -716,6 +719,7 @@ impl State {
     }
 
     fn new_doc(&mut self, rate: u32, channels: usize) {
+        self.close_dialog();
         let mut session = Session::empty(rate, channels);
         session.tracks.push(Track::new(UNTITLED));
         self.next_id += 1;
@@ -870,9 +874,8 @@ impl State {
                 self.error = Some("Capture a noise print first (Shift+P)".into());
                 return;
             };
-            let rate = self.doc.as_ref().map_or(0, Doc::rate);
-            if print.rate() != rate {
-                self.error = Some(format!("The noise print is {} Hz and this file is {rate} Hz", print.rate()));
+            if let Some(e) = self.print_mismatch(print) {
+                self.error = Some(e);
                 return;
             }
             dialog.note = self.noise_from.clone();
@@ -880,6 +883,11 @@ impl State {
         self.stop();
         self.error = None;
         self.dialog = Some(dialog);
+    }
+
+    fn print_mismatch(&self, print: &NoisePrint) -> Option<String> {
+        let rate = self.doc.as_ref().map_or(0, Doc::rate);
+        (print.rate() != rate).then(|| format!("The noise print is {} Hz and this file is {rate} Hz", print.rate()))
     }
 
     fn start_job(&mut self, name: &str, span: Span, work: Work, preview: bool) {
@@ -977,6 +985,11 @@ impl State {
         let Some(mut dialog) = self.dialog.take() else { return };
         dialog.params.iter_mut().for_each(crate::dialog::Param::commit_text);
         self.close_preview();
+        let mismatch = print.as_deref().filter(|_| dialog.kind == Kind::NoiseReduction).and_then(|p| self.print_mismatch(p));
+        if let Some(e) = mismatch {
+            self.error = Some(e);
+            return;
+        }
         if let Some(work) = dialog.apply_work(print) {
             self.start_job(dialog.kind.name(), self.effect_span(), work, false);
         }
