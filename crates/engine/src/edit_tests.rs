@@ -10,7 +10,7 @@ fn two_clips() -> Session {
     let mut track = Track::new("a");
     track.clips.push(Clip::whole(source((1..=10).map(|v| v as f32)), 0));
     track.clips.push(Clip::whole(source((101..=110).map(|v| v as f32)), 10));
-    Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 }
+    Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) }
 }
 
 fn timeline() -> Vec<f32> {
@@ -25,7 +25,7 @@ fn rendered(session: &Session) -> Vec<f32> {
 
 fn rendered_clipboard(clipboard: &Clipboard) -> Vec<f32> {
     let tracks = clipboard.tracks.iter().map(|clips| Track { clips: clips.clone(), ..Track::new("c") }).collect();
-    let mut out = rendered(&Session { rate: clipboard.rate, channels: 1, tracks, master: 1.0 });
+    let mut out = rendered(&Session { tracks, master: 1.0, ..Session::empty(clipboard.rate, 1) });
     out.resize(clipboard.len as usize, 0.0);
     out
 }

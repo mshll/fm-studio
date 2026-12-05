@@ -66,7 +66,7 @@ fn json(path: &Path) -> serde_json::Value {
 }
 
 fn clip(source: &Arc<Peaks>, offset: u64, len: u64, at: u64) -> Clip {
-    Clip { source: Some(source.clone()), offset, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE, gain: 1.0 }
+    Clip { source: Some(source.clone()), offset, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE, gain: 1.0, ..Clip::silence(0, 0) }
 }
 
 #[test]

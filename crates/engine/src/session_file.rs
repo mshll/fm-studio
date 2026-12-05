@@ -1,5 +1,5 @@
 use crate::{
-    Clip, Fade, FadeShape, LoadError, Peaks, Session, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
+    Clip, Rack, Fade, FadeShape, LoadError, Peaks, Session, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
     save_wav,
 };
 use serde::{Deserialize, Serialize};
@@ -269,7 +269,7 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
         sources.push(peaks);
     }
     let tracks = file.tracks.into_iter().map(|t| track(t, &sources)).collect::<Result<_, _>>()?;
-    Ok(Session { rate: file.rate, channels: file.channels, tracks, master: from_db(file.master_db) })
+    Ok(Session { tracks, master: from_db(file.master_db), ..Session::empty(file.rate, file.channels) })
 }
 
 fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
@@ -302,6 +302,7 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
                 fade_in,
                 fade_out,
                 gain: from_db(c.gain_db),
+                ..Clip::silence(0, 0)
             })
         })
         .collect::<Result<Vec<Clip>, SessionError>>()?;
@@ -317,6 +318,7 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
         mute: t.mute,
         solo: t.solo,
         armed: t.armed,
+        rack: Rack::default(),
     })
 }
 

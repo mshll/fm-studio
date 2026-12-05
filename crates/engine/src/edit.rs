@@ -181,6 +181,8 @@ pub(crate) fn pieces(clips: &[Clip], from: u64, to: u64) -> impl Iterator<Item =
             fade_in: skipped(c.fade_in, a - c.at),
             fade_out: skipped(c.fade_out, c.end() - b),
             gain: c.gain,
+            volume: c.volume.clone(),
+            pan: c.pan.clone(),
         })
     })
 }

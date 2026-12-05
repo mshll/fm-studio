@@ -281,6 +281,7 @@ fn audio_track(t: Node, name: &str, master: Option<&str>, notes: &mut Vec<Import
             fade_in: fade(child(c, "fadeIn"), name, notes),
             fade_out: fade(child(c, "fadeOut"), name, notes),
             gain: clip_mix.gain,
+            ..Clip::silence(0, 0)
         };
         let z = c.attribute("zOrder").and_then(|z| z.parse().ok()).unwrap_or(0);
         clips.push(Raw { file: c.attribute("fileID").unwrap_or_default().to_string(), clip, z });
