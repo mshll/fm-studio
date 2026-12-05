@@ -15,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper, Interface};
@@ -240,7 +241,7 @@ struct Layout {
 
 struct Instance {
     info: PluginInfo,
-    latency: u64,
+    latency: AtomicU64,
     active: bool,
     processing: bool,
     separate: bool,
@@ -282,7 +283,7 @@ impl Instance {
         let (producer, consumer) = RingBuffer::new(RING);
         let mut instance = Instance {
             info,
-            latency: 0,
+            latency: AtomicU64::new(0),
             active: false,
             processing: false,
             separate: false,
@@ -394,10 +395,18 @@ impl Instance {
             return Err(setup("the effect failed to switch on"));
         }
         self.active = true;
-        self.latency = u64::from(unsafe { self.processor.getLatencySamples() });
+        self.refresh_latency();
         logged("setProcessing", unsafe { self.processor.setProcessing(1) });
         self.processing = true;
         Ok(())
+    }
+
+    fn latency(&self) -> u64 {
+        self.latency.load(Ordering::Relaxed)
+    }
+
+    fn refresh_latency(&self) {
+        self.latency.store(u64::from(unsafe { self.processor.getLatencySamples() }), Ordering::Relaxed);
     }
 
     fn state(&self) -> Result<PluginState, PluginError> {
@@ -431,6 +440,7 @@ impl Instance {
                 return Err(state_error("restored"));
             }
         }
+        self.refresh_latency();
         Ok(())
     }
 }
@@ -524,7 +534,7 @@ impl PluginControl {
     }
 
     pub fn latency(&self) -> u64 {
-        self.instance.latency
+        self.instance.latency()
     }
 
     pub fn state(&mut self) -> Result<PluginState, PluginError> {
