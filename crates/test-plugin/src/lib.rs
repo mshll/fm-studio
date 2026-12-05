@@ -29,16 +29,27 @@ fn is(value: i32, constant: impl Into<i64>) -> bool {
     i64::from(value) == constant.into()
 }
 
-unsafe fn read_amount(stream: *mut IBStream) -> Option<f64> {
+unsafe fn read_state(stream: *mut IBStream) -> Option<(f64, u32)> {
     let stream = unsafe { ComRef::from_raw(stream) }?;
-    let mut bytes = [0u8; 8];
+    let mut amount = [0u8; 8];
     let mut read = 0;
-    let result = unsafe { stream.read(bytes.as_mut_ptr().cast(), 8, &mut read) };
-    (result == kResultOk && read == 8).then(|| f64::from_le_bytes(bytes).clamp(0.0, 1.0))
+    let result = unsafe { stream.read(amount.as_mut_ptr().cast(), 8, &mut read) };
+    if result != kResultOk || read != 8 {
+        return None;
+    }
+    let mut latency = [0u8; 5];
+    let result = unsafe { stream.read(latency.as_mut_ptr().cast(), 5, &mut read) };
+    let latency = match (result == kResultOk, read) {
+        (true, 0) => 0,
+        (true, 4) => u32::from_le_bytes([latency[0], latency[1], latency[2], latency[3]]),
+        _ => return None,
+    };
+    Some((f64::from_le_bytes(amount).clamp(0.0, 1.0), latency))
 }
 
 struct Filter {
     amount: Cell<f64>,
+    latency: Cell<u32>,
     arrangement: Cell<SpeakerArrangement>,
     memory: [Cell<f32>; 2],
 }
@@ -106,9 +117,10 @@ impl IComponentTrait for Filter {
     }
 
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
-        match unsafe { read_amount(state) } {
-            Some(amount) => {
+        match unsafe { read_state(state) } {
+            Some((amount, latency)) => {
                 self.amount.set(amount);
+                self.latency.set(latency);
                 kResultOk
             }
             None => kResultFalse,
@@ -117,10 +129,14 @@ impl IComponentTrait for Filter {
 
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
         let Some(stream) = (unsafe { ComRef::from_raw(state) }) else { return kInvalidArgument };
-        let mut bytes = self.amount.get().to_le_bytes();
+        let mut bytes = self.amount.get().to_le_bytes().to_vec();
+        if self.latency.get() > 0 {
+            bytes.extend(self.latency.get().to_le_bytes());
+        }
+        let size = bytes.len() as i32;
         let mut written = 0;
-        let result = unsafe { stream.write(bytes.as_mut_ptr().cast(), 8, &mut written) };
-        if result == kResultOk && written == 8 { kResultOk } else { kResultFalse }
+        let result = unsafe { stream.write(bytes.as_mut_ptr().cast(), size, &mut written) };
+        if result == kResultOk && written == size { kResultOk } else { kResultFalse }
     }
 }
 
@@ -156,7 +172,7 @@ impl IAudioProcessorTrait for Filter {
     }
 
     unsafe fn getLatencySamples(&self) -> u32 {
-        0
+        self.latency.get()
     }
 
     unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
@@ -248,8 +264,8 @@ impl IPluginBaseTrait for Controller {
 
 impl IEditControllerTrait for Controller {
     unsafe fn setComponentState(&self, state: *mut IBStream) -> tresult {
-        match unsafe { read_amount(state) } {
-            Some(amount) => {
+        match unsafe { read_state(state) } {
+            Some((amount, _)) => {
                 self.amount.set(amount);
                 kResultOk
             }
@@ -382,6 +398,7 @@ impl IPluginFactoryTrait for Factory {
         let instance = match unsafe { *cid.cast::<TUID>() } {
             Filter::CID => ComWrapper::new(Filter {
                 amount: Cell::new(DEFAULT_AMOUNT),
+                latency: Cell::new(0),
                 arrangement: Cell::new(SpeakerArr::kStereo),
                 memory: [Cell::new(0.0), Cell::new(0.0)],
             })

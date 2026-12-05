@@ -3,7 +3,7 @@ use crate::session_file::MAX_ID;
 use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, PluginInfo, PluginProcessor, PluginState, Session};
 use std::cell::UnsafeCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RackTarget {
@@ -140,7 +140,7 @@ impl RackEffect for Fitted {
 pub(crate) struct SharedPlugin {
     effect: UnsafeCell<Fitted>,
     busy: AtomicBool,
-    latency: u64,
+    latency: AtomicU64,
 }
 
 // SAFETY: `effect` is only reached through `with`, which holds the `busy` claim for the whole access.
@@ -148,8 +148,16 @@ unsafe impl Sync for SharedPlugin {}
 
 impl SharedPlugin {
     pub(crate) fn new(effect: Fitted) -> Arc<SharedPlugin> {
-        let latency = effect.latency();
+        let latency = AtomicU64::new(effect.latency());
         Arc::new(SharedPlugin { effect: UnsafeCell::new(effect), busy: AtomicBool::new(false), latency })
+    }
+
+    pub(crate) fn latency(&self) -> u64 {
+        self.latency.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_latency(&self, latency: u64) {
+        self.latency.store(latency, Ordering::Relaxed);
     }
 
     pub(crate) fn claim(self: &Arc<SharedPlugin>) -> Box<dyn RackEffect> {
@@ -172,7 +180,7 @@ impl RackEffect for Claim {
     fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
 
     fn latency(&self) -> u64 {
-        self.0.latency
+        self.0.latency()
     }
 
     fn set(&mut self, _settings: &EffectSettings) {}

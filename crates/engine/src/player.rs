@@ -725,14 +725,18 @@ impl Player {
         });
         for (slot, plugin) in wanted {
             if let Some(at) = self.plugins.iter().position(|p| p.slot == slot.id) {
-                let control = &mut self.plugins[at].control;
-                if control.last_state() != Some(&plugin.state)
-                    && let Err(error) = control.set_state(&plugin.state)
-                {
+                let live = &mut self.plugins[at];
+                if live.control.last_state() == Some(&plugin.state) {
+                    continue;
+                }
+                if let Err(error) = live.control.set_state(&plugin.state) {
                     let refused = self.plugins.remove(at);
                     self.retire(vec![refused]);
                     self.fail(slot.id, &plugin.info, error);
                     changed = true;
+                } else if live.control.latency() != live.shared.latency() {
+                    live.shared.set_latency(live.control.latency());
+                    self.events.push(PluginEvent::Loaded { slot: slot.id, latency: live.control.latency() });
                 }
             } else if !self.failed.iter().any(|(id, bundle, _)| *id == slot.id && *bundle == plugin.info.path) {
                 changed |= self.load(slot.id, plugin, rate, width);

@@ -128,7 +128,7 @@ impl RackEffect for PluginProcessor {
     fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
 
     fn latency(&self) -> u64 {
-        self.instance.latency
+        self.instance.latency()
     }
 
     fn set(&mut self, _settings: &EffectSettings) {}

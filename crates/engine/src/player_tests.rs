@@ -1056,3 +1056,34 @@ fn a_state_a_live_plugin_refuses_unloads_it() {
     assert!(matches!(events[..], [PluginEvent::Failed { slot, error: PluginError::State(_), .. }] if slot == id));
     assert!(player.plugin(id).is_none());
 }
+
+#[test]
+fn a_plugin_reports_the_latency_of_its_restored_state() {
+    let dir = Dir::new("loaded-latency");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let state = crate::plugin::tests::delayed_state(0.6, 64);
+    let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, state));
+    let (mut player, _pull) = Player::manual(48_000, CHANNELS);
+
+    player.set_session(Arc::new(session.clone()));
+    let loaded = player.take_plugin_events();
+    player.set_session(Arc::new(with_state(&session, id, amount(0.6))));
+
+    assert_eq!(loaded, vec![PluginEvent::Loaded { slot: id, latency: 64 }]);
+    assert_eq!(player.take_plugin_events(), vec![PluginEvent::Loaded { slot: id, latency: 0 }]);
+}
+
+#[test]
+fn an_offline_render_compensates_the_latency_of_the_restored_state() {
+    let dir = Dir::new("render-latency");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let delayed = crate::plugin::tests::delayed_state(0.6, 64);
+    let (session, _) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
+    let (late, _) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, delayed));
+
+    let on_time = rendered(&session, CHANNELS);
+    let shifted = rendered(&late, CHANNELS);
+
+    let skip = 64 * CHANNELS;
+    assert_eq!(bits(&shifted[..shifted.len() - skip]), bits(&on_time[skip..]));
+}

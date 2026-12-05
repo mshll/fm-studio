@@ -202,6 +202,24 @@ fn state_round_trips_and_moves_to_a_second_instance() {
     assert_eq!(run(&mut b, &input, 128), from_first);
 }
 
+pub(crate) fn delayed_state(amount: f64, latency: u32) -> PluginState {
+    let mut state = amount_state(amount);
+    state.component.extend(latency.to_le_bytes());
+    state
+}
+
+#[test]
+fn restoring_a_state_updates_the_latency() {
+    let dir = Dir::new("latency");
+    let mut plugin = load(&install(&dir.0), 2);
+
+    plugin.set_state(&delayed_state(0.5, 64)).unwrap();
+
+    assert_eq!(plugin.latency(), 64);
+    let (fx, control) = plugin.split();
+    assert_eq!((fx.latency(), control.latency()), (64, 64));
+}
+
 #[test]
 fn reset_clears_the_filter_memory() {
     let dir = Dir::new("reset");
