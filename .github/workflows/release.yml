@@ -200,7 +200,11 @@ jobs:
       - name: Install Linux packages
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends             ca-certificates curl git build-essential pkg-config libicu70             libasound2-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev             squashfs-tools xvfb imagemagick libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config libicu70 \
+            libasound2-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev \
+            squashfs-tools xvfb imagemagick libvulkan1 mesa-vulkan-drivers \
+            libx11-6 libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0 libegl1 libgl1
 
       - uses: actions/checkout@v7.0.1
 
