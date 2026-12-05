@@ -366,3 +366,22 @@ fn process_timing() {
 
     println!("{} ns per 1024-frame stereo block", elapsed.as_nanos() / blocks);
 }
+
+#[cfg(target_os = "windows")]
+#[test]
+fn loading_a_plugin_enters_com_on_the_loading_thread() {
+    use windows_sys::Win32::Foundation::S_FALSE;
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    let dir = Dir::new("com");
+    let bundle = install(&dir.0);
+
+    let entered = std::thread::spawn(move || {
+        let _plugin = load(&bundle, 2);
+        // SAFETY: a null reserved pointer is required; the thread already being in COM is what the test reads.
+        unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) }
+    })
+    .join()
+    .expect("the loading thread finishes");
+
+    assert_eq!(entered, S_FALSE);
+}
