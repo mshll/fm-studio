@@ -308,8 +308,8 @@ impl State {
     }
 
     pub fn recover(&mut self, dir: &Path) {
-        let Recovered { mut wave, mut multi, take, mut problems } = recovery::read(dir);
-        if let Some((peaks, meta)) = take {
+        let Recovered { mut wave, mut multi, takes, mut problems } = recovery::read(dir);
+        for (peaks, meta) in takes {
             let placed = match (meta.target, &mut wave, &mut multi) {
                 (TakeTarget::Waveform, Some((session, _)), _) => place_wave_take(session, peaks, meta.at, None).map(|_| ()),
                 (TakeTarget::Multitrack, _, Some((session, _))) => {

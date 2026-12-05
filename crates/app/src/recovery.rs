@@ -17,6 +17,7 @@ const MULTI: &str = "multitrack.fmsession";
 const MULTI_META: &str = "multitrack.json";
 pub const TAKE: &str = "take.wav";
 const TAKE_META: &str = "take.json";
+const LANDED_PREFIX: &str = "take-";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WaveMeta {
@@ -58,7 +59,7 @@ pub struct Want {
 pub struct Recovered {
     pub wave: Option<(Session, WaveMeta)>,
     pub multi: Option<(Session, MultiMeta)>,
-    pub take: Option<(Arc<Peaks>, TakeMeta)>,
+    pub takes: Vec<(Arc<Peaks>, TakeMeta)>,
     pub problems: Vec<String>,
 }
 
@@ -85,11 +86,7 @@ impl Seen {
 
 type Sources = Arc<Mutex<Vec<(Weak<Peaks>, PathBuf)>>>;
 
-#[derive(Default)]
-struct Landing {
-    epoch: u64,
-    landed: Option<Arc<Peaks>>,
-}
+type Landed = Vec<(u64, Arc<Peaks>)>;
 
 pub struct Recovery {
     dir: PathBuf,
@@ -100,7 +97,7 @@ pub struct Recovery {
     writing: Arc<Mutex<bool>>,
     failed: Arc<Mutex<Option<String>>>,
     timer: Arc<AtomicBool>,
-    landing: Arc<Mutex<Landing>>,
+    landing: Arc<Mutex<Landed>>,
     take: Option<TakeMeta>,
     wave: Seen,
     multi: Seen,
@@ -155,12 +152,9 @@ impl Recovery {
     }
 
     pub fn start_take(&mut self, meta: &TakeMeta) -> io::Result<()> {
-        let mut landing = self.landing.lock().unwrap_or_else(PoisonError::into_inner);
-        landing.epoch += 1;
-        landing.landed = None;
         self.take = Some(meta.clone());
         self.force = true;
-        describe_take(&self.dir, meta)
+        describe_take(&self.dir.join(TAKE_META), meta)
     }
 
     pub fn adopt_take(&mut self, take: &Arc<Peaks>) {
@@ -179,18 +173,29 @@ impl Recovery {
             return;
         };
         meta.file = Some(name);
-        if let Err(e) = describe_take(&self.dir, &meta) {
+        if let Err(e) = describe_take(&self.dir.join(TAKE_META), &meta) {
             log::warn!("recovery: could not describe the landed take: {e}");
         }
-        self.keep_backup(take, path);
-        self.landing.lock().unwrap_or_else(PoisonError::into_inner).landed = Some(take.clone());
+        if self.keep_backup(take, path) {
+            self.landing.lock().unwrap_or_else(PoisonError::into_inner).push((n, take.clone()));
+            match describe_take(&self.dir.join(landed_meta(n)), &meta) {
+                Ok(()) => remove(&self.dir.join(TAKE_META)),
+                Err(e) => log::warn!("recovery: could not keep the description of the landed take: {e}"),
+            }
+        }
         self.force = true;
     }
 
-    fn keep_backup(&self, take: &Arc<Peaks>, path: PathBuf) {
+    fn keep_backup(&self, take: &Arc<Peaks>, path: PathBuf) -> bool {
         match std::fs::rename(self.dir.join(TAKE), &path) {
-            Ok(()) => lock(&self.sources).push((Arc::downgrade(take), path)),
-            Err(e) => log::warn!("recovery: could not keep the take backup: {e}"),
+            Ok(()) => {
+                lock(&self.sources).push((Arc::downgrade(take), path));
+                true
+            }
+            Err(e) => {
+                log::warn!("recovery: could not keep the take backup: {e}");
+                false
+            }
         }
     }
 
@@ -248,17 +253,13 @@ impl Recovery {
             next: self.next.clone(),
         };
         let landing = self.landing.clone();
-        let landed = {
-            let landing = landing.lock().unwrap_or_else(PoisonError::into_inner);
-            landing.landed.is_some().then_some(landing.epoch)
-        };
+        let landed: Vec<u64> = landing.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(n, _)| *n).collect();
         let (busy, writing, failed) = (self.busy.clone(), self.writing.clone(), self.failed.clone());
         std::thread::spawn(move || {
             let closed = writing.lock().unwrap_or_else(PoisonError::into_inner);
             if !*closed {
                 match job.write(want) {
-                    Ok(()) if landed.is_some() => forget_landed(&job.dir, &landing, landed),
-                    Ok(()) => {}
+                    Ok(()) => forget_landed(&job.dir, &landing, Some(&landed)),
                     Err(e) => {
                         log::warn!("recovery: autosave failed: {e}");
                         *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.to_string());
@@ -328,17 +329,27 @@ impl Job {
     }
 }
 
-fn describe_take(dir: &Path, meta: &TakeMeta) -> io::Result<()> {
+fn describe_take(path: &Path, meta: &TakeMeta) -> io::Result<()> {
     let json = serde_json::to_vec_pretty(meta).map_err(io::Error::other)?;
-    write_atomic(&dir.join(TAKE_META), &json)
+    write_atomic(path, &json)
 }
 
-fn forget_landed(dir: &Path, landing: &Mutex<Landing>, written: Option<u64>) {
-    let mut landing = landing.lock().unwrap_or_else(PoisonError::into_inner);
-    if landing.landed.is_some() && written.is_none_or(|epoch| epoch == landing.epoch) {
-        landing.landed = None;
-        remove(&dir.join(TAKE_META));
-    }
+fn landed_meta(n: u64) -> String {
+    format!("{LANDED_PREFIX}{n}.json")
+}
+
+fn landed_number(name: &str) -> Option<u64> {
+    name.strip_prefix(LANDED_PREFIX)?.strip_suffix(".json")?.parse().ok()
+}
+
+fn forget_landed(dir: &Path, landing: &Mutex<Landed>, written: Option<&[u64]>) {
+    landing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(n, _)| {
+        let covered = written.is_none_or(|ns| ns.contains(n));
+        if covered {
+            remove(&dir.join(landed_meta(*n)));
+        }
+        !covered
+    });
 }
 
 fn lock(sources: &Sources) -> std::sync::MutexGuard<'_, Vec<(Weak<Peaks>, PathBuf)>> {
@@ -365,7 +376,7 @@ pub fn found(data_dir: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|dir| abandoned(dir))
         .filter_map(|dir| {
-            if [WAVE_META, MULTI_META, TAKE_META].iter().any(|n| dir.join(n).is_file()) {
+            if [WAVE_META, MULTI_META, TAKE_META].iter().any(|n| dir.join(n).is_file()) || !landed_records(&dir).is_empty() {
                 let modified = std::fs::metadata(&dir).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
                 Some((modified, dir))
             } else {
@@ -410,21 +421,33 @@ pub fn read(dir: &Path) -> Recovered {
     let mut problems = Vec::new();
     let wave = part(dir, WAVE, WAVE_META, &mut problems);
     let multi = part(dir, MULTI, MULTI_META, &mut problems);
-    let mut take = take(dir, &mut problems);
+    let records = landed_records(dir);
+    let mut takes: Vec<(Arc<Peaks>, TakeMeta)> = records.iter().filter_map(|path| take(dir, path, &mut problems)).collect();
+    let open = take(dir, &dir.join(TAKE_META), &mut problems)
+        .filter(|(_, meta)| meta.file.is_none() || takes.iter().all(|(_, landed)| landed.file != meta.file));
+    takes.extend(open);
     let root = dir.parent().unwrap_or(dir);
     let sessions = || wave.iter().map(|(s, _)| s).chain(multi.iter().map(|(s, _)| s));
     let sources = || sessions().flat_map(|s| &s.tracks).flat_map(|t| &t.clips).filter_map(|c| c.source.as_ref());
-    let landed = take.as_ref().and_then(|(_, meta)| meta.file.as_deref()).map(|file| dir.join(file));
-    if landed.is_some_and(|file| sources().any(|p| p.data().origin.path().is_some_and(|path| same_file(&path, &file)))) {
-        take = None;
-    }
-    for peaks in sources().chain(take.iter().map(|(p, _)| p)) {
+    takes.retain(|(_, meta)| {
+        let landed = meta.file.as_deref().map(|file| dir.join(file));
+        !landed.is_some_and(|file| sources().any(|p| p.data().origin.path().is_some_and(|path| same_file(&path, &file))))
+    });
+    for peaks in sources().chain(takes.iter().map(|(p, _)| p)) {
         let origin = &peaks.data().origin;
         if origin.path().is_some_and(|p| p.starts_with(root)) {
             origin.clear();
         }
     }
-    Recovered { wave, multi, take, problems }
+    Recovered { wave, multi, takes, problems }
+}
+
+fn landed_records(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut records: Vec<(u64, PathBuf)> =
+        entries.flatten().filter_map(|e| landed_number(&e.file_name().to_string_lossy()).map(|n| (n, e.path()))).collect();
+    records.sort();
+    records.into_iter().map(|(_, path)| path).collect()
 }
 
 fn part<M: for<'a> Deserialize<'a>>(dir: &Path, name: &str, meta_name: &str, problems: &mut Vec<String>) -> Option<(Session, M)> {
@@ -450,13 +473,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn take(dir: &Path, problems: &mut Vec<String>) -> Option<(Arc<Peaks>, TakeMeta)> {
-    let meta_path = dir.join(TAKE_META);
+fn take(dir: &Path, meta_path: &Path, problems: &mut Vec<String>) -> Option<(Arc<Peaks>, TakeMeta)> {
     if !meta_path.is_file() {
         return None;
     }
     let meta: Result<TakeMeta, String> =
-        std::fs::read(&meta_path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()));
+        std::fs::read(meta_path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()));
     let landed = meta.as_ref().ok().and_then(|m| m.file.as_deref()).map(|file| dir.join(file)).filter(|p| p.is_file());
     let peaks = load(&landed.unwrap_or_else(|| dir.join(TAKE))).map(Arc::new).map_err(|e| e.to_string());
     match (peaks, meta) {
