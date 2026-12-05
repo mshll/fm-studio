@@ -1,6 +1,7 @@
 mod arrange;
 mod batch;
 mod buffer;
+mod chain;
 mod decode;
 mod document;
 mod edit;
@@ -23,13 +24,14 @@ mod wav;
 pub use arrange::Edge;
 pub use batch::{BatchProgress, BatchReport, BatchSettings, batch_output, run_batch};
 pub use buffer::{AudioData, Origin};
+pub use chain::{Chain, EQ_BANDS, EffectKind, EffectSettings, FADE_SHAPES};
 pub use decode::{LoadError, load};
 pub use document::Document;
 pub use edit::{Clipboard, EditError};
 pub use effects::{
     Amplify, BandKind, Biquad, Compressor, DcRemove, Effect, Eq, EqBand, FadeIn, FadeOut, HumRemoval, Invert, Limiter,
-    Mains, NoisePrint, NoiseReduction, NormalizeTarget, Planar, TruePeakLimiter, apply, dc_offset, loudness, normalize,
-    peak_db, preview, reverse, true_peak_db,
+    Mains, NoisePrint, NoiseReduction, NormalizeTarget, Planar, TruePeakLimiter, apply, apply_cancellable, dc_offset,
+    loudness, normalize, peak_db, preview, reverse, reverse_cancellable, true_peak_db,
 };
 pub use export::{
     DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings, LoudnessPreset, LoudnessTarget, Mp3Mode, export,
