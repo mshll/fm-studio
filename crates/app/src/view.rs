@@ -222,7 +222,7 @@ pub fn file_menu(s: &State) -> PopupMenu {
         .item(PopupItem::new("export", "Export…").enabled(sheet::can_export(s)))
         .item(PopupItem::new("batch", "Batch Process…").enabled(!recording))
         .separator()
-        .item(PopupItem::new("preferences", "Preferences…"))
+        .item(PopupItem::new("preferences", "Preferences…").enabled(!recording))
 }
 
 fn file_command(s: &mut State, id: &str, tx: &mut Tx) {

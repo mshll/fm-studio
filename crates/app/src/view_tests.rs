@@ -136,3 +136,15 @@ fn every_file_menu_shortcut_parses() {
         assert!(keys.parse::<rune::Shortcut>().is_ok(), "{keys}");
     }
 }
+
+#[test]
+fn preferences_stay_shut_while_recording() {
+    let mut s = scene("record");
+    assert!(s.rec.is_recording());
+    assert!(!file_menu(&s).find("preferences").expect("item").is_enabled());
+    sheet::open_preferences(&mut s);
+    assert_eq!(s.sheets.open, None);
+    s.finish_record();
+    assert!(file_menu(&s).find("preferences").expect("item").is_enabled());
+    s.stop();
+}
