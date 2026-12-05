@@ -7,6 +7,7 @@ mod assoc;
 mod dialog;
 mod dialog_view;
 mod editor;
+mod favorites;
 mod fx;
 mod handles;
 mod icons;
@@ -92,6 +93,13 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if keys::delete_key(s, e) || markers_ui::on_key(s, e) {
         return true;
+    }
+    if let Some(i) = keys::favorite(e) {
+        let applies = s.mode == Mode::Waveform && !s.rec.is_recording() && !keys::typing(s);
+        if applies {
+            favorites::apply(s, i);
+        }
+        return applies;
     }
     let Some(command) = keys::command(e) else {
         return handle_plain_key(s, e, tx);

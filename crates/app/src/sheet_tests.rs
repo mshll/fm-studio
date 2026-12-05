@@ -1,5 +1,9 @@
 use super::*;
 use fm_studio_engine::{AudioData, Peaks};
+use std::time::{Duration, Instant};
+
+const CANCEL_BOUND: Duration = Duration::from_millis(250);
+const BATCH_CANCEL_BOUND: Duration = Duration::from_secs(3);
 
 fn tone(rate: u32, frames: usize) -> Session {
     let wave: Vec<f32> = (0..frames).map(|i| 0.25 * (i as f32 * 0.05).sin()).collect();
@@ -66,8 +70,10 @@ fn a_loudness_preset_carries_the_typed_ceiling() {
 
 #[test]
 fn the_save_name_follows_the_view_and_the_format() {
-    assert_eq!(export_name(Mode::Waveform, "Interview.wav", "mp3"), "Interview.mp3");
-    assert_eq!(export_name(Mode::Multitrack, "Show.fmsession", "flac"), "Show Mixdown.flac");
+    assert_eq!(export_name(Mode::Waveform, "Interview.wav", None, "mp3"), "Interview.mp3");
+    assert_eq!(export_name(Mode::Multitrack, "Show.fmsession", None, "flac"), "Show Mixdown.flac");
+    assert_eq!(export_name(Mode::Waveform, "Interview.wav", Some("Intro"), "mp3"), "Interview Intro.mp3");
+    assert_eq!(export_name(Mode::Multitrack, "Show.fmsession", Some("Ad break"), "wav"), "Show Ad break.wav");
     assert_eq!(with_extension(PathBuf::from("a/Show"), "mp3"), PathBuf::from("a/Show.mp3"));
     assert_eq!(with_extension(PathBuf::from("a/Show.MP3"), "mp3"), PathBuf::from("a/Show.MP3"));
     assert_eq!(with_extension(PathBuf::from("a/Show.wav"), "ogg"), PathBuf::from("a/Show.ogg"));
@@ -109,18 +115,18 @@ fn a_batch_runs_only_with_files_and_a_folder() {
 
 #[test]
 fn steps_are_added_edited_and_reordered() {
-    let mut b = Batch::default();
-    b.configured(Configure::Add, Values::of(Kind::Amplify));
-    b.configured(Configure::Add, Values::of(Kind::Reverse));
+    let mut steps = Vec::new();
+    configured(&mut steps, Configure::Add, Values::of(Kind::Amplify));
+    configured(&mut steps, Configure::Add, Values::of(Kind::Reverse));
     let mut louder = Values::of(Kind::Amplify);
     louder.values[0] = 6.0;
-    b.configured(Configure::Step(0), louder.clone());
-    assert_eq!(b.steps, vec![louder.clone(), Values::of(Kind::Reverse)]);
-    b.move_step(1, true);
-    assert_eq!(b.steps[0].kind, Kind::Reverse);
-    b.move_step(1, false);
-    b.move_step(0, true);
-    assert_eq!(b.steps[1], louder);
+    configured(&mut steps, Configure::Step(0), louder.clone());
+    assert_eq!(steps, vec![louder.clone(), Values::of(Kind::Reverse)]);
+    move_step(&mut steps, 1, true);
+    assert_eq!(steps[0].kind, Kind::Reverse);
+    move_step(&mut steps, 1, false);
+    move_step(&mut steps, 0, true);
+    assert_eq!(steps[1], louder);
 }
 
 #[test]
@@ -438,5 +444,135 @@ fn stopping_the_work_waits_for_the_workers_and_leaves_no_temp_files() {
     assert!(s.sheets.exporting.is_none() && s.sheets.batch.run.is_none());
     assert_eq!(temp_files(&dir), Vec::<PathBuf>::new());
     s.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_export_range_exports_that_span_and_is_forgotten_when_the_sheet_closes() {
+    let dir = temp_dir("range");
+    let (mut s, rx) = simulated();
+    generated(&mut s, 48_000);
+    open_export_range(&mut s, Span::between(12_000, 36_000), "Intro".into());
+    assert_eq!(s.sheets.open, Some(Open::Export));
+    let rt = runtime(s);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Intro, 0:00.500")));
+    let mut s = rt.state;
+    start_export(&mut s, dir.join("Tone Intro.wav"));
+    assert_eq!((s.sheets.open, s.sheets.range.is_none()), (None, true));
+    while s.sheets.exporting.is_some() {
+        rx.recv().expect("wake");
+        poll(&mut s);
+    }
+    assert_eq!(fm_studio_engine::load(&dir.join("Tone Intro.wav")).expect("decodes").data().frames(), 24_000);
+    open_export_range(&mut s, Span::between(0, 4_800), "Short".into());
+    cancel(&mut s);
+    open_export(&mut s);
+    assert_eq!(s.sheets.range, None);
+    s.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_export_range_needs_something_to_export() {
+    let (mut s, _rx) = simulated();
+    open_export_range(&mut s, Span::between(0, 4_800), "Intro".into());
+    generated(&mut s, 48_000);
+    open_export_range(&mut s, Span::between(4_800, 4_800), "Empty".into());
+    assert_eq!(s.sheets.open, None);
+}
+
+#[test]
+fn a_range_past_the_end_exports_up_to_the_end() {
+    let (mut s, _rx) = simulated();
+    generated(&mut s, 48_000);
+    open_export_range(&mut s, Span::between(40_000, 90_000), "Outro".into());
+    let (_, span, _, _) = subject(&s).expect("subject");
+    assert_eq!(span, Span::between(40_000, 48_000));
+}
+
+#[test]
+fn the_favorites_sheet_edits_its_own_steps_with_the_batch_step_editor() {
+    let mut s = State::new();
+    open_batch(&mut s);
+    add_step(&mut s, Kind::Reverse);
+    crate::favorites::open_new(&mut s, Vec::new());
+    add_step(&mut s, Kind::Amplify);
+    let mut rt = runtime(s);
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.frame(1.0);
+    assert_eq!(rt.state.sheets.favorite.steps, vec![Values::of(Kind::Amplify)]);
+    assert_eq!(rt.state.sheets.batch.steps, vec![Values::of(Kind::Reverse)]);
+}
+
+#[test]
+fn cancel_shows_the_batch_is_stopping_at_once() {
+    let mut s = State::new();
+    open_batch(&mut s);
+    s.sheets.batch.run = Some(running());
+    let mut rt = runtime(s);
+    press(&mut rt, "batch-cancel");
+    let cancel = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("batch-cancel")).expect("cancel");
+    assert_eq!((cancel.label.as_deref(), cancel.focusable), (Some("Stopping…"), false));
+    assert_eq!(rt.state.sheets.open, Some(Open::Batch));
+}
+
+#[test]
+fn a_cancel_inside_a_long_step_stops_the_batch_chain_within_the_bound() {
+    let frames = 48_000 * 60;
+    let tone: Vec<f32> = (0..frames).map(|i| 0.25 * (i as f32 * 0.05).sin()).collect();
+    let session = Session::single(Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![tone.clone(), tone])))), "Long");
+    let steps = 8;
+    let chain = Chain { steps: vec![Values::of(Kind::Hum); steps] };
+    let started = Instant::now();
+    run_chain(&chain, session.clone(), None, &AtomicBool::new(false)).expect("uncancelled run");
+    let full = started.elapsed();
+    let step = full / steps as u32;
+    let cancel = AtomicBool::new(false);
+    let (wait, result) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let result = run_chain(&chain, session, None, &cancel);
+            (Instant::now(), result)
+        });
+        std::thread::sleep(full / 4 + step / 2);
+        let cancelled = Instant::now();
+        cancel.store(true, Ordering::Relaxed);
+        let (done, result) = worker.join().expect("worker");
+        (done.saturating_duration_since(cancelled), result)
+    });
+    println!("cancel bound: one Hum Removal step on 60 s stereo {step:?}, wait after cancel {wait:?}");
+    assert_eq!(result.err().map(|e| e.kind()), Some(io::ErrorKind::Interrupted));
+    assert!(wait < CANCEL_BOUND, "waited {wait:?} after cancel");
+    assert!(wait * 4 < step, "the cancel stopped inside the step: waited {wait:?} of {step:?}");
+}
+
+#[test]
+fn cancel_stops_a_batch_running_on_a_long_file() {
+    let dir = temp_dir("cancel");
+    let (mut s, rx) = simulated();
+    let input = dir.join("Long.wav");
+    fm_studio_engine::save_wav(&tone(48_000, 48_000 * 600), WavFormat::Int16, &input).expect("input");
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).expect("out");
+    open_batch(&mut s);
+    s.sheets.batch.add_inputs([input]);
+    s.sheets.batch.folder = Some(out.clone());
+    s.sheets.batch.steps = vec![Values::of(Kind::Hum); 4];
+    run_batch_sheet(&mut s);
+    while s.sheets.batch.run.as_ref().is_some_and(|r| r.at.is_none()) {
+        rx.recv().expect("wake");
+        poll(&mut s);
+    }
+    let cancelled = Instant::now();
+    cancel(&mut s);
+    while s.sheets.batch.run.is_some() {
+        rx.recv().expect("wake");
+        poll(&mut s);
+    }
+    let wait = cancelled.elapsed();
+    println!("batch cancel at file start, 10 min mono 16-bit WAV, cancel during decode: stopped after {wait:?}");
+    let report = s.sheets.batch.report.as_ref().expect("report");
+    assert!(report.cancelled && report.written.is_empty());
+    assert_eq!(std::fs::read_dir(&out).expect("out").count(), 0);
+    assert!(wait < BATCH_CANCEL_BOUND, "stopped after {wait:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

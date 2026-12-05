@@ -205,3 +205,22 @@ fn plain_l_is_left_free_for_audition_shuttle() {
     assert!(!is_toggle(&text("l")));
     assert_eq!(command(&text("l")), None);
 }
+
+fn alt(text: &str, mods: Mods) -> KeyEvent {
+    KeyEvent { key: Key::Text(text.into()), mods: Mods { alt: true, ..mods } }
+}
+
+#[test]
+fn alt_and_a_digit_pick_a_favorite() {
+    assert_eq!(favorite(&alt("1", Mods::default())), Some(0));
+    assert_eq!(favorite(&alt("9", Mods::default())), Some(8));
+    assert_eq!(favorite(&alt("0", Mods::default())), None);
+    assert_eq!(favorite(&alt("a", Mods::default())), None);
+    assert_eq!(favorite(&KeyEvent { key: Key::Text("1".into()), mods: Mods::default() }), None);
+}
+
+#[test]
+fn altgr_and_shifted_digits_are_not_favorites() {
+    assert_eq!(favorite(&alt("1", Mods { ctrl: true, cmd: true, ..Mods::default() })), None);
+    assert_eq!(favorite(&alt("1", Mods { shift: true, ..Mods::default() })), None);
+}

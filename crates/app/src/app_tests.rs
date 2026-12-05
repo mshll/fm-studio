@@ -860,3 +860,190 @@ fn the_overview_marker_tracks_the_cursor_across_the_whole_file() {
 
     assert_eq!(s.live_overview.get(), [250.0, 0.0]);
 }
+
+fn landed_jobs(s: &mut State, woken: &std::sync::mpsc::Receiver<()>) {
+    loop {
+        woken.recv().expect("wake");
+        let done = s.shared.fx.lock().map(|mut i| std::mem::take(&mut *i)).unwrap_or_default();
+        if !done.is_empty() {
+            done.into_iter().for_each(|d| s.finish_fx(d));
+            return;
+        }
+    }
+}
+
+fn opened(s: &mut State, woken: &std::sync::mpsc::Receiver<()>) {
+    while s.opening.is_some() {
+        woken.recv().expect("wake");
+        let opened = s.shared.inbox.lock().ok().and_then(|mut i| i.take());
+        if let Some((_, opened)) = opened {
+            s.opening = None;
+            match opened {
+                Ok(opened) => s.set_doc(opened),
+                Err(e) => s.error = Some(e),
+            }
+        }
+    }
+}
+
+fn amplify(db: f32) -> crate::settings::Favorite {
+    let mut v = crate::dialog::Values::of(Kind::Amplify);
+    v.values[0] = db;
+    crate::settings::Favorite { name: "Louder".into(), chain: fm_studio_engine::Chain { steps: vec![v] } }
+}
+
+#[test]
+fn a_favorite_applies_its_chain_to_the_selection_as_one_undo_step() {
+    let mut s = simulated();
+    let woken = wakes(&s);
+    s.load_generated("A.wav", generated(48_000, 9_600));
+    s.settings.favorites = vec![amplify(6.0)];
+    s.selection = Some(Span::between(0, 4_800));
+
+    crate::favorites::apply(&mut s, 0);
+    assert_eq!(s.fx.running.as_deref(), Some("Louder"));
+    landed_jobs(&mut s, &woken);
+
+    let session = s.doc.as_ref().expect("doc").session().clone();
+    let mut out = vec![0.0; 4];
+    fm_studio_engine::render_all(&session, 10, &mut out[..2], 2);
+    fm_studio_engine::render_all(&session, 4_810, &mut out[2..], 2);
+    let gain = fm_studio_engine::db_to_gain(6.0);
+    assert!((out[0] + 0.4 * gain).abs() < 1e-4, "{out:?}");
+    assert!((out[2] + 0.4).abs() < 1e-6, "{out:?}");
+    assert_eq!(s.selection, Some(Span::between(0, 4_800)));
+    s.undo();
+    assert!(!s.can_undo());
+}
+
+#[test]
+fn a_favorite_with_noise_reduction_needs_a_print_at_the_file_rate() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(44_100, 44_100));
+    let nr = crate::dialog::Values::of(Kind::NoiseReduction);
+    s.settings.favorites = vec![crate::settings::Favorite { name: "Clean".into(), chain: fm_studio_engine::Chain { steps: vec![nr] } }];
+
+    crate::favorites::apply(&mut s, 0);
+    assert_eq!(s.error.as_deref(), Some("Capture a noise print first (Shift+P)"));
+    let a = Session::single(generated(48_000, 48_000), "A");
+    s.noise_print = NoisePrint::capture(&a, Span::between(0, 48_000)).map(Arc::new);
+    crate::favorites::apply(&mut s, 0);
+    assert_eq!(s.error.as_deref(), Some("The noise print is 48000 Hz and this file is 44100 Hz"));
+    assert!(!s.fx.busy());
+}
+
+fn marker(name: &str, at: u64, len: u64) -> Marker {
+    Marker { id: 0, name: name.into(), at, len }
+}
+
+#[test]
+fn opening_a_file_loads_its_markers_without_an_undo_step() {
+    let data = temp_data("markers-open");
+    std::fs::create_dir_all(&data).expect("dir");
+    let path = data.join("Show.wav");
+    fm_studio_engine::save_wav(&Session::single(generated(48_000, 9_600), "Show"), WavFormat::Int16, &path).expect("wav");
+    write_markers(&path, 48_000, &[marker("Intro", 100, 0), marker("Ad", 4_800, 2_400)]).expect("markers");
+    let mut s = simulated();
+    let woken = wakes(&s);
+
+    s.open(path);
+    opened(&mut s, &woken);
+
+    let doc = s.doc.as_ref().expect("doc");
+    let names: Vec<(&str, u64, u64)> = doc.session().markers.iter().map(|m| (m.name.as_str(), m.at, m.len)).collect();
+    assert_eq!(names, vec![("Intro", 100, 0), ("Ad", 4_800, 2_400)]);
+    assert!(!doc.document.is_dirty() && !doc.document.can_undo());
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_damaged_marker_file_opens_the_audio_anyway_and_says_so() {
+    let data = temp_data("markers-bad");
+    std::fs::create_dir_all(&data).expect("dir");
+    let path = data.join("Show.wav");
+    fm_studio_engine::save_wav(&Session::single(generated(48_000, 4_800), "Show"), WavFormat::Int16, &path).expect("wav");
+    std::fs::write(fm_studio_engine::markers_path(&path), b"{ not json").expect("damage");
+    let mut s = simulated();
+    let woken = wakes(&s);
+
+    s.open(path);
+    opened(&mut s, &woken);
+
+    assert_eq!(s.frames(), 4_800);
+    assert!(s.error.as_deref().is_some_and(|e| e.starts_with("The markers of Show.wav could not be read")), "{:?}", s.error);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn saving_writes_the_markers_beside_the_file() {
+    let data = temp_data("markers-save");
+    std::fs::create_dir_all(&data).expect("dir");
+    let path = data.join("Show.wav");
+    let mut s = simulated();
+    let woken = wakes(&s);
+    s.load_generated("Show.wav", generated(48_000, 9_600));
+    s.commit_markers(vec![marker("Intro", 100, 0)]);
+    assert!(s.is_dirty());
+
+    s.start_save(path.clone(), WavFormat::Int16);
+    woken.recv().expect("saved");
+
+    let back = read_markers(&path, 48_000).expect("markers");
+    assert_eq!(back.iter().map(|m| (m.name.as_str(), m.at)).collect::<Vec<_>>(), vec![("Intro", 100)]);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn markers_wait_for_a_running_effect() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.fx.running = Some("Normalize".into());
+
+    s.commit_markers(vec![marker("Intro", 100, 0)]);
+
+    assert!(s.doc.as_ref().is_some_and(|d| d.session().markers.is_empty() && !d.document.can_undo()));
+}
+
+#[test]
+fn the_recovery_question_names_the_work_in_the_folder() {
+    assert_eq!(recovery_question(&[]), "FM Studio closed before your changes were saved. Recover them?");
+    assert_eq!(recovery_question(&["A.wav".into()]), "FM Studio closed before your changes to A.wav were saved. Recover them?");
+    assert_eq!(
+        recovery_question(&["A.wav".into(), "B.wav".into(), "Show.fmsession".into()]),
+        "FM Studio closed before your changes to A.wav, B.wav and Show.fmsession were saved. Recover them?"
+    );
+}
+
+#[test]
+fn every_crashed_folder_is_offered_one_at_a_time_newest_first() {
+    let data = temp_data("every");
+    let folders: Vec<PathBuf> = (0..3).map(|_| crashed(&data, wave_want())).collect();
+    let found = recovery::found(&data);
+    assert_eq!(found, folders.iter().rev().cloned().collect::<Vec<_>>());
+    let mut s = simulated();
+    let mut asked = Vec::new();
+    s.unoffered = found;
+
+    let mut answers = vec![Offer::Discard, Offer::Recover].into_iter();
+    s.offer_next(|dir| {
+        asked.push(dir.to_path_buf());
+        answers.next().unwrap_or(Offer::Later)
+    });
+
+    assert_eq!(asked, vec![folders[2].clone(), folders[1].clone()]);
+    assert!(!folders[2].exists() && folders[1].exists() && folders[0].exists());
+    assert!(s.is_dirty());
+    s.offer_next(|_| panic!("nothing is offered while recovered work is unsaved"));
+
+    s.recovered_from = None;
+    if let Some(d) = &mut s.doc {
+        let saved = d.session().clone();
+        d.document.mark_saved(&saved);
+    }
+    s.offer_next(|dir| {
+        assert_eq!(dir, folders[0]);
+        Offer::Later
+    });
+    assert!(s.unoffered.is_empty() && folders[0].exists());
+    std::fs::remove_dir_all(&data).expect("clean up");
+}

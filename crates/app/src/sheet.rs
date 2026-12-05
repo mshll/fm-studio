@@ -1,10 +1,11 @@
 use crate::app::LatencyReport;
 use crate::app::{Mode, Shared, State, file_name};
 use crate::dialog::{Configure, Dialog, Kind, Param, Values};
+use crate::favorites::{self, Draft};
 use crate::{multi, sheet_view};
 use fm_studio_engine::{
     BatchProgress, BatchReport, BatchSettings, Chain, DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings,
-    LoudnessPreset, LoudnessTarget, Mp3Mode, Session, Span, WavFormat, export, run_batch,
+    LoudnessPreset, LoudnessTarget, Mp3Mode, NoisePrint, Session, Span, WavFormat, export, run_batch,
 };
 use rune::{El, FileDialogOptions, Key, KeyEvent, Tx};
 use std::io;
@@ -28,6 +29,7 @@ pub enum Open {
     Export,
     Batch,
     Preferences,
+    Favorites,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +166,12 @@ pub struct Running {
     worker: Option<JoinHandle<()>>,
 }
 
+impl Running {
+    pub fn stopping(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
 #[derive(Default)]
 pub struct Batch {
     pub inputs: Vec<PathBuf>,
@@ -205,25 +213,6 @@ impl Batch {
         }
     }
 
-    pub fn move_step(&mut self, i: usize, up: bool) {
-        let j = if up { i.checked_sub(1) } else { Some(i + 1) };
-        if let Some(j) = j.filter(|j| *j < self.steps.len() && i < self.steps.len()) {
-            self.steps.swap(i, j);
-        }
-    }
-
-    pub fn configured(&mut self, configure: Configure, values: Values) {
-        match configure {
-            Configure::Add => self.steps.push(values),
-            Configure::Step(i) => {
-                if let Some(step) = self.steps.get_mut(i) {
-                    *step = values;
-                }
-            }
-            Configure::Insert { .. } | Configure::Slot { .. } => {}
-        }
-    }
-
     pub fn settings(&self) -> Option<BatchSettings> {
         Some(BatchSettings {
             inputs: self.inputs.clone(),
@@ -234,10 +223,31 @@ impl Batch {
     }
 }
 
+pub fn move_step(steps: &mut [Values], i: usize, up: bool) {
+    let j = if up { i.checked_sub(1) } else { Some(i + 1) };
+    if let Some(j) = j.filter(|j| *j < steps.len() && i < steps.len()) {
+        steps.swap(i, j);
+    }
+}
+
+pub fn configured(steps: &mut Vec<Values>, configure: Configure, values: Values) {
+    match configure {
+        Configure::Add => steps.push(values),
+        Configure::Step(i) => {
+            if let Some(step) = steps.get_mut(i) {
+                *step = values;
+            }
+        }
+        Configure::Insert { .. } | Configure::Slot { .. } => {}
+    }
+}
+
 pub struct Sheets {
     pub open: Option<Open>,
     pub export: Output,
+    pub range: Option<(Span, String)>,
     pub batch: Batch,
+    pub favorite: Draft,
     pub extra: Param,
     pub exporting: Option<Exporting>,
 }
@@ -247,7 +257,9 @@ impl Default for Sheets {
         Sheets {
             open: None,
             export: Output::default(),
+            range: None,
             batch: Batch::default(),
+            favorite: Draft::default(),
             extra: Param::new("Move takes earlier", "ms", (-1000.0, 1000.0, 1.0), 0, 0.0),
             exporting: None,
         }
@@ -259,6 +271,20 @@ impl Sheets {
         match self.open {
             Some(Open::Batch) => &mut self.batch.output,
             _ => &mut self.export,
+        }
+    }
+
+    pub fn steps(&self) -> &[Values] {
+        match self.open {
+            Some(Open::Favorites) => &self.favorite.steps,
+            _ => &self.batch.steps,
+        }
+    }
+
+    pub fn steps_mut(&mut self) -> &mut Vec<Values> {
+        match self.open {
+            Some(Open::Favorites) => &mut self.favorite.steps,
+            _ => &mut self.batch.steps,
         }
     }
 
@@ -322,10 +348,11 @@ fn stem(name: &str) -> String {
     Path::new(name).file_stem().map_or_else(|| name.to_string(), |s| s.to_string_lossy().into_owned())
 }
 
-pub fn export_name(mode: Mode, name: &str, extension: &str) -> String {
-    match mode {
-        Mode::Waveform => format!("{}.{extension}", stem(name)),
-        Mode::Multitrack => format!("{} Mixdown.{extension}", stem(name)),
+pub fn export_name(mode: Mode, name: &str, range: Option<&str>, extension: &str) -> String {
+    match (range, mode) {
+        (Some(range), _) => format!("{} {range}.{extension}", stem(name)),
+        (None, Mode::Waveform) => format!("{}.{extension}", stem(name)),
+        (None, Mode::Multitrack) => format!("{} Mixdown.{extension}", stem(name)),
     }
 }
 
@@ -340,6 +367,15 @@ pub fn can_export(s: &State) -> bool {
 }
 
 fn subject(s: &State) -> Option<(Arc<Session>, Span, String, Option<PathBuf>)> {
+    let (session, span, name, folder) = whole_subject(s)?;
+    let span = match &s.sheets.range {
+        Some((range, _)) => Span::between(range.start.min(session.frames()), range.end.min(session.frames())),
+        None => span,
+    };
+    Some((session, span, name, folder))
+}
+
+fn whole_subject(s: &State) -> Option<(Arc<Session>, Span, String, Option<PathBuf>)> {
     match s.mode {
         Mode::Waveform => {
             let doc = s.doc.as_ref()?;
@@ -410,22 +446,36 @@ pub fn view(s: &State) -> Option<El> {
 pub fn cancel(s: &mut State) {
     match (&s.sheets.open, &s.sheets.batch.run) {
         (Some(Open::Batch), Some(run)) => run.cancel.store(true, Ordering::Relaxed),
-        _ => s.sheets.open = None,
+        (Some(Open::Favorites), _) => favorites::close(s),
+        _ => close(s),
     }
 }
 
+pub fn close(s: &mut State) {
+    s.sheets.open = None;
+    s.sheets.range = None;
+}
+
+pub fn open(s: &mut State, sheet: Open) {
+    s.sheets.open = Some(sheet);
+    s.sheets.range = None;
+}
+
 pub fn open_export_range(s: &mut State, span: Span, name: String) {
-    let _ = (s, span, name);
+    if can_export(s) && !span.is_empty() {
+        open(s, Open::Export);
+        s.sheets.range = Some((span, name));
+    }
 }
 
 pub fn open_export(s: &mut State) {
     if can_export(s) {
-        s.sheets.open = Some(Open::Export);
+        open(s, Open::Export);
     }
 }
 
 pub fn open_batch(s: &mut State) {
-    s.sheets.open = Some(Open::Batch);
+    open(s, Open::Batch);
 }
 
 pub fn open_preferences(s: &mut State) {
@@ -434,7 +484,7 @@ pub fn open_preferences(s: &mut State) {
     }
     let extra = s.latency_report().extra_ms;
     s.sheets.extra.set(extra as f32);
-    s.sheets.open = Some(Open::Preferences);
+    open(s, Open::Preferences);
 }
 
 pub fn typed_ms(extra: &Param) -> i32 {
@@ -444,7 +494,7 @@ pub fn typed_ms(extra: &Param) -> i32 {
 pub fn confirm_preferences(s: &mut State) {
     let ms = typed_ms(&s.sheets.extra);
     s.set_latency_ms(ms);
-    s.sheets.open = None;
+    close(s);
 }
 
 pub fn choose_export(s: &mut State, tx: &mut Tx) {
@@ -452,9 +502,10 @@ pub fn choose_export(s: &mut State, tx: &mut Tx) {
     let Some((_, _, name, folder)) = subject(s).filter(|_| can_export(s)) else { return };
     let format = s.sheets.export.format();
     let extension = format.extension();
+    let range = s.sheets.range.as_ref().map(|(_, name)| name.as_str());
     let options = FileDialogOptions {
         title: "Export".into(),
-        file_name: Some(export_name(s.mode, &name, extension)),
+        file_name: Some(export_name(s.mode, &name, range, extension)),
         directory: folder,
         filters: vec![(format.label().into(), vec![extension.into()])],
         ..FileDialogOptions::default()
@@ -472,7 +523,7 @@ fn start_export(s: &mut State, path: PathBuf) {
     let progress = Progress::new();
     let cancel = Arc::new(AtomicBool::new(false));
     let name = file_name(&path);
-    s.sheets.open = None;
+    close(s);
     s.error = None;
     let shared = s.shared.clone();
     let (reporting, cancelled, named) = (progress.clone(), cancel.clone(), name.clone());
@@ -568,7 +619,7 @@ pub fn add_step(s: &mut State, kind: Kind) {
     }
     let values = Values::of(kind);
     if !kind.has_settings() {
-        s.sheets.batch.steps.push(values);
+        s.sheets.steps_mut().push(values);
         return;
     }
     let mut dialog = Dialog::configure(&values, Configure::Add);
@@ -579,7 +630,7 @@ pub fn add_step(s: &mut State, kind: Kind) {
 }
 
 pub fn edit_step(s: &mut State, i: usize) {
-    let Some(values) = s.sheets.batch.steps.get(i) else { return };
+    let Some(values) = s.sheets.steps().get(i) else { return };
     let mut dialog = Dialog::configure(values, Configure::Step(i));
     if values.kind == Kind::NoiseReduction {
         dialog.note = s.noise_from.clone();
@@ -593,7 +644,7 @@ pub fn confirm_configure(s: &mut State) {
     dialog.params.iter_mut().for_each(Param::commit_text);
     match configure {
         Configure::Insert { .. } | Configure::Slot { .. } => multi::rack_dialog_applied(s, configure, dialog.values()),
-        Configure::Add | Configure::Step(_) => s.sheets.batch.configured(configure, dialog.values()),
+        Configure::Add | Configure::Step(_) => configured(s.sheets.steps_mut(), configure, dialog.values()),
     }
 }
 
@@ -609,11 +660,7 @@ pub fn run_batch_sheet(s: &mut State) {
     let shared = s.shared.clone();
     let (reporting, cancelled) = (progress.clone(), cancel.clone());
     let worker = std::thread::spawn(move || {
-        let mut process = |session: Session| {
-            let whole = Span::between(0, session.frames());
-            catch_unwind(AssertUnwindSafe(|| chain.apply(session, whole, print.clone(), &cancelled).map(|(next, _)| next)))
-                .unwrap_or_else(|_| Err(io::Error::other("an effect stopped unexpectedly")))
-        };
+        let mut process = |session: Session| run_chain(&chain, session, print.clone(), &cancelled);
         let mut moved = |p: BatchProgress| {
             if let Ok(mut file) = reporting.file.lock()
                 && file.is_none_or(|f| f.file != p.file)
@@ -631,6 +678,12 @@ pub fn run_batch_sheet(s: &mut State) {
         reporting.finish(report, &shared);
     });
     s.sheets.batch.run = Some(Running { progress, cancel, at: None, percent: 0, worker: Some(worker) });
+}
+
+fn run_chain(chain: &Chain, session: Session, print: Option<Arc<NoisePrint>>, cancel: &AtomicBool) -> io::Result<Session> {
+    let whole = Span::between(0, session.frames());
+    catch_unwind(AssertUnwindSafe(|| chain.apply(session, whole, print, cancel).map(|(next, _)| next)))
+        .unwrap_or_else(|_| Err(io::Error::other("an effect stopped unexpectedly")))
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use crate::app::{Mode, State};
-use crate::{markers_ui, multi, sheet};
+use crate::{favorites, markers_ui, multi, sheet};
 use rune::{Key, KeyEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +53,15 @@ pub fn ignores_repeat(e: &KeyEvent, repeat: bool) -> bool {
 
 pub fn is_delete(e: &KeyEvent, typing: bool) -> bool {
     !typing && !e.mods.cmd && !e.mods.ctrl && !e.mods.alt && matches!(e.key, Key::Delete | Key::Backspace)
+}
+
+pub fn favorite(e: &KeyEvent) -> Option<usize> {
+    if !e.mods.alt || e.mods.cmd || e.mods.ctrl || e.mods.shift {
+        return None;
+    }
+    let Key::Text(t) = &e.key else { return None };
+    let digit = t.parse::<usize>().ok().filter(|d| (1..=favorites::SHORTCUTS).contains(d))?;
+    Some(digit - 1)
 }
 
 pub fn typing(s: &State) -> bool {

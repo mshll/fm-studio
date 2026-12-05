@@ -5,7 +5,7 @@ use crate::handles::{self, Edge};
 use crate::icons::{self, Glyph};
 use crate::record::{self, METER_W, Target};
 use crate::wave::{self, WaveView};
-use crate::{dialog_view, marker_view, multi, multi_view, sheet, theme};
+use crate::{dialog_view, favorites, marker_view, multi, multi_view, sheet, theme};
 use fm_studio_engine::WavFormat;
 use rune::{
     Color, Cursor, Cx, El, FileDialogOptions, KeyPlatform, Keybind, LineCap, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent,
@@ -26,13 +26,13 @@ const INPUT_TICKS: [f32; 4] = [-48.0, -24.0, -12.0, 0.0];
 const PLAY_TICKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
 const PLAY_METER_H: f32 = 36.0;
 const DB_LABEL_HALF_H: f32 = 7.0;
-const TOOLBAR_UNDO_MIN_W: f32 = 660.0;
-const TOOLBAR_TIME_MIN_W: f32 = 820.0;
-const TOOLBAR_INPUT_MIN_W: f32 = 960.0;
-const TOOLBAR_ZOOM_MIN_W: f32 = 1120.0;
-const TOOLBAR_SPECTRAL_MIN_W: f32 = 1020.0;
-const TOOLBAR_CLIPBOARD_MIN_W: f32 = 1280.0;
-const TOOLBAR_DELETE_MIN_W: f32 = 1340.0;
+const TOOLBAR_UNDO_MIN_W: f32 = 740.0;
+const TOOLBAR_TIME_MIN_W: f32 = 900.0;
+const TOOLBAR_INPUT_MIN_W: f32 = 1040.0;
+const TOOLBAR_ZOOM_MIN_W: f32 = 1200.0;
+const TOOLBAR_SPECTRAL_MIN_W: f32 = 1100.0;
+const TOOLBAR_CLIPBOARD_MIN_W: f32 = 1360.0;
+const TOOLBAR_DELETE_MIN_W: f32 = 1420.0;
 const TOOLBAR_MULTI_UNDO_MIN_W: f32 = 720.0;
 const TOOLBAR_MULTI_MIXDOWN_MIN_W: f32 = 780.0;
 const TOOLBAR_MULTI_SAVE_SESSION_MIN_W: f32 = 880.0;
@@ -202,7 +202,7 @@ fn toolbar(s: &State) -> El {
     let mut bar = row().key("toolbar").w_full().h(theme::BAR_H).px(12.0).gap(12.0).items_center();
     let file = file_button();
     bar = match s.mode {
-        Mode::Waveform => bar.child(group([file, edit_button(), save_button(s)]).key("file-group")),
+        Mode::Waveform => bar.child(group([file, edit_button(), favorites::button(s), save_button(s)]).key("file-group")),
         Mode::Multitrack => bar.child(file),
     };
     bar = bar.child(views(s)).child(transport(s, shown.time));

@@ -100,7 +100,7 @@ fn the_toolbar_fits_every_width_and_keeps_the_view_switch() {
             toolbar_items(name, 3000.0).into_iter().filter(|(_, _, b)| *b).map(|(k, r, _)| (k, r[2])).collect();
         for width in breakpoints() {
             let items = toolbar_items(name, width);
-            let edit = if name == "record" { &["edit"][..] } else { &[] };
+            let edit = if name == "record" { &["edit", "favorites"][..] } else { &[] };
             for key in ["file", "views", "view-wave", "view-multi", "to-start", "play", "record", "loop"].iter().chain(edit) {
                 assert!(items.iter().any(|(k, _, _)| k == key), "{name} at {width} pt lacks {key}");
             }
@@ -123,7 +123,7 @@ fn narrow_windows_drop_controls_that_the_file_menu_or_a_shortcut_still_reach() {
     let wave = shown(Mode::Waveform, 640.0);
     assert!(!wave.undo && !wave.clipboard && !wave.delete && !wave.time && !wave.zoom && !wave.input);
     let default = shown(Mode::Waveform, 1280.0);
-    assert!(default.undo && default.time && default.input && default.zoom && default.clipboard && !default.delete);
+    assert!(default.undo && default.time && default.input && default.zoom && !default.clipboard && !default.delete);
 }
 
 #[test]
