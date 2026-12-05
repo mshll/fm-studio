@@ -229,3 +229,18 @@ fn noise_reduction_refuses_a_print_of_another_rate_on_apply() {
     assert!(!s.fx.busy());
     assert_eq!(s.error.as_deref(), Some("The noise print is 48000 Hz and this file is 44100 Hz"));
 }
+
+#[test]
+fn saving_waits_for_a_running_effect() {
+    let mut s = simulated();
+    s.fx.running = Some("Normalize".into());
+    assert!(s.refuse_save());
+    assert_eq!(s.error.as_deref(), Some("Wait for Normalize to finish, then save"));
+}
+
+#[test]
+fn saving_goes_ahead_with_no_effect_running() {
+    let mut s = simulated();
+    assert!(!s.refuse_save());
+    assert_eq!(s.error, None);
+}
