@@ -173,6 +173,35 @@ fn cancelling_stops_the_run_and_leaves_no_partial_output() {
 }
 
 #[test]
+fn a_process_that_stops_for_cancel_ends_the_run_without_a_failure() {
+    let root = dir("cancel-process");
+    let (input_dir, out_dir) = (root.join("in"), root.join("out"));
+    std::fs::create_dir_all(&input_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut calls = 0;
+
+    let report = run_batch(
+        &settings(inputs(&input_dir), &out_dir, ExportFormat::Wav(WavFormat::Int16)),
+        &mut |session| {
+            calls += 1;
+            if calls == 2 {
+                cancel.store(true, Ordering::Relaxed);
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+            Ok(session)
+        },
+        &mut |_| {},
+        &cancel,
+    );
+
+    assert!(report.cancelled);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(report.written, [out_dir.join("a.wav")]);
+    assert_eq!(names(&out_dir), ["a.wav"]);
+}
+
+#[test]
 fn batch_output_names_the_file_after_the_input_stem() {
     let root = dir("names");
     std::fs::write(root.join("take.mp3"), b"x").unwrap();
