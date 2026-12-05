@@ -41,6 +41,10 @@ impl Origin {
         *self.lock() = Some(Stamp::of(path));
     }
 
+    pub fn clear(&self) {
+        *self.lock() = None;
+    }
+
     fn lock(&self) -> MutexGuard<'_, Option<Stamp>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }

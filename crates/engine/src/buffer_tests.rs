@@ -24,3 +24,13 @@ fn origin_of_a_missing_file_is_never_current() {
     assert_eq!(Origin::at(temp("missing.bin")).current(), None);
     assert_eq!(Origin::default().path(), None);
 }
+
+#[test]
+fn a_cleared_origin_has_no_path() {
+    let path = temp("cleared.bin");
+    std::fs::write(&path, b"abcd").unwrap();
+    let origin = Origin::at(path.clone());
+    origin.clear();
+    assert_eq!((origin.path(), origin.current()), (None, None));
+    std::fs::remove_file(&path).unwrap();
+}
