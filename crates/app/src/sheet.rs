@@ -333,10 +333,12 @@ pub fn export_name(mode: Mode, name: &str, extension: &str) -> String {
 }
 
 pub fn can_export(s: &State) -> bool {
-    let idle = !s.rec.is_recording() && s.sheets.exporting.is_none();
+    let idle = !s.rec.is_recording() && s.sheets.exporting.is_none() && !s.fx.busy();
     idle && match s.mode {
         Mode::Waveform => s.opening.is_none() && s.doc.as_ref().is_some_and(|d| d.frames() > 0),
-        Mode::Multitrack => s.multi.opening.is_none() && s.multi.session().is_some_and(|x| x.frames() > 0),
+        Mode::Multitrack => {
+            s.multi.opening.is_none() && s.multi.adding == 0 && s.multi.session().is_some_and(|x| x.frames() > 0)
+        }
     }
 }
 

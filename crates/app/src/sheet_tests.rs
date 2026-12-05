@@ -311,3 +311,30 @@ fn fades_are_not_batch_steps() {
     assert!(menu.find("fade-in").is_none() && menu.find("fade-out").is_none());
     assert!(menu.find("amplify").is_some());
 }
+
+#[test]
+fn export_waits_for_a_running_effect_and_for_files_being_added() {
+    let (mut s, _rx) = simulated();
+    generated(&mut s, 480);
+    s.fx.running = Some("Amplify".into());
+    assert!(!can_export(&s));
+    s.fx.running = None;
+    assert!(can_export(&s));
+    s.set_mode(Mode::Multitrack);
+    let mut session = Session::empty(48_000, 1);
+    session.add_track("Voice");
+    session.place(0, fm_studio_engine::Clip::whole(Arc::new(tone_peaks(480)), 0));
+    s.multi.set_session(session, None);
+    assert!(can_export(&s));
+    s.multi.adding = 1;
+    assert!(!can_export(&s));
+    s.multi.adding = 0;
+    s.fx.running = Some("Resample".into());
+    assert!(!can_export(&s));
+    s.stop();
+}
+
+fn tone_peaks(frames: usize) -> Peaks {
+    let wave: Vec<f32> = (0..frames).map(|i| 0.25 * (i as f32 * 0.05).sin()).collect();
+    Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![wave])))
+}
