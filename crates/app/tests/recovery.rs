@@ -120,3 +120,15 @@ fn a_take_survives_a_crash_and_lands_where_it_was_recorded() {
     assert_eq!(value(&fields, "multi_dirty"), "true");
     std::fs::remove_dir_all(&data).expect("clean up");
 }
+
+#[test]
+fn a_take_that_landed_right_before_a_crash_comes_back() {
+    let data = data_dir("landed");
+    let folder = crash(&data, "crash-landed");
+
+    let fields = recover(&data, &folder);
+    let frames: usize = value(&fields, "wave_frames").parse().expect("frames");
+    assert!(frames >= 4 * 48_000, "{frames} frames: the 3 s file lacks the take recorded at its end");
+    assert_eq!(value(&fields, "wave_dirty"), "true");
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
