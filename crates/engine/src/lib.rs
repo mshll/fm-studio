@@ -12,6 +12,7 @@ mod record;
 mod session;
 mod session_file;
 mod span;
+mod spectrum;
 mod store;
 mod wav;
 
@@ -33,5 +34,8 @@ pub use record::{Input, InputInfo, Push, RecordError, Recorder, input_devices};
 pub use session::{Clip, Fade, Session, Track};
 pub use session_file::{SessionError, load_session, save_session};
 pub use span::Span;
+pub use spectrum::{
+    Analyzer, Columns, FFT_SIZE, MIN_HZ, SPECTRUM_ROWS, Spectrogram, byte_db, hz_of_row, level_byte, row_of_hz,
+};
 pub use store::{SampleWriter, Samples, cache_dir, sweep_cache};
 pub use wav::{WavFormat, save_wav, save_wav_span, wav_format};
