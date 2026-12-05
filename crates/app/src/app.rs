@@ -386,11 +386,12 @@ impl State {
 
     fn set_doc(&mut self, opened: Opened) {
         let name = file_name(&opened.path);
-        let session = Session::single(opened.peaks, name.clone());
-        self.ensure_player(session.rate);
-        let document = Document::new(session);
-        if let Some(p) = &mut self.player {
-            p.set_session(document.session().clone());
+        let document = Document::new(Session::single(opened.peaks, name.clone()));
+        if self.mode == Mode::Waveform {
+            self.ensure_player(document.session().rate);
+            if let Some(p) = &mut self.player {
+                p.set_session(document.session().clone());
+            }
         }
         self.next_id += 1;
         self.doc = Some(Doc { id: self.next_id, name, path: opened.path, document, format: opened.format });
@@ -659,15 +660,17 @@ impl State {
         let Some(doc) = &self.doc else { return };
         let session = doc.session().clone();
         let frames = session.frames();
-        if let Some(p) = &mut self.player {
-            p.set_session(session);
+        if self.mode == Mode::Waveform {
+            if let Some(p) = &mut self.player {
+                p.set_session(session);
+            }
+            if let Some(at) = self.playhead {
+                self.playhead = Some(at.min(frames));
+            }
         }
         let span = Span::between(span.start.min(frames), span.end.min(frames));
         self.selection = (!span.is_empty()).then_some(span);
         self.cursor = span.start;
-        if let Some(at) = self.playhead {
-            self.playhead = Some(at.min(frames));
-        }
         self.viewport.clamp(frames);
         self.viewport.reveal(self.cursor, frames);
     }

@@ -167,3 +167,27 @@ fn a_session_save_that_did_not_finish_asks_about_the_file_again() {
     s.skip_file_prompt(Pending::Quit);
     assert!(!s.skips_file_prompt(&Pending::Quit));
 }
+
+#[test]
+fn an_effect_landing_in_multitrack_leaves_session_playback_alone() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 48_000));
+    let (id, base) = s.doc.as_ref().map(|d| (d.id, d.session().clone())).expect("doc");
+    s.fx.running = Some("Invert".into());
+    let generation = s.fx.next();
+    s.fx.running = None;
+    s.set_mode(Mode::Multitrack);
+    let mut session = Session::empty(44_100, 2);
+    session.add_track("Voice");
+    session.place(0, Clip::whole(generated(44_100, 44_100 * 60), 0));
+    s.multi.set_session(session, None);
+    s.multi.cursor = 44_100 * 30;
+    s.toggle_play();
+    let span = Span::between(0, 4_800);
+    let mut next = Session::clone(&base);
+    next.silence(span);
+    s.finish_fx(fx::Done { generation, doc: id, base, span, result: Ok(fx::Outcome::Edit(next, span)) });
+    let playing = s.player.as_ref().map(|p| (p.rate, p.is_playing()));
+    assert_eq!((s.playhead, playing), (Some(44_100 * 30), Some((44_100, true))));
+    s.stop();
+}
