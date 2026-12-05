@@ -1554,16 +1554,33 @@ impl State {
     }
 
     pub fn nudge(&mut self, right: bool) {
-        let step = ((self.viewport.visible() / 20.0).round() as u64).max(1);
-        let to = if right { self.cursor.saturating_add(step) } else { self.cursor.saturating_sub(step) };
-        self.move_cursor(to);
+        let (viewport, cursor) = match self.mode {
+            Mode::Waveform => (&self.viewport, self.cursor),
+            Mode::Multitrack => (&self.multi.viewport, self.multi.cursor),
+        };
+        let step = ((viewport.visible() / 20.0).round() as u64).max(1);
+        let to = if right { cursor.saturating_add(step) } else { cursor.saturating_sub(step) };
+        match self.mode {
+            Mode::Waveform => self.move_cursor(to),
+            Mode::Multitrack => self.multi.move_cursor(to),
+        }
     }
 
     pub fn escape(&mut self) {
         if self.is_playing() {
             self.stop();
-        } else {
-            self.selection = None;
+            return;
+        }
+        match self.mode {
+            Mode::Waveform => self.selection = None,
+            Mode::Multitrack => self.multi.clear_selection(),
+        }
+    }
+
+    pub fn fit(&mut self) {
+        match self.mode {
+            Mode::Waveform => self.fit_view(),
+            Mode::Multitrack => self.multi.fit(),
         }
     }
 

@@ -1652,7 +1652,6 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
         }
         Key::Text(t) if t == "=" => s.multi.zoom(0.5, marker),
         Key::Text(t) if t == "-" => s.multi.zoom(2.0, marker),
-        Key::Escape => s.multi.clear_selection(),
         _ => return false,
     }
     true
