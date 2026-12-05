@@ -174,7 +174,8 @@ fn an_adopted_take_becomes_a_source_and_its_description_goes() {
     let data = temp("adopt");
     let mut r = Recovery::claim(&data).expect("claim");
     let take = tone(4_800);
-    save_wav(&Session::single(take.clone(), ""), WavFormat::Float32, &r.take_path()).expect("backup");
+    let backup = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.25; 4_800]]))));
+    save_wav(&Session::single(backup, ""), WavFormat::Float32, &r.take_path()).expect("backup");
     r.start_take(&TakeMeta { target: TakeTarget::Waveform, at: 0, tracks: Vec::new(), rate: 48_000, latency_ms: 0.0 })
         .expect("describe");
 
@@ -182,6 +183,7 @@ fn an_adopted_take_becomes_a_source_and_its_description_goes() {
     autosave(&mut r, wave(&take));
 
     assert_eq!(files(&r.dir), vec!["lock", "src-0.wav", WAVE, WAVE_META]);
+    assert_eq!(load(&r.dir.join("src-0.wav")).expect("adopted backup").data().sample(0, 100), 0.25);
     r.close();
     std::fs::remove_dir_all(&data).expect("clean up");
 }
