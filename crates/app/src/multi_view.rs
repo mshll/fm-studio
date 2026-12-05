@@ -360,7 +360,7 @@ fn lane(s: &State, t: usize, track: &Track) -> El {
         .on_wheel(wheel)
         .on_drop_files(move |s: &mut State, paths: &[PathBuf], _: &mut Tx| multi::add_files_to(s, paths.to_vec(), Some(t)));
     for (c, clip) in track.clips.iter().enumerate() {
-        if let Some(view) = clip_el(clip, t, c, track, v, m.selected == Some((t, c))) {
+        if let Some(view) = clip_el(clip, t, c, track, v, m.highlighted() == Some((t, c))) {
             lane = lane.child(view);
         }
     }

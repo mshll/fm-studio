@@ -180,35 +180,50 @@ impl Multi {
 
     fn commit(&mut self, next: Session) {
         let span = self.span();
+        let picked = self.picked();
         let Some(doc) = &mut self.document else { return };
         doc.commit(span, next);
         self.preview = None;
-        self.settle();
+        self.reselect(picked);
     }
 
-    fn settle(&mut self) {
-        let Some(session) = self.session() else { return };
-        self.selected = self.selected.filter(|&(t, c)| is_audio(session, t, c));
+    fn picked(&self) -> Option<(usize, ClipKey)> {
+        let (t, c) = self.selected?;
+        let clip = self.session()?.tracks.get(t)?.clips.get(c)?;
+        Some((t, clip_key(clip)?))
     }
 
-    fn back(&mut self, span: Option<Span>) {
+    fn reselect(&mut self, picked: Option<(usize, ClipKey)>) {
+        self.selected = picked.and_then(|(t, key)| locate(self.session()?, t, key));
+    }
+
+    pub fn highlighted(&self) -> Option<(usize, usize)> {
+        match self.gesture {
+            Some(Gesture::Clip { landed, .. }) if self.preview.is_some() => landed,
+            _ => self.selected,
+        }
+    }
+
+    fn back(&mut self, span: Option<Span>, picked: Option<(usize, ClipKey)>) {
         let Some(span) = span else { return };
         self.preview = None;
         self.selection = (!span.is_empty()).then_some(span);
         self.cursor = span.start;
-        self.settle();
+        self.reselect(picked);
     }
 
     pub fn undo(&mut self) {
         let span = self.span();
+        let picked = self.picked();
         let back = self.document.as_mut().and_then(|d| d.undo(span));
-        self.back(back);
+        self.back(back, picked);
     }
 
     pub fn redo(&mut self) {
         let span = self.span();
+        let picked = self.picked();
         let back = self.document.as_mut().and_then(|d| d.redo(span));
-        self.back(back);
+        self.back(back, picked);
     }
 
     pub fn record(&mut self, take: Arc<Peaks>, at: u64, tracks: &[usize]) {
@@ -378,13 +393,14 @@ impl Multi {
         if cancelled {
             return;
         }
-        if let Some(Gesture::Clip { landed, .. }) = gesture {
-            self.selected = landed;
+        let landed = match gesture {
+            Some(Gesture::Clip { landed, .. }) => landed,
+            _ => self.selected,
+        };
+        if !self.session().is_some_and(|base| same_clips(base, &preview)) {
+            self.commit(Session::clone(&preview));
         }
-        if self.session().is_some_and(|base| same_clips(base, &preview)) {
-            return;
-        }
-        self.commit(Session::clone(&preview));
+        self.selected = landed;
     }
 
     pub fn press_param(&mut self, param: Param) {
@@ -489,6 +505,17 @@ fn clip_count(session: &Session) -> usize {
 fn same_mix(a: &Session, b: &Session) -> bool {
     a.master == b.master
         && a.tracks.iter().zip(&b.tracks).all(|(x, y)| x.gain == y.gain && x.pan == y.pan && x.mute == y.mute && x.solo == y.solo)
+}
+
+type ClipKey = (usize, u64, u64);
+
+fn clip_key(clip: &Clip) -> Option<ClipKey> {
+    clip.source.as_ref().map(|s| (Arc::as_ptr(s) as usize, clip.at, clip.offset))
+}
+
+fn locate(session: &Session, track: usize, key: ClipKey) -> Option<(usize, usize)> {
+    let find = |t: usize| session.tracks.get(t)?.clips.iter().position(|c| clip_key(c) == Some(key)).map(|c| (t, c));
+    find(track).or_else(|| (0..session.tracks.len()).find_map(find))
 }
 
 fn same_clips(a: &Session, b: &Session) -> bool {
