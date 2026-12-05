@@ -145,7 +145,7 @@ fn the_status_bar_names_the_version_with_nothing_open() {
 #[test]
 fn every_menu_and_tooltip_shortcut_parses() {
     let menus = ["mod+shift+n", "mod+o", "mod+s", "mod+shift+s", "mod+z", "mod+shift+z", "mod+x", "mod+c", "mod+v", "delete", "mod+t", "mod+a"];
-    let tips = ["home", "space", "shift+space", "mod+l", "-", "=", "backslash", "shift+d", "8", "9"];
+    let tips = ["home", "space", "shift+space", "mod+l", "-", "=", "backslash", "shift+d", "8", "9", "mod+k", "enter", "escape", "alt+1"];
     for keys in menus.into_iter().chain(tips) {
         assert!(keys.parse::<rune::Shortcut>().is_ok(), "{keys}");
         assert!(!keycaps(keys).is_empty(), "{keys}");
@@ -324,4 +324,50 @@ fn preferences_stay_shut_while_recording() {
     s.finish_record();
     assert!(file_menu(&s).find("preferences").expect("item").is_enabled());
     s.stop();
+}
+
+fn helps(s: State, width: f32) -> std::collections::HashMap<String, String> {
+    let mut rt = laid_out(s, (width, 760.0));
+    let helps = rt.elements().into_iter().filter_map(|e| Some((e.key?, e.help?))).collect();
+    rt.state.stop();
+    helps
+}
+
+#[test]
+fn multitrack_and_rack_buttons_have_tooltips_naming_their_shortcuts() {
+    let helps = helps(scene("mixing-rack"), 1400.0);
+    let keys = [
+        "add-files", "add-track", "split", "mixdown", "save-session", "mute-0", "solo-0", "arm-0", "fx-0", "fx-master",
+        "rack-close", "rack-add", "rack-on-0", "rack-slot-0", "rack-up-1", "rack-down-0", "rack-remove-0",
+    ];
+    for key in keys {
+        assert!(helps.get(key).is_some_and(|h| !h.is_empty()), "{key} has no tooltip");
+    }
+    for (key, spec) in [("split", "mod+k"), ("save-session", "mod+s")] {
+        for cap in keycaps(spec) {
+            assert!(helps[key].contains(&cap), "{key}: {:?} lacks {cap}", helps[key]);
+        }
+    }
+}
+
+#[test]
+fn auto_duck_buttons_name_enter_and_escape() {
+    let mut s = scene("mixing-rack");
+    crate::multi::open_duck(&mut s, 1);
+    let helps = helps(s, 1400.0);
+    assert!(helps.get("duck-voice").is_some_and(|h| !h.is_empty()));
+    for (key, spec) in [("duck-run", "enter"), ("duck-cancel", "escape")] {
+        for cap in keycaps(spec) {
+            assert!(helps[key].contains(&cap), "{key}: {:?} lacks {cap}", helps[key]);
+        }
+    }
+}
+
+#[test]
+fn the_favorites_tooltip_names_alt_and_the_digit_range() {
+    let helps = helps(loaded(1), 1280.0);
+    for cap in crate::favorites::shortcut_keys() {
+        assert!(helps["favorites"].contains(&cap), "{:?} lacks {cap}", helps["favorites"]);
+    }
+    assert_eq!(crate::favorites::shortcut_keys().last().map(String::as_str), Some("1–9"));
 }

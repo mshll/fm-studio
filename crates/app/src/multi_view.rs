@@ -2,7 +2,7 @@ use crate::app::{Mode, State, file_name};
 use crate::editor::Viewport;
 use crate::multi::envelope_edit::{self, Line};
 use crate::multi::{self, Gesture, MAX_DB, MIN_DB, Param, Part, Toggle};
-use crate::view::{Shown, button};
+use crate::view::{Shown, button, shortcut_tip, tip};
 use crate::{marker_view, sheet, theme};
 use fm_studio_engine::{Clip, Envelope, Fade, Peaks, RackTarget, Session, Track, fade_in_gain, fade_out_gain};
 use rune::{
@@ -124,14 +124,15 @@ pub fn toolbar(s: &State, shown: Shown) -> El {
     let mut bar = row()
         .gap(4.0)
         .items_center()
-        .child(button("add-files", "Add files", !s.rec.is_recording(), |_, tx| multi::add_dialog(tx)))
-        .child(button("add-track", "Add track", has, |s, _| multi::add_track(s)))
-        .child(button("split", "Split", frames > 0, |s, _| multi::split(s)));
+        .child(tip(button("add-files", "Add files", !s.rec.is_recording(), |_, tx| multi::add_dialog(tx)), "Add audio files", None))
+        .child(tip(button("add-track", "Add track", has, |s, _| multi::add_track(s)), "Add a track", None))
+        .child(shortcut_tip(button("split", "Split", frames > 0, |s, _| multi::split(s)), "mod+k"));
     if shown.mixdown {
-        bar = bar.child(button("mixdown", "Mixdown", sheet::can_export(s), |s, _| sheet::open_export(s)));
+        let mixdown = button("mixdown", "Mixdown", sheet::can_export(s), |s, _| sheet::open_export(s));
+        bar = bar.child(tip(mixdown, "Export a mixdown", None));
     }
     if shown.save_session {
-        bar = bar.child(button("save-session", "Save session", can_save, multi::save));
+        bar = bar.child(shortcut_tip(button("save-session", "Save session", can_save, multi::save), "mod+s"));
     }
     bar
 }
@@ -327,6 +328,7 @@ fn fx_button(s: &State, target: RackTarget, count: usize) -> El {
     el().key(key)
         .role("button")
         .label("Effects Rack")
+        .help("Effects rack")
         .checked(open)
         .w(FX_W)
         .h(CONTROL_H)
@@ -345,6 +347,7 @@ fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, t: usiz
         .key(key)
         .role("button")
         .label(label)
+        .help(label)
         .w(TOGGLE_W)
         .h(CONTROL_H)
         .center()

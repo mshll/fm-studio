@@ -3,6 +3,7 @@ use crate::dialog::Param;
 use crate::dialog_view::{self, Access};
 use crate::multi::{self, DuckForm};
 use crate::theme;
+use crate::view::shortcut_tip;
 use fm_studio_engine::Session;
 use rune::{El, Key, KeyEvent, PopupMenu, TextEdit, Tx, col, el, row, text};
 
@@ -48,6 +49,7 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
         .key("duck-voice")
         .role("button")
         .label("Duck under")
+        .help("Track to duck under")
         .h(28.0)
         .px(10.0)
         .items_center()
@@ -88,17 +90,20 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
     let run = if form.running {
         el().h(28.0).px(12.0).items_center().child(text("Ducking…").font(theme::LABEL).color(theme::INK_DIM))
     } else {
-        dialog_view::button("duck-run", "Duck", |s, tx| {
-            multi::run_duck(s);
-            s.sync_title(tx);
-        })
+        shortcut_tip(
+            dialog_view::button("duck-run", "Duck", |s, tx| {
+                multi::run_duck(s);
+                s.sync_title(tx);
+            }),
+            "enter",
+        )
         .default_button()
     };
     let footer = row()
         .gap(8.0)
         .items_center()
         .child(el().grow(1.0))
-        .child(dialog_view::button("duck-cancel", "Cancel", |s, _| s.multi.duck = None))
+        .child(shortcut_tip(dialog_view::button("duck-cancel", "Cancel", |s, _| s.multi.duck = None), "escape"))
         .child(run);
     el().key("duck-scrim")
         .absolute(0.0, 0.0)

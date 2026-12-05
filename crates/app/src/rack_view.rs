@@ -1,7 +1,7 @@
 use crate::app::State;
 use crate::multi::{self, Multi};
 use crate::theme;
-use crate::view::button;
+use crate::view::{button, tip};
 use fm_studio_engine::{RackTarget, Session, Slot};
 use rune::{El, Tx, col, el, row, text};
 
@@ -28,7 +28,7 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
                 .child(text(name).font(theme::TITLE).color(theme::INK).truncate())
                 .child(text("Effects Rack").font(theme::LABEL).color(theme::INK_DIM)),
         )
-        .child(button("rack-close", "Close", true, |s, _| s.multi.rack = None));
+        .child(tip(button("rack-close", "Close", true, |s, _| s.multi.rack = None), "Close the rack", None));
     let list = slots.iter().enumerate().fold(col().w_full().gap(2.0), |list, (i, slot)| {
         list.child(slot_row(target, slot, i, slots.len()))
     });
@@ -42,6 +42,7 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
             }
         });
     });
+    let add = tip(add, "Add an effect", None);
     col()
         .key("rack")
         .w(RACK_W)
@@ -62,6 +63,7 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize) -> El {
         .key(format!("rack-on-{i}"))
         .role("checkbox")
         .label(format!("{} on", kind.name()))
+        .help("Turn the effect on or off")
         .checked(on)
         .w(STEP_W)
         .h(ROW_H)
@@ -74,6 +76,7 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize) -> El {
         .key(format!("rack-slot-{i}"))
         .role("button")
         .label(kind.name())
+        .help("Edit the effect")
         .grow(1.0)
         .min_w(0.0)
         .h(ROW_H)
@@ -99,7 +102,7 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize) -> El {
 }
 
 fn step(key: String, glyph: &str, label: &str, to: Option<usize>, target: RackTarget, id: u64) -> El {
-    let b = el().key(key).role("button").label(label).w(STEP_W).h(ROW_H).center().radius(4.0);
+    let b = el().key(key).role("button").label(label).help(label).w(STEP_W).h(ROW_H).center().radius(4.0);
     let Some(to) = to else {
         return b.disabled(true).child(text(glyph).font(theme::LABEL).color(theme::INK_DIM.alpha(0.35)));
     };
@@ -114,6 +117,7 @@ fn remove(i: usize, target: RackTarget, id: u64) -> El {
     el().key(format!("rack-remove-{i}"))
         .role("button")
         .label("Remove")
+        .help("Remove")
         .w(STEP_W)
         .h(ROW_H)
         .center()

@@ -99,7 +99,7 @@ pub fn keycaps(spec: &str) -> Vec<String> {
     Keybind::new(spec).chords_on(platform).first().map(|c| c.keycaps_on(platform)).unwrap_or_default()
 }
 
-fn tip(e: El, name: &str, keys: Option<&str>) -> El {
+pub(crate) fn tip(e: El, name: &str, keys: Option<&str>) -> El {
     let e = e.help(name);
     match keys {
         Some(spec) => e.help_keys(keycaps(spec)),
@@ -107,7 +107,7 @@ fn tip(e: El, name: &str, keys: Option<&str>) -> El {
     }
 }
 
-fn shortcut_tip(e: El, spec: &str) -> El {
+pub(crate) fn shortcut_tip(e: El, spec: &str) -> El {
     e.help(Keybind::new(spec).label())
 }
 
