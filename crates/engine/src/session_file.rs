@@ -1,5 +1,6 @@
 use crate::{
-    Clip, Fade, FadeShape, LoadError, Peaks, Session, Track, WavFormat, db_to_gain, gain_to_db, load, save_wav,
+    Clip, Fade, FadeShape, LoadError, Peaks, Session, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
+    save_wav,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -19,7 +20,6 @@ pub enum SessionError {
     Io(io::Error),
     Parse(String),
     Source { path: PathBuf, error: LoadError },
-    RateMismatch { path: PathBuf, rate: u32, session: u32 },
 }
 
 impl fmt::Display for SessionError {
@@ -28,9 +28,6 @@ impl fmt::Display for SessionError {
             SessionError::Io(e) => write!(f, "could not read or write the session: {e}"),
             SessionError::Parse(e) => write!(f, "the session file is damaged: {e}"),
             SessionError::Source { path, error } => write!(f, "{}: {error}", path.display()),
-            SessionError::RateMismatch { path, rate, session } => {
-                write!(f, "{} is {rate} Hz and the session is {session} Hz", path.display())
-            }
         }
     }
 }
@@ -261,10 +258,7 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
             Some((_, peaks)) => peaks.clone(),
             None => {
                 let peaks = Arc::new(load(&full).map_err(|error| SessionError::Source { path: full.clone(), error })?);
-                let rate = peaks.data().rate;
-                if rate != file.rate {
-                    return Err(SessionError::RateMismatch { path: full, rate, session: file.rate });
-                }
+                let peaks = resample(&peaks, file.rate)?;
                 decoded.push((full, peaks.clone()));
                 peaks
             }
