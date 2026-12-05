@@ -53,3 +53,26 @@ fn an_empty_hold_sits_outside_the_bar() {
     assert!(hold_x(0.0) <= -METER_W);
     assert_eq!(hold_x(1.0), METER_W - 1.0);
 }
+
+#[test]
+fn audio_the_ring_dropped_is_reported_in_milliseconds() {
+    let mut rec = Rec::new();
+    let (recorder, mut push) = Recorder::manual(1_000, 1);
+    rec.recorder = Some(recorder);
+    rec.start(Target::Wave { doc: 1, at: 0 }).expect("start");
+    push.push(&[0.1; 5_000]);
+    let stopped = rec.stop();
+    assert_eq!(stopped.problem.as_deref(), Some("5000 ms of audio was lost"));
+}
+
+#[test]
+fn a_clean_take_reports_no_problem() {
+    let mut rec = Rec::new();
+    let (recorder, mut push) = Recorder::manual(1_000, 1);
+    rec.recorder = Some(recorder);
+    rec.start(Target::Wave { doc: 1, at: 0 }).expect("start");
+    push.push(&[0.1; 500]);
+    let stopped = rec.stop();
+    assert_eq!(stopped.problem, None);
+    assert!(stopped.take.is_ok_and(|t| t.is_some()));
+}
