@@ -1,5 +1,6 @@
 use super::*;
 use crate::{AudioData, Fade, FadeShape, Peaks, Track, render};
+use std::sync::Weak;
 
 const CHANNELS: usize = 2;
 const STEP: usize = 512;
@@ -146,10 +147,10 @@ fn hand_fed(frames: &[f32]) -> (Callback, rtrb::Producer<f32>) {
     let mut track = Track::new("a");
     track.clips.push(Clip::silence(1_000, 0));
     let session = Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 };
-    params_tx.push(Box::new(Params::of(&session))).map_err(|_| "params").unwrap();
-    let feed = Feed { generation: 1, from: 0, rings: vec![consumer], owed: vec![0] };
+    params_tx.push(Box::new(Params::of(&session, 1))).map_err(|_| "params").unwrap();
+    let feed = Feed { generation: 1, rings: vec![consumer], owed: vec![0] };
     feeds_tx.push(Box::new(feed)).map_err(|_| "feed").unwrap();
-    shared.state.store(state(1, true), Ordering::Release);
+    shared.state.store(state(0, 1, true), Ordering::Release);
     (Callback::new(1, shared, params_rx, feeds, (used_params, used_feeds)), ring)
 }
 
@@ -166,4 +167,101 @@ fn an_underrun_plays_silence_and_keeps_the_track_in_time() {
     callback.fill(&mut out);
     assert_eq!(out, [5.0, 6.0, 7.0, 8.0]);
     assert_eq!(callback.shared.underruns.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn parameters_for_the_next_feed_wait_for_that_feed() {
+    let session = Arc::new(session());
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play(0);
+    pulled(&mut pull);
+    let mut unmuted = Session::clone(&session);
+    unmuted.tracks[2].mute = false;
+
+    player.params.push(Box::new(Params::of(&unmuted, player.generation + 1))).map_err(|_| "params").unwrap();
+    let mut out = vec![9.0; STEP * CHANNELS];
+    pull.fill(&mut out);
+
+    assert_eq!(bits(&out), bits(&offline(&session, STEP as u64)));
+}
+
+#[test]
+fn a_render_that_raced_a_seek_does_not_move_the_position_back() {
+    let session = Arc::new(session());
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session);
+    player.play(0);
+    pulled(&mut pull);
+    let stale = pull.callback.shared.state.load(Ordering::Acquire);
+
+    player.play(5_000);
+    pull.callback.render_at(stale, STEP * CHANNELS);
+
+    assert_eq!(player.position(), 5_000);
+    assert!(player.is_playing());
+}
+
+fn await_released(session: &Weak<Session>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.strong_count() > 0 {
+        assert!(Instant::now() < deadline, "the stopped session is still held");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn stop_releases_the_last_played_session() {
+    let session = Arc::new(session());
+    let held = Arc::downgrade(&session);
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session);
+    player.play(0);
+    pulled(&mut pull);
+
+    player.stop();
+    player.set_session(Arc::new(Session::empty(48_000, 2)));
+
+    await_released(&held);
+}
+
+fn streamer(channels: usize) -> (Streamer, rtrb::Consumer<Box<Feed>>) {
+    let (feeds, feeds_rx) = rtrb::RingBuffer::new(4);
+    let (_used_params_tx, used_params) = rtrb::RingBuffer::new(4);
+    let (_used_feeds_tx, used_feeds) = rtrb::RingBuffer::new(4);
+    let (_jobs_tx, jobs) = mpsc::channel();
+    let shared = Arc::new(Shared::default());
+    (Streamer { jobs, feeds, used_params, used_feeds, shared, channels }, feeds_rx)
+}
+
+fn primed_frames(streamer: &mut Streamer, feeds: &mut rtrb::Consumer<Box<Feed>>) -> usize {
+    let job = Job { generation: 1, session: Arc::new(session()), from: 0 };
+    let mut buf = vec![0.0; BLOCK * streamer.channels];
+    let _source = streamer.start(job, &mut buf);
+    let feed = feeds.pop().map_err(|_| "feed").unwrap();
+    feed.rings.iter().map(rtrb::Consumer::slots).min().unwrap() / streamer.channels
+}
+
+#[test]
+fn a_new_feed_holds_at_least_8192_frames_per_track() {
+    let (mut streamer, mut feeds) = streamer(CHANNELS);
+
+    assert_eq!(primed_frames(&mut streamer, &mut feeds), 8_192);
+}
+
+#[test]
+fn a_device_asking_for_more_than_8192_frames_gets_them_primed() {
+    let (mut streamer, mut feeds) = streamer(CHANNELS);
+    streamer.shared.demand.store(20_000, Ordering::Relaxed);
+
+    assert!(primed_frames(&mut streamer, &mut feeds) >= 20_000);
+}
+
+#[test]
+fn a_stream_error_is_counted_for_the_streamer_to_report() {
+    let shared = Shared::default();
+
+    stream_failed(&shared);
+
+    assert_eq!(shared.stream_errors.load(Ordering::Relaxed), 1);
 }
