@@ -1098,3 +1098,17 @@ fn multitrack_fit_shows_the_whole_timeline() {
     assert_eq!(s.multi.viewport.start, 0.0);
     assert!((s.multi.viewport.visible() - extent).abs() < 1.0, "{} of {extent}", s.multi.viewport.visible());
 }
+
+#[test]
+fn a_multitrack_selection_past_the_last_clip_plays_only_the_selection() {
+    let mut s = one_second_session();
+    s.multi.cursor = 120_000;
+    s.multi.selection = Some(Span::between(96_000, 120_000));
+
+    s.toggle_play();
+    let playing = s.player.as_ref().is_some_and(fm_studio_engine::Player::is_playing);
+    let (playhead, cursor) = (s.playhead, s.multi.cursor);
+    s.stop();
+
+    assert_eq!((playhead, cursor, playing), (Some(96_000), 96_000, true));
+}
