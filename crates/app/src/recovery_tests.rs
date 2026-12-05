@@ -271,9 +271,9 @@ fn an_autosave_started_before_the_take_landed_keeps_its_description() {
     r.adopt_take(&take);
     rx.recv().expect("autosave finished");
 
-    assert!(r.dir.join(landed_meta(0)).is_file());
+    assert_eq!(landed_records(&r.dir).len(), 1);
     autosave(&mut r, wave(&take));
-    assert!(!r.dir.join(landed_meta(0)).exists());
+    assert!(landed_records(&r.dir).is_empty());
     r.close();
     std::fs::remove_dir_all(&data).expect("clean up");
 }
