@@ -26,7 +26,7 @@ fn sweep(dir: &Path) {
         if let Err(e) = std::fs::remove_file(entry.path())
             && e.kind() != io::ErrorKind::PermissionDenied
         {
-            eprintln!("cache sweep: {}: {e}", entry.path().display());
+            log::warn!("cache sweep: {}: {e}", entry.path().display());
         }
     }
 }
@@ -60,7 +60,7 @@ impl Drop for Mapped {
     fn drop(&mut self) {
         drop(self.map.take());
         if let Err(e) = std::fs::remove_file(&self.path) {
-            eprintln!("cache file {}: {e}", self.path.display());
+            log::warn!("cache file {}: {e}", self.path.display());
         }
     }
 }
@@ -140,7 +140,7 @@ impl Drop for Pending {
         if !self.path.as_os_str().is_empty()
             && let Err(e) = std::fs::remove_file(&self.path)
         {
-            eprintln!("cache file {}: {e}", self.path.display());
+            log::warn!("cache file {}: {e}", self.path.display());
         }
     }
 }

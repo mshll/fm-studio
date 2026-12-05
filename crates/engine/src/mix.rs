@@ -28,6 +28,7 @@ pub(crate) fn track_gains(session: &Session) -> impl Iterator<Item = TrackGains>
 pub(crate) fn layer(track: &Track, start: u64, out: &mut [f32], channels: usize, used: usize) {
     out.fill(0.0);
     let end = start + (out.len() / channels) as u64;
+    // WARNING: assumes the track's clips are sorted by `at` and do not overlap; others are skipped silently.
     let first = track.clips.partition_point(|c| c.end() <= start);
     for clip in track.clips[first..].iter().take_while(|c| c.at < end) {
         let Some(source) = &clip.source else { continue };
