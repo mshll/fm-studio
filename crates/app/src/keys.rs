@@ -47,8 +47,13 @@ pub fn is_toggle(e: &KeyEvent) -> bool {
     }
 }
 
-pub fn ignores_repeat(e: &KeyEvent, repeat: bool) -> bool {
-    repeat && is_toggle(e)
+pub fn ignores_repeat(e: &KeyEvent, repeat: bool, typing: bool) -> bool {
+    repeat && (is_toggle(e) || (!typing && is_add_marker(e)))
+}
+
+pub fn is_add_marker(e: &KeyEvent) -> bool {
+    let plain = !e.mods.cmd && !e.mods.ctrl && !e.mods.alt && !e.mods.shift;
+    plain && matches!(&e.key, Key::Text(t) if t.eq_ignore_ascii_case("m"))
 }
 
 pub fn is_delete(e: &KeyEvent, typing: bool) -> bool {

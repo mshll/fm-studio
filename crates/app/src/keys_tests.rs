@@ -187,17 +187,26 @@ fn text(t: &str) -> KeyEvent {
 fn key_repeat_never_toggles_play_record_or_loop() {
     let shift_space = KeyEvent { key: Key::Text(" ".into()), mods: Mods { shift: true, ..Mods::default() } };
     for e in [text(" "), shift_space, chord('l', false)] {
-        assert!(ignores_repeat(&e, true), "{e:?}");
-        assert!(!ignores_repeat(&e, false), "{e:?}");
+        assert!(ignores_repeat(&e, true, false), "{e:?}");
+        assert!(!ignores_repeat(&e, false, false), "{e:?}");
+    }
+}
+
+#[test]
+fn key_repeat_adds_no_more_markers_unless_typing() {
+    for e in [text("m"), text("M")] {
+        assert!(ignores_repeat(&e, true, false), "{e:?}");
+        assert!(!ignores_repeat(&e, false, false), "{e:?}");
+        assert!(!ignores_repeat(&e, true, true), "{e:?}");
     }
 }
 
 #[test]
 fn key_repeat_still_nudges() {
     for key in [Key::Left, Key::Right] {
-        assert!(!ignores_repeat(&plain(key), true));
+        assert!(!ignores_repeat(&plain(key), true, false));
     }
-    assert!(!ignores_repeat(&text("="), true));
+    assert!(!ignores_repeat(&text("="), true, false));
 }
 
 #[test]
