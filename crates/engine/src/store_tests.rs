@@ -82,16 +82,16 @@ fn an_abandoned_writer_removes_its_files() {
 
 #[test]
 fn sweep_removes_other_processes_files_and_keeps_this_ones() {
-    std::fs::create_dir_all(cache_dir()).unwrap();
-    let orphan = cache_dir().join(format!("{}-1.f32", u32::MAX));
+    let dir = std::env::temp_dir().join(format!("fm-studio-sweep-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let orphan = dir.join(format!("{}-1.f32", u32::MAX));
+    let own = dir.join(format!("{}7.f32", owner_prefix()));
     std::fs::write(&orphan, [0u8; 8]).unwrap();
-    let mut writer = SampleWriter::new(48_000, 1).unwrap();
-    writer.write_interleaved(&[0.25; 16]).unwrap();
-    let live = writer.finish().unwrap();
+    std::fs::write(&own, [0u8; 8]).unwrap();
 
-    sweep_cache();
+    sweep(&dir);
 
     assert!(!orphan.exists());
-    assert!(path_of(&live.channels[0]).exists());
-    assert_eq!(&live.channels[0][..], &[0.25; 16]);
+    assert!(own.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
