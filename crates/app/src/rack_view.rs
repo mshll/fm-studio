@@ -30,7 +30,7 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
         )
         .child(tip(button("rack-close", "Close", true, |s, _| s.multi.rack = None), "Close the rack", None));
     let list = slots.iter().enumerate().fold(col().w_full().gap(2.0), |list, (i, slot)| {
-        list.child(slot_row(target, slot, i, slots.len()))
+        list.child(slot_row(target, slot, i, slots.len(), multi::slot_runs(slot, session.rate)))
     });
     let print = multi::rack_print(s).is_some();
     let add = button("rack-add", "Add effect", true, move |s: &mut State, tx: &mut Tx| {
@@ -55,10 +55,11 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
         .child(row().child(add))
 }
 
-fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize) -> El {
+fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, runs: bool) -> El {
     let id = slot.id;
     let kind = slot.settings.kind;
     let on = !slot.bypass;
+    let help = if runs { "Edit the effect" } else { multi::STALE_PRINT };
     let check = el()
         .key(format!("rack-on-{i}"))
         .role("checkbox")
@@ -76,7 +77,7 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize) -> El {
         .key(format!("rack-slot-{i}"))
         .role("button")
         .label(kind.name())
-        .help("Edit the effect")
+        .help(help)
         .grow(1.0)
         .min_w(0.0)
         .h(ROW_H)
@@ -87,7 +88,7 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize) -> El {
         .keyboard_focus_only()
         .hover_fill(theme::CONTROL_HOVER)
         .on_press(move |s: &mut State| multi::edit_effect(s, target, id))
-        .child(text(kind.name()).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }).truncate());
+        .child(text(kind.name()).font(theme::LABEL).color(if on && runs { theme::INK } else { theme::INK_DIM }).truncate());
     row()
         .key(format!("rack-row-{i}"))
         .w_full()

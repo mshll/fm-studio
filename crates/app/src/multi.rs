@@ -6,7 +6,7 @@ use crate::settings::Favorite;
 use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
 use fm_studio_engine::{
     CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, ImportNote, Imported, Marker, NoisePrint, Peaks,
-    RackTarget, Session, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session, resample, save_session,
+    RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session, resample, save_session,
 };
 use rune::{
     Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, PopupItem, PopupMenu, TextEdit, Tx,
@@ -828,6 +828,10 @@ pub fn runs_live(kind: Kind, has_print: bool) -> bool {
     kind.is_live() && (kind != Kind::NoiseReduction || has_print)
 }
 
+pub fn slot_runs(slot: &Slot, rate: u32) -> bool {
+    slot.settings.kind != Kind::NoiseReduction || slot.print.as_ref().is_some_and(|p| p.rate() == rate && !p.power().is_empty())
+}
+
 pub fn rack_print(s: &State) -> Option<Arc<NoisePrint>> {
     let rate = s.multi.session()?.rate;
     s.noise_print.clone().filter(|p| p.rate() == rate)
@@ -839,8 +843,13 @@ pub fn rack_menu(has_print: bool, favorites: &[Favorite]) -> PopupMenu {
             .iter()
             .filter(|k| k.is_live())
             .map(|k| {
-                let title = if k.has_settings() { format!("{}…", k.name()) } else { k.name().to_string() };
-                PopupItem::new(k.id(), title).enabled(runs_live(*k, has_print))
+                let live = runs_live(*k, has_print);
+                let title = match (live, k.has_settings()) {
+                    (false, _) => format!("{} ({NEEDS_PRINT})", k.name()),
+                    (true, true) => format!("{}…", k.name()),
+                    (true, false) => k.name().to_string(),
+                };
+                PopupItem::new(k.id(), title).enabled(live)
             })
             .collect();
         if items.is_empty() { menu } else { menu.submenu(*title, PopupMenu::new().items(items)) }
@@ -853,6 +862,8 @@ pub fn rack_menu(has_print: bool, favorites: &[Favorite]) -> PopupMenu {
 }
 
 const FAVORITE: &str = "favorite-";
+const NEEDS_PRINT: &str = "needs a noise print at the session rate";
+pub const STALE_PRINT: &str = "Capture a noise print at the session rate (Shift+P), then add Noise Reduction again";
 
 pub fn left_out(kinds: &[Kind]) -> Option<String> {
     if kinds.is_empty() {
@@ -861,7 +872,7 @@ pub fn left_out(kinds: &[Kind]) -> Option<String> {
     let names: Vec<String> = kinds
         .iter()
         .map(|k| match k {
-            Kind::NoiseReduction => format!("{} (needs a noise print at the session rate)", k.name()),
+            Kind::NoiseReduction => format!("{} ({NEEDS_PRINT})", k.name()),
             _ => format!("{} (Waveform view only)", k.name()),
         })
         .collect();
