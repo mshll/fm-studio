@@ -6,7 +6,11 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let dir = std::env::temp_dir().join(format!("fm-studio-session-{name}-{}", std::process::id()));
+        Dir::under(&std::env::temp_dir(), name)
+    }
+
+    fn under(base: &Path, name: &str) -> Dir {
+        let dir = base.join(format!("fm-studio-session-{name}-{}", std::process::id()));
         if dir.exists() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
@@ -404,14 +408,24 @@ fn a_source_whose_file_is_gone_is_written_to_the_recorded_folder() {
 
 fn relative_to_cwd(path: &Path) -> PathBuf {
     let cwd = std::env::current_dir().unwrap();
-    let up = cwd.components().filter(|c| matches!(c, Component::Normal(_))).count();
-    let down = path.components().filter(|c| matches!(c, Component::Normal(_)));
-    std::iter::repeat_n(Component::ParentDir, up).chain(down).collect()
+    let shared = cwd.components().zip(path.components()).take_while(|(a, b)| a == b).count();
+    let up = cwd.components().skip(shared).map(|_| Component::ParentDir);
+    up.chain(path.components().skip(shared)).collect()
+}
+
+fn same_root_as_cwd() -> PathBuf {
+    let cwd = std::env::current_dir().unwrap();
+    let temp = std::env::temp_dir();
+    if cwd.components().next() == temp.components().next() {
+        temp
+    } else {
+        std::env::current_exe().unwrap().parent().unwrap().to_path_buf()
+    }
 }
 
 #[test]
 fn a_relative_session_path_stores_absolute_origins() {
-    let dir = Dir::new("relative");
+    let dir = Dir::under(&same_root_as_cwd(), "relative");
     write_wav(&dir.0.join("a.wav"), 48_000, &[wave(20, 0.2)]);
     let take = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![wave(20, 0.3)]))));
     let mut s = Session::empty(48_000, 1);
@@ -423,7 +437,10 @@ fn a_relative_session_path_stores_absolute_origins() {
     save_session(&s, &path).unwrap();
     let loaded = load_session(&path).unwrap();
 
-    assert!(take.data().origin.get().unwrap().is_absolute());
+    let written = dir.0.join("s Recorded").join("Vox_1.wav").canonicalize().unwrap();
+    let saved = take.data().origin.get().unwrap().clone();
     let source = loaded.tracks[0].clips[0].source.clone().unwrap();
-    assert_eq!(source.data().origin.get(), Some(&dir.0.join("s Recorded").join("Vox_1.wav")));
+    let reloaded = source.data().origin.get().unwrap().clone();
+    assert!(saved.is_absolute() && reloaded.is_absolute());
+    assert_eq!((saved.canonicalize().unwrap(), reloaded.canonicalize().unwrap()), (written.clone(), written));
 }
