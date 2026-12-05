@@ -13,6 +13,7 @@ pub const NEW_RATE: u32 = 48_000;
 pub const NEW_CHANNELS: usize = 2;
 pub const MIN_DB: f32 = -60.0;
 pub const MAX_DB: f32 = 15.0;
+pub const TOO_SHORT: &str = "The take was too short to keep";
 const DB_PER_POINT: f32 = 0.1;
 const PAN_PER_POINT: f32 = 1.0;
 const SHAPE_DY: f32 = 10.0;
@@ -579,7 +580,7 @@ pub fn place_take(session: &mut Session, take: Arc<Peaks>, at: u64, tracks: &[us
         }
         Err(own) => return Err(format!("The take is {rate} Hz and the session is {own} Hz")),
     };
-    let Some(clip) = shifted(Clip::whole(take, at), latency_frames(latency_ms, rate)) else { return Ok(false) };
+    let Some(clip) = shifted(Clip::whole(take, at), latency_frames(latency_ms, rate)) else { return Err(TOO_SHORT.into()) };
     for t in tracks {
         session.place(t, clip.clone());
     }
