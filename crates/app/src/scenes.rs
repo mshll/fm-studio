@@ -3,11 +3,14 @@ use crate::dialog::{Dialog, Kind, Values};
 use crate::favorites;
 use crate::multi::envelope_edit::Line;
 use crate::multi::{PointRef, Stats};
+use crate::plugins::Status;
 use crate::recovery;
 use crate::settings::Favorite;
 use fm_studio_engine::{
-    Chain, Clip, Duck, Envelope, Fade, FadeShape, PeakBuilder, Peaks, RackTarget, SampleWriter, Session, Span, Track, auto_duck,
+    Chain, Clip, Duck, Envelope, Fade, FadeShape, PeakBuilder, Peaks, PluginError, PluginInfo, PluginSlot, RackTarget, SampleWriter,
+    Session, Span, Track, auto_duck,
 };
+use std::path::PathBuf;
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
@@ -21,6 +24,7 @@ pub const SCENES: &[Scene] = &[
     ("multitrack", multitrack),
     ("mixing", mixing),
     ("mixing-rack", mixing_rack),
+    ("mixing-rack-plugins", mixing_rack_plugins),
     ("mixing-envelope", mixing_envelope),
     ("markers-wave", markers_wave),
     ("favorites", favorites_sheet),
@@ -294,6 +298,28 @@ fn mixing_rack(s: &mut State) {
     s.multi.set_session(session, None);
     s.set_mode(Mode::Multitrack);
     s.multi.rack = Some(RackTarget::Track(0));
+    s.multi.viewport.width = 798.0;
+    s.multi.fit();
+    s.multi.selected = Some((0, 0));
+    s.multi.cursor = frames(4.0);
+}
+
+fn mixing_rack_plugins(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    s.set_mode(Mode::Multitrack);
+    let mut session = mixed();
+    let target = RackTarget::Track(0);
+    let plugin = |name: &str| {
+        let path = PathBuf::from(format!("VST3/{name}.vst3"));
+        let info = PluginInfo { path, class_id: "0".repeat(32), name: name.into(), vendor: String::new(), version: "1.0".into() };
+        PluginSlot { info, state: Default::default(), latency: 0 }
+    };
+    let ids = [plugin("Room Reverb"), plugin("De-Esser")].map(|p| (p.info.path.clone(), session.insert_plugin(target, 2, p)));
+    s.multi.set_session(session, None);
+    let [(reverb, Some(reverb_id)), (esser, Some(esser_id))] = ids else { return };
+    s.plugins.mark(reverb_id, &reverb, Status::Live { editor: true });
+    s.plugins.mark(esser_id, &esser, Status::Failed(format!("Could not load: {}", PluginError::Missing(esser.clone()))));
+    s.multi.rack = Some(target);
     s.multi.viewport.width = 798.0;
     s.multi.fit();
     s.multi.selected = Some((0, 0));
