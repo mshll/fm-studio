@@ -1,11 +1,10 @@
 use crate::app::LatencyReport;
 use crate::app::{Mode, Shared, State, file_name};
 use crate::dialog::{Configure, Dialog, Kind, Param, Values};
-use crate::fx::Outcome;
 use crate::{multi, sheet_view};
 use fm_studio_engine::{
-    BatchProgress, BatchReport, BatchSettings, DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings,
-    LoudnessPreset, LoudnessTarget, Mp3Mode, NoisePrint, Session, Span, WavFormat, export, run_batch,
+    BatchProgress, BatchReport, BatchSettings, Chain, DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings,
+    LoudnessPreset, LoudnessTarget, Mp3Mode, Session, Span, WavFormat, export, run_batch,
 };
 use rune::{El, FileDialogOptions, Key, KeyEvent, Tx};
 use std::io;
@@ -268,31 +267,6 @@ impl Sheets {
             Field::Ceiling => &mut self.output_mut().ceiling,
             Field::Extra => &mut self.extra,
         }
-    }
-}
-
-pub struct Recipe {
-    pub steps: Vec<Values>,
-    pub print: Option<Arc<NoisePrint>>,
-}
-
-impl Recipe {
-    pub fn apply(&self, mut session: Session, cancel: &AtomicBool) -> io::Result<Session> {
-        for step in &self.steps {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-            }
-            if step.kind == Kind::NoiseReduction
-                && let Some(print) = self.print.as_ref().filter(|p| p.rate() != session.rate)
-            {
-                return Err(io::Error::other(format!("the noise print is {} Hz and this file is {} Hz", print.rate(), session.rate)));
-            }
-            let work = step.work(self.print.clone()).ok_or_else(|| io::Error::other(format!("{} needs a noise print", step.kind.name())))?;
-            if let Outcome::Edit(next, _) = work(&session, Span::between(0, session.frames()))? {
-                session = next;
-            }
-        }
-        Ok(session)
     }
 }
 
@@ -588,7 +562,7 @@ pub fn add_step(s: &mut State, kind: Kind) {
         return;
     }
     let values = Values::of(kind);
-    if !kind.has_dialog() {
+    if !kind.has_settings() {
         s.sheets.batch.steps.push(values);
         return;
     }
@@ -618,7 +592,8 @@ pub fn confirm_configure(s: &mut State) {
 pub fn run_batch_sheet(s: &mut State) {
     s.sheets.batch.output.commit_text();
     let Some(settings) = s.sheets.batch.settings().filter(|_| s.sheets.batch.can_run()) else { return };
-    let recipe = Recipe { steps: s.sheets.batch.steps.clone(), print: s.noise_print.clone() };
+    let chain = Chain { steps: s.sheets.batch.steps.clone() };
+    let print = s.noise_print.clone();
     let progress = Progress::new();
     let cancel = Arc::new(AtomicBool::new(false));
     s.sheets.batch.report = None;
@@ -627,7 +602,8 @@ pub fn run_batch_sheet(s: &mut State) {
     let (reporting, cancelled) = (progress.clone(), cancel.clone());
     let worker = std::thread::spawn(move || {
         let mut process = |session: Session| {
-            catch_unwind(AssertUnwindSafe(|| recipe.apply(session, &cancelled)))
+            let whole = Span::between(0, session.frames());
+            catch_unwind(AssertUnwindSafe(|| chain.apply(session, whole, print.clone(), &cancelled).map(|(next, _)| next)))
                 .unwrap_or_else(|_| Err(io::Error::other("an effect stopped unexpectedly")))
         };
         let mut moved = |p: BatchProgress| {

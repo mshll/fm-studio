@@ -1178,7 +1178,7 @@ impl State {
         if !self.can_apply_effect() {
             return;
         }
-        if kind.has_dialog() {
+        if kind.has_settings() {
             self.open_effect(kind);
             return;
         }
@@ -1189,7 +1189,7 @@ impl State {
             self.commit(next, span);
             return;
         }
-        if let Some(work) = kind.work() {
+        if let Some(work) = crate::dialog::instant_work(kind) {
             self.start_job(kind.name(), self.effect_span(), work, false);
         }
     }

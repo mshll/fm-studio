@@ -221,7 +221,7 @@ fn batch(s: &State) -> El {
             if running {
                 return r;
             }
-            if v.kind.has_dialog() {
+            if v.kind.has_settings() {
                 r = r.child(small_button(format!("batch-step-edit-{i}"), "Edit", "Edit", move |s, _| sheet::edit_step(s, i)));
             }
             if i > 0 {
