@@ -76,3 +76,14 @@ fn a_clean_take_reports_no_problem() {
     assert_eq!(stopped.problem, None);
     assert!(stopped.take.is_ok_and(|t| t.is_some()));
 }
+
+#[test]
+fn a_drop_shorter_than_a_millisecond_is_still_reported() {
+    let mut rec = Rec::new();
+    let (recorder, mut push) = Recorder::manual(48_000, 1);
+    rec.recorder = Some(recorder);
+    rec.start(Target::Wave { doc: 1, at: 0 }).expect("start");
+    push.push(&vec![0.1; 48_000 * 4 + 10]);
+    let stopped = rec.stop();
+    assert_eq!(stopped.problem.as_deref(), Some("4001 ms of audio was lost"));
+}
