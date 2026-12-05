@@ -66,7 +66,8 @@ fn a_later_launch_opens_its_first_argument_against_its_own_folder() {
 
 #[test]
 fn a_later_launch_keeps_an_absolute_path_and_ignores_an_empty_one() {
-    let args = [OsString::from("D:/mix/final.wav")];
-    assert_eq!(launch_path(&args, Some(Path::new("C:/audio"))), Some(PathBuf::from("D:/mix/final.wav")));
+    let absolute = std::env::temp_dir().join("mix").join("final.wav");
+    let args = [absolute.clone().into_os_string()];
+    assert_eq!(launch_path(&args, Some(Path::new("C:/audio"))), Some(absolute));
     assert_eq!(launch_path(&[], Some(Path::new("C:/audio"))), None);
 }
