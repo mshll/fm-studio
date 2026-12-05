@@ -1,5 +1,6 @@
 use super::*;
-use crate::{AudioData, Clip, Peaks, Span, Track, load};
+use crate::{AudioData, Clip, Peaks, Span, Track, load, render_all};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 fn dir(name: &str) -> PathBuf {

@@ -1,0 +1,315 @@
+use super::*;
+use crate::{AudioData, Peaks, load, loudness, true_peak_db};
+use std::f64::consts::TAU;
+use std::sync::Arc;
+
+fn dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fm-studio-export-{name}-{}", std::process::id()));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn session(rate: u32, channels: Vec<Vec<f32>>) -> Session {
+    Session::single(Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(rate, channels)))), "a")
+}
+
+fn tone(rate: u32, frames: usize, channels: usize) -> Session {
+    let channel = |c: usize| -> Vec<f32> {
+        (0..frames)
+            .map(|i| {
+                let t = i as f64 / f64::from(rate);
+                (0.4 * (TAU * (330.0 + 110.0 * c as f64) * t).sin() + 0.1 * (TAU * 2_500.0 * t).sin()) as f32
+            })
+            .collect()
+    };
+    session(rate, (0..channels).map(channel).collect())
+}
+
+fn speech(rate: u32, seconds: f64) -> Session {
+    let frames = (f64::from(rate) * seconds) as usize;
+    let channel = |spread: f64| -> Vec<f32> {
+        let mut noise = 0x2545_F491_u32;
+        (0..frames)
+            .map(|i| {
+                let t = i as f64 / f64::from(rate);
+                let syllable = t % 0.35;
+                let envelope = if syllable < 0.25 { (TAU * syllable / 0.5).sin().powi(2) } else { 0.0 };
+                let f0 = 120.0 + 30.0 * (TAU * 0.7 * t).sin();
+                let voice: f64 = (1..=8).map(|h| (TAU * f0 * h as f64 * t).sin() / h as f64).sum();
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let hiss = f64::from(noise) / f64::from(u32::MAX) - 0.5;
+                let since = t % 1.3;
+                let burst = (1.0 - since / 0.004) * 0.9 * (TAU * 900.0 * spread * since).cos();
+                let plosive = if since < 0.004 { burst } else { 0.0 };
+                (0.12 * envelope * voice + 0.01 * hiss + plosive) as f32
+            })
+            .collect()
+    };
+    session(rate, vec![channel(1.0), channel(1.1)])
+}
+
+fn whole(session: &Session) -> Span {
+    Span::between(0, session.frames())
+}
+
+fn settings(format: ExportFormat) -> ExportSettings {
+    ExportSettings { format, loudness: None }
+}
+
+fn exported(session: &Session, format: ExportFormat, dir: &Path) -> Peaks {
+    let path = dir.join(format!("out.{}", format.extension()));
+    export(session, whole(session), &settings(format), &path, &mut |_| true).unwrap();
+    load(&path).unwrap()
+}
+
+fn files(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
+}
+
+fn decoded_session(peaks: Peaks) -> Session {
+    Session::single(Arc::new(peaks), "decoded")
+}
+
+const LENGTHS: [usize; 2] = [45_000, 1_000];
+
+#[test]
+fn every_format_decodes_at_the_input_rate_and_exact_length() {
+    let formats = [
+        ExportFormat::Wav(WavFormat::Int16),
+        ExportFormat::Wav(WavFormat::Float32),
+        ExportFormat::Mp3(Mp3Mode::Cbr(192)),
+        ExportFormat::Mp3(Mp3Mode::Cbr(320)),
+        ExportFormat::Mp3(Mp3Mode::Vbr(2)),
+        ExportFormat::Flac { bits: 16 },
+        ExportFormat::Flac { bits: 24 },
+        ExportFormat::Vorbis { quality: 6.0 },
+    ];
+    let dir = dir("formats");
+    for channels in [1, 2] {
+        for frames in LENGTHS {
+            let input = tone(44_100, frames, channels);
+            for format in formats {
+                let peaks = exported(&input, format, &dir);
+
+                let got = (peaks.data().rate, peaks.data().channels.len(), peaks.data().frames());
+                assert_eq!(got, (44_100, channels, frames), "{format:?}, {channels} channels, {frames} frames");
+            }
+        }
+    }
+}
+
+#[test]
+fn lossy_formats_keep_the_loudness_of_the_input() {
+    let input = tone(48_000, 96_000, 2);
+    let want = loudness(&input, Span::at(0));
+    let dir = dir("lossy");
+    for format in [
+        ExportFormat::Mp3(Mp3Mode::Cbr(128)),
+        ExportFormat::Mp3(Mp3Mode::Cbr(320)),
+        ExportFormat::Mp3(Mp3Mode::Vbr(4)),
+        ExportFormat::Vorbis { quality: 3.0 },
+    ] {
+        let got = loudness(&decoded_session(exported(&input, format, &dir)), Span::at(0));
+
+        assert!((got - want).abs() < 0.2, "{format:?}: {got} vs {want}");
+    }
+}
+
+#[test]
+fn flac_decodes_to_the_quantised_input() {
+    let input = tone(48_000, 10_007, 2);
+    let mut want = vec![0.0; 10_007 * 2];
+    render_all(&input, 0, &mut want, 2);
+    let dir = dir("flac");
+    for (bits, lsb) in [(16, 1.5 / 32_768.0), (24, 1.0 / 8_388_608.0)] {
+        let peaks = exported(&input, ExportFormat::Flac { bits }, &dir);
+
+        let data = peaks.data();
+        let worst = (0..data.frames())
+            .flat_map(|i| (0..2).map(move |c| (i, c)))
+            .map(|(i, c)| (data.channels[c][i] - want[i * 2 + c]).abs())
+            .fold(0.0, f32::max);
+        assert!(worst <= lsb, "{bits}-bit off by {worst}");
+    }
+}
+
+#[test]
+fn mp3_above_48_khz_decodes_resampled_to_48_khz() {
+    let dir = dir("mp3-96k");
+    for (rate, to) in [(96_000, 48_000), (88_200, 44_100)] {
+        let input = tone(rate, 50_001, 2);
+
+        let peaks = exported(&input, ExportFormat::Mp3(Mp3Mode::Cbr(256)), &dir);
+
+        let frames = Resampler::output_frames(rate, to, 50_001) as usize;
+        assert_eq!((peaks.data().rate, peaks.data().frames()), (to, frames), "{rate}");
+    }
+}
+
+#[test]
+fn mp3_refuses_more_than_two_channels_before_writing() {
+    let dir = dir("mp3-surround");
+    let path = dir.join("out.mp3");
+    let mp3 = settings(ExportFormat::Mp3(Mp3Mode::Cbr(192)));
+
+    let err = export(&tone(48_000, 1_000, 3), Span::between(0, 1_000), &mp3, &path, &mut |_| true);
+
+    assert!(matches!(err, Err(ExportError::Unsupported(_))), "{err:?}");
+    assert!(files(&dir).is_empty());
+}
+
+#[test]
+fn a_span_exports_only_that_range() {
+    let input = tone(48_000, 20_000, 2);
+    let path = dir("span").join("part.flac");
+    let flac = settings(ExportFormat::Flac { bits: 24 });
+
+    export(&input, Span::between(5_000, 12_000), &flac, &path, &mut |_| true).unwrap();
+
+    assert_eq!(load(&path).unwrap().data().frames(), 7_000);
+}
+
+fn leveled(input: &Session, target: LoudnessTarget, format: WavFormat, dir: &Path) -> (f64, f32) {
+    let path = dir.join(format!("{}-{format:?}.wav", target.lufs));
+    let settings = ExportSettings { format: ExportFormat::Wav(format), loudness: Some(target) };
+
+    export(input, whole(input), &settings, &path, &mut |_| true).unwrap();
+
+    let out = decoded_session(load(&path).unwrap());
+    (loudness(&out, Span::at(0)), true_peak_db(&out, Span::at(0)))
+}
+
+#[test]
+fn every_loudness_preset_lands_on_target_under_the_ceiling() {
+    let input = speech(48_000, 8.0);
+    let source = loudness(&input, Span::at(0));
+    let source_peak = true_peak_db(&input, Span::at(0));
+    let dir = dir("presets");
+    println!("source {source:.2} LUFS, {source_peak:.2} dBTP");
+    assert!(source_peak - (source as f32) > 18.0, "not high-crest: {source} LUFS, {source_peak} dBTP");
+    let formats = [WavFormat::Float32, WavFormat::Int24, WavFormat::Float32];
+    for (preset, format) in LoudnessPreset::ALL.into_iter().zip(formats) {
+        let target = preset.target(DEFAULT_CEILING_DBTP);
+
+        let (lufs, peak) = leveled(&input, target, format, &dir);
+
+        println!("{}: {lufs:.3} LUFS, {peak:.3} dBTP, gain {:.1} dB", preset.label(), f64::from(target.lufs) - source);
+        assert!((lufs - f64::from(target.lufs)).abs() <= 0.5, "{preset:?}: {lufs}");
+        assert!(peak <= target.ceiling_dbtp, "{preset:?}: {peak}");
+    }
+    let music = LoudnessPreset::Music.target(DEFAULT_CEILING_DBTP);
+    assert!(source_peak + (music.lufs - source as f32) > music.ceiling_dbtp + 6.0);
+}
+
+#[test]
+fn a_target_the_ceiling_cannot_allow_keeps_the_ceiling() {
+    let input = speech(48_000, 4.0);
+    let target = LoudnessTarget { lufs: -3.0, ceiling_dbtp: -6.0 };
+
+    let (lufs, peak) = leveled(&input, target, WavFormat::Float32, &dir("ceiling"));
+
+    println!("{lufs:.2} LUFS, {peak:.3} dBTP");
+    assert!(peak <= -6.0, "{peak}");
+}
+
+#[test]
+fn silence_and_short_spans_are_unmeasurable_and_write_nothing() {
+    let dir = dir("unmeasurable");
+    let path = dir.join("out.wav");
+    let settings = ExportSettings {
+        format: ExportFormat::Wav(WavFormat::Float32),
+        loudness: Some(LoudnessPreset::Podcast.target(DEFAULT_CEILING_DBTP)),
+    };
+    let silent = session(48_000, vec![vec![0.0; 96_000]]);
+    let short = tone(48_000, 18_000, 2);
+
+    for input in [silent, short] {
+        let err = export(&input, whole(&input), &settings, &path, &mut |_| true);
+
+        assert!(matches!(err, Err(ExportError::Unmeasurable)), "{err:?}");
+    }
+    assert!(files(&dir).is_empty());
+}
+
+#[test]
+fn cancelling_leaves_no_file_in_any_format_or_pass() {
+    let input = speech(48_000, 2.0);
+    let (scratch, dir) = (dir("cancel-scratch"), dir("cancel"));
+    let leveled = Some(LoudnessPreset::Broadcast.target(DEFAULT_CEILING_DBTP));
+    for (format, loudness) in [
+        (ExportFormat::Wav(WavFormat::Int24), None),
+        (ExportFormat::Mp3(Mp3Mode::Cbr(192)), None),
+        (ExportFormat::Flac { bits: 16 }, None),
+        (ExportFormat::Vorbis { quality: 6.0 }, None),
+        (ExportFormat::Flac { bits: 24 }, leveled),
+    ] {
+        let settings = ExportSettings { format, loudness };
+        let name = format!("out.{}", format.extension());
+        let mut blocks = 0;
+        export(&input, whole(&input), &settings, &scratch.join(&name), &mut |_| {
+            blocks += 1;
+            true
+        })
+        .unwrap();
+        for last in [1, blocks / 2, blocks] {
+            let mut calls = 0;
+
+            let err = export(&input, whole(&input), &settings, &dir.join(&name), &mut |_| {
+                calls += 1;
+                calls < last
+            });
+
+            assert!(matches!(err, Err(ExportError::Cancelled)), "{format:?} at {last} of {blocks}: {err:?}");
+            assert!(files(&dir).is_empty(), "{format:?} at {last} of {blocks}: {:?}", files(&dir));
+        }
+    }
+}
+
+#[test]
+fn progress_rises_to_one_across_every_pass() {
+    let input = speech(48_000, 2.0);
+    let path = dir("progress").join("out.wav");
+    let settings = ExportSettings {
+        format: ExportFormat::Wav(WavFormat::Float32),
+        loudness: Some(LoudnessPreset::Music.target(DEFAULT_CEILING_DBTP)),
+    };
+    let mut seen = Vec::new();
+
+    export(&input, whole(&input), &settings, &path, &mut |f| {
+        seen.push(f);
+        true
+    })
+    .unwrap();
+
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
+    assert!(seen.iter().all(|f| (0.0..=1.0).contains(f)));
+    assert_eq!(seen.last(), Some(&1.0));
+}
+
+#[test]
+fn labels_and_extensions_name_each_format() {
+    let names: Vec<_> = [
+        ExportFormat::Wav(WavFormat::Int24),
+        ExportFormat::Mp3(Mp3Mode::Vbr(0)),
+        ExportFormat::Flac { bits: 16 },
+        ExportFormat::Vorbis { quality: 6.0 },
+    ]
+    .iter()
+    .map(|f| (f.label(), f.extension()))
+    .collect();
+
+    assert_eq!(names, [("WAV", "wav"), ("MP3", "mp3"), ("FLAC", "flac"), ("OGG Vorbis", "ogg")]);
+    assert_eq!(LoudnessPreset::ALL.map(LoudnessPreset::lufs), [-16.0, -23.0, -14.0]);
+}
+
+#[test]
+fn mp3_rates_snap_to_the_nearest_legal_rate() {
+    let got = [8_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 64_000, 37_800].map(mp3_rate);
+
+    assert_eq!(got, [8_000, 44_100, 48_000, 44_100, 48_000, 44_100, 48_000, 48_000, 32_000]);
+}
