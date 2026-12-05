@@ -4,7 +4,7 @@ use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::ops::Deref;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const SAMPLE_BYTES: usize = size_of::<f32>();
@@ -16,7 +16,11 @@ pub fn cache_dir() -> PathBuf {
 }
 
 pub fn sweep_cache() {
-    let Ok(entries) = std::fs::read_dir(cache_dir()) else { return };
+    sweep(&cache_dir());
+}
+
+fn sweep(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
     let own = owner_prefix();
     for entry in entries.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with(&own)) {
         if let Err(e) = std::fs::remove_file(entry.path())
