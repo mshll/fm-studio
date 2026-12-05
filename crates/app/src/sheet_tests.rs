@@ -370,3 +370,46 @@ fn batch_errors_show_inside_the_batch_sheet() {
     let line = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("The file dialog failed: gone")).expect("error line");
     assert!(line.rect[1] >= sheet[1] && line.rect[1] + line.rect[3] <= sheet[1] + sheet[3]);
 }
+
+const BATCH_SETTINGS: [&str; 8] =
+    ["batch-add-files", "batch-add-folder", "batch-add-effect", "format-1", "format-option-0", "loudness-1", "batch-folder", "batch-overwrite"];
+
+fn press(rt: &mut rune::Runtime<State>, key: &str) {
+    let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect("element by key");
+    let (x, y) = (e.rect[0] + e.rect[2] * 0.5, e.rect[1] + e.rect[3] * 0.5);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0);
+}
+
+#[test]
+fn the_batch_settings_lock_while_a_run_goes() {
+    let mut s = State::new();
+    open_batch(&mut s);
+    let mut rt = runtime(s);
+    let inert = |rt: &rune::Runtime<State>, key: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).inert
+    };
+    assert!(BATCH_SETTINGS.iter().all(|k| !inert(&rt, k)));
+    rt.state.sheets.batch.run =
+        Some(Running { progress: Progress::new(), cancel: Arc::new(AtomicBool::new(false)), at: None, percent: 0 });
+    rt.frame(1.0);
+    for key in BATCH_SETTINGS {
+        assert!(inert(&rt, key), "{key} stays live during a run");
+    }
+    press(&mut rt, "batch-overwrite");
+    press(&mut rt, "format-1");
+    press(&mut rt, "loudness-1");
+    let b = &rt.state.sheets.batch;
+    assert_eq!((b.overwrite, b.output.format, b.output.loudness), (false, 0, 0));
+    assert_eq!(rt.state.sheets.open, Some(Open::Batch));
+    assert!(b.run.as_ref().is_some_and(|r| !r.cancel.load(Ordering::Relaxed)));
+}
+
+#[test]
+fn files_picked_during_a_run_are_not_added() {
+    let mut b = Batch::default();
+    b.run = Some(Running { progress: Progress::new(), cancel: Arc::new(AtomicBool::new(false)), at: None, percent: 0 });
+    b.add_inputs([PathBuf::from("a.wav")]);
+    assert!(b.inputs.is_empty());
+}

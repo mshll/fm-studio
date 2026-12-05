@@ -13,6 +13,7 @@ const LABEL_W: f32 = 128.0;
 const LIST_MAX_H: f32 = 120.0;
 const ROW_H: f32 = 26.0;
 const SMALL_BUTTON_H: f32 = 22.0;
+const LOCKED_OPACITY: f32 = 0.5;
 
 pub fn view(s: &State) -> Option<El> {
     let panel = match s.sheets.open? {
@@ -174,6 +175,10 @@ fn list_row(key: String) -> El {
     row().key(key).w_full().h(ROW_H).px(10.0).gap(4.0).items_center()
 }
 
+fn locked(e: El, running: bool) -> El {
+    if running { e.inert().opacity(LOCKED_OPACITY) } else { e }
+}
+
 pub fn effect_menu(has_print: bool) -> PopupMenu {
     GROUPS.iter().fold(PopupMenu::new(), |menu, (title, kinds)| {
         let items = kinds
@@ -240,6 +245,7 @@ fn batch(s: &State) -> El {
             }
         });
     });
+    let add_effect = locked(add_effect, running);
     let folder = b.folder.as_ref().map_or(el().grow(1.0), |f| {
         text(f.display().to_string()).font(theme::NUM).color(theme::INK).truncate().grow(1.0)
     });
@@ -248,7 +254,10 @@ fn batch(s: &State) -> El {
         .gap(8.0)
         .items_center()
         .child(folder)
-        .child(small_button("batch-folder".into(), "Choose…", "Choose output folder", |_, tx| sheet::choose_folder(tx)));
+        .child(locked(
+            small_button("batch-folder".into(), "Choose…", "Choose output folder", |_, tx| sheet::choose_folder(tx)),
+            running,
+        ));
     let mut panel = col()
         .key("batch-sheet")
         .label("Batch Process")
@@ -262,14 +271,18 @@ fn batch(s: &State) -> El {
                     [
                         small_button("batch-add-files".into(), "Add files…", "Add files", |_, tx| sheet::add_files(tx)),
                         small_button("batch-add-folder".into(), "Add folder…", "Add folder", |_, tx| sheet::add_folder(tx)),
-                    ],
+                    ]
+                    .map(|b| locked(b, running)),
                 ))
                 .child(list("batch-files", files, "No files yet")),
         )
         .child(col().gap(6.0).child(section("Effects", [add_effect])).child(list("batch-steps", steps, "No effects")))
-        .child(output(&b.output))
+        .child(locked(output(&b.output), running))
         .child(labeled("Folder", folder))
-        .child(checkbox("batch-overwrite", "Overwrite existing files", b.overwrite, |s| s.sheets.batch.overwrite = !s.sheets.batch.overwrite));
+        .child(locked(
+            checkbox("batch-overwrite", "Overwrite existing files", b.overwrite, |s| s.sheets.batch.overwrite = !s.sheets.batch.overwrite),
+            running,
+        ));
     if let Some(e) = &b.error {
         panel = panel.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).wrap());
     }
