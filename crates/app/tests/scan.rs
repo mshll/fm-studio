@@ -18,14 +18,20 @@ fn scan(bundle: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fm-studio")).arg("--scan-vst3").arg(bundle).output().expect("run fm-studio")
 }
 
+fn answer(out: &Output) -> Result<Vec<PluginInfo>, String> {
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().skip_while(|l| l.trim() != "fm-studio-scan-answer").nth(1).expect("an answer after the marker");
+    serde_json::from_str(line).expect("json answer")
+}
+
 #[test]
-fn scanning_a_bundle_prints_only_its_classes_as_json() {
+fn scanning_a_bundle_prints_its_classes_as_json_after_a_marker() {
     let bundle = test_plugin::install(&temp("good"));
 
     let out = scan(&bundle);
 
     assert_eq!(out.status.code(), Some(0));
-    let classes: Vec<PluginInfo> = serde_json::from_slice(&out.stdout).expect("only json on stdout");
+    let classes = answer(&out).expect("classes");
     assert_eq!(classes, scan_bundle(&bundle).expect("scanned"));
     assert_eq!(classes.iter().map(|c| c.class_id.as_str()).collect::<Vec<_>>(), vec![test_plugin::CLASS_ID]);
 }
@@ -35,5 +41,5 @@ fn scanning_a_missing_bundle_prints_the_reason_and_fails() {
     let out = scan(&temp("missing").join("Gone.vst3"));
 
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "the plugin file is missing");
+    assert_eq!(answer(&out), Err("the plugin file is missing".to_string()));
 }

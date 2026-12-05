@@ -141,6 +141,7 @@ pub struct Multi {
     imported: Option<PathBuf>,
     notes: Vec<ImportNote>,
     generation: u64,
+    layout: u64,
     levels: [f32; 2],
     after: Option<Pending>,
     inbox: Arc<Mutex<Vec<Done>>>,
@@ -171,6 +172,7 @@ impl Multi {
             imported: None,
             notes: Vec::new(),
             generation: 0,
+            layout: 0,
             levels: [0.0; 2],
             after: None,
             inbox: Arc::new(Mutex::new(Vec::new())),
@@ -285,6 +287,14 @@ impl Multi {
         self.generation
     }
 
+    pub fn layout(&self) -> u64 {
+        self.layout
+    }
+
+    fn track_count(&self) -> usize {
+        self.session().map_or(0, |s| s.tracks.len())
+    }
+
     pub fn commit(&mut self, next: Session) {
         let span = self.span();
         let picked = self.picked();
@@ -330,8 +340,11 @@ impl Multi {
         }
     }
 
-    fn back(&mut self, span: Option<Span>, picked: Option<(usize, ClipKey)>) {
+    fn back(&mut self, span: Option<Span>, picked: Option<(usize, ClipKey)>, tracks: usize) {
         let Some(span) = span else { return };
+        if self.track_count() != tracks {
+            self.layout += 1;
+        }
         self.preview = None;
         self.gesture = None;
         self.point = None;
@@ -344,15 +357,17 @@ impl Multi {
     pub fn undo(&mut self) {
         let span = self.span();
         let picked = self.picked();
+        let tracks = self.track_count();
         let back = self.document.as_mut().and_then(|d| d.undo(span));
-        self.back(back, picked);
+        self.back(back, picked, tracks);
     }
 
     pub fn redo(&mut self) {
         let span = self.span();
         let picked = self.picked();
+        let tracks = self.track_count();
         let back = self.document.as_mut().and_then(|d| d.redo(span));
-        self.back(back, picked);
+        self.back(back, picked, tracks);
     }
 
     pub fn record(&mut self, take: Arc<Peaks>, at: u64, tracks: &[usize], latency_ms: f64) -> Result<(), String> {

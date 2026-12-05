@@ -70,7 +70,7 @@ fn face(s: &State, slot: &Slot, rate: u32) -> Face {
     };
     let name = plugin.info.name.clone();
     match s.plugins.status(slot.id, &plugin.info.path) {
-        Some(Status::Failed(why)) => Face { name, help: Some(why.clone()), runs: false, opens: false },
+        Some(Status::Failed(why)) => Face { name, help: Some(why.clone()), runs: false, opens: true },
         Some(Status::Live { editor: false }) => Face { name, help: None, runs: true, opens: false },
         _ => Face { name, help: Some("Edit the effect".to_string()), runs: true, opens: true },
     }

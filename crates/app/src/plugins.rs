@@ -6,11 +6,13 @@ use fm_studio_engine::{
 };
 use rune::{MessageDialog, MessageResult, PopupItem, PopupMenu, Tx};
 use serde::{Deserialize, Serialize};
-use std::io::{self, Read, Write};
+use std::ffi::OsString;
+use std::fmt::Display;
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -18,13 +20,18 @@ pub const SCAN_FLAG: &str = "--scan-vst3";
 pub const ITEM: &str = "vst3:";
 const CACHE: &str = "plugins.json";
 const MARKER: &str = "plugin-loading.txt";
+const ANSWER: &str = "fm-studio-scan-answer";
 const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
 const SCAN_FAILED: i32 = 1;
 const MTIME_DEPTH: usize = 3;
+const TOOLING: &[&str] = &["--scene", "--script", "--playground", "--window-script"];
 const CRASHED: &str = "it crashed while loading";
 const TIMED_OUT: &str = "it did not finish loading within 20 seconds";
 const UNREADABLE: &str = "it gave an answer FM Studio could not read";
 const NO_EFFECTS: &str = "it has no effects FM Studio can use";
+const STOPPED: &str = "FM Studio closed while it was loading";
+
+static CHILDREN: Mutex<Children> = Mutex::new(Children { stopped: false, running: Vec::new() });
 
 pub type Scanner = Arc<dyn Fn(&Path) -> Result<Vec<PluginInfo>, String> + Send + Sync>;
 
@@ -55,6 +62,7 @@ pub enum Status {
 pub struct Pick {
     pub target: RackTarget,
     pub generation: u64,
+    pub layout: u64,
     pub class_id: String,
 }
 
@@ -64,8 +72,13 @@ enum Arrival {
 }
 
 pub struct Choice {
-    pub target: RackTarget,
+    pub pick: Pick,
     pub classes: Vec<PluginInfo>,
+}
+
+struct Children {
+    stopped: bool,
+    running: Vec<Arc<Mutex<Child>>>,
 }
 
 struct Loaded {
@@ -133,7 +146,7 @@ impl Plugins {
         }
         let Some(bundle) = crashed else { return };
         self.notice = Some(format!(
-            "{} closed FM Studio while loading, so it is turned off. Add it again from Plugins to turn it back on.",
+            "{} closed FM Studio while loading, so it is turned off. Click it in the rack to try again.",
             self.name(&bundle)
         ));
         if !self.blocked.contains(&bundle) {
@@ -181,6 +194,18 @@ impl Plugins {
     fn take_arrivals(&self) -> Vec<Arrival> {
         self.inbox.lock().map(|mut i| std::mem::take(&mut *i)).unwrap_or_default()
     }
+}
+
+pub fn failed(error: &impl Display) -> Status {
+    Status::Failed(format!("Could not load: {error}. Click to try again."))
+}
+
+pub fn isolated() -> bool {
+    rune::is_headless() || (cfg!(any(debug_assertions, feature = "tooling")) && tooled(std::env::args_os()))
+}
+
+pub fn tooled(args: impl IntoIterator<Item = OsString>) -> bool {
+    args.into_iter().any(|a| TOOLING.iter().any(|flag| a == *flag))
 }
 
 pub fn stem(bundle: &Path) -> String {
@@ -247,7 +272,7 @@ pub fn menu(p: &Plugins) -> Vec<PopupItem> {
             }
             Some(e) if e.failed.is_some() && e.modified == *modified => {
                 let title = format!("{} (could not load)", stem(bundle));
-                items.push((title.clone(), PopupItem::new(id(""), title).enabled(false)));
+                items.push((title.clone(), PopupItem::new(id(""), title)));
             }
             _ => items.push((stem(bundle), PopupItem::new(id(""), stem(bundle)))),
         }
@@ -276,7 +301,7 @@ pub fn pick(s: &mut State, target: RackTarget, id: &str) {
         return;
     }
     s.plugins.scanning.push(bundle.clone());
-    let pick = Pick { target, generation: s.multi.generation(), class_id };
+    let pick = Pick { target, generation: s.multi.generation(), layout: s.multi.layout(), class_id };
     let scanner = s.plugins.scanner.clone();
     spawn(s, move || {
         let result = scanner(&bundle);
@@ -318,24 +343,36 @@ fn scanned(s: &mut State, bundle: PathBuf, modified: u64, result: Result<Vec<Plu
             return None;
         }
     };
-    if pick.generation != s.multi.generation() {
-        return None;
-    }
     if let Some(info) = chosen(&classes, &pick.class_id).cloned() {
-        insert(s, pick.target, info);
+        if lands(s, &pick, &info.name) {
+            insert(s, pick.target, info);
+        }
         return None;
     }
-    Some(Choice { target: pick.target, classes })
+    lands(s, &pick, &stem(&bundle)).then_some(Choice { pick, classes })
+}
+
+fn lands(s: &mut State, pick: &Pick, name: &str) -> bool {
+    if pick.generation != s.multi.generation() {
+        return false;
+    }
+    let moved = matches!(pick.target, RackTarget::Track(_)) && pick.layout != s.multi.layout();
+    if moved {
+        s.error = Some(format!("The tracks changed while {name} was loading, so it was not added."));
+    }
+    !moved
 }
 
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let arrived = !s.plugins.inbox.lock().is_ok_and(|i| i.is_empty());
     if let Some(choice) = arrive(s) {
-        let items = choice.classes.iter().map(|c| PopupItem::new(c.class_id.clone(), c.name.clone()));
-        let (target, classes) = (choice.target, choice.classes.clone());
+        let Choice { pick, classes } = choice;
+        let items: Vec<PopupItem> = classes.iter().map(|c| PopupItem::new(c.class_id.clone(), c.name.clone())).collect();
         tx.popup_menu(PopupMenu::new().items(items), "rack-add", move |s: &mut State, picked, tx| {
-            if let Some(info) = picked.and_then(|id| classes.iter().find(|c| c.class_id == id)) {
-                insert(s, target, info.clone());
+            if let Some(info) = picked.and_then(|id| classes.iter().find(|c| c.class_id == id))
+                && lands(s, &pick, &info.name)
+            {
+                insert(s, pick.target, info.clone());
                 s.sync_title(tx);
             }
         });
@@ -358,14 +395,16 @@ pub fn prepare(player: &mut Player, plugins: &Plugins) {
 }
 
 fn unblock(s: &mut State, bundle: &Path) {
-    if !s.plugins.blocked.iter().any(|b| b == bundle) {
-        return;
+    if s.plugins.blocked.iter().any(|b| b == bundle) {
+        s.plugins.blocked.retain(|b| b != bundle);
+        s.plugins.save();
     }
-    s.plugins.blocked.retain(|b| b != bundle);
-    s.plugins.save();
-    if let Some(p) = &mut s.player {
-        p.set_blocked(s.plugins.blocked.clone());
-    }
+    let Some(p) = &mut s.player else { return };
+    let mut once = s.plugins.blocked.clone();
+    once.push(bundle.to_path_buf());
+    // WARNING: the player forgets a bundle's failed loads only when the bundle leaves its blocked list
+    p.set_blocked(once);
+    p.set_blocked(s.plugins.blocked.clone());
 }
 
 pub fn insert(s: &mut State, target: RackTarget, info: PluginInfo) {
@@ -399,6 +438,10 @@ pub fn open_window(s: &mut State, target: RackTarget, id: u64, report: bool) {
         RackTarget::Track(t) => session.tracks.get(t).map_or_else(String::new, |t| t.name.clone()),
         RackTarget::Master => "Master".to_string(),
     };
+    if matches!(s.plugins.status(id, &info.path), Some(Status::Failed(_))) {
+        s.plugins.statuses.retain(|(slot, _, _)| *slot != id);
+        unblock(s, &info.path);
+    }
     if s.player.as_mut().and_then(|p| p.plugin(id)).is_none() {
         multi::sync_player(s);
     }
@@ -433,11 +476,11 @@ fn take_events(s: &mut State, session: &Session) -> (Vec<Loaded>, bool) {
             PluginEvent::Failed { slot, name, error } => {
                 let bundle = session.slots().find(|(_, x)| x.id == slot).and_then(|(_, x)| x.plugin.as_ref()).map(|p| p.info.path.clone());
                 let bundle = bundle.unwrap_or_default();
-                let help = format!("Could not load: {error}");
-                if s.plugins.status(slot, &bundle) != Some(&Status::Failed(help.clone())) {
+                let status = failed(&error);
+                if s.plugins.status(slot, &bundle) != Some(&status) {
                     s.error = Some(format!("{name} could not load: {error}. It stays in the rack but does nothing."));
                 }
-                s.plugins.mark(slot, &bundle, Status::Failed(help));
+                s.plugins.mark(slot, &bundle, status);
             }
         }
     }
@@ -477,19 +520,34 @@ pub fn settle(s: &mut State) -> bool {
         return true;
     }
     s.multi.amend(next);
+    show(s);
+    true
+}
+
+fn show(s: &mut State) {
     if let (Some(p), Some(session), Mode::Multitrack) = (s.player.as_mut(), s.multi.shown().cloned(), s.mode)
         && p.rate == session.rate
     {
         p.set_session(session);
     }
-    true
+}
+
+fn steady(s: &State) -> bool {
+    s.multi.gesture.is_none() && s.multi.session().zip(s.multi.shown()).is_some_and(|(a, b)| Arc::ptr_eq(a, b))
 }
 
 fn take_edits(s: &mut State) -> bool {
-    let idle = s.multi.gesture.is_none()
-        && !s.rec.is_recording()
-        && s.multi.session().zip(s.multi.shown()).is_some_and(|(a, b)| Arc::ptr_eq(a, b));
-    idle && commit_live(s, PluginControl::take_edited)
+    commit_edits(s, PluginControl::take_edited)
+}
+
+pub fn commit_edits(s: &mut State, edited: impl Fn(&PluginControl) -> bool) -> bool {
+    if !steady(s) || s.rec.is_recording() {
+        return false;
+    }
+    let Some(next) = read_live(s, edited) else { return false };
+    s.multi.commit(next);
+    show(s);
+    true
 }
 
 pub fn discard_edits(s: &mut State) {
@@ -502,13 +560,20 @@ pub fn discard_edits(s: &mut State) {
     }
 }
 
-pub fn flush(s: &mut State) -> bool {
-    commit_live(s, |_| true)
+pub fn flush(s: &mut State) {
+    if !steady(s) {
+        return;
+    }
+    take_edits(s);
+    if let Some(next) = read_live(s, |_| true) {
+        s.multi.amend(next);
+        show(s);
+    }
 }
 
-pub fn commit_live(s: &mut State, wanted: impl Fn(&PluginControl) -> bool) -> bool {
-    let Some(session) = s.multi.session().cloned() else { return false };
-    let Some(player) = s.player.as_mut() else { return false };
+fn read_live(s: &mut State, wanted: impl Fn(&PluginControl) -> bool) -> Option<Session> {
+    let session = s.multi.session().cloned()?;
+    let player = s.player.as_mut()?;
     let mut next = Session::clone(&session);
     let mut changed = false;
     for (target, slot) in session.slots().filter(|(_, x)| x.plugin.is_some()) {
@@ -519,64 +584,102 @@ pub fn commit_live(s: &mut State, wanted: impl Fn(&PluginControl) -> bool) -> bo
         x.plugin = Some(Arc::new(PluginSlot { state, ..plugin.clone() }));
         changed = true;
     }
-    if changed {
-        s.multi.commit(next);
-        multi::sync_player(s);
-    }
-    changed
+    changed.then_some(next)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub fn scan_child(bundle: &Path) -> Result<Vec<PluginInfo>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut child = Command::new(exe)
-        .arg(SCAN_FLAG)
-        .arg(bundle)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let Some(mut out) = child.stdout.take() else { return Err(CRASHED.into()) };
+    let mut command = Command::new(exe);
+    command.arg(SCAN_FLAG).arg(bundle).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    watch(&mut command, SCAN_TIMEOUT, &CHILDREN)
+}
+
+fn watch(command: &mut Command, timeout: Duration, children: &Mutex<Children>) -> Result<Vec<PluginInfo>, String> {
+    let child = {
+        let mut list = lock(children);
+        if list.stopped {
+            return Err(STOPPED.into());
+        }
+        let child = Arc::new(Mutex::new(command.spawn().map_err(|e| e.to_string())?));
+        list.running.push(child.clone());
+        child
+    };
+    let out = lock(&child).stdout.take();
+    let heard = out.map_or_else(|| Err(CRASHED.to_string()), |out| listen(out, timeout));
+    lock(children).running.retain(|c| !Arc::ptr_eq(c, &child));
+    let mut child = lock(&child);
+    if let Err(e) = child.kill() {
+        log::debug!("plugins: the scan had already stopped: {e}");
+    }
+    if let Err(e) = child.wait() {
+        log::warn!("plugins: a scan could not be waited for: {e}");
+    }
+    heard
+}
+
+fn listen(out: ChildStdout, timeout: Duration) -> Result<Vec<PluginInfo>, String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut text = String::new();
-        let read = out.read_to_string(&mut text).map(|_| text);
-        if tx.send(read).is_err() {
+        if tx.send(answer(BufReader::new(out))).is_err() {
             log::debug!("plugins: a scan answered after it timed out");
         }
     });
-    let text = match rx.recv_timeout(SCAN_TIMEOUT) {
-        Ok(read) => read.map_err(|e| e.to_string())?,
-        Err(_) => {
-            if let Err(e) = child.kill().and_then(|()| child.wait().map(|_| ())) {
-                log::warn!("plugins: the scan of {} could not be stopped: {e}", bundle.display());
-            }
-            return Err(TIMED_OUT.into());
-        }
-    };
-    let status = child.wait().map_err(|e| e.to_string())?;
-    match status.code() {
-        Some(0) => serde_json::from_str(&text).map_err(|e| {
-            log::warn!("plugins: the scan of {} answered {text:?}: {e}", bundle.display());
-            UNREADABLE.to_string()
-        }),
-        Some(SCAN_FAILED) if !text.trim().is_empty() => Err(text.trim().to_string()),
-        _ => Err(CRASHED.into()),
+    match rx.recv_timeout(timeout) {
+        Ok(answer) => answer,
+        Err(RecvTimeoutError::Timeout) => Err(TIMED_OUT.into()),
+        Err(RecvTimeoutError::Disconnected) => Err(CRASHED.into()),
     }
 }
 
-pub fn scan_report(bundle: &Path) -> Result<String, String> {
-    let found = scan_bundle(bundle).map_err(|e| e.to_string())?;
-    serde_json::to_string(&found).map_err(|e| e.to_string())
+pub fn stop_scans() {
+    stop(&CHILDREN);
+}
+
+fn stop(children: &Mutex<Children>) {
+    let mut list = lock(children);
+    list.stopped = true;
+    for child in &list.running {
+        if let Err(e) = lock(child).kill() {
+            log::debug!("plugins: the scan had already stopped: {e}");
+        }
+    }
+}
+
+pub fn answer(mut out: impl BufRead) -> Result<Vec<PluginInfo>, String> {
+    let mut line = Vec::new();
+    let mut marked = false;
+    loop {
+        line.clear();
+        match out.read_until(b'\n', &mut line) {
+            Ok(0) => return Err(CRASHED.into()),
+            Ok(_) if marked => return decode(line.trim_ascii()),
+            Ok(_) => marked = line.trim_ascii() == ANSWER.as_bytes(),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+fn decode(line: &[u8]) -> Result<Vec<PluginInfo>, String> {
+    serde_json::from_slice::<Result<Vec<PluginInfo>, String>>(line).unwrap_or_else(|e| {
+        log::warn!("plugins: a scan answered {:?}: {e}", String::from_utf8_lossy(line));
+        Err(UNREADABLE.into())
+    })
+}
+
+pub fn report(found: &Result<Vec<PluginInfo>, String>) -> Result<String, serde_json::Error> {
+    serde_json::to_string(found).map(|json| format!("\n{ANSWER}\n{json}\n"))
 }
 
 pub fn scan_main(bundle: &Path) -> i32 {
-    let (text, code) = match scan_report(bundle) {
-        Ok(json) => (json, 0),
-        Err(e) => (e, SCAN_FAILED),
-    };
+    let found = scan_bundle(bundle).map_err(|e| e.to_string());
+    let code = if found.is_ok() { 0 } else { SCAN_FAILED };
     let mut out = io::stdout().lock();
-    match writeln!(out, "{text}").and_then(|()| out.flush()) {
+    let written = report(&found).map_err(io::Error::other).and_then(|text| out.write_all(text.as_bytes())).and_then(|()| out.flush());
+    match written {
         Ok(()) => code,
         Err(e) => {
             eprintln!("{e}");
