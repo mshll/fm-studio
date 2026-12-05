@@ -138,3 +138,32 @@ fn a_take_past_the_end_fills_the_gap_with_silence() {
     let covered: u64 = session.tracks[0].clips.iter().map(|c| c.len).sum();
     assert_eq!((session.frames(), covered), (9_700, 9_700));
 }
+
+#[test]
+fn dont_save_skips_the_file_prompt_once_the_session_is_saved() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.skip_file_prompt(Pending::Quit);
+    assert!(s.skips_file_prompt(&Pending::Quit));
+}
+
+#[test]
+fn an_edit_after_dont_save_asks_about_the_file_again() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.skip_file_prompt(Pending::Quit);
+    s.select_all();
+    s.delete();
+    assert!(!s.skips_file_prompt(&Pending::Quit));
+}
+
+#[test]
+fn a_session_save_that_did_not_finish_asks_about_the_file_again() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.multi.set_session(Session::empty(48_000, 2), None);
+    s.set_mode(Mode::Multitrack);
+    multi::add_track(&mut s);
+    s.skip_file_prompt(Pending::Quit);
+    assert!(!s.skips_file_prompt(&Pending::Quit));
+}
