@@ -59,3 +59,7 @@ jobs:
           name: snap-${{ matrix.id }}
           path: snap.png
           if-no-files-found: error
+
+      - name: Clippy (ASIO)
+        if: runner.os == 'Windows'
+        run: cargo clippy --workspace --all-targets --features fm-studio/asio -- -D warnings
