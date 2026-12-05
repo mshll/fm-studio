@@ -374,6 +374,10 @@ fn batch_errors_show_inside_the_batch_sheet() {
 const BATCH_SETTINGS: [&str; 8] =
     ["batch-add-files", "batch-add-folder", "batch-add-effect", "format-1", "format-option-0", "loudness-1", "batch-folder", "batch-overwrite"];
 
+fn running() -> Running {
+    Running { progress: Progress::new(), cancel: Arc::new(AtomicBool::new(false)), at: None, percent: 0, worker: None }
+}
+
 fn press(rt: &mut rune::Runtime<State>, key: &str) {
     let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect("element by key");
     let (x, y) = (e.rect[0] + e.rect[2] * 0.5, e.rect[1] + e.rect[3] * 0.5);
@@ -391,8 +395,7 @@ fn the_batch_settings_lock_while_a_run_goes() {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).inert
     };
     assert!(BATCH_SETTINGS.iter().all(|k| !inert(&rt, k)));
-    rt.state.sheets.batch.run =
-        Some(Running { progress: Progress::new(), cancel: Arc::new(AtomicBool::new(false)), at: None, percent: 0 });
+    rt.state.sheets.batch.run = Some(running());
     rt.frame(1.0);
     for key in BATCH_SETTINGS {
         assert!(inert(&rt, key), "{key} stays live during a run");
@@ -408,8 +411,7 @@ fn the_batch_settings_lock_while_a_run_goes() {
 
 #[test]
 fn files_picked_during_a_run_are_not_added() {
-    let mut b = Batch::default();
-    b.run = Some(Running { progress: Progress::new(), cancel: Arc::new(AtomicBool::new(false)), at: None, percent: 0 });
+    let mut b = Batch { run: Some(running()), ..Batch::default() };
     b.add_inputs([PathBuf::from("a.wav")]);
     assert!(b.inputs.is_empty());
 }
@@ -421,7 +423,7 @@ fn a_narrow_status_bar_cuts_the_export_name_and_keeps_the_percentage() {
     let name = "A very long interview recording from the second day of the festival.flac".to_string();
     let progress = Progress::new();
     progress.fraction.store(37, Ordering::Relaxed);
-    s.sheets.exporting = Some(Exporting { name, progress, cancel: Arc::new(AtomicBool::new(false)), shown: 37 });
+    s.sheets.exporting = Some(Exporting { name, progress, cancel: Arc::new(AtomicBool::new(false)), shown: 37, worker: None });
     let mut rt = rune::Runtime::new(s, crate::view::view, (640.0, 360.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     let els = rt.elements();
@@ -430,4 +432,45 @@ fn a_narrow_status_bar_cuts_the_export_name_and_keeps_the_percentage() {
     let cancel = els.iter().find(|e| e.key.as_deref() == Some("cancel-export")).expect("cancel");
     assert!(cancel.rect[0] + cancel.rect[2] <= 640.0);
     rt.state.stop();
+}
+
+#[test]
+fn leaving_names_the_running_work() {
+    assert_eq!(leave_warning(false, false), None);
+    assert_eq!(leave_warning(true, false), Some("An export is still running."));
+    assert_eq!(leave_warning(false, true), Some("A batch is still running."));
+    assert_eq!(leave_warning(true, true), Some("An export and a batch are still running."));
+}
+
+fn temp_files(dir: &Path) -> Vec<PathBuf> {
+    walk(dir).into_iter().filter(|p| p.to_string_lossy().ends_with(".fm-studio-tmp")).collect()
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .map(|r| r.filter_map(Result::ok).map(|e| e.path()).flat_map(|p| if p.is_dir() { walk(&p) } else { vec![p] }).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn stopping_the_work_waits_for_the_workers_and_leaves_no_temp_files() {
+    let dir = temp_dir("stop");
+    let (mut s, _rx) = simulated();
+    generated(&mut s, 48_000 * 60);
+    let input = dir.join("Take.wav");
+    fm_studio_engine::save_wav(&tone(48_000, 48_000 * 30), WavFormat::Int16, &input).expect("input");
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).expect("out");
+    s.sheets.export.format = 2;
+    start_export(&mut s, dir.join("Tone.flac"));
+    open_batch(&mut s);
+    s.sheets.batch.add_inputs([input]);
+    s.sheets.batch.folder = Some(out);
+    s.sheets.batch.steps.push(Values::of(Kind::Reverse));
+    run_batch_sheet(&mut s);
+    stop_work(&mut s);
+    assert!(s.sheets.exporting.is_none() && s.sheets.batch.run.is_none());
+    assert_eq!(temp_files(&dir), Vec::<PathBuf>::new());
+    s.stop();
+    let _ = std::fs::remove_dir_all(&dir);
 }
