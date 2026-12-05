@@ -166,6 +166,11 @@ mod mac {
 
     pub(super) struct Bundle(CFBundleRef);
 
+    // SAFETY: the bundle is only retained, passed to the plugin entry and released; Core Foundation reference counting is thread-safe.
+    unsafe impl Send for Bundle {}
+    // SAFETY: as above; no method mutates through a shared reference.
+    unsafe impl Sync for Bundle {}
+
     impl Bundle {
         pub(super) fn create(path: &Path) -> Option<Bundle> {
             let bytes = path.as_os_str().as_bytes();
