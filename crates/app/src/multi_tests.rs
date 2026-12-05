@@ -558,3 +558,64 @@ fn a_drag_that_returns_to_its_start_adds_no_undo_step() {
     assert_eq!(audio(&m, 0), vec![(100, 100)]);
     assert!(!m.can_undo());
 }
+
+#[test]
+fn undo_after_a_move_does_not_leave_another_clip_selected() {
+    let mut s = session(2);
+    s.place(0, clip(peaks(NEW_RATE, 100), 100));
+    s.place(1, clip(peaks(NEW_RATE, 50), 0));
+    s.place(1, clip(peaks(NEW_RATE, 50), 300));
+    let mut m = multi(s);
+    m.viewport.width = 400.0;
+    m.press_lane(0, Some((0, Part::Body)), 150.0);
+    m.drag_lane(200.0, 50.0, 80.0, 76.0);
+    m.release_lane(false);
+
+    m.undo();
+
+    assert_eq!(m.selected, None);
+    assert!(!m.delete_clip());
+    assert_eq!(audio(&m, 1), vec![(0, 50), (300, 50)]);
+}
+
+#[test]
+fn a_recording_before_the_selected_clip_keeps_it_selected() {
+    let mut s = session(2);
+    s.place(0, clip(peaks(NEW_RATE, 100), 500));
+    let mut m = multi(s);
+    m.selected = Some((0, 0));
+
+    m.record(peaks(NEW_RATE, 100), 0, &[0]);
+
+    assert_eq!(m.selected, Some((0, 1)));
+}
+
+#[test]
+fn redo_keeps_the_selected_clip_when_it_still_exists() {
+    let mut s = session(2);
+    s.place(0, clip(peaks(NEW_RATE, 100), 500));
+    let mut m = multi(s);
+    m.record(peaks(NEW_RATE, 100), 0, &[0]);
+    m.undo();
+    m.selected = Some((0, 0));
+
+    m.redo();
+
+    assert_eq!(m.selected, Some((0, 1)));
+}
+
+#[test]
+fn a_cross_track_drag_highlights_the_clip_where_it_lands() {
+    let mut s = session(2);
+    s.place(0, clip(peaks(NEW_RATE, 100), 100));
+    s.place(1, clip(peaks(NEW_RATE, 50), 0));
+    let mut m = multi(s);
+    m.viewport.width = 400.0;
+
+    m.press_lane(0, Some((0, Part::Body)), 150.0);
+    m.drag_lane(200.0, 50.0, 80.0, 76.0);
+
+    assert_eq!(m.highlighted(), Some((1, 1)));
+    m.release_lane(false);
+    assert_eq!(m.highlighted(), Some((1, 1)));
+}
