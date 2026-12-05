@@ -262,23 +262,21 @@ fn sources_outside_the_session_folder_keep_absolute_paths() {
 }
 
 #[test]
-fn source_at_another_rate_is_rejected() {
+fn source_at_another_rate_is_resampled_and_keeps_its_origin() {
     let dir = Dir::new("rate");
-    let a = write_wav(&dir.0.join("a.wav"), 44_100, &[wave(10, 0.2)]);
+    let a = write_wav(&dir.0.join("a.wav"), 44_100, &[wave(441, 0.02)]);
     let mut s = Session::empty(48_000, 1);
     s.add_track("a");
-    s.tracks[0].clips = vec![clip(&a, 0, 10, 0)];
+    s.tracks[0].clips = vec![clip(&a, 0, 441, 0)];
     let path = dir.0.join("s.fmsession");
     save_session(&s, &path).unwrap();
 
-    let err = load_session(&path).err().unwrap();
+    let loaded = load_session(&path).unwrap();
 
-    match err {
-        SessionError::RateMismatch { path, rate, session } => {
-            assert_eq!((path, rate, session), (dir.0.join("a.wav"), 44_100, 48_000));
-        }
-        e => panic!("expected RateMismatch, got {e}"),
-    }
+    let source = loaded.tracks[0].clips[0].source.clone().unwrap();
+    assert_eq!((source.data().rate, source.data().frames()), (48_000, 480));
+    assert_eq!(source.data().origin.current(), Some(dir.0.join("a.wav")));
+    assert_eq!(json(&path)["sources"], serde_json::json!([{"path": "a.wav"}]));
 }
 
 #[test]
