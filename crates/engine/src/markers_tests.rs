@@ -47,6 +47,16 @@ fn new_markers_take_the_lowest_free_number_and_a_unique_id() {
 }
 
 #[test]
+fn a_marker_with_the_largest_id_does_not_overflow_the_next_id() {
+    let mut s = session();
+    s.markers.push(marker(u64::MAX, "Marker 01", 0, 0));
+
+    let id = s.add_marker(10, 0);
+
+    assert_eq!(id, 1);
+}
+
+#[test]
 fn numbers_past_99_keep_counting() {
     let mut s = session();
     for _ in 0..100 {
