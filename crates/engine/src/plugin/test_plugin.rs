@@ -31,24 +31,28 @@ fn library() -> &'static Path {
 }
 
 pub(crate) fn install(dir: &Path) -> PathBuf {
-    let bundle = dir.join(format!("{NAME}.vst3"));
+    install_as(dir, NAME)
+}
+
+pub(crate) fn install_as(dir: &Path, name: &str) -> PathBuf {
+    let bundle = dir.join(format!("{name}.vst3"));
     let contents = bundle.join("Contents");
     let binary = if cfg!(target_os = "windows") {
         let arch = if cfg!(target_arch = "aarch64") { "arm64-win" } else { "x86_64-win" };
-        contents.join(arch).join(format!("{NAME}.vst3"))
+        contents.join(arch).join(format!("{name}.vst3"))
     } else if cfg!(target_os = "macos") {
         let plist = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
-             <key>CFBundleExecutable</key><string>{NAME}</string>\
+             <key>CFBundleExecutable</key><string>{name}</string>\
              <key>CFBundleIdentifier</key><string>studio.fm.testfilter</string>\
              <key>CFBundlePackageType</key><string>BNDL</string>\
              </dict></plist>\n"
         );
         fs::create_dir_all(&contents).expect("bundle folder");
         fs::write(contents.join("Info.plist"), plist).expect("Info.plist");
-        contents.join("MacOS").join(NAME)
+        contents.join("MacOS").join(name)
     } else {
-        contents.join(format!("{}-linux", std::env::consts::ARCH)).join(format!("{NAME}.so"))
+        contents.join(format!("{}-linux", std::env::consts::ARCH)).join(format!("{name}.so"))
     };
     fs::create_dir_all(binary.parent().expect("binary folder")).expect("bundle folder");
     fs::copy(library(), &binary).expect("plugin copied");

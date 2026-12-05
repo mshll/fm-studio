@@ -1,4 +1,4 @@
-use super::test_plugin::{CLASS_ID, install};
+use super::test_plugin::{CLASS_ID, install, install_as};
 use super::*;
 use crate::{Planar, RackEffect};
 use std::alloc::{GlobalAlloc, Layout as AllocLayout, System};
@@ -131,6 +131,16 @@ fn scan_lists_the_test_filter() {
             version: env!("CARGO_PKG_VERSION").into(),
         }]
     );
+}
+
+#[test]
+fn a_bundle_name_with_dots_loads() {
+    let dir = Dir::new("dots");
+    let bundle = install_as(&dir.0, "Test Filter 1.5");
+
+    let plugin = Plugin::load(&bundle, CLASS_ID, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
+
+    assert_eq!(plugin.map(|p| p.info().name.clone()).ok(), Some("FM Studio Test Filter".into()));
 }
 
 #[test]
