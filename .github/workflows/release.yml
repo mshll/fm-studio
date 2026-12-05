@@ -75,6 +75,7 @@ jobs:
         run: |
           sign=()
           if [ "$SIGN_WIN" = true ]; then
+            : "${AZURE_TENANT_ID:?is not set}" "${AZURE_CLIENT_ID:?is not set}" "${AZURE_CLIENT_SECRET:?is not set}"
             metadata=$RUNNER_TEMP/trusted-signing.json
             jq -n --arg endpoint "${AZURE_SIGNING_ENDPOINT:?is not set}" --arg account "${AZURE_SIGNING_ACCOUNT:?is not set}" --arg profile "${AZURE_SIGNING_PROFILE:?is not set}" \
               '{Endpoint: $endpoint, CodeSigningAccountName: $account, CertificateProfileName: $profile}' > "$metadata"
@@ -129,7 +130,6 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       GITHUB_TOKEN: ${{ github.token }}
       SIGN_OSX: ${{ secrets.MACOS_APP_P12_BASE64 != '' }}
-      APPLE_SIGNING_NAME: ${{ secrets.APPLE_SIGNING_NAME }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -180,7 +180,8 @@ jobs:
 
       - name: Pack
         env:
-          VPK_SIGN_APP_IDENTITY: "${{ env.SIGN_OSX == 'true' && format('Developer ID Application: {0}', env.APPLE_SIGNING_NAME) || '-' }}"
+          APPLE_SIGNING_NAME: ${{ secrets.APPLE_SIGNING_NAME }}
+          VPK_SIGN_APP_IDENTITY: "${{ env.SIGN_OSX == 'true' && format('Developer ID Application: {0}', secrets.APPLE_SIGNING_NAME) || '-' }}"
         run: |
           sign=()
           if [ "$SIGN_OSX" = true ]; then
@@ -208,7 +209,7 @@ jobs:
       - id: verify
         name: Verify app bundle
         env:
-          SIGNER: "${{ env.SIGN_OSX == 'true' && format('Developer ID Application: {0}', env.APPLE_SIGNING_NAME) || 'adhoc' }}"
+          SIGNER: "${{ env.SIGN_OSX == 'true' && format('Developer ID Application: {0}', secrets.APPLE_SIGNING_NAME) || 'adhoc' }}"
         run: bash .github/scripts/verify-macos-app.sh releases "${VERSION%%[-+]*}" "$RUNNER_TEMP/verify" "$SIGNER"
 
       - name: Launch packed app

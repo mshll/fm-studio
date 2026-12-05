@@ -178,7 +178,7 @@ One-time setup ([Velopack guide](https://docs.velopack.io/packaging/signing#sign
 | `APPLE_APP_PASSWORD` | The app-specific password |
 | `APPLE_TEAM_ID` | Team ID from [Membership details](https://developer.apple.com/account#MembershipDetailsCard) |
 
-The workflow imports the certificates into a temporary keychain and deletes it at the end of the job.
+The workflow imports the certificates into a temporary keychain and deletes it at the end of the job. A signed build also fails the job unless the app and `.pkg` staple, the `.pkg` signature checks, and Gatekeeper accepts the `.pkg`.
 
 ### Unsigned builds
 
