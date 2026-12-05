@@ -479,7 +479,6 @@ pub struct Player {
     channels: usize,
     states: Vec<SlotState>,
     version: u64,
-    rebuild: bool,
     pub device: String,
     pub rate: u32,
 }
@@ -552,7 +551,6 @@ impl Player {
             channels,
             states: Vec::new(),
             version: 0,
-            rebuild: true,
             device,
             rate,
         };
@@ -610,7 +608,7 @@ impl Player {
 
     pub fn set_session(&mut self, session: Arc<Session>) {
         let old = self.session.as_deref();
-        let rebuild = self.rebuild || !old.is_some_and(|old| rack::same_structure(old, &session));
+        let rebuild = !old.is_some_and(|old| rack::same_structure(old, &session));
         let same = !rebuild
             && old.is_some_and(|old| same_clips(old, &session) && old.rack_latencies() == session.rack_latencies());
         let refill = !same && self.is_playing();
@@ -621,13 +619,11 @@ impl Player {
             racks: rebuild.then(|| Racks::new(&session, self.channels.min(2), MAX_BLOCK)),
             ..Params::of(&session, generation)
         };
-        if self.params.push(Box::new(params)).is_ok() {
-            self.states = slots;
-            self.rebuild = false;
-        } else {
+        if self.params.push(Box::new(params)).is_err() {
             log::warn!("player: the parameter ring is full");
-            self.rebuild = true;
+            return;
         }
+        self.states = slots;
         self.session = Some(session);
         if refill {
             self.start(self.position());

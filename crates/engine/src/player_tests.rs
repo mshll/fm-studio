@@ -594,3 +594,30 @@ fn a_bypassed_slot_latency_change_neither_rebuilds_nor_refills_until_it_is_switc
     assert_eq!(bits(&pulled(&mut pull)), bits(&want));
     assert_eq!(player.generation, 2);
 }
+
+#[test]
+fn a_full_parameter_ring_keeps_the_old_session_playing_until_the_next_update() {
+    let session = Arc::new(session());
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play(0);
+    pulled(&mut pull);
+    while player.params.push(Box::new(Params::of(&session, player.generation))).is_ok() {}
+    let mut edited = limited(&session, false);
+    edited.tracks[0].gain = 0.25;
+    edited.tracks[1].clips[0].at = 200;
+    let edited = Arc::new(edited);
+
+    player.set_session(edited.clone());
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&offline(&session, STEP as u64)));
+    assert_eq!(player.generation, 1);
+
+    player.set_session(edited.clone());
+    let at = player.position();
+    let mut want = vec![0.0; STEP * CHANNELS];
+    crate::Renderer::new(&edited, at, CHANNELS).render(&mut want);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&want));
+    assert_eq!(player.generation, 2);
+}
