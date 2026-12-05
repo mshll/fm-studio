@@ -180,6 +180,9 @@ impl Batch {
     }
 
     pub fn add_inputs(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        if self.run.is_some() {
+            return;
+        }
         for p in paths {
             if !self.inputs.contains(&p) {
                 self.inputs.push(p);
@@ -190,6 +193,9 @@ impl Batch {
     }
 
     pub fn add_folder(&mut self, dir: &Path) {
+        if self.run.is_some() {
+            return;
+        }
         match audio_files(dir) {
             Ok(paths) if paths.is_empty() => self.error = Some(format!("{} has no audio files", file_name(dir))),
             Ok(paths) => self.add_inputs(paths),
@@ -535,11 +541,11 @@ pub fn add_folder(tx: &mut Tx) {
 pub fn choose_folder(tx: &mut Tx) {
     let options = FileDialogOptions { title: "Output folder".into(), ..FileDialogOptions::default() };
     tx.open_folder(options, |s: &mut State, picked, _| match picked {
-        Ok(Some(dir)) => {
+        Ok(Some(dir)) if s.sheets.batch.run.is_none() => {
             s.sheets.batch.folder = Some(dir);
             s.sheets.batch.error = None;
         }
-        Ok(None) => {}
+        Ok(_) => {}
         Err(e) => s.sheets.batch.error = Some(format!("The file dialog failed: {e}")),
     });
 }
