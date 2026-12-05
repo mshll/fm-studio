@@ -125,6 +125,23 @@ fn a_change_within_ten_seconds_waits() {
 }
 
 #[test]
+fn a_failed_autosave_is_tried_again() {
+    let data = temp("retry");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let peaks = tone(4_800);
+    let want = wave(&peaks);
+    let same = Want { wave: want.wave.clone(), multi: None };
+    autosave(&mut r, want);
+    *r.failed.lock().expect("lock") = Some("disk full".into());
+
+    assert_eq!(r.problem().as_deref(), Some("disk full"));
+
+    assert!(!r.settled(&same));
+    r.close();
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
 fn closing_removes_the_folder() {
     let data = temp("close");
     let r = Recovery::claim(&data).expect("claim");

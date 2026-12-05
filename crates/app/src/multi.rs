@@ -1138,6 +1138,9 @@ pub fn poll(s: &mut State) -> bool {
                     doc.mark_saved(&snapshot);
                     s.multi.path = Some(path);
                     s.multi.imported = None;
+                    if let Some(r) = &mut s.recovery {
+                        r.soon();
+                    }
                 }
                 s.multi.after = match after_save(pending, s.multi.is_dirty()) {
                     AfterSave::Nothing => None,
