@@ -339,6 +339,7 @@ impl State {
             let format = meta.format.as_deref().and_then(recovery::parse_format);
             let document = Document::unsaved(session);
             self.doc = Some(Doc { id: self.next_id, name: meta.name, path: meta.path, document, format, markers_unread: false });
+            self.markers.selected.take_if(|(mode, _)| *mode == Mode::Waveform);
             self.opening = None;
             self.selection = None;
             self.cursor = 0;
@@ -746,6 +747,7 @@ impl State {
         }
         self.next_id += 1;
         self.doc = Some(Doc { id: self.next_id, name, path: opened.path, document, format: opened.format, markers_unread });
+        self.markers.selected.take_if(|(mode, _)| *mode == Mode::Waveform);
         self.selection = None;
         self.cursor = 0;
         self.fit_view();
@@ -1191,6 +1193,7 @@ impl State {
             format: None,
             markers_unread: false,
         });
+        self.markers.selected.take_if(|(mode, _)| *mode == Mode::Waveform);
         self.opening = None;
         self.error = None;
         self.selection = None;
