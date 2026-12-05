@@ -524,8 +524,12 @@ pub fn choose_folder(tx: &mut Tx) {
     });
 }
 
+pub fn is_batch_step(kind: Kind) -> bool {
+    !matches!(kind, Kind::CapturePrint | Kind::Silence | Kind::FadeIn | Kind::FadeOut)
+}
+
 pub fn add_step(s: &mut State, kind: Kind) {
-    if kind == Kind::NoiseReduction && s.noise_print.is_none() {
+    if !is_batch_step(kind) || (kind == Kind::NoiseReduction && s.noise_print.is_none()) {
         return;
     }
     let values = Values::of(kind);
