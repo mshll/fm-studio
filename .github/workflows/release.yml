@@ -1,0 +1,300 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  VPK_VERSION: 1.2.161
+  REPO_URL: https://github.com/mshll/fm-studio
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - id: version
+        name: Read version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  pack-win:
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2.9.3
+
+      - name: Build
+        run: cargo build --release -p fm-studio
+
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install vpk
+        run: |
+          dotnet tool install -g vpk --version "$VPK_VERSION"
+          cygpath -w "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Download previous release
+        run: bash .github/scripts/fetch-previous-release.sh win "$VERSION" releases
+
+      - name: Pack
+        run: |
+          rm -rf pack
+          mkdir pack
+          cp target/release/fm-studio.exe pack/
+          vpk pack --packId FMStudio --packVersion "$VERSION" --packDir pack --mainExe fm-studio.exe --packTitle "FM Studio" --packAuthors mshll --icon crates/app/assets/fm-studio.ico --runtime win-x64 --channel win --outputDir releases
+          test -f releases/FMStudio-win-Setup.exe
+
+      - name: Launch packed app
+        shell: pwsh
+        run: |
+          Expand-Archive releases/FMStudio-win-Portable.zip -DestinationPath portable
+          $app = Start-Process -FilePath (Resolve-Path portable/current/fm-studio.exe) -PassThru
+          Start-Sleep -Seconds 10
+          if ($app.HasExited) { throw "fm-studio exited within 10 s with code $($app.ExitCode)" }
+          Add-Content $env:GITHUB_ENV "SMOKE_PID=$($app.Id)"
+
+      - name: Screenshot
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bitmap = [System.Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+          [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bitmap.Save("$PWD/screenshot.png")
+
+      - name: Stop packed app
+        if: always() && env.SMOKE_PID != ''
+        shell: pwsh
+        run: Stop-Process -Id $env:SMOKE_PID -Force
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: screenshot-win
+          path: screenshot.png
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-win
+          path: releases/
+          if-no-files-found: error
+
+  pack-osx:
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2.9.3
+
+      - name: Build
+        run: cargo build --release -p fm-studio
+
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install vpk
+        run: |
+          dotnet tool install -g vpk --version "$VPK_VERSION"
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Download previous release
+        run: bash .github/scripts/fetch-previous-release.sh osx "$VERSION" releases
+
+      - name: Pack
+        env:
+          VPK_SIGN_APP_IDENTITY: "-"
+        run: |
+          apple_version=${VERSION%%[-+]*}
+          plist=$RUNNER_TEMP/Info.plist
+          cp crates/app/assets/macos/Info.plist "$plist"
+          plutil -replace CFBundleShortVersionString -string "$apple_version" "$plist"
+          plutil -replace CFBundleVersion -string "$apple_version" "$plist"
+          plutil -lint "$plist"
+          rm -rf pack
+          mkdir pack
+          cp target/release/fm-studio pack/
+          vpk pack --packId FMStudio --packVersion "$VERSION" --packDir pack --mainExe fm-studio --packTitle "FM Studio" --packAuthors mshll --icon crates/app/assets/fm-studio.icns --plist "$plist" --runtime osx-arm64 --channel osx --outputDir releases
+
+      - id: verify
+        name: Verify app bundle
+        run: bash .github/scripts/verify-macos-app.sh releases "${VERSION%%[-+]*}" "$RUNNER_TEMP/verify"
+
+      - name: Launch packed app
+        env:
+          APP: ${{ steps.verify.outputs.app }}
+        run: |
+          "$APP/Contents/MacOS/fm-studio" > smoke.log 2>&1 &
+          pid=$!
+          sleep 10
+          if ! kill -0 "$pid"; then
+            cat smoke.log
+            echo "::error::fm-studio exited within 10 s"
+            exit 1
+          fi
+          echo "SMOKE_PID=$pid" >> "$GITHUB_ENV"
+
+      - name: Screenshot
+        continue-on-error: true
+        run: screencapture -x screenshot.png
+
+      - name: Stop packed app
+        if: always() && env.SMOKE_PID != ''
+        run: kill "$SMOKE_PID"
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: screenshot-osx
+          path: screenshot.png
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-osx
+          path: releases/
+          if-no-files-found: error
+
+  pack-linux:
+    needs: version
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev \
+            squashfs-tools xvfb libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2.9.3
+
+      - name: Build
+        run: cargo build --release -p fm-studio
+
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install vpk
+        run: |
+          dotnet tool install -g vpk --version "$VPK_VERSION"
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Download previous release
+        run: bash .github/scripts/fetch-previous-release.sh linux "$VERSION" releases
+
+      - name: Pack
+        run: |
+          rm -rf pack
+          mkdir pack
+          cp target/release/fm-studio pack/
+          vpk pack --packId FMStudio --packVersion "$VERSION" --packDir pack --mainExe fm-studio --packTitle "FM Studio" --packAuthors mshll --icon crates/app/assets/fm-studio.png --runtime linux-x64 --channel linux --outputDir releases
+          test -x releases/FMStudio.AppImage
+
+      - name: Launch packed app
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          setsid xvfb-run -n 99 -s "-screen 0 1280x800x24" releases/FMStudio.AppImage > smoke.log 2>&1 &
+          pid=$!
+          sleep 10
+          if ! kill -0 "$pid"; then
+            cat smoke.log
+            echo "::error::fm-studio exited within 10 s"
+            exit 1
+          fi
+          echo "SMOKE_PID=$pid" >> "$GITHUB_ENV"
+
+      - name: Screenshot
+        continue-on-error: true
+        run: import -display :99 -window root screenshot.png
+
+      - name: Stop packed app
+        if: always() && env.SMOKE_PID != ''
+        run: kill -- "-$SMOKE_PID"
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: screenshot-linux
+          path: screenshot.png
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-linux
+          path: releases/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [version, pack-win, pack-osx, pack-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: release-*
+
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install vpk
+        run: |
+          dotnet tool install -g vpk --version "$VPK_VERSION"
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Upload win
+        run: vpk upload github --repoUrl "$REPO_URL" --token "$GITHUB_TOKEN" -o release-win --channel win --merge --releaseName "FM Studio $VERSION" --tag "v$VERSION"
+
+      - name: Upload osx
+        run: vpk upload github --repoUrl "$REPO_URL" --token "$GITHUB_TOKEN" -o release-osx --channel osx --merge --releaseName "FM Studio $VERSION" --tag "v$VERSION"
+
+      - name: Upload linux and publish
+        run: vpk upload github --repoUrl "$REPO_URL" --token "$GITHUB_TOKEN" -o release-linux --channel linux --merge --releaseName "FM Studio $VERSION" --tag "v$VERSION" --publish
