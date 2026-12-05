@@ -157,3 +157,34 @@ fn capture_and_silence_have_no_batch_work() {
     assert!(work(&Values::of(Kind::Silence), None).is_none());
     assert!(work(&Values::of(Kind::NoiseReduction), None).is_none());
 }
+
+fn dialog_keys(configure: Option<Configure>) -> Vec<String> {
+    let mut s = crate::app::State::new();
+    let mut dialog = Dialog::new(Kind::Amplify);
+    dialog.configure = configure;
+    s.dialog = Some(dialog);
+    let mut rt = rune::Runtime::new(s, crate::view::view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with("dialog-")).collect()
+}
+
+#[test]
+fn a_rack_slot_dialog_has_no_preview() {
+    let slot = Configure::Slot { target: RackTarget::Master, id: 1 };
+    let insert = Configure::Insert { target: RackTarget::Track(0), index: 0 };
+    assert_eq!(dialog_keys(Some(slot)), vec!["dialog-cancel", "dialog-ok"]);
+    assert_eq!(dialog_keys(Some(insert)), vec!["dialog-cancel", "dialog-ok"]);
+    assert_eq!(dialog_keys(None), vec!["dialog-preview", "dialog-cancel", "dialog-apply"]);
+}
+
+#[test]
+fn ok_and_cancel_on_a_rack_slot_dialog_close_it() {
+    let mut s = crate::app::State::new();
+    let slot = Configure::Slot { target: RackTarget::Master, id: 1 };
+    s.dialog = Some(Dialog::configure(&Values::of(Kind::Amplify), slot));
+    crate::sheet::confirm_configure(&mut s);
+    assert!(s.dialog.is_none() && s.sheets.batch.steps.is_empty());
+    s.dialog = Some(Dialog::configure(&Values::of(Kind::Amplify), slot));
+    s.close_dialog();
+    assert!(s.dialog.is_none());
+}

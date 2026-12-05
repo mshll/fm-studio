@@ -1,6 +1,6 @@
 use crate::app::State;
-use crate::dialog::{Dialog, EQ_BANDS, Kind, Param};
-use crate::{sheet, theme};
+use crate::dialog::{Configure, Dialog, EQ_BANDS, Kind, Param};
+use crate::{multi, sheet, theme};
 use fm_studio_engine::{BandKind, Eq};
 use rune::{El, Phase, TextEdit, Tx, col, el, row, text, text_input};
 
@@ -110,6 +110,7 @@ fn segmented(options: &'static [&'static str], index: usize) -> El {
                 if let Some(c) = s.dialog.as_mut().and_then(|d| d.choice.as_mut()) {
                     c.index = i;
                 }
+                changed(s);
             }))
         },
     )
@@ -121,11 +122,18 @@ pub struct Access {
     pub i: usize,
     pub param: fn(&mut State, usize) -> Option<&mut Param>,
     pub edit: fn(&mut State, usize) -> &mut TextEdit,
+    pub changed: fn(&mut State),
 }
 
 impl Access {
     fn dialog(i: usize) -> Access {
-        Access { key: "", i, param: dialog_param, edit: dialog_edit }
+        Access { key: "", i, param: dialog_param, edit: dialog_edit, changed }
+    }
+}
+
+pub fn changed(s: &mut State) {
+    if s.dialog.as_ref().is_some_and(|d| matches!(d.configure, Some(Configure::Insert { .. } | Configure::Slot { .. }))) {
+        multi::rack_dialog_changed(s);
     }
 }
 
@@ -148,14 +156,12 @@ pub fn field(a: Access, p: &Param, w: f32) -> El {
         .single_line()
         .w_full()
         .on_edit(move |s: &mut State| (a.edit)(s, a.i))
-        .on_step(move |s: &mut State, steps, _| {
-            if let Some(p) = (a.param)(s, a.i) {
-                p.step_by(steps);
-            }
-        })
+        .on_input_change(move |s: &mut State, _| (a.changed)(s))
+        .on_step(move |s: &mut State, steps, _| step(a, s, steps))
         .on_focus_change(move |s: &mut State, focused, _| {
             if !focused && let Some(p) = (a.param)(s, a.i) {
                 p.commit_text();
+                (a.changed)(s);
             }
         });
     el().w(w).h(24.0).px(6.0).items_center().radius(4.0).fill(theme::LANE).border(1.0, theme::HAIRLINE).child(input)
@@ -179,13 +185,17 @@ fn slider(a: Access, p: &Param) -> El {
                 && let Some(p) = (a.param)(s, a.i)
             {
                 p.set_frac((d.x - 5.0) / (d.w - 10.0).max(1.0));
+                (a.changed)(s);
             }
         })
-        .on_step(move |s: &mut State, steps, _| {
-            if let Some(p) = (a.param)(s, a.i) {
-                p.step_by(steps);
-            }
-        })
+        .on_step(move |s: &mut State, steps, _| step(a, s, steps))
+}
+
+fn step(a: Access, s: &mut State, steps: i32) {
+    if let Some(p) = (a.param)(s, a.i) {
+        p.step_by(steps);
+        (a.changed)(s);
+    }
 }
 
 pub fn param_row(a: Access, p: &Param, label_w: f32) -> El {
@@ -232,6 +242,7 @@ fn eq_grid(d: &Dialog) -> El {
                     if let Some(d) = &mut s.dialog {
                         d.bands_on[b] = !d.bands_on[b];
                     }
+                    changed(s);
                 }),
         )
     });
