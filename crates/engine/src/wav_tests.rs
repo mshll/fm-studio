@@ -184,3 +184,15 @@ fn a_session_too_long_for_wav_fails_before_writing_anything() {
     assert_eq!(err.to_string(), "too long for a WAV file (4 GB limit)");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }
+
+#[test]
+fn a_span_saves_only_that_range_of_the_mix() {
+    let session = edited_stereo();
+    let path = dir("span").join("part.wav");
+
+    save_wav_span(&session, Span::between(65_000, 1_000), WavFormat::Float32, &path).unwrap();
+
+    let mut want = vec![0.0; 64_000 * 2];
+    render_all(&session, 1_000, &mut want, 2);
+    assert_eq!(decoded(&path), want);
+}
