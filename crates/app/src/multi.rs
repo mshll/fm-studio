@@ -295,13 +295,10 @@ impl Multi {
         self.reselect(picked);
     }
 
-    pub fn amend(&mut self, next: Session) -> bool {
-        let Some(doc) = &mut self.document else { return false };
-        if doc.can_undo() || doc.can_redo() {
-            return false;
+    pub fn amend(&mut self, next: Session) {
+        if let Some(doc) = &mut self.document {
+            doc.amend(next);
         }
-        *doc = if doc.is_dirty() { Document::unsaved(next) } else { Document::new(next) };
-        true
     }
 
     pub fn with_plugin(&self, target: RackTarget, plugin: PluginSlot) -> Option<(Session, u64)> {

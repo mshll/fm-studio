@@ -476,10 +476,7 @@ pub fn settle(s: &mut State) -> bool {
     if !changed {
         return true;
     }
-    if !s.multi.amend(next) {
-        log::info!("plugins: the reported latency applies from the next edit");
-        return true;
-    }
+    s.multi.amend(next);
     if let (Some(p), Some(session), Mode::Multitrack) = (s.player.as_mut(), s.multi.shown().cloned(), s.mode)
         && p.rate == session.rate
     {
