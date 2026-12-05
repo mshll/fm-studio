@@ -123,7 +123,13 @@ pub fn add(s: &mut State) -> bool {
 
 pub fn jump(s: &mut State, forward: bool) -> bool {
     let from = s.marker();
+    let playing = s.playhead.is_some();
     let Some(session) = session(s) else { return false };
+    let grace = u64::from(session.rate) / 2;
+    let from = match selected(s).and_then(|id| session.marker(id)) {
+        Some(m) if playing && !forward && from >= m.at && from - m.at < grace => m.at,
+        _ => from,
+    };
     let target = if forward { session.next_marker(from) } else { session.prev_marker(from) };
     let Some((id, at)) = target.map(|m| (m.id, m.at)) else { return true };
     select(s, id);

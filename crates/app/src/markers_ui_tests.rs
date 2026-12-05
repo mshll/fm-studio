@@ -164,6 +164,25 @@ fn jumping_while_playing_continues_from_the_marker() {
 }
 
 #[test]
+fn previous_while_playing_just_past_the_marker_jumped_to_goes_one_further_back() {
+    let mut s = wave();
+    with_markers(&mut s, &[(10_000, 0), (30_000, 0)]);
+    s.cursor = 20_000;
+    s.toggle_play();
+    on_key(&mut s, &jump_key(Key::Right));
+    s.playhead = Some(30_000 + 4_800);
+
+    on_key(&mut s, &jump_key(Key::Left));
+    assert_eq!(s.cursor, 10_000);
+
+    on_key(&mut s, &jump_key(Key::Right));
+    s.playhead = Some(30_000 + 48_000 / 2);
+    on_key(&mut s, &jump_key(Key::Left));
+    assert_eq!(s.cursor, 30_000);
+    s.stop();
+}
+
+#[test]
 fn jumping_while_looping_keeps_the_loop() {
     let mut s = wave();
     with_markers(&mut s, &[(FRAMES - 100, 0)]);
