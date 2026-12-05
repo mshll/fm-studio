@@ -1,6 +1,8 @@
 use super::volume::blocks;
 use crate::{Session, Span};
 use std::f64::consts::PI;
+use std::io;
+use std::sync::atomic::AtomicBool;
 
 const ABSOLUTE_GATE: f64 = -70.0;
 const RELATIVE_GATE: f64 = -10.0;
@@ -55,9 +57,13 @@ fn mean(powers: &[f64]) -> f64 {
 }
 
 pub fn loudness(session: &Session, span: Span) -> f64 {
+    measure(session, span, &AtomicBool::new(false)).unwrap_or(f64::NEG_INFINITY)
+}
+
+pub(super) fn measure(session: &Session, span: Span, cancel: &AtomicBool) -> io::Result<f64> {
     let mut meter = LoudnessMeter::new(session.rate, session.channels);
-    blocks(session, span, |block| meter.push(block));
-    meter.lufs()
+    blocks(session, span, cancel, |block| meter.push(block))?;
+    Ok(meter.lufs())
 }
 
 #[derive(Debug, Clone)]
