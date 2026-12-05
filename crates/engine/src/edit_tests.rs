@@ -3,7 +3,7 @@ use crate::{AudioData, Peaks, Track, render_all};
 use std::sync::Arc;
 
 fn source(values: impl Iterator<Item = f32>) -> Arc<Peaks> {
-    Arc::new(Peaks::build(Arc::new(AudioData { rate: 48_000, channels: vec![values.collect()] })))
+    Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![values.collect()]))))
 }
 
 fn two_clips() -> Session {

@@ -4,7 +4,7 @@ use crate::{AudioData, Span};
 fn stereo(frames: usize) -> Arc<Peaks> {
     let left: Vec<f32> = (0..frames).map(|i| ((i * 7919) % 1999) as f32 / 4000.0 - 0.25).collect();
     let right: Vec<f32> = left.iter().map(|v| -v * 0.5).collect();
-    Arc::new(Peaks::build(Arc::new(AudioData { rate: 48_000, channels: vec![left, right] })))
+    Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![left, right]))))
 }
 
 fn block(fpp: f64) -> u64 {
@@ -73,7 +73,7 @@ fn a_column_straddling_a_cut_never_shows_deleted_samples() {
     let mut left = vec![0.1; 10_000];
     left[3_010] = 0.99;
     left[4_990] = -0.99;
-    let source = Arc::new(Peaks::build(Arc::new(AudioData { rate: 48_000, channels: vec![left] })));
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![left]))));
     let mut session = Session::single(source, "a");
     session.delete(Span::between(3_001, 5_003));
 
@@ -87,7 +87,7 @@ fn a_column_straddling_a_cut_never_shows_deleted_samples() {
 #[test]
 fn zoomed_out_columns_read_whole_blocks_so_a_steady_tone_has_no_notches() {
     let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * std::f32::consts::TAU * 220.0 / 48_000.0).sin()).collect();
-    let source = Arc::new(Peaks::build(Arc::new(AudioData { rate: 48_000, channels: vec![tone] })));
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![tone]))));
     let session = Session::single(source, "a");
 
     let cols = session.columns(0, 0.0, 187.0, 250);
@@ -97,7 +97,7 @@ fn zoomed_out_columns_read_whole_blocks_so_a_steady_tone_has_no_notches() {
 
 #[test]
 fn a_mono_source_feeds_every_channel_and_muted_tracks_are_hidden() {
-    let mono = |v: f32| Arc::new(Peaks::build(Arc::new(AudioData { rate: 48_000, channels: vec![vec![v; 100]] })));
+    let mono = |v: f32| Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![v; 100]]))));
     let mut session = Session::single(mono(0.5), "a");
     session.channels = 2;
     let mut muted = Track::new("b");

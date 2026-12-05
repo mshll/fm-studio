@@ -169,8 +169,8 @@ impl State {
         let shared = self.shared.clone();
         std::thread::spawn(move || {
             let opened = fm_studio_engine::load(&path)
-                .map(|data| Opened {
-                    peaks: Arc::new(Peaks::build(Arc::new(data))),
+                .map(|peaks| Opened {
+                    peaks: Arc::new(peaks),
                     format: fm_studio_engine::wav_format(&path),
                     path: path.clone(),
                 })

@@ -42,8 +42,12 @@ impl Peaks {
                     .collect()
             })
             .collect();
+        Peaks::from_base(data, base)
+    }
+
+    fn from_base(data: Arc<AudioData>, base: Vec<Vec<Peak>>) -> Peaks {
         let mut levels = vec![base];
-        while levels.last().is_some_and(|l| l[0].len() > 1) {
+        while levels.last().is_some_and(|l| l.first().is_some_and(|c| c.len() > 1)) {
             let prev = levels.last().map_or(&[][..], |l| &l[..]);
             let next = prev
                 .iter()
@@ -153,6 +157,48 @@ impl Peaks {
         let first = a / block;
         let last = b.div_ceil(block).min(blocks.len());
         blocks[first..last.max(first + 1).min(blocks.len())].iter().fold(Peak::EMPTY, |p, &q| p.merge(q))
+    }
+}
+
+pub struct PeakBuilder {
+    base: Vec<Vec<Peak>>,
+    frames: Vec<usize>,
+}
+
+impl PeakBuilder {
+    pub fn new(channels: usize) -> PeakBuilder {
+        PeakBuilder { base: vec![Vec::new(); channels], frames: vec![0; channels] }
+    }
+
+    pub fn push_interleaved(&mut self, samples: &[f32]) {
+        let n = self.base.len();
+        for (c, (base, frames)) in self.base.iter_mut().zip(&mut self.frames).enumerate() {
+            push(base, frames, samples.iter().skip(c).step_by(n).copied());
+        }
+    }
+
+    pub fn push_planar(&mut self, channels: &[&[f32]]) {
+        for ((base, frames), samples) in self.base.iter_mut().zip(&mut self.frames).zip(channels) {
+            push(base, frames, samples.iter().copied());
+        }
+    }
+
+    pub fn base(&self) -> &[Vec<Peak>] {
+        &self.base
+    }
+
+    pub fn finish(self, data: Arc<AudioData>) -> Peaks {
+        Peaks::from_base(data, self.base)
+    }
+}
+
+fn push(base: &mut Vec<Peak>, frames: &mut usize, samples: impl Iterator<Item = f32>) {
+    for v in samples {
+        match base.last_mut() {
+            Some(last) if !frames.is_multiple_of(BASE_BLOCK) => *last = last.merge(Peak::of(v)),
+            _ => base.push(Peak::of(v)),
+        }
+        *frames += 1;
     }
 }
 

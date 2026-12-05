@@ -1,7 +1,7 @@
 use super::*;
 
 fn peaks_of(samples: Vec<f32>) -> Peaks {
-    Peaks::build(Arc::new(AudioData { rate: 48_000, channels: vec![samples] }))
+    Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![samples])))
 }
 
 fn brute(samples: &[f32], a: usize, b: usize) -> Peak {
@@ -66,4 +66,52 @@ fn range_is_clamped_to_the_source_and_empty_ranges_are_none() {
     assert_eq!(p.range(0, 1, 100), Some(Peak { min: -0.25, max: 0.75 }));
     assert_eq!(p.range(0, 2, 2), None);
     assert_eq!(p.range(0, 3, 9), None);
+}
+
+fn odd_stereo(frames: usize) -> (Vec<f32>, Vec<f32>) {
+    let left: Vec<f32> = (0..frames).map(|i| ((i * 7919) % 2003) as f32 / 1000.0 - 1.0).collect();
+    let right: Vec<f32> = (0..frames).map(|i| ((i * 104_729) % 997) as f32 / 500.0 - 1.0).collect();
+    (left, right)
+}
+
+const CHUNKS: [usize; 5] = [1, 7, 63, 65, 1000];
+
+#[test]
+fn a_builder_fed_interleaved_chunks_matches_build() {
+    let (left, right) = odd_stereo(5_000);
+    let interleaved: Vec<f32> = left.iter().zip(&right).flat_map(|(l, r)| [*l, *r]).collect();
+    let mut builder = PeakBuilder::new(2);
+    let mut at = 0;
+    for n in CHUNKS.iter().cycle() {
+        if at == left.len() {
+            break;
+        }
+        let end = (at + n).min(left.len());
+        builder.push_interleaved(&interleaved[at * 2..end * 2]);
+        at = end;
+    }
+    let data = Arc::new(AudioData::from_vecs(48_000, vec![left, right]));
+
+    let built = Peaks::build(data.clone());
+
+    assert_eq!(builder.base(), &built.levels[0][..]);
+    assert_eq!(builder.finish(data).levels, built.levels);
+}
+
+#[test]
+fn a_builder_fed_planar_chunks_matches_build() {
+    let (left, right) = odd_stereo(4_099);
+    let mut builder = PeakBuilder::new(2);
+    let mut at = 0;
+    for n in CHUNKS.iter().cycle() {
+        if at == left.len() {
+            break;
+        }
+        let end = (at + n).min(left.len());
+        builder.push_planar(&[&left[at..end], &right[at..end]]);
+        at = end;
+    }
+    let data = Arc::new(AudioData::from_vecs(48_000, vec![left, right]));
+
+    assert_eq!(builder.finish(data.clone()).levels, Peaks::build(data).levels);
 }

@@ -37,7 +37,7 @@ fn main() {
     let frames = RATE as usize * 3600;
     let left: Vec<f32> = (0..frames).map(|i| ((i as f32) * 0.0287).sin() * 0.8).collect();
     let right: Vec<f32> = left.iter().map(|v| -v).collect();
-    let peaks = Arc::new(Peaks::build(Arc::new(AudioData { rate: RATE, channels: vec![left, right] })));
+    let peaks = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(RATE, vec![left, right]))));
     let mut session = Session::single(peaks.clone(), "bench");
     report("unedited", &peaks, &session);
     for k in 0..500u64 {

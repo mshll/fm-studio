@@ -7,6 +7,7 @@ mod peaks;
 mod player;
 mod session;
 mod span;
+mod store;
 mod wav;
 
 pub use buffer::AudioData;
@@ -14,8 +15,9 @@ pub use decode::{LoadError, load};
 pub use document::Document;
 pub use edit::{Clipboard, EditError};
 pub use mix::{render, render_all};
-pub use peaks::{Peak, Peaks};
+pub use peaks::{Peak, PeakBuilder, Peaks};
 pub use player::{Player, PlayerError};
 pub use session::{Clip, Session, Track};
 pub use span::Span;
+pub use store::{SampleWriter, Samples, cache_dir, sweep_cache};
 pub use wav::{WavFormat, save_wav, wav_format};
