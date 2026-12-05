@@ -79,8 +79,8 @@ fn round_trip_keeps_the_mix() {
         s.add_track(name);
     }
     let mut first = clip(&a, 10, 200, 5);
-    first.fade_in = Fade { len: 40, shape: FadeShape::SCurve };
-    first.fade_out = Fade { len: 30, shape: FadeShape::Logarithmic };
+    first.fade_in = Fade { len: 40, shape: FadeShape::SCurve, skip: 0 };
+    first.fade_out = Fade { len: 30, shape: FadeShape::Logarithmic, skip: 0 };
     s.tracks[0].clips = vec![first, Clip::silence(20, 205), clip(&a, 0, 50, 300)];
     s.tracks[0].gain = 0.5;
     s.tracks[0].pan = -0.3;
@@ -102,8 +102,8 @@ fn round_trip_keeps_the_mix() {
     let t = &loaded.tracks[0];
     assert_eq!((t.name.as_str(), t.pan, t.mute, t.solo, t.armed), ("Vox", -0.3, false, false, true));
     assert!((t.gain - 0.5).abs() < 1e-6);
-    assert_eq!(t.clips[0].fade_in, Fade { len: 40, shape: FadeShape::SCurve });
-    assert_eq!(t.clips[0].fade_out, Fade { len: 30, shape: FadeShape::Logarithmic });
+    assert_eq!(t.clips[0].fade_in, Fade { len: 40, shape: FadeShape::SCurve, skip: 0 });
+    assert_eq!(t.clips[0].fade_out, Fade { len: 30, shape: FadeShape::Logarithmic, skip: 0 });
     assert!(t.clips[1].source.is_none());
     assert!(loaded.tracks[2].mute);
 }
@@ -167,7 +167,7 @@ fn json_follows_the_version_1_shape() {
     let mut s = Session::empty(48_000, 2);
     s.add_track("Track 1");
     let mut c = clip(&a, 0, 10, 0);
-    c.fade_out = Fade { len: 4, shape: FadeShape::SCurve };
+    c.fade_out = Fade { len: 4, shape: FadeShape::SCurve, skip: 0 };
     s.tracks[0].clips = vec![c];
     let path = dir.0.join("s.fmsession");
 
@@ -197,7 +197,7 @@ fn unsaved_audio_is_written_to_the_recorded_folder() {
     save_session(&s, &path).unwrap();
 
     let written = dir.0.join("song Recorded").join("Vox_ lead_1.wav");
-    assert_eq!(take.data().origin.get(), Some(&written));
+    assert_eq!(take.data().origin.path(), Some(written.clone()));
     let v = json(&path);
     assert_eq!(v["sources"], serde_json::json!([{"path": "song Recorded/Vox_ lead_1.wav"}]));
     let loaded = load_session(&path).unwrap();
@@ -438,9 +438,9 @@ fn a_relative_session_path_stores_absolute_origins() {
     let loaded = load_session(&path).unwrap();
 
     let written = dir.0.join("s Recorded").join("Vox_1.wav").canonicalize().unwrap();
-    let saved = take.data().origin.get().unwrap().clone();
+    let saved = take.data().origin.path().unwrap();
     let source = loaded.tracks[0].clips[0].source.clone().unwrap();
-    let reloaded = source.data().origin.get().unwrap().clone();
+    let reloaded = source.data().origin.path().unwrap();
     assert!(saved.is_absolute() && reloaded.is_absolute());
     assert_eq!((saved.canonicalize().unwrap(), reloaded.canonicalize().unwrap()), (written.clone(), written));
 }

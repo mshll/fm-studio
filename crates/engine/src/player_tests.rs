@@ -14,8 +14,8 @@ fn session() -> Session {
     let right: Vec<f32> = tone.iter().map(|v| v * -0.5).collect();
     let mut a = Track::new("a");
     let mut clip = Clip::whole(source(vec![tone.clone(), right]), 100);
-    clip.fade_in = Fade { len: 700, shape: FadeShape::SCurve };
-    clip.fade_out = Fade { len: 1_300, shape: FadeShape::Logarithmic };
+    clip.fade_in = Fade { len: 700, shape: FadeShape::SCurve, skip: 0 };
+    clip.fade_out = Fade { len: 1_300, shape: FadeShape::Logarithmic, skip: 0 };
     a.clips.push(clip);
     a.gain = 0.8;
     a.pan = -0.3;

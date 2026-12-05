@@ -122,8 +122,8 @@ fn place_cuts_away_what_the_new_clip_covers() {
     session.tracks = vec![Track::new("a"), Track::new("b")];
     session.place(0, Clip::whole(mono(vec![1.0; 10]), 0));
     let mut old = session.tracks[0].clips[0].clone();
-    old.fade_in = Fade { len: 2, shape: FadeShape::SCurve };
-    old.fade_out = Fade { len: 3, shape: FadeShape::Linear };
+    old.fade_in = Fade { len: 2, shape: FadeShape::SCurve, skip: 0 };
+    old.fade_out = Fade { len: 3, shape: FadeShape::Linear, skip: 0 };
     session.tracks[0].clips[0] = old;
 
     session.place(0, Clip::whole(mono(vec![2.0; 4]), 3));

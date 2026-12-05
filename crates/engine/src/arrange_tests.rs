@@ -202,15 +202,15 @@ fn trim_silence_is_bounded_only_by_neighbours() {
 fn trim_drops_the_moved_edge_fade_and_clamps_the_other() {
     let a = ramp(1, 20);
     let mut c = clip(&a, 0, 10, 0);
-    c.fade_in = Fade { len: 6, shape: FadeShape::SCurve };
-    c.fade_out = Fade { len: 8, shape: FadeShape::Logarithmic };
+    c.fade_in = Fade { len: 6, shape: FadeShape::SCurve, skip: 0 };
+    c.fade_out = Fade { len: 8, shape: FadeShape::Logarithmic, skip: 0 };
     let mut s = session(vec![vec![c]]);
 
     s.trim_clip(0, 0, Edge::End, 4);
 
     let c = &s.tracks[0].clips[0];
     assert_eq!(c.fade_out, Fade::NONE);
-    assert_eq!(c.fade_in, Fade { len: 4, shape: FadeShape::SCurve });
+    assert_eq!(c.fade_in, Fade { len: 4, shape: FadeShape::SCurve, skip: 0 });
     assert_invariant(&s);
 }
 
@@ -218,8 +218,8 @@ fn trim_drops_the_moved_edge_fade_and_clamps_the_other() {
 fn trim_that_cannot_move_keeps_both_fades() {
     let a = ramp(1, 10);
     let mut c = clip(&a, 0, 10, 0);
-    c.fade_in = Fade { len: 3, shape: FadeShape::Linear };
-    c.fade_out = Fade { len: 3, shape: FadeShape::Linear };
+    c.fade_in = Fade { len: 3, shape: FadeShape::Linear, skip: 0 };
+    c.fade_out = Fade { len: 3, shape: FadeShape::Linear, skip: 0 };
     let mut s = session(vec![vec![c]]);
     s.trim_clip(0, 0, Edge::Start, 0);
     s.trim_clip(0, 0, Edge::End, 50);
@@ -232,8 +232,8 @@ fn trim_that_cannot_move_keeps_both_fades() {
 fn split_inside_a_fade_in_keeps_the_fade_only_on_the_left_piece() {
     let a = source(std::iter::repeat_n(1.0, 10));
     let mut c = clip(&a, 0, 10, 0);
-    c.fade_in = Fade { len: 4, shape: FadeShape::Linear };
-    c.fade_out = Fade { len: 2, shape: FadeShape::Linear };
+    c.fade_in = Fade { len: 4, shape: FadeShape::Linear, skip: 0 };
+    c.fade_out = Fade { len: 2, shape: FadeShape::Linear, skip: 0 };
     let mut s = session(vec![vec![c]]);
 
     s.split_at(2, Some((0, 0)));
@@ -278,11 +278,11 @@ fn split_on_a_clip_edge_does_nothing() {
 fn set_fade_sets_each_edge_and_clamps_to_the_clip() {
     let a = ramp(1, 10);
     let mut s = session(vec![vec![clip(&a, 0, 6, 0)]]);
-    s.set_fade(0, 0, Edge::Start, Fade { len: 4, shape: FadeShape::SCurve });
-    s.set_fade(0, 0, Edge::End, Fade { len: 50, shape: FadeShape::Logarithmic });
-    s.set_fade(0, 5, Edge::End, Fade { len: 1, shape: FadeShape::Linear });
+    s.set_fade(0, 0, Edge::Start, Fade { len: 4, shape: FadeShape::SCurve, skip: 0 });
+    s.set_fade(0, 0, Edge::End, Fade { len: 50, shape: FadeShape::Logarithmic, skip: 0 });
+    s.set_fade(0, 5, Edge::End, Fade { len: 1, shape: FadeShape::Linear, skip: 0 });
     let c = &s.tracks[0].clips[0];
-    assert_eq!(c.fade_in, Fade { len: 4, shape: FadeShape::SCurve });
-    assert_eq!(c.fade_out, Fade { len: 6, shape: FadeShape::Logarithmic });
+    assert_eq!(c.fade_in, Fade { len: 4, shape: FadeShape::SCurve, skip: 0 });
+    assert_eq!(c.fade_out, Fade { len: 6, shape: FadeShape::Logarithmic, skip: 0 });
     assert_invariant(&s);
 }

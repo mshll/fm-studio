@@ -5,10 +5,11 @@ use std::sync::Arc;
 pub struct Fade {
     pub len: u64,
     pub shape: FadeShape,
+    pub skip: u64,
 }
 
 impl Fade {
-    pub const NONE: Fade = Fade { len: 0, shape: FadeShape::Linear };
+    pub const NONE: Fade = Fade { len: 0, shape: FadeShape::Linear, skip: 0 };
 }
 
 #[derive(Clone)]

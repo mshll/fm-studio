@@ -5,8 +5,8 @@ fn track(fade_in: u64, fade_out: u64) -> Track {
     let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.0; 200]]))));
     let mut t = Track::new("Voice");
     let mut clip = Clip::whole(source, 100);
-    clip.fade_in = Fade { len: fade_in, shape: FadeShape::Linear };
-    clip.fade_out = Fade { len: fade_out, shape: FadeShape::Linear };
+    clip.fade_in = Fade { len: fade_in, shape: FadeShape::Linear, skip: 0 };
+    clip.fade_out = Fade { len: fade_out, shape: FadeShape::Linear, skip: 0 };
     t.clips.push(clip);
     t
 }

@@ -5,6 +5,7 @@ mod fade;
 mod loudness;
 mod noise;
 mod repair;
+mod true_peak;
 mod volume;
 
 pub use biquad::Biquad;
@@ -14,6 +15,7 @@ pub use fade::{FadeIn, FadeOut};
 pub use loudness::loudness;
 pub use noise::{NoisePrint, NoiseReduction};
 pub use repair::{DcRemove, HumRemoval, Mains, dc_offset};
+pub use true_peak::{TruePeakLimiter, true_peak_db};
 pub use volume::{Amplify, NormalizeTarget, normalize, peak_db};
 
 use crate::{Clip, PeakBuilder, Peaks, SampleWriter, Session, Span, Track, render_all};

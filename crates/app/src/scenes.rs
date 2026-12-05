@@ -98,8 +98,8 @@ fn effect(s: &mut State) {
 
 fn clip(source: &Arc<Peaks>, at: f32, fade_in: f32, fade_out: f32) -> Clip {
     let mut c = Clip::whole(source.clone(), (at * RATE as f32) as u64);
-    c.fade_in = Fade { len: (fade_in * RATE as f32) as u64, shape: FadeShape::SCurve };
-    c.fade_out = Fade { len: (fade_out * RATE as f32) as u64, shape: FadeShape::Logarithmic };
+    c.fade_in = Fade { len: (fade_in * RATE as f32) as u64, shape: FadeShape::SCurve, skip: 0 };
+    c.fade_out = Fade { len: (fade_out * RATE as f32) as u64, shape: FadeShape::Logarithmic, skip: 0 };
     c
 }
 

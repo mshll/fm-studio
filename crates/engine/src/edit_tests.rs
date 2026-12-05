@@ -203,8 +203,8 @@ fn reversed_spans_act_like_their_forward_twins() {
 fn faded_clip() -> Session {
     let mut session = two_clips();
     let clip = &mut session.tracks[0].clips[0];
-    clip.fade_in = Fade { len: 3, shape: FadeShape::Logarithmic };
-    clip.fade_out = Fade { len: 2, shape: FadeShape::SCurve };
+    clip.fade_in = Fade { len: 3, shape: FadeShape::Logarithmic, skip: 0 };
+    clip.fade_out = Fade { len: 2, shape: FadeShape::SCurve, skip: 0 };
     session
 }
 

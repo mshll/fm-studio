@@ -413,7 +413,7 @@ fn dragging_a_fade_handle_sets_length_and_shape() {
     m.release_lane(false);
 
     let fade = m.session().map(|s| s.tracks[0].clips.iter().find(|c| c.source.is_some()).map(|c| c.fade_in));
-    assert_eq!(fade, Some(Some(Fade { len: 30, shape: FadeShape::Logarithmic })));
+    assert_eq!(fade, Some(Some(Fade { len: 30, shape: FadeShape::Logarithmic, skip: 0 })));
 }
 
 #[test]
@@ -487,7 +487,7 @@ fn a_pending_open_or_add_is_busy() {
 fn faded() -> Multi {
     let mut s = session(2);
     let mut c = clip(peaks(NEW_RATE, 100), 100);
-    c.fade_in = Fade { len: 30, shape: FadeShape::Logarithmic };
+    c.fade_in = Fade { len: 30, shape: FadeShape::Logarithmic, skip: 0 };
     s.place(0, c);
     let mut m = multi(s);
     m.viewport.width = 400.0;
