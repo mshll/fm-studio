@@ -148,12 +148,12 @@ fn place_leaves_gaps_on_a_multitrack_session() {
 }
 
 #[test]
-fn place_past_the_end_of_a_single_track_pads_with_silence() {
+fn place_past_the_end_of_a_single_track_leaves_a_gap() {
     let mut session = Session::single(mono(vec![1.0; 4]), "a");
 
     session.place(0, Clip::whole(mono(vec![2.0; 4]), 10));
 
-    assert_eq!(layout(&session.tracks[0]), vec![(0, 4, 0, true), (4, 6, 0, false), (10, 4, 0, true)]);
+    assert_eq!(layout(&session.tracks[0]), vec![(0, 4, 0, true), (10, 4, 0, true)]);
     assert_eq!(session.frames(), 14);
 }
 
