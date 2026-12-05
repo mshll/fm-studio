@@ -9,6 +9,7 @@ mod effects;
 mod envelope;
 mod export;
 mod fade;
+mod markers;
 mod mix;
 mod peaks;
 mod player;
@@ -40,6 +41,7 @@ pub use export::{
 };
 pub use envelope::{Envelope, MAX_ENVELOPE_DB, Point, max_envelope_gain};
 pub use fade::{FadeShape, db_to_gain, fade_in_gain, fade_out_gain, gain_to_db};
+pub use markers::{markers_path, read_markers, write_markers};
 pub use mix::{Renderer, render, render_all};
 pub use peaks::{Peak, PeakBuilder, Peaks};
 pub use player::{CallbackStats, Output, Player, PlayerError, Pull};
