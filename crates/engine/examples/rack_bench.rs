@@ -1,7 +1,11 @@
+#[path = "../src/plugin/test_plugin.rs"]
+mod test_plugin;
+
 use fm_studio_engine::{
-    AudioData, Clip, EffectKind, EffectSettings, NoisePrint, Peaks, Planar, Player, RackTarget, Session, Slot, Span,
-    build,
+    AudioData, CallbackStats, Clip, EffectKind, EffectSettings, NoisePrint, Peaks, Planar, Player, PluginEvent,
+    PluginSlot, PluginState, RackTarget, Session, Slot, Span, build, scan_bundle,
 };
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -80,33 +84,77 @@ fn mix_session() -> Session {
     session
 }
 
+fn play(session: &Arc<Session>, frames: usize) -> (CallbackStats, u64) {
+    let (mut player, mut pull) = Player::manual(RATE, 2);
+    player.set_session(session.clone());
+    if let Some(PluginEvent::Failed { name, error, .. }) =
+        player.take_plugin_events().into_iter().find(|e| matches!(e, PluginEvent::Failed { .. }))
+    {
+        panic!("{name}: {error}");
+    }
+    player.play(0);
+    let mut out = vec![0.0; frames * 2];
+    for _ in 0..PLAYED_SECONDS * RATE as usize / frames {
+        while !pull.ready() {
+            std::thread::yield_now();
+        }
+        pull.fill(&mut out);
+    }
+    (player.take_callback_stats(), player.underruns())
+}
+
+fn header(first: &str) {
+    println!("{first:>8} {:>12} {:>12} {:>10} {:>10} {:>9} {:>10}", "mean", "max", "mean %", "max %", "over", "underruns");
+}
+
+fn row(label: &str, frames: usize, (stats, underruns): (CallbackStats, u64)) {
+    let budget = frames as f64 / f64::from(RATE);
+    println!(
+        "{label:>8} {:>9.1} us {:>9.1} us {:>9.2}% {:>9.2}% {:>9} {:>10}",
+        stats.mean.as_secs_f64() * 1e6,
+        stats.max.as_secs_f64() * 1e6,
+        100.0 * stats.mean.as_secs_f64() / budget,
+        100.0 * stats.max.as_secs_f64() / budget,
+        stats.over_budget,
+        underruns,
+    );
+}
+
 fn played(session: &Arc<Session>) {
     println!();
     println!("{TRACKS} tracks x (Eq, Compressor, Limiter) through Player::manual, {PLAYED_SECONDS} s played per size");
-    println!("{:>6} {:>12} {:>12} {:>10} {:>10} {:>9} {:>10}", "frames", "mean", "max", "mean %", "max %", "over", "underruns");
+    header("frames");
     for frames in [256, 512, 1024] {
-        let (mut player, mut pull) = Player::manual(RATE, 2);
-        player.set_session(session.clone());
-        player.play(0);
-        let mut out = vec![0.0; frames * 2];
-        for _ in 0..PLAYED_SECONDS * RATE as usize / frames {
-            while !pull.ready() {
-                std::thread::yield_now();
-            }
-            pull.fill(&mut out);
-        }
-        let stats = player.take_callback_stats();
-        let budget = frames as f64 / f64::from(RATE);
-        println!(
-            "{frames:>6} {:>9.1} us {:>9.1} us {:>9.2}% {:>9.2}% {:>9} {:>10}",
-            stats.mean.as_secs_f64() * 1e6,
-            stats.max.as_secs_f64() * 1e6,
-            100.0 * stats.mean.as_secs_f64() / budget,
-            100.0 * stats.max.as_secs_f64() / budget,
-            stats.over_budget,
-            player.underruns(),
-        );
+        row(&frames.to_string(), frames, play(session, frames));
     }
+}
+
+fn plain_session() -> Session {
+    let frames = RATE as usize * SECONDS;
+    let mut session = Session::empty(RATE, 2);
+    for t in 0..TRACKS {
+        let track = session.add_track(format!("Track {t}"));
+        session.place(track, Clip::whole(source(t as u64 + 11, frames), 0));
+    }
+    session
+}
+
+fn plugged(bundle: &Path) {
+    let classes = scan_bundle(bundle).expect("the test plugin scans");
+    let info = classes.into_iter().find(|c| c.class_id == test_plugin::CLASS_ID).expect("the test filter");
+    let plain = plain_session();
+    let mut session = plain.clone();
+    let plugin = PluginSlot { info, state: PluginState::default(), latency: 0 };
+    for target in (0..TRACKS).map(RackTarget::Track).chain([RackTarget::Master]) {
+        session.insert_plugin(target, 0, plugin.clone()).expect("slot");
+    }
+    println!();
+    println!(
+        "{TRACKS} tracks, the test plugin on every track and the master vs none, {BLOCK}-frame callbacks, {PLAYED_SECONDS} s"
+    );
+    header("session");
+    row("none", BLOCK, play(&Arc::new(plain), BLOCK));
+    row("plugins", BLOCK, play(&Arc::new(session), BLOCK));
 }
 
 fn main() {
@@ -114,4 +162,10 @@ fn main() {
     let print = Arc::new(NoisePrint::capture(&noise, Span::between(0, u64::from(RATE))).expect("print"));
     per_instance(&print);
     played(&Arc::new(mix_session()));
+    let dir = std::env::temp_dir().join(format!("fm-studio-rack-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("bench folder");
+    plugged(&test_plugin::install(&dir));
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        eprintln!("could not remove {}: {e}", dir.display());
+    }
 }
