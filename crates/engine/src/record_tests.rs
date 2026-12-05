@@ -230,3 +230,48 @@ fn a_take_removes_its_cache_files_when_dropped() {
 
     assert!(ours.iter().all(|p| !p.exists()));
 }
+
+#[test]
+fn a_fresh_recorder_reports_no_failure() {
+    let (recorder, _push) = Recorder::manual(RATE, 2);
+
+    assert_eq!(recorder.failure(), None);
+}
+
+#[test]
+fn a_device_error_keeps_the_audio_before_it_and_reports_the_failure() {
+    let first = noise(21, 2 * 2_000);
+    let (mut recorder, mut push) = Recorder::manual(RATE, 2);
+    recorder.start().unwrap();
+    push.push(&first);
+
+    device_failed(&push.shared);
+    push.push(&noise(22, 2 * 1_000));
+    let take = recorder.stop().unwrap().unwrap();
+
+    assert_eq!(channels_of(&take), planar(&first, 2));
+    assert_eq!(recorder.failure().as_deref(), Some("the input device stopped working"));
+    assert!(recorder.start().is_err());
+}
+
+#[test]
+fn a_disk_write_error_keeps_the_take_up_to_the_last_good_write() {
+    let first = noise(31, 2 * 1_000);
+    let (mut recorder, mut push) = Recorder::manual(RATE, 2);
+    let ring = recorder.ring.take().unwrap();
+    let mut writer = Writer::new(ring, SampleWriter::new(RATE, 2).unwrap(), 2, recorder.shared.clone());
+    recorder.shared.recording.store(true, Ordering::SeqCst);
+    push.push(&first);
+    assert!(writer.step());
+    writer.out.break_channel(1);
+    push.push(&noise(32, 2 * 500));
+    assert!(writer.step());
+
+    push.push(&noise(33, 2 * 500));
+    recorder.shared.ending.store(true, Ordering::Release);
+    let (_, take) = writer.run();
+
+    assert_eq!(channels_of(&take.unwrap().unwrap()), planar(&first, 2));
+    assert!(recorder.failure().is_some_and(|f| f.starts_with("could not write the recording to disk")));
+    assert!(!recorder.shared.recording.load(Ordering::SeqCst));
+}

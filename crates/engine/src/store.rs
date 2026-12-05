@@ -121,6 +121,15 @@ impl Pending {
     fn finish(&mut self, frames: usize) -> io::Result<Samples> {
         let out = self.out.take().ok_or_else(|| io::Error::other("cache file already finished"))?;
         let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
+        self.map(file, frames)
+    }
+
+    fn salvage(&mut self) -> io::Result<File> {
+        let out = self.out.take().ok_or_else(|| io::Error::other("cache file already finished"))?;
+        Ok(out.into_inner().unwrap_or_else(|e| e.into_inner().into_parts().0))
+    }
+
+    fn map(&mut self, file: File, frames: usize) -> io::Result<Samples> {
         if frames == 0 {
             return Ok(Samples::from(Vec::new()));
         }
@@ -204,6 +213,20 @@ impl SampleWriter {
     pub fn finish(mut self) -> io::Result<AudioData> {
         let frames = usize::try_from(self.frames).map_err(io::Error::other)?;
         let channels = self.files.iter_mut().map(|f| f.finish(frames)).collect::<io::Result<_>>()?;
+        Ok(AudioData::new(self.rate, channels))
+    }
+
+    pub(crate) fn salvage(mut self) -> io::Result<AudioData> {
+        let files = self.files.iter_mut().map(Pending::salvage).collect::<io::Result<Vec<File>>>()?;
+        let lens = files.iter().map(|f| Ok(f.metadata()?.len())).collect::<io::Result<Vec<u64>>>()?;
+        let frames = lens.iter().map(|len| len / SAMPLE_BYTES as u64).fold(self.frames, u64::min);
+        let bytes = frames * SAMPLE_BYTES as u64;
+        for (file, _) in files.iter().zip(&lens).filter(|(_, len)| **len > bytes) {
+            file.set_len(bytes)?;
+        }
+        let frames = usize::try_from(frames).map_err(io::Error::other)?;
+        let channels =
+            files.into_iter().zip(&mut self.files).map(|(file, p)| p.map(file, frames)).collect::<io::Result<_>>()?;
         Ok(AudioData::new(self.rate, channels))
     }
 }

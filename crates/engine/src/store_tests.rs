@@ -1,5 +1,14 @@
 use super::*;
 
+impl SampleWriter {
+    pub(crate) fn break_channel(&mut self, channel: usize) {
+        let pending = &mut self.files[channel];
+        drop(pending.out.take());
+        let read_only = File::open(&pending.path).unwrap();
+        pending.out = Some(BufWriter::with_capacity(0, read_only));
+    }
+}
+
 fn path_of(samples: &Samples) -> PathBuf {
     match &samples.0 {
         Repr::Mapped(m) => m.path.clone(),
@@ -94,4 +103,18 @@ fn sweep_removes_other_processes_files_and_keeps_this_ones() {
     assert!(!orphan.exists());
     assert!(own.exists());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn salvage_after_a_failed_write_keeps_the_frames_every_channel_holds() {
+    let mut writer = SampleWriter::new(48_000, 2).unwrap();
+    writer.write_planar(&[&ramp(300, 0.5), &ramp(300, 0.25)]).unwrap();
+    writer.break_channel(1);
+
+    assert!(writer.write_planar(&[&ramp(200, 1.0), &ramp(200, 1.0)]).is_err());
+    let data = writer.salvage().unwrap();
+
+    assert_eq!(data.frames(), 300);
+    assert_eq!(&data.channels[0][..], &ramp(300, 0.5)[..]);
+    assert_eq!(&data.channels[1][..], &ramp(300, 0.25)[..]);
 }
