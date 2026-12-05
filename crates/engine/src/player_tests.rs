@@ -564,3 +564,33 @@ fn a_loop_wrap_keeps_the_rack_running_as_if_the_span_were_played_back_to_back() 
     assert_eq!(player.generation, 1);
     assert_eq!(player.underruns(), 0);
 }
+
+#[test]
+fn a_bypassed_slot_latency_change_neither_rebuilds_nor_refills_until_it_is_switched_back_on() {
+    let bypassed = limited(&session(), true);
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(bypassed.clone()));
+    player.play(0);
+    pulled(&mut pull);
+    let built = pull.callback.mixer.racks.tracks.as_ptr();
+    let mut longer = bypassed;
+    longer.tracks[0].rack.slots[0].settings.values[2] = 15.0;
+
+    player.set_session(Arc::new(longer.clone()));
+    let mut out = vec![9.0; STEP * CHANNELS];
+    pull.fill(&mut out);
+
+    assert_eq!(bits(&out), bits(&offline(&session(), STEP as u64)));
+    assert_eq!(pull.callback.mixer.racks.tracks.as_ptr(), built);
+    assert_eq!(player.generation, 1);
+
+    longer.tracks[0].rack.slots[0].bypass = false;
+    let on = Arc::new(longer);
+    player.set_session(on.clone());
+    let at = player.position();
+    let mut want = vec![0.0; STEP * CHANNELS];
+    crate::Renderer::new(&on, at, CHANNELS).render(&mut want);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&want));
+    assert_eq!(player.generation, 2);
+}
