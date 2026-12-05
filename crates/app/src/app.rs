@@ -832,6 +832,9 @@ impl State {
         }
         let Some(doc) = self.doc.as_mut().filter(|d| d.id == saved.doc) else { return };
         doc.document.mark_saved(&saved.snapshot);
+        if let Some(r) = &mut self.recovery {
+            r.soon();
+        }
         doc.name = file_name(&saved.path);
         doc.path = saved.path;
         doc.format = Some(saved.format);

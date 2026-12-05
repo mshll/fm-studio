@@ -62,6 +62,7 @@ pub struct Recovered {
 
 #[derive(Clone)]
 enum Seen {
+    Unknown,
     Removed,
     Saved(Arc<Session>),
 }
@@ -171,8 +172,13 @@ impl Recovery {
         self.force = true;
     }
 
-    pub fn problem(&self) -> Option<String> {
-        self.failed.lock().unwrap_or_else(PoisonError::into_inner).take()
+    pub fn problem(&mut self) -> Option<String> {
+        let problem = self.failed.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if problem.is_some() {
+            self.wave = Seen::Unknown;
+            self.multi = Seen::Unknown;
+        }
+        problem
     }
 
     pub fn settled(&self, want: &Want) -> bool {
