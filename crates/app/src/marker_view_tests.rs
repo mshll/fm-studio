@@ -103,6 +103,22 @@ fn a_double_click_opens_a_focused_rename_field() {
 }
 
 #[test]
+fn a_press_inside_a_range_past_its_name_scrubs_the_ruler() {
+    let mut rt = run(wave());
+    let ruler = rect(&rt, "marker-flags");
+    let x = ruler[0] + rt.state.viewport.x_of(6.5 * RATE as f64);
+    let y = ruler[1] + 10.0;
+    assert!(x > rect(&rt, "marker-2")[0] + rect(&rt, "marker-2")[2]);
+
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.3);
+
+    assert!(rt.state.cursor.abs_diff(13 * RATE / 2) < RATE / 10, "{}", rt.state.cursor);
+    assert_eq!(rt.state.selection, None);
+}
+
+#[test]
 fn a_right_click_on_a_range_flag_opens_its_menu() {
     let mut rt = run(wave());
     let r = rect(&rt, "marker-2");
