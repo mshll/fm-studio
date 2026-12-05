@@ -50,6 +50,13 @@ impl Drop for Dir {
     }
 }
 
+fn faded(len: u64, shape: FadeShape) -> Fade {
+    let mut fade = Fade::NONE;
+    fade.len = len;
+    fade.shape = shape;
+    fade
+}
+
 fn wave(n: usize, step: f32) -> Vec<f32> {
     (0..n).map(|i| (i as f32 * step).sin() * 0.8).collect()
 }
@@ -288,8 +295,8 @@ fn a_multitrack_session_maps_every_field_and_renders_the_same() {
     assert!((got.tracks[0].gain - 0.501_187_2).abs() < 1e-6);
     assert_eq!(spans(&got.tracks[0]), vec![(100, 300, 50), (500, 200, 0)]);
     let host = &got.tracks[0].clips;
-    assert_eq!((host[0].fade_in, host[0].fade_out), (Fade { len: 40, shape: FadeShape::SCurve }, Fade { len: 30, shape: FadeShape::Logarithmic }));
-    assert_eq!((host[1].fade_in, host[1].fade_out), (Fade { len: 20, shape: FadeShape::Linear }, Fade::NONE));
+    assert_eq!((host[0].fade_in, host[0].fade_out), (faded(40, FadeShape::SCurve), faded(30, FadeShape::Logarithmic)));
+    assert_eq!((host[1].fade_in, host[1].fade_out), (faded(20, FadeShape::Linear), Fade::NONE));
     assert_eq!((host[0].gain, host[1].gain), (1.5, 1.0));
     assert_eq!(spans(&got.tracks[1]), vec![(0, 300, 100)]);
     assert_eq!(spans(&got.tracks[2]), vec![(200, 400, 300)]);
@@ -311,12 +318,12 @@ fn a_multitrack_session_maps_every_field_and_renders_the_same() {
     t.solo = true;
     t.clips = vec![
         Clip {
-            fade_in: Fade { len: 40, shape: FadeShape::SCurve },
-            fade_out: Fade { len: 30, shape: FadeShape::Logarithmic },
+            fade_in: faded(40, FadeShape::SCurve),
+            fade_out: faded(30, FadeShape::Logarithmic),
             gain: 1.5,
             ..clip(&a, 50, 300, 100)
         },
-        Clip { fade_in: Fade { len: 20, shape: FadeShape::Linear }, ..clip(&b, 0, 200, 500) },
+        Clip { fade_in: faded(20, FadeShape::Linear), ..clip(&b, 0, 200, 500) },
     ];
     expected.tracks.push(t);
     let mut t = Track::new("Music");
@@ -431,7 +438,7 @@ fn a_crossfade_chain_alternates_onto_a_sibling_track() {
     assert_eq!(tracks.len(), 2);
     assert_eq!(spans(&tracks[0]), vec![(0, 300, 0), (560, 340, 0)]);
     assert_eq!(spans(&tracks[1]), vec![(250, 350, 0)]);
-    let log = |len| Fade { len, shape: FadeShape::Logarithmic };
+    let log = |len| faded(len, FadeShape::Logarithmic);
     assert_eq!((tracks[0].clips[0].fade_out, tracks[0].clips[1].fade_in), (log(50), log(40)));
     assert_eq!((tracks[1].clips[0].fade_in, tracks[1].clips[0].fade_out), (log(50), log(40)));
     let sibling = &tracks[1];
@@ -483,7 +490,7 @@ fn a_rate_mismatch_skips_the_file_a_backslash_path_resolves_and_clips_clamp_to_t
     );
     let clips = &imported.session.tracks[0].clips;
     assert_eq!(spans(&imported.session.tracks[0]), vec![(0, 200, 100)]);
-    assert_eq!(clips[0].fade_out, Fade { len: 200, shape: FadeShape::SCurve });
+    assert_eq!(clips[0].fade_out, faded(200, FadeShape::SCurve));
 }
 
 #[test]
@@ -623,6 +630,6 @@ fn non_finite_values_read_as_defaults_and_odd_tags_read_as_words() {
 
     let track = &imported.session.tracks[0];
     assert_eq!((track.gain, track.pan, track.clips[0].gain), (1.0, 0.0, 1.0));
-    assert_eq!(track.clips[0].fade_in, Fade { len: 10, shape: FadeShape::Linear });
+    assert_eq!(track.clips[0].fade_in, faded(10, FadeShape::Linear));
     assert_eq!(imported.notes, vec![ImportNote::Unsupported { feature: "Midi track".into(), place: "Keys".into() }]);
 }
