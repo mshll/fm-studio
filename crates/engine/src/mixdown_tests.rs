@@ -1,4 +1,6 @@
-use crate::{AudioData, Clip, Fade, FadeShape, Peaks, Session, Span, WavFormat, save_wav_span};
+use crate::{
+    AudioData, Clip, EffectKind, EffectSettings, Fade, FadeShape, Peaks, RackTarget, Session, Span, WavFormat, save_wav_span,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -100,4 +102,38 @@ fn whole_mixdown_applies_solo_fades_and_master() {
 #[test]
 fn selection_inside_a_fade_keeps_clip_relative_fade_positions() {
     assert_samples(&mixdown(&soloed(), Span::between(2, 9), "solo-span"), SOLO[2..9].as_flattened());
+}
+
+fn amplify(db: f32) -> EffectSettings {
+    let mut s = EffectSettings::of(EffectKind::Amplify);
+    s.values[0] = db;
+    s
+}
+
+#[test]
+fn mixdown_runs_track_and_master_racks() {
+    let mut s = base();
+    s.insert_slot(RackTarget::Track(1), 0, amplify(20.0 * 2f32.log10()), None).expect("slot");
+    s.insert_slot(RackTarget::Master, 0, amplify(-20.0 * 2f32.log10()), None).expect("slot");
+    let want: Vec<[f32; 2]> = MIX
+        .iter()
+        .enumerate()
+        .map(|(i, [l, r])| [if i < 8 { l - 0.1 } else { *l }, *r])
+        .collect();
+
+    assert_samples(&mixdown(&s, Span::between(0, s.frames()), "racks"), want.as_flattened());
+}
+
+#[test]
+fn mixdown_applies_a_clip_volume_envelope() {
+    let mut s = base();
+    s.tracks[0].clips[0].volume.insert(0, 0.0);
+    s.tracks[0].clips[0].volume.insert(4, 1.0);
+    let want: Vec<[f32; 2]> = MIX
+        .iter()
+        .enumerate()
+        .map(|(i, [l, r])| [if i < 8 { l - 0.2 + 0.2 * (i.min(4) as f32 / 4.0) } else { *l }, *r])
+        .collect();
+
+    assert_samples(&mixdown(&s, Span::between(0, s.frames()), "envelope"), want.as_flattened());
 }

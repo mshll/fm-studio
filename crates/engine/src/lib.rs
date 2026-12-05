@@ -40,9 +40,9 @@ pub use export::{
 };
 pub use envelope::{Envelope, MAX_ENVELOPE_DB, Point, max_envelope_gain};
 pub use fade::{FadeShape, db_to_gain, fade_in_gain, fade_out_gain, gain_to_db};
-pub use mix::{render, render_all};
+pub use mix::{Renderer, render, render_all};
 pub use peaks::{Peak, PeakBuilder, Peaks};
-pub use player::{Output, Player, PlayerError, Pull};
+pub use player::{CallbackStats, Output, Player, PlayerError, Pull};
 pub use rack::{Rack, RackEffect, RackTarget, Slot, build};
 pub use record::{Input, InputInfo, Push, RecordError, Recorder, input_devices};
 pub use resample::{Resampler, resample};
