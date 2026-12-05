@@ -306,7 +306,10 @@ fn fade(node: Option<Node>, place: &str, notes: &mut Vec<ImportNote>) -> Fade {
             FadeShape::Linear
         }
     };
-    Fade { len, shape }
+    let mut fade = Fade::NONE;
+    fade.len = len;
+    fade.shape = shape;
+    fade
 }
 
 fn native(path: &str) -> PathBuf {
