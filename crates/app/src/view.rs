@@ -655,7 +655,13 @@ fn status(s: &State) -> El {
     }
     if let Some(x) = &s.sheets.exporting {
         bar = bar
-            .child(text(format!("Exporting {} {}%", x.name, x.percent())).font(theme::NUM).color(theme::INK_DIM).truncate())
+            .child(
+                row()
+                    .gap(4.0)
+                    .shrink()
+                    .child(text(format!("Exporting {}", x.name)).font(theme::NUM).color(theme::INK_DIM).truncate())
+                    .child(text(format!("{}%", x.percent())).font(theme::NUM).color(theme::INK_DIM)),
+            )
             .child(status_button("cancel-export", "Cancel", |s, _| sheet::cancel_export(s)));
     }
     if let Some(name) = &s.fx.running {

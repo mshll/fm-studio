@@ -413,3 +413,21 @@ fn files_picked_during_a_run_are_not_added() {
     b.add_inputs([PathBuf::from("a.wav")]);
     assert!(b.inputs.is_empty());
 }
+
+#[test]
+fn a_narrow_status_bar_cuts_the_export_name_and_keeps_the_percentage() {
+    let (mut s, _rx) = simulated();
+    generated(&mut s, 480);
+    let name = "A very long interview recording from the second day of the festival.flac".to_string();
+    let progress = Progress::new();
+    progress.fraction.store(37, Ordering::Relaxed);
+    s.sheets.exporting = Some(Exporting { name, progress, cancel: Arc::new(AtomicBool::new(false)), shown: 37 });
+    let mut rt = rune::Runtime::new(s, crate::view::view, (640.0, 360.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let els = rt.elements();
+    let percent = els.iter().find(|e| e.text.as_deref() == Some("37%")).expect("percentage");
+    assert!(!percent.text_cut && percent.rect[0] + percent.rect[2] <= 640.0);
+    let cancel = els.iter().find(|e| e.key.as_deref() == Some("cancel-export")).expect("cancel");
+    assert!(cancel.rect[0] + cancel.rect[2] <= 640.0);
+    rt.state.stop();
+}
