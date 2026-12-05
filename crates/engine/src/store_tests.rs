@@ -89,20 +89,64 @@ fn an_abandoned_writer_removes_its_files() {
     assert!(paths.iter().all(|p| !p.exists()));
 }
 
-#[test]
-fn sweep_removes_other_processes_files_and_keeps_this_ones() {
-    let dir = std::env::temp_dir().join(format!("fm-studio-sweep-test-{}", std::process::id()));
+fn sweep_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fm-studio-sweep-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let orphan = dir.join(format!("{}-1.f32", u32::MAX));
-    let own = dir.join(format!("{}7.f32", owner_prefix()));
-    std::fs::write(&orphan, [0u8; 8]).unwrap();
-    std::fs::write(&own, [0u8; 8]).unwrap();
+    dir
+}
 
-    sweep(&dir);
+fn folder(cache: &Path, name: &str) -> (PathBuf, File) {
+    let dir = cache.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("0.f32"), [0u8; 8]).unwrap();
+    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(LOCK)).unwrap();
+    (dir, lock)
+}
+
+#[test]
+fn sweep_removes_a_folder_whose_lock_is_free() {
+    let cache = sweep_dir("orphan");
+    let (orphan, lock) = folder(&cache, "1-1");
+    drop(lock);
+
+    sweep(&cache);
 
     assert!(!orphan.exists());
-    assert!(own.exists());
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&cache).unwrap();
+}
+
+#[test]
+fn sweep_keeps_a_folder_whose_lock_another_owner_holds() {
+    let cache = sweep_dir("live");
+    let (live, lock) = folder(&cache, "2-2");
+    lock.lock().unwrap();
+
+    sweep(&cache);
+
+    assert!(live.join("0.f32").exists());
+    drop(lock);
+    std::fs::remove_dir_all(&cache).unwrap();
+}
+
+#[test]
+fn sweep_keeps_the_folder_this_process_claimed() {
+    let cache = sweep_dir("own");
+    let owned = claim(&cache).unwrap();
+    std::fs::write(owned.dir.join("0.f32"), [0u8; 8]).unwrap();
+
+    sweep(&cache);
+
+    assert!(owned.dir.join("0.f32").exists());
+    drop(owned);
+    std::fs::remove_dir_all(&cache).unwrap();
+}
+
+#[test]
+fn cache_files_live_in_this_process_folder() {
+    let writer = SampleWriter::new(48_000, 1).unwrap();
+
+    assert_eq!(writer.files[0].path.parent(), Some(process_dir().unwrap().as_path()));
+    assert!(process_dir().unwrap().join(LOCK).exists());
 }
 
 #[test]
