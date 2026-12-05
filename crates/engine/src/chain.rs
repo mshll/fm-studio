@@ -1,7 +1,7 @@
+use crate::effects::{dc_offset_cancellable, normalize_cancellable};
 use crate::{
     Amplify, Compressor, DcRemove, Effect, Eq, FadeIn, FadeOut, FadeShape, HumRemoval, Invert, Limiter, Mains,
-    NoisePrint, NoiseReduction, NormalizeTarget, Session, Span, apply_cancellable, dc_offset, normalize,
-    reverse_cancellable,
+    NoisePrint, NoiseReduction, NormalizeTarget, Session, Span, apply_cancellable, reverse_cancellable,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::io;
@@ -232,12 +232,13 @@ impl EffectSettings {
         cancel: &AtomicBool,
     ) -> io::Result<(Session, Span)> {
         if let Some(target) = self.target() {
-            let mut amp = normalize(session, span, target).ok_or_else(|| io::Error::other(UNMEASURABLE))?;
+            let mut amp =
+                normalize_cancellable(session, span, target, cancel)?.ok_or_else(|| io::Error::other(UNMEASURABLE))?;
             return apply_cancellable(session, span, &mut amp, cancel);
         }
         match self.kind {
             EffectKind::Dc => {
-                let mut dc: DcRemove = dc_offset(session, span);
+                let mut dc: DcRemove = dc_offset_cancellable(session, span, cancel)?;
                 apply_cancellable(session, span, &mut dc, cancel)
             }
             EffectKind::Reverse => reverse_cancellable(session, span, cancel),

@@ -1,6 +1,6 @@
 use super::*;
 use crate::effects::apply;
-use crate::{AudioData, Peaks};
+use crate::{AudioData, Peaks, render_all};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 

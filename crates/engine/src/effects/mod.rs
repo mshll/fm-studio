@@ -16,9 +16,11 @@ pub use loudness::loudness;
 pub(crate) use loudness::LoudnessMeter;
 pub use noise::{NoisePrint, NoiseReduction};
 pub use repair::{DcRemove, HumRemoval, Mains, dc_offset};
+pub(crate) use repair::dc_offset_cancellable;
 pub use true_peak::{TruePeakLimiter, true_peak_db};
 pub(crate) use true_peak::TruePeakMeter;
 pub use volume::{Amplify, NormalizeTarget, normalize, peak_db};
+pub(crate) use volume::normalize_cancellable;
 
 use crate::chain::cancelled;
 use crate::{Clip, PeakBuilder, Peaks, SampleWriter, Session, Span, Track, render_all};
@@ -197,6 +199,9 @@ fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64, canc
     let preroll = effect.preroll(session.rate).min(MAX_PREROLL_SECONDS * u64::from(session.rate));
     let mut at = span.start - preroll.min(span.start);
     while at < span.start {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let n = (span.start - at).min(BLOCK as u64) as usize;
         render_all(session, at, &mut interleaved[..n * channels], channels);
         block.set_frames(n);

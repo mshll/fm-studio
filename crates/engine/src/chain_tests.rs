@@ -90,3 +90,14 @@ fn only_effects_that_keep_no_whole_file_state_run_live() {
         ]
     );
 }
+
+#[test]
+fn measuring_steps_stop_on_cancel_before_their_first_block() {
+    let mut loudness = EffectSettings::of(EffectKind::Normalize);
+    loudness.choice = 1;
+    for step in [EffectSettings::of(EffectKind::Normalize), loudness, EffectSettings::of(EffectKind::Dc)] {
+        let session = tone(48_000, 48_000);
+        let e = step.apply(&session, whole(&session), None, &AtomicBool::new(true)).err().expect("stopped");
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted, "{:?}", step.kind);
+    }
+}
