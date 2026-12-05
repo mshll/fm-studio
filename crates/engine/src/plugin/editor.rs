@@ -149,6 +149,7 @@ mod win32 {
 
     impl Editor {
         pub(in super::super) fn open(controller: &ComPtr<IEditController>, title: &str) -> Result<Editor, PluginError> {
+            super::super::module::enter_com();
             let view = unsafe { ComPtr::from_raw(controller.createView(ViewType::kEditor)) }
                 .ok_or_else(|| editor_error("the plugin has no window"))?;
             if unsafe { view.isPlatformTypeSupported(kPlatformTypeHWND) } != kResultTrue {

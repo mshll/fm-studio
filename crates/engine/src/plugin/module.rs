@@ -56,6 +56,8 @@ fn binary(bundle: &Path) -> PathBuf {
 
 impl Module {
     pub(super) fn open(bundle: &Path) -> Result<Module, PluginError> {
+        #[cfg(target_os = "windows")]
+        enter_com();
         if !bundle.exists() {
             return Err(PluginError::Missing(bundle.to_path_buf()));
         }
@@ -98,6 +100,17 @@ impl Drop for Module {
         {
             log::warn!("a plugin reported an error while shutting down");
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn enter_com() {
+    use windows_sys::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // WARNING: never balanced with CoUninitialize: plugins keep COM objects (e.g. VSTGUI's imaging factory) for the thread's life.
+    let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+    if hr < 0 && hr != RPC_E_CHANGED_MODE {
+        log::warn!("COM could not start on this thread ({hr:#x})");
     }
 }
 
