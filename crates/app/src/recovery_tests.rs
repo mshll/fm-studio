@@ -153,14 +153,14 @@ fn a_failed_autosave_keeps_the_description_of_a_landed_take() {
     let want = wave(&take);
     let same = Want { wave: want.wave.clone(), multi: None };
     r.adopt_take(&take);
-    let landed = r.landing.lock().expect("landing").landed.take();
+    let landed = std::mem::take(&mut *r.landing.lock().expect("landing"));
     autosave(&mut r, want);
-    r.landing.lock().expect("landing").landed = landed;
+    *r.landing.lock().expect("landing") = landed;
     *r.failed.lock().expect("lock") = Some("disk full".into());
 
     r.tick(same, || {});
 
-    assert!(r.dir.join(TAKE_META).is_file());
+    assert!(r.dir.join(landed_meta(0)).is_file());
     r.close();
     std::fs::remove_dir_all(&data).expect("clean up");
 }
@@ -252,7 +252,7 @@ fn a_take_that_landed_survives_a_crash_before_the_next_autosave() {
 
     assert_eq!(found(&data), vec![dir.clone()]);
     let back = read(&dir);
-    let (peaks, meta) = back.take.expect("the take comes back");
+    let (peaks, meta) = back.takes.into_iter().next().expect("the take comes back");
     assert_eq!(peaks.data().frames(), 4_800);
     assert_eq!(meta.file.as_deref(), Some("src-0.wav"));
     assert!(back.problems.is_empty());
@@ -271,9 +271,9 @@ fn an_autosave_started_before_the_take_landed_keeps_its_description() {
     r.adopt_take(&take);
     rx.recv().expect("autosave finished");
 
-    assert!(r.dir.join(TAKE_META).is_file());
+    assert!(r.dir.join(landed_meta(0)).is_file());
     autosave(&mut r, wave(&take));
-    assert!(!r.dir.join(TAKE_META).exists());
+    assert!(!r.dir.join(landed_meta(0)).exists());
     r.close();
     std::fs::remove_dir_all(&data).expect("clean up");
 }
@@ -284,15 +284,15 @@ fn a_take_already_in_the_autosave_is_not_placed_twice() {
     let mut r = Recovery::claim(&data).expect("claim");
     let take = backed_up(&mut r, 4_800);
     r.adopt_take(&take);
-    r.landing.lock().expect("landing").landed = None;
+    r.landing.lock().expect("landing").clear();
     autosave(&mut r, wave(&take));
     let dir = r.dir.clone();
     drop(r);
 
     let back = read(&dir);
 
-    assert!(dir.join(TAKE_META).is_file());
-    assert!(back.take.is_none());
+    assert!(dir.join(landed_meta(0)).is_file());
+    assert!(back.takes.is_empty());
     assert_eq!(back.wave.expect("autosaved waveform").0.frames(), 4_800);
     std::fs::remove_dir_all(&data).expect("clean up");
 }
@@ -334,7 +334,23 @@ fn a_landed_take_dropped_during_an_older_autosave_keeps_its_file() {
 
     let back = read(&dir);
     assert!(back.problems.is_empty(), "{:?}", back.problems);
-    assert_eq!(back.take.map(|(p, _)| p.data().frames()), Some(4_800));
+    assert_eq!(back.takes.iter().map(|(p, _)| p.data().frames()).collect::<Vec<_>>(), [4_800]);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_landed_take_survives_a_crash_during_the_next_take() {
+    let data = temp("next-take");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let first = backed_up(&mut r, 4_800);
+    r.adopt_take(&first);
+    backed_up(&mut r, 2_400);
+    let dir = r.dir.clone();
+    drop(r);
+
+    let back = read(&dir);
+    assert!(back.problems.is_empty(), "{:?}", back.problems);
+    assert_eq!(back.takes.iter().map(|(p, _)| p.data().frames()).collect::<Vec<_>>(), [4_800, 2_400]);
     std::fs::remove_dir_all(&data).expect("clean up");
 }
 
