@@ -191,22 +191,24 @@ jobs:
 
   pack-linux:
     needs: version
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
     env:
       VERSION: ${{ needs.version.outputs.version }}
       GITHUB_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7.0.1
-
       - name: Install Linux packages
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev \
-            squashfs-tools xvfb libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends             ca-certificates curl git build-essential pkg-config libicu70             libasound2-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev             squashfs-tools xvfb imagemagick libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers
+
+      - uses: actions/checkout@v7.0.1
 
       - name: Install Rust toolchain
-        run: rustup toolchain install
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" toolchain install
 
       - uses: Swatinem/rust-cache@v2.9.3
 
@@ -232,12 +234,17 @@ jobs:
           cp target/release/fm-studio pack/
           vpk pack --packId FMStudio --packVersion "$VERSION" --packDir pack --mainExe fm-studio --packTitle "FM Studio" --packAuthors mshll --icon crates/app/assets/fm-studio.png --runtime linux-x64 --channel linux --outputDir releases
           test -x releases/FMStudio.AppImage
+          ldd --version | head -1
 
       - name: Launch packed app
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
+          DISPLAY: ":99"
         run: |
-          setsid xvfb-run -n 99 -s "-screen 0 1280x800x24" releases/FMStudio.AppImage > smoke.log 2>&1 &
+          Xvfb :99 -screen 0 1280x800x24 > xvfb.log 2>&1 &
+          echo "XVFB_PID=$!" >> "$GITHUB_ENV"
+          sleep 2
+          setsid releases/FMStudio.AppImage > smoke.log 2>&1 &
           pid=$!
           sleep 10
           if ! kill -0 "$pid"; then
@@ -253,7 +260,9 @@ jobs:
 
       - name: Stop packed app
         if: always() && env.SMOKE_PID != ''
-        run: kill -- "-$SMOKE_PID"
+        run: |
+          kill -- "-$SMOKE_PID"
+          kill "$XVFB_PID"
 
       - uses: actions/upload-artifact@v7.0.2
         with:
