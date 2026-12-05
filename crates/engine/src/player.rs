@@ -83,17 +83,25 @@ impl Params {
 struct Bounds {
     span: Span,
     looping: bool,
+    past_end: bool,
 }
 
 impl Bounds {
-    const WHOLE: Bounds = Bounds { span: Span { start: 0, end: u64::MAX }, looping: false };
+    const WHOLE: Bounds = Bounds { span: Span { start: 0, end: u64::MAX }, looping: false, past_end: false };
 
-    fn of(span: Span, looping: bool) -> Bounds {
-        Bounds { span, looping: looping && span.start < span.end }
+    fn of(span: Span, looping: bool, past_end: bool) -> Bounds {
+        Bounds { span, looping: looping && span.start < span.end, past_end }
     }
 
     fn within(self, frames: u64) -> Bounds {
-        Bounds::of(Span { start: self.span.start, end: self.span.end.min(frames) }, self.looping)
+        if self.past_end {
+            return self;
+        }
+        Bounds::of(Span { start: self.span.start, end: self.span.end.min(frames) }, self.looping, false)
+    }
+
+    fn goes_on(self, position: u64, frames: u64) -> bool {
+        position < self.span.end && (self.past_end || position < frames)
     }
 
     fn run(self, at: u64, frames: usize) -> usize {
@@ -334,7 +342,7 @@ impl Callback {
             m.fetch_max(p.to_bits(), Ordering::Relaxed);
         }
         let position = feed.bounds.after(position_of(state), (n / self.channels) as u64);
-        let next = self::state(position, feed.generation, position < params.frames && position < feed.bounds.span.end);
+        let next = self::state(position, feed.generation, feed.bounds.goes_on(position, params.frames));
         let _ = self.shared.state.compare_exchange(state, next, Ordering::AcqRel, Ordering::Relaxed);
     }
 }
@@ -632,12 +640,17 @@ impl Player {
     }
 
     pub fn play_span(&mut self, from: u64, span: Span, looping: bool) {
-        self.bounds = Bounds::of(span, looping);
+        self.bounds = Bounds::of(span, looping, false);
+        self.start(from);
+    }
+
+    pub fn play_span_into_silence(&mut self, from: u64, span: Span, looping: bool) {
+        self.bounds = Bounds::of(span, looping, true);
         self.start(from);
     }
 
     pub fn set_looping(&mut self, looping: bool) {
-        let bounds = Bounds::of(self.bounds.span, looping);
+        let bounds = Bounds::of(self.bounds.span, looping, self.bounds.past_end);
         let changed = bounds.looping != self.bounds.looping;
         self.bounds = bounds;
         if changed && self.is_playing() {

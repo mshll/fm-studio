@@ -111,6 +111,34 @@ fn a_span_that_runs_past_the_session_end_stops_at_the_session_end() {
 }
 
 #[test]
+fn a_span_into_silence_plays_on_past_the_session_end_and_stops_at_the_span_end() {
+    let session = Arc::new(session());
+    let frames = session.frames();
+    let span = Span { start: frames - 100, end: frames + 700 };
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play_span_into_silence(span.start, span, false);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&offline(&session, span.start)));
+    assert_eq!((player.is_playing(), player.position()), (true, frames + 412));
+    assert_eq!(pulled(&mut pull), vec![0.0; STEP * CHANNELS]);
+    assert_eq!((player.is_playing(), player.position()), (false, span.end));
+}
+
+#[test]
+fn a_looping_span_into_silence_wraps_at_the_span_end() {
+    let session = Arc::new(session());
+    let frames = session.frames();
+    let span = Span { start: frames + 1_000, end: frames + 1_300 };
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session);
+    player.play_span_into_silence(span.start, span, true);
+
+    assert_eq!(pulled(&mut pull), vec![0.0; STEP * CHANNELS]);
+    assert_eq!((player.is_playing(), player.position()), (true, span.start + 212));
+}
+
+#[test]
 fn a_looping_span_wraps_sample_contiguously_and_the_position_wraps_too() {
     let session = Arc::new(session());
     let (mut player, mut pull) = Player::manual(48_000, CHANNELS);

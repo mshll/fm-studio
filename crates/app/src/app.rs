@@ -1112,7 +1112,11 @@ impl State {
                 None => return,
             },
         };
-        let Some(plan) = play_plan(session.frames(), selection, cursor, self.looping) else { return };
+        let frames = match self.mode {
+            Mode::Waveform => session.frames(),
+            Mode::Multitrack => session.frames().max(selection.map_or(0, |s| s.end)),
+        };
+        let Some(plan) = play_plan(frames, selection, cursor, self.looping) else { return };
         if plan.selected {
             match self.mode {
                 Mode::Waveform => self.cursor = plan.span.start,
@@ -1122,7 +1126,10 @@ impl State {
         self.ensure_player(session.rate);
         let Some(player) = &mut self.player else { return };
         player.set_session(session);
-        player.play_span(plan.from, plan.span, plan.looping);
+        match self.mode {
+            Mode::Waveform => player.play_span(plan.from, plan.span, plan.looping),
+            Mode::Multitrack => player.play_span_into_silence(plan.from, plan.span, plan.looping),
+        }
         self.playhead = Some(plan.from);
         self.sync_ticking();
     }
