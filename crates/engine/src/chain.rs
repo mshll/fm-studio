@@ -1,0 +1,295 @@
+use crate::{
+    Amplify, Compressor, DcRemove, Effect, Eq, FadeIn, FadeOut, FadeShape, HumRemoval, Invert, Limiter, Mains,
+    NoisePrint, NoiseReduction, NormalizeTarget, Session, Span, apply_cancellable, dc_offset, normalize,
+    reverse_cancellable,
+};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const EQ_BANDS: usize = 5;
+pub const FADE_SHAPES: [FadeShape; 3] = [FadeShape::Linear, FadeShape::Logarithmic, FadeShape::SCurve];
+const UNMEASURABLE: &str = "select a longer or louder range";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EffectKind {
+    Amplify,
+    Normalize,
+    FadeIn,
+    FadeOut,
+    Compressor,
+    Limiter,
+    CapturePrint,
+    NoiseReduction,
+    Hum,
+    Dc,
+    Eq,
+    Invert,
+    Reverse,
+    Silence,
+}
+
+impl EffectKind {
+    pub const ALL: [EffectKind; 14] = [
+        EffectKind::Amplify,
+        EffectKind::Normalize,
+        EffectKind::FadeIn,
+        EffectKind::FadeOut,
+        EffectKind::Compressor,
+        EffectKind::Limiter,
+        EffectKind::CapturePrint,
+        EffectKind::NoiseReduction,
+        EffectKind::Hum,
+        EffectKind::Dc,
+        EffectKind::Eq,
+        EffectKind::Invert,
+        EffectKind::Reverse,
+        EffectKind::Silence,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            EffectKind::Amplify => "amplify",
+            EffectKind::Normalize => "normalize",
+            EffectKind::FadeIn => "fade-in",
+            EffectKind::FadeOut => "fade-out",
+            EffectKind::Compressor => "compressor",
+            EffectKind::Limiter => "limiter",
+            EffectKind::CapturePrint => "capture-print",
+            EffectKind::NoiseReduction => "noise-reduction",
+            EffectKind::Hum => "hum",
+            EffectKind::Dc => "dc",
+            EffectKind::Eq => "eq",
+            EffectKind::Invert => "invert",
+            EffectKind::Reverse => "reverse",
+            EffectKind::Silence => "silence",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<EffectKind> {
+        EffectKind::ALL.into_iter().find(|k| k.id() == id)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            EffectKind::Amplify => "Amplify",
+            EffectKind::Normalize => "Normalize",
+            EffectKind::FadeIn => "Fade In",
+            EffectKind::FadeOut => "Fade Out",
+            EffectKind::Compressor => "Single-band Compressor",
+            EffectKind::Limiter => "Hard Limiter",
+            EffectKind::CapturePrint => "Capture Noise Print",
+            EffectKind::NoiseReduction => "Noise Reduction",
+            EffectKind::Hum => "Hum Removal",
+            EffectKind::Dc => "DC Offset",
+            EffectKind::Eq => "Parametric Equalizer",
+            EffectKind::Invert => "Invert",
+            EffectKind::Reverse => "Reverse",
+            EffectKind::Silence => "Silence",
+        }
+    }
+
+    pub fn has_settings(self) -> bool {
+        !matches!(self, EffectKind::CapturePrint | EffectKind::Dc | EffectKind::Invert | EffectKind::Reverse | EffectKind::Silence)
+    }
+
+    pub fn is_live(self) -> bool {
+        matches!(
+            self,
+            EffectKind::Amplify
+                | EffectKind::Compressor
+                | EffectKind::Limiter
+                | EffectKind::NoiseReduction
+                | EffectKind::Hum
+                | EffectKind::Eq
+                | EffectKind::Invert
+        )
+    }
+}
+
+impl Serialize for EffectKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for EffectKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<EffectKind, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        EffectKind::from_id(&id).ok_or_else(|| serde::de::Error::custom(format!("unknown effect \"{id}\"")))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EffectSettings {
+    pub kind: EffectKind,
+    pub values: Vec<f32>,
+    pub choice: usize,
+    pub bands_on: [bool; EQ_BANDS],
+}
+
+impl EffectSettings {
+    pub fn of(kind: EffectKind) -> EffectSettings {
+        let (choice, values) = match kind {
+            EffectKind::Amplify => (0, vec![0.0]),
+            EffectKind::Normalize => (0, vec![-1.0, -23.0]),
+            EffectKind::Compressor => {
+                let c = Compressor::default();
+                (0, vec![c.threshold_db, c.ratio, c.attack_ms, c.release_ms, c.makeup_db])
+            }
+            EffectKind::Limiter => {
+                let l = Limiter::default();
+                (0, vec![l.ceiling_db, l.input_gain_db, l.lookahead_ms, l.release_ms])
+            }
+            EffectKind::NoiseReduction => {
+                let n = NoiseReduction::default();
+                (0, vec![n.reduction_db, n.sensitivity * 100.0])
+            }
+            EffectKind::Hum => {
+                let h = HumRemoval::default();
+                (usize::from(h.mains == Mains::Hz60), vec![h.harmonics as f32, h.q])
+            }
+            EffectKind::Eq => (0, Eq::default().bands.iter().flat_map(|b| [b.freq, b.gain_db, b.q]).collect()),
+            _ => (0, Vec::new()),
+        };
+        EffectSettings { kind, values, choice, bands_on: [true; EQ_BANDS] }
+    }
+
+    pub fn value(&self, i: usize) -> f32 {
+        self.values.get(i).copied().unwrap_or(0.0)
+    }
+
+    pub fn eq(&self) -> Eq {
+        let mut eq = Eq::default();
+        for (b, band) in eq.bands.iter_mut().enumerate() {
+            band.freq = self.value(b * 3);
+            band.gain_db = self.value(b * 3 + 1);
+            band.q = self.value(b * 3 + 2);
+            band.enabled = self.bands_on[b];
+        }
+        eq
+    }
+
+    pub fn shape(&self) -> FadeShape {
+        FADE_SHAPES.get(self.choice).copied().unwrap_or(FadeShape::Linear)
+    }
+
+    pub fn effect(&self, print: Option<Arc<NoisePrint>>) -> Option<Box<dyn Effect>> {
+        Some(match self.kind {
+            EffectKind::Amplify => Box::new(Amplify { gain_db: self.value(0) }),
+            EffectKind::FadeIn => Box::new(FadeIn::new(self.shape())),
+            EffectKind::FadeOut => Box::new(FadeOut::new(self.shape())),
+            EffectKind::Compressor => {
+                let mut c = Compressor::default();
+                c.threshold_db = self.value(0);
+                c.ratio = self.value(1);
+                c.attack_ms = self.value(2);
+                c.release_ms = self.value(3);
+                c.makeup_db = self.value(4);
+                Box::new(c)
+            }
+            EffectKind::Limiter => {
+                let mut l = Limiter::default();
+                l.ceiling_db = self.value(0);
+                l.input_gain_db = self.value(1);
+                l.lookahead_ms = self.value(2);
+                l.release_ms = self.value(3);
+                Box::new(l)
+            }
+            EffectKind::NoiseReduction => {
+                let mut n = NoiseReduction::default();
+                n.print = print?;
+                n.reduction_db = self.value(0);
+                n.sensitivity = self.value(1) / 100.0;
+                Box::new(n)
+            }
+            EffectKind::Hum => {
+                let mut h = HumRemoval::default();
+                h.mains = if self.choice == 1 { Mains::Hz60 } else { Mains::Hz50 };
+                h.harmonics = self.value(0).round() as usize;
+                h.q = self.value(1);
+                Box::new(h)
+            }
+            EffectKind::Eq => Box::new(self.eq()),
+            EffectKind::Invert => Box::new(Invert),
+            _ => return None,
+        })
+    }
+
+    pub fn target(&self) -> Option<NormalizeTarget> {
+        (self.kind == EffectKind::Normalize).then(|| match self.choice {
+            1 => NormalizeTarget::Loudness(self.value(1)),
+            _ => NormalizeTarget::Peak(self.value(0)),
+        })
+    }
+
+    pub fn apply(
+        &self,
+        session: &Session,
+        span: Span,
+        print: Option<Arc<NoisePrint>>,
+        cancel: &AtomicBool,
+    ) -> io::Result<(Session, Span)> {
+        if let Some(target) = self.target() {
+            let mut amp = normalize(session, span, target).ok_or_else(|| io::Error::other(UNMEASURABLE))?;
+            return apply_cancellable(session, span, &mut amp, cancel);
+        }
+        match self.kind {
+            EffectKind::Dc => {
+                let mut dc: DcRemove = dc_offset(session, span);
+                apply_cancellable(session, span, &mut dc, cancel)
+            }
+            EffectKind::Reverse => reverse_cancellable(session, span, cancel),
+            EffectKind::NoiseReduction => {
+                let print = print.ok_or_else(|| io::Error::other(format!("{} needs a noise print", self.kind.name())))?;
+                if print.rate() != session.rate {
+                    return Err(io::Error::other(format!(
+                        "the noise print is {} Hz and this file is {} Hz",
+                        print.rate(),
+                        session.rate
+                    )));
+                }
+                let mut effect = self.effect(Some(print)).ok_or_else(|| io::Error::other("noise reduction failed"))?;
+                apply_cancellable(session, span, effect.as_mut(), cancel)
+            }
+            _ => {
+                let mut effect = self
+                    .effect(None)
+                    .ok_or_else(|| io::Error::other(format!("{} cannot run in an effect chain", self.kind.name())))?;
+                apply_cancellable(session, span, effect.as_mut(), cancel)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Chain {
+    pub steps: Vec<EffectSettings>,
+}
+
+impl Chain {
+    pub fn apply(
+        &self,
+        mut session: Session,
+        mut span: Span,
+        print: Option<Arc<NoisePrint>>,
+        cancel: &AtomicBool,
+    ) -> io::Result<(Session, Span)> {
+        for step in &self.steps {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(cancelled());
+            }
+            (session, span) = step.apply(&session, span, print.clone(), cancel)?;
+        }
+        Ok((session, span))
+    }
+}
+
+pub(crate) fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "cancelled")
+}
+
+#[cfg(test)]
+#[path = "chain_tests.rs"]
+mod tests;

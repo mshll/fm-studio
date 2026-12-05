@@ -124,40 +124,6 @@ fn steps_are_added_edited_and_reordered() {
 }
 
 #[test]
-fn a_recipe_runs_its_steps_in_order_on_each_file() {
-    let mut amplify = Values::of(Kind::Amplify);
-    amplify.values[0] = -6.0;
-    let recipe = Recipe { steps: vec![amplify, Values::of(Kind::Reverse)], print: None };
-    let session = tone(48_000, 48_000);
-    let peak = |s: &Session| fm_studio_engine::peak_db(s, Span::between(0, s.frames()));
-    let first = recipe.apply(session.clone(), &AtomicBool::new(false)).expect("first");
-    let second = recipe.apply(session.clone(), &AtomicBool::new(false)).expect("second");
-    assert_eq!(first.frames(), session.frames());
-    assert!((peak(&first) - peak(&session) + 6.0).abs() < 0.05);
-    assert!((peak(&second) - peak(&first)).abs() < 1e-6);
-}
-
-#[test]
-fn a_cancelled_recipe_stops_before_its_next_step() {
-    let recipe = Recipe { steps: vec![Values::of(Kind::Reverse)], print: None };
-    let e = recipe.apply(tone(48_000, 4_800), &AtomicBool::new(true)).err().expect("stopped");
-    assert_eq!(e.kind(), io::ErrorKind::Interrupted);
-}
-
-#[test]
-fn noise_reduction_refuses_a_file_at_another_rate_than_the_print() {
-    let print = NoisePrint::capture(&tone(44_100, 44_100), Span::between(0, 44_100)).expect("print");
-    let recipe = Recipe { steps: vec![Values::of(Kind::NoiseReduction)], print: Some(Arc::new(print)) };
-    let e = recipe.apply(tone(48_000, 48_000), &AtomicBool::new(false)).err().expect("refused");
-    assert_eq!(e.to_string(), "the noise print is 44100 Hz and this file is 48000 Hz");
-    let matching = NoisePrint::capture(&tone(48_000, 48_000), Span::between(0, 48_000)).expect("print");
-    let recipe = Recipe { steps: vec![Values::of(Kind::NoiseReduction)], print: Some(Arc::new(matching)) };
-    assert_eq!(recipe.apply(tone(48_000, 48_000), &AtomicBool::new(false)).expect("reduced").frames(), 48_000);
-    let without = Recipe { steps: vec![Values::of(Kind::NoiseReduction)], print: None };
-    assert!(without.apply(tone(48_000, 48_000), &AtomicBool::new(false)).is_err());
-}
-
-#[test]
 fn the_summary_counts_written_and_failed_files() {
     let report = BatchReport {
         written: vec![PathBuf::from("a.mp3"), PathBuf::from("b.mp3")],

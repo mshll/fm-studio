@@ -12,12 +12,12 @@ fn every_menu_id_maps_back_to_its_effect() {
 
 #[test]
 fn effects_with_settings_open_a_dialog_and_the_rest_run_at_once() {
-    assert!(Kind::Eq.has_dialog());
-    assert!(Kind::FadeIn.has_dialog());
-    assert!(!Kind::Reverse.has_dialog());
-    assert!(!Kind::CapturePrint.has_dialog());
-    assert!(Kind::Reverse.work().is_some());
-    assert!(Kind::Amplify.work().is_none());
+    assert!(Kind::Eq.has_settings());
+    assert!(Kind::FadeIn.has_settings());
+    assert!(!Kind::Reverse.has_settings());
+    assert!(!Kind::CapturePrint.has_settings());
+    assert!(instant_work(Kind::Reverse).is_some());
+    assert!(instant_work(Kind::Amplify).is_none());
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn tone() -> Session {
 
 fn edited(values: &Values, session: &Session) -> Session {
     let span = Span::between(0, session.frames());
-    match values.work(None).expect("work")(session, span).expect("runs") {
+    match work(values, None).expect("work")(session, span).expect("runs") {
         Outcome::Edit(next, _) => next,
         _ => panic!("an edit"),
     }
@@ -153,7 +153,7 @@ fn amplify_values_change_the_level_by_their_gain() {
 
 #[test]
 fn capture_and_silence_have_no_batch_work() {
-    assert!(Values::of(Kind::CapturePrint).work(None).is_none());
-    assert!(Values::of(Kind::Silence).work(None).is_none());
-    assert!(Values::of(Kind::NoiseReduction).work(None).is_none());
+    assert!(work(&Values::of(Kind::CapturePrint), None).is_none());
+    assert!(work(&Values::of(Kind::Silence), None).is_none());
+    assert!(work(&Values::of(Kind::NoiseReduction), None).is_none());
 }

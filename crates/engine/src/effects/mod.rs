@@ -20,9 +20,11 @@ pub use true_peak::{TruePeakLimiter, true_peak_db};
 pub(crate) use true_peak::TruePeakMeter;
 pub use volume::{Amplify, NormalizeTarget, normalize, peak_db};
 
+use crate::chain::cancelled;
 use crate::{Clip, PeakBuilder, Peaks, SampleWriter, Session, Span, Track, render_all};
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const BLOCK: usize = 4096;
 const SETTLED: f64 = 1e-3;
@@ -110,11 +112,20 @@ impl Effect for Invert {
 }
 
 pub fn apply(session: &Session, span: Span, effect: &mut dyn Effect) -> io::Result<(Session, Span)> {
+    apply_cancellable(session, span, effect, &AtomicBool::new(false))
+}
+
+pub fn apply_cancellable(
+    session: &Session,
+    span: Span,
+    effect: &mut dyn Effect,
+    cancel: &AtomicBool,
+) -> io::Result<(Session, Span)> {
     let span = target(session, span);
     if span.is_empty() {
         return Ok((session.clone(), span));
     }
-    let peaks = run(session, span, effect, span.len())?;
+    let peaks = run(session, span, effect, span.len(), cancel)?;
     Ok((replace(session, span, peaks), span))
 }
 
@@ -126,11 +137,15 @@ pub fn preview(session: &Session, span: Span, effect: &mut dyn Effect, max_frame
         empty.tracks.push(Track::new("Preview"));
         return Ok(empty);
     }
-    let peaks = run(session, span, effect, frames)?;
+    let peaks = run(session, span, effect, frames, &AtomicBool::new(false))?;
     Ok(Session::single(Arc::new(peaks), "Preview"))
 }
 
 pub fn reverse(session: &Session, span: Span) -> io::Result<(Session, Span)> {
+    reverse_cancellable(session, span, &AtomicBool::new(false))
+}
+
+pub fn reverse_cancellable(session: &Session, span: Span, cancel: &AtomicBool) -> io::Result<(Session, Span)> {
     let span = target(session, span);
     if span.is_empty() {
         return Ok((session.clone(), span));
@@ -141,6 +156,9 @@ pub fn reverse(session: &Session, span: Span) -> io::Result<(Session, Span)> {
     let mut reversed = vec![0.0; BLOCK * channels];
     let mut end = span.end;
     while end > span.start {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let n = (end - span.start).min(BLOCK as u64) as usize;
         end -= n as u64;
         let block = &mut interleaved[..n * channels];
@@ -167,7 +185,7 @@ fn replace(session: &Session, span: Span, peaks: Peaks) -> Session {
     next
 }
 
-fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64) -> io::Result<Peaks> {
+fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64, cancel: &AtomicBool) -> io::Result<Peaks> {
     let channels = session.channels.max(1);
     let len = span.len();
     effect.prepare(session.rate, channels, len, BLOCK);
@@ -189,6 +207,9 @@ fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64) -> i
     let mut skip = latency;
     let mut pos = 0;
     while pos < total {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let n = (total - pos).min(BLOCK as u64) as usize;
         let live = len.saturating_sub(pos).min(n as u64) as usize;
         render_all(session, span.start + pos, &mut interleaved[..live * channels], channels);
