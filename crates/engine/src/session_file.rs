@@ -10,6 +10,9 @@ use std::sync::Arc;
 
 const FORMAT: &str = "fm-studio-session";
 const VERSION: u32 = 1;
+const MAX_CHANNELS: usize = 32;
+const MAX_RATE: u32 = 768_000;
+const MAX_FRAMES: u64 = 1 << 40;
 
 #[derive(Debug)]
 pub enum SessionError {
@@ -46,6 +49,7 @@ struct FileV1 {
     version: u32,
     rate: u32,
     channels: usize,
+    #[serde(default = "unity_db")]
     master_db: Option<f32>,
     sources: Vec<SourceV1>,
     tracks: Vec<TrackV1>,
@@ -59,6 +63,7 @@ struct SourceV1 {
 #[derive(Serialize, Deserialize)]
 struct TrackV1 {
     name: String,
+    #[serde(default = "unity_db")]
     gain_db: Option<f32>,
     pan: f32,
     mute: bool,
@@ -95,6 +100,10 @@ impl From<FadeV1> for Fade {
     }
 }
 
+fn unity_db() -> Option<f32> {
+    Some(0.0)
+}
+
 fn to_db(gain: f32) -> Option<f32> {
     Some(gain_to_db(gain)).filter(|db| db.is_finite())
 }
@@ -104,6 +113,7 @@ fn from_db(db: Option<f32>) -> f32 {
 }
 
 pub fn save_session(session: &Session, path: &Path) -> Result<(), SessionError> {
+    let path = &std::path::absolute(path)?;
     let dir = path.parent().unwrap_or(Path::new(""));
     let stem = path.file_stem().map_or_else(Default::default, |s| s.to_string_lossy().into_owned());
     let mut seen: Vec<(Arc<Peaks>, usize)> = Vec::new();
@@ -162,7 +172,7 @@ pub fn save_session(session: &Session, path: &Path) -> Result<(), SessionError> 
 
 fn origin(peaks: &Arc<Peaks>, dir: &Path, stem: &str, track: &str) -> io::Result<PathBuf> {
     let data = peaks.data();
-    if let Some(origin) = data.origin.get() {
+    if let Some(origin) = data.origin.get().filter(|o| o.exists()) {
         return Ok(origin.clone());
     }
     let folder = dir.join(format!("{stem} Recorded"));
@@ -174,7 +184,8 @@ fn origin(peaks: &Arc<Peaks>, dir: &Path, stem: &str, track: &str) -> io::Result
         .find(|p| !p.exists())
         .ok_or_else(|| io::Error::other("no free file name for the recording"))?;
     save_wav(&Session::single(peaks.clone(), name), WavFormat::Float32, &target)?;
-    Ok(data.origin.get_or_init(|| target).clone())
+    data.origin.get_or_init(|| target.clone());
+    Ok(target)
 }
 
 fn stored(origin: &Path, dir: &Path) -> String {
@@ -204,6 +215,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub fn load_session(path: &Path) -> Result<Session, SessionError> {
+    let path = &std::path::absolute(path)?;
     let bytes = std::fs::read(path)?;
     let file: FileV1 = serde_json::from_slice(&bytes).map_err(|e| SessionError::Parse(e.to_string()))?;
     if file.format != FORMAT {
@@ -212,8 +224,11 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
     if file.version != VERSION {
         return Err(SessionError::Parse(format!("version {} is not supported", file.version)));
     }
-    if file.channels == 0 {
-        return Err(SessionError::Parse("the session has no channels".into()));
+    if !(1..=MAX_CHANNELS).contains(&file.channels) {
+        return Err(SessionError::Parse(format!("{} channels (1 to {MAX_CHANNELS} are supported)", file.channels)));
+    }
+    if !(1..=MAX_RATE).contains(&file.rate) {
+        return Err(SessionError::Parse(format!("a rate of {} Hz (1 to {MAX_RATE} Hz are supported)", file.rate)));
     }
     let dir = path.parent().unwrap_or(Path::new(""));
     let mut decoded: Vec<(PathBuf, Arc<Peaks>)> = Vec::new();
@@ -252,7 +267,7 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
             let frames = source.as_ref().map_or(u64::MAX, |s| s.data().frames() as u64);
             if c.len == 0
                 || c.offset.checked_add(c.len).is_none_or(|end| end > frames)
-                || c.at.checked_add(c.len).is_none()
+                || c.at.checked_add(c.len).is_none_or(|end| end > MAX_FRAMES)
             {
                 return Err(SessionError::Parse(format!("a clip on \"{}\" lies outside its source", t.name)));
             }
