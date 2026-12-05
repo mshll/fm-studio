@@ -51,9 +51,9 @@ pub enum Gesture {
 }
 
 enum Done {
-    Opened(PathBuf, Result<Session, String>),
-    Added { at: u64, track: Option<usize>, files: Vec<(String, Result<Arc<Peaks>, String>)> },
-    Saved { snapshot: Arc<Session>, path: PathBuf, result: Result<(), String> },
+    Opened { generation: u64, path: PathBuf, result: Result<Session, String> },
+    Added { generation: u64, at: u64, track: Option<usize>, files: Vec<(String, Result<Arc<Peaks>, String>)> },
+    Saved { generation: u64, snapshot: Arc<Session>, path: PathBuf, result: Result<(), String> },
     Mixed(Result<(), String>),
 }
 
@@ -73,6 +73,7 @@ pub struct Multi {
     preview: Option<Arc<Session>>,
     document: Option<Document>,
     path: Option<PathBuf>,
+    generation: u64,
     levels: [f32; 2],
     after: Option<Pending>,
     inbox: Arc<Mutex<Vec<Done>>>,
@@ -96,6 +97,7 @@ impl Multi {
             preview: None,
             document: None,
             path: None,
+            generation: 0,
             levels: [0.0; 2],
             after: None,
             inbox: Arc::new(Mutex::new(Vec::new())),
@@ -152,6 +154,12 @@ impl Multi {
     }
 
     pub fn set_session(&mut self, session: Session, path: Option<PathBuf>) {
+        self.generation += 1;
+        self.opening = None;
+        self.install(session, path);
+    }
+
+    fn install(&mut self, session: Session, path: Option<PathBuf>) {
         let frames = extent(&session);
         self.document = Some(Document::new(session));
         self.path = path;
@@ -463,7 +471,7 @@ impl Multi {
 
     fn place_files(&mut self, at: u64, track: Option<usize>, files: Vec<(String, Arc<Peaks>)>) -> Vec<String> {
         if self.document.is_none() {
-            self.set_session(Session::empty(NEW_RATE, NEW_CHANNELS), None);
+            self.install(Session::empty(NEW_RATE, NEW_CHANNELS), None);
         }
         let Some(mut next) = self.edited() else { return Vec::new() };
         let (placed, errors) = arrange(&mut next, at, track, files);
@@ -743,10 +751,10 @@ pub fn new_session(s: &mut State) {
 pub fn open_session(s: &mut State, path: PathBuf) {
     s.multi.opening = Some(path.clone());
     s.error = None;
-    let target = path.clone();
+    let generation = s.multi.generation;
     spawn(s, move || {
-        let result = load_session(&target).map_err(|e| format!("{}: {e}", file_name(&target)));
-        Done::Opened(target, result)
+        let result = load_session(&path).map_err(|e| format!("{}: {e}", file_name(&path)));
+        Done::Opened { generation, path, result }
     });
 }
 
@@ -755,13 +763,14 @@ pub fn add_files(s: &mut State, paths: Vec<PathBuf>) {
 }
 
 pub fn add_files_to(s: &mut State, paths: Vec<PathBuf>, track: Option<usize>) {
-    if paths.is_empty() || s.rec.is_recording() {
+    if paths.is_empty() || s.rec.is_recording() || s.multi.opening.is_some() {
         return;
     }
     s.set_mode(Mode::Multitrack);
     s.multi.adding += 1;
     s.error = None;
     let at = s.multi.cursor;
+    let generation = s.multi.generation;
     spawn(s, move || {
         let files = paths
             .iter()
@@ -771,7 +780,7 @@ pub fn add_files_to(s: &mut State, paths: Vec<PathBuf>, track: Option<usize>) {
                 (name, peaks)
             })
             .collect();
-        Done::Added { at, track, files }
+        Done::Added { generation, at, track, files }
     });
 }
 
@@ -928,9 +937,10 @@ fn start_save(s: &mut State, path: PathBuf) {
     let Some(snapshot) = s.multi.session().cloned() else { return };
     s.saving = true;
     s.error = None;
+    let generation = s.multi.generation;
     spawn(s, move || {
         let result = save_session(&snapshot, &path).map_err(|e| format!("{}: {e}", file_name(&path)));
-        Done::Saved { snapshot, path, result }
+        Done::Saved { generation, snapshot, path, result }
     });
 }
 
@@ -975,8 +985,8 @@ pub fn poll(s: &mut State) -> bool {
     let changed = !done.is_empty();
     for d in done {
         match d {
-            Done::Opened(path, result) => {
-                if s.multi.opening.as_deref() != Some(path.as_path()) {
+            Done::Opened { generation, path, result } => {
+                if generation != s.multi.generation || s.multi.opening.as_deref() != Some(path.as_path()) {
                     continue;
                 }
                 s.multi.opening = None;
@@ -985,8 +995,11 @@ pub fn poll(s: &mut State) -> bool {
                     Err(e) => s.error = Some(e),
                 }
             }
-            Done::Added { at, track, files } => {
+            Done::Added { generation, at, track, files } => {
                 s.multi.adding = s.multi.adding.saturating_sub(1);
+                if generation != s.multi.generation {
+                    continue;
+                }
                 let mut errors = Vec::new();
                 let mut decoded = Vec::new();
                 for (name, peaks) in files {
@@ -999,17 +1012,20 @@ pub fn poll(s: &mut State) -> bool {
                 s.error = (!errors.is_empty()).then(|| errors.join("; "));
                 sync_player(s);
             }
-            Done::Saved { snapshot, path, result } => {
+            Done::Saved { generation, snapshot, path, result } => {
                 s.saving = false;
                 let pending = s.pending.take();
                 if let Err(e) = result {
                     s.error = Some(e);
                     continue;
                 }
-                let Some(doc) = s.multi.document.as_mut() else { continue };
-                doc.mark_saved(&snapshot);
-                s.multi.path = Some(path);
-                s.multi.after = match after_save(pending, doc.is_dirty()) {
+                if generation == s.multi.generation
+                    && let Some(doc) = s.multi.document.as_mut()
+                {
+                    doc.mark_saved(&snapshot);
+                    s.multi.path = Some(path);
+                }
+                s.multi.after = match after_save(pending, s.multi.is_dirty()) {
                     AfterSave::Nothing => None,
                     AfterSave::Run(action) | AfterSave::Ask(action) => Some(action),
                 };
