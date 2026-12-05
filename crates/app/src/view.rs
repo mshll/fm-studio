@@ -1,4 +1,5 @@
-use crate::app::{Doc, Pending, State, file_name};
+use crate::app::{Doc, Mode, Pending, State, file_name};
+use crate::multi_view;
 use crate::editor::timecode;
 use crate::theme;
 use crate::wave::{self, WaveView};
@@ -22,10 +23,16 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(theme::GROUND)
-        .child(toolbar(s))
+        .child(match s.mode {
+            Mode::Waveform => toolbar(s),
+            Mode::Multitrack => toolbar(s).child(multi_view::toolbar(s)),
+        })
         .child(hairline())
         .child(ruler(s))
-        .child(body(s))
+        .child(match s.mode {
+            Mode::Waveform => body(s),
+            Mode::Multitrack => multi_view::body(s),
+        })
         .child(hairline())
         .child(status(s))
 }

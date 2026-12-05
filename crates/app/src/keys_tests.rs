@@ -57,3 +57,15 @@ fn mac_control_letters_are_not_commands() {
         assert_eq!(command(&control), None);
     }
 }
+
+#[test]
+fn shift_n_starts_a_new_file_and_plain_n_does_nothing() {
+    assert_eq!(command(&chord('n', true)), Some(Command::NewFile));
+    assert_eq!(command(&chord('n', false)), None);
+}
+
+#[test]
+fn k_splits_and_shift_k_does_nothing() {
+    assert_eq!(command(&chord('k', false)), Some(Command::Split));
+    assert_eq!(command(&chord('k', true)), None);
+}
