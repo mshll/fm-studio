@@ -17,6 +17,7 @@ const TOLERANCE_LU: f64 = 0.1;
 const QUANTISE_MARGIN_DB: f32 = 0.05;
 const MP3_RATES: [u32; 9] = [8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000];
 const FLAC_MAX_CHANNELS: usize = 8;
+const FLAC_MAX_RATE: u32 = 96_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mp3Mode {
@@ -185,6 +186,7 @@ fn check(format: ExportFormat, rate: u32, channels: usize, frames: u64) -> Resul
         ExportFormat::Flac { .. } if !(1..=FLAC_MAX_CHANNELS).contains(&channels) => {
             unsupported("FLAC holds 1 to 8 channels")
         }
+        ExportFormat::Flac { .. } if rate > FLAC_MAX_RATE => unsupported("FLAC export goes up to 96 kHz"),
         ExportFormat::Vorbis { quality } if !(0.0..=10.0).contains(&quality) => {
             unsupported("Vorbis quality must be 0 to 10")
         }
