@@ -1,6 +1,6 @@
-use super::{Effect, Planar, target};
+use super::{Effect, Live, Planar, target};
 use crate::chain::cancelled;
-use crate::{Session, Span, db_to_gain, gain_to_db, render_all};
+use crate::{EffectSettings, Session, Span, db_to_gain, gain_to_db, render_all};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -32,6 +32,14 @@ impl Effect for Amplify {
             }
         }
     }
+}
+
+impl Live for Amplify {
+    fn retune(&mut self, settings: &EffectSettings, _rate: u32) {
+        self.gain_db = settings.amplify().gain_db;
+    }
+
+    fn clear(&mut self) {}
 }
 
 pub fn normalize(session: &Session, span: Span, to: NormalizeTarget) -> Option<Amplify> {

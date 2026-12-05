@@ -1,8 +1,10 @@
 use super::volume::blocks;
-use super::{Biquad, Effect, Planar, settle, target};
-use crate::{Session, Span};
+use super::{Biquad, Effect, Live, Planar, settle, target};
+use crate::{EffectSettings, Session, Span};
 use std::io;
 use std::sync::atomic::AtomicBool;
+
+const MAX_HARMONICS: usize = 10;
 
 #[derive(Debug, Clone, Default)]
 pub struct DcRemove {
@@ -30,11 +32,12 @@ pub struct HumRemoval {
     pub harmonics: usize,
     pub q: f32,
     notches: Vec<Vec<Biquad>>,
+    active: usize,
 }
 
 impl Default for HumRemoval {
     fn default() -> HumRemoval {
-        HumRemoval { mains: Mains::Hz50, harmonics: 5, q: 30.0, notches: Vec::new() }
+        HumRemoval { mains: Mains::Hz50, harmonics: 5, q: 30.0, notches: Vec::new(), active: 0 }
     }
 }
 
@@ -70,13 +73,21 @@ impl Effect for DcRemove {
 }
 
 impl HumRemoval {
-    fn chain(&self, rate: u32) -> Vec<Biquad> {
-        let nyquist = rate as f32 / 2.0;
+    fn chain(&self, rate: u32) -> impl Iterator<Item = Biquad> + use<> {
+        let (hz, q, nyquist) = (self.mains.hz(), self.q.max(0.01), rate as f32 / 2.0);
         (1..=self.harmonics)
-            .map(|k| k as f32 * self.mains.hz())
-            .take_while(|f| *f < nyquist)
-            .map(|f| Biquad::notch(rate, f, self.q.max(0.01)))
-            .collect()
+            .map(move |k| k as f32 * hz)
+            .take_while(move |f| *f < nyquist)
+            .map(move |f| Biquad::notch(rate, f, q))
+    }
+
+    fn tune(&mut self, rate: u32) {
+        let mut active = 0;
+        for (k, notch) in self.chain(rate).take(MAX_HARMONICS).enumerate() {
+            self.notches.iter_mut().for_each(|chain| chain[k].retune(&notch));
+            active = k + 1;
+        }
+        self.active = active;
     }
 }
 
@@ -86,19 +97,39 @@ impl Effect for HumRemoval {
     }
 
     fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
-        self.notches = vec![self.chain(rate); channels];
+        let chain: Vec<Biquad> = self.chain(rate).collect();
+        self.active = chain.len();
+        self.notches = vec![chain; channels];
     }
 
     fn preroll(&self, rate: u32) -> u64 {
-        self.chain(rate).iter().map(|n| settle(n.radius())).max().unwrap_or(0)
+        self.chain(rate).map(|n| settle(n.radius())).max().unwrap_or(0)
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
         for (c, chain) in self.notches.iter_mut().enumerate().take(block.channels()) {
+            let chain = &mut chain[..self.active];
             for v in block.channel_mut(c) {
                 *v = chain.iter_mut().fold(*v, |x, notch| notch.process(x));
             }
         }
+    }
+}
+
+impl Live for HumRemoval {
+    fn prepare_live(&mut self, rate: u32, channels: usize, _max_block: usize) {
+        self.notches = vec![vec![Biquad::identity(); MAX_HARMONICS]; channels];
+        self.tune(rate);
+    }
+
+    fn retune(&mut self, settings: &EffectSettings, rate: u32) {
+        let from = settings.hum();
+        (self.mains, self.harmonics, self.q) = (from.mains, from.harmonics, from.q);
+        self.tune(rate);
+    }
+
+    fn clear(&mut self) {
+        self.notches.iter_mut().flatten().for_each(Biquad::reset);
     }
 }
 
