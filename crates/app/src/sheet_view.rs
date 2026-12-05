@@ -440,6 +440,12 @@ fn preferences(s: &State) -> El {
     if let Some(ms) = report.last_take_ms {
         latency = latency.child(fact("Last take", format!("{ms:.1} ms")));
     }
+    let hosts = &s.sheets.hosts;
+    let host = (hosts.len() > 1).then(|| {
+        let names: Vec<&str> = hosts.iter().map(|h| h.name()).collect();
+        let index = hosts.iter().position(|h| *h == s.sheets.host).unwrap_or(0);
+        labeled("Audio system", segmented("audio-host", &names, index, |s, i| s.sheets.host = s.sheets.hosts[i]))
+    });
     let footer = row()
         .gap(8.0)
         .items_center()
@@ -447,5 +453,5 @@ fn preferences(s: &State) -> El {
         .child(el().grow(1.0))
         .child(dialog_view::button("preferences-cancel", "Cancel", |s, _| sheet::cancel(s)))
         .child(dialog_view::button("preferences-ok", "OK", |s, _| sheet::confirm_preferences(s)).default_button());
-    col().key("preferences-sheet").label("Preferences").w(PREFERENCES_W).child(title("Preferences")).child(latency).child(footer)
+    col().key("preferences-sheet").label("Preferences").w(PREFERENCES_W).child(title("Preferences")).children(host).child(latency).child(footer)
 }

@@ -582,3 +582,49 @@ fn cancel_stops_a_batch_running_on_a_long_file() {
     assert!(wait < BATCH_CANCEL_BOUND, "stopped after {wait:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn has_key(rt: &rune::Runtime<State>, key: &str) -> bool {
+    rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key))
+}
+
+fn preferences_with(hosts: Vec<AudioHost>) -> rune::Runtime<State> {
+    let mut s = State::new();
+    s.audio = crate::app::AudioMode::Simulated;
+    open_preferences(&mut s);
+    s.sheets.hosts = hosts;
+    runtime(s)
+}
+
+#[test]
+fn the_audio_system_picker_is_hidden_with_a_single_host() {
+    let rt = preferences_with(vec![AudioHost::System]);
+    assert!(has_key(&rt, "preferences-sheet"));
+    assert!(!has_key(&rt, "audio-host"));
+}
+
+#[cfg(not(all(windows, feature = "asio")))]
+#[test]
+fn preferences_offer_only_the_system_host_without_asio_support() {
+    let mut s = State::new();
+    open_preferences(&mut s);
+    assert_eq!(s.sheets.hosts, vec![AudioHost::System]);
+}
+
+#[test]
+fn a_picked_audio_system_applies_on_ok_only() {
+    let mut rt = preferences_with(vec![AudioHost::System, AudioHost::Asio]);
+    let asio = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("audio-host-1")).map(|e| e.rect).expect("ASIO choice");
+    let (x, y) = (asio[0] + asio[2] * 0.5, asio[1] + asio[3] * 0.5);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0);
+    let s = &mut rt.state;
+    assert_eq!(s.sheets.host, AudioHost::Asio);
+    cancel(s);
+    assert_eq!(s.audio_host(), AudioHost::System);
+
+    open_preferences(s);
+    s.sheets.host = AudioHost::Asio;
+    confirm_preferences(s);
+    assert_eq!((s.audio_host(), s.sheets.open), (AudioHost::Asio, None));
+}

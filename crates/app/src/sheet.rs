@@ -4,7 +4,7 @@ use crate::dialog::{Configure, Dialog, Kind, Param, Values};
 use crate::favorites::{self, Draft};
 use crate::{multi, sheet_view};
 use fm_studio_engine::{
-    BatchProgress, BatchReport, BatchSettings, Chain, DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings,
+    AudioHost, BatchProgress, BatchReport, BatchSettings, Chain, DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings,
     LoudnessPreset, LoudnessTarget, Mp3Mode, NoisePrint, Session, Span, WavFormat, export, run_batch,
 };
 use rune::{El, FileDialogOptions, Key, KeyEvent, Tx};
@@ -249,6 +249,8 @@ pub struct Sheets {
     pub batch: Batch,
     pub favorite: Draft,
     pub extra: Param,
+    pub host: AudioHost,
+    pub hosts: Vec<AudioHost>,
     pub exporting: Option<Exporting>,
 }
 
@@ -261,6 +263,8 @@ impl Default for Sheets {
             batch: Batch::default(),
             favorite: Draft::default(),
             extra: Param::new("Move takes earlier", "ms", (-1000.0, 1000.0, 1.0), 0, 0.0),
+            host: AudioHost::System,
+            hosts: Vec::new(),
             exporting: None,
         }
     }
@@ -488,6 +492,8 @@ pub fn open_preferences(s: &mut State) {
     }
     let extra = s.latency_report().extra_ms;
     s.sheets.extra.set(extra as f32);
+    s.sheets.host = s.audio_host();
+    s.sheets.hosts = AudioHost::available();
     open(s, Open::Preferences);
 }
 
@@ -498,6 +504,9 @@ pub fn typed_ms(extra: &Param) -> i32 {
 pub fn confirm_preferences(s: &mut State) {
     let ms = typed_ms(&s.sheets.extra);
     s.set_latency_ms(ms);
+    if s.sheets.host != s.audio_host() {
+        s.set_audio_host(s.sheets.host);
+    }
     close(s);
 }
 

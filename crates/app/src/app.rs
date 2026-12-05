@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use fm_studio_engine::{
-    Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, Session, Span, Track, WavFormat, apply,
+    AudioHost, Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, Session, Span, Track, WavFormat, apply,
     read_markers, write_markers,
 };
 
@@ -147,7 +147,7 @@ pub enum Offer {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioMode {
-    Device,
+    Device(AudioHost),
     Simulated,
 }
 
@@ -228,7 +228,7 @@ impl State {
             looping: false,
             fit: true,
             mode: Mode::Waveform,
-            audio: if rune::is_headless() { AudioMode::Simulated } else { AudioMode::Device },
+            audio: if rune::is_headless() { AudioMode::Simulated } else { AudioMode::Device(AudioHost::System) },
             multi: Multi::new(),
             markers: MarkerUi::new(),
             rec: Rec::new(),
@@ -265,6 +265,13 @@ impl State {
         self.data_dir = settings::data_dir();
         let Some(dir) = self.data_dir.clone() else { return Vec::new() };
         self.settings = Settings::load(&dir);
+        let host = self.settings.audio_host;
+        if matches!(self.audio, AudioMode::Device(_)) {
+            self.audio = AudioMode::Device(host);
+            if !AudioHost::available().contains(&host) {
+                self.fall_back(format!("{} is not available", host.name()));
+            }
+        }
         let found = recovery::found(&dir);
         match Recovery::claim(&dir) {
             Ok(r) => self.recovery = Some(r),
@@ -456,10 +463,54 @@ impl State {
             return;
         }
         self.settings.latency_ms = ms;
+        self.save_settings();
+    }
+
+    fn save_settings(&mut self) {
         let Some(dir) = &self.data_dir else { return };
         if let Err(e) = self.settings.save(dir) {
             self.error = Some(format!("The settings could not be saved: {e}"));
         }
+    }
+
+    pub fn audio_host(&self) -> AudioHost {
+        match self.audio {
+            AudioMode::Device(host) => host,
+            AudioMode::Simulated => self.settings.audio_host,
+        }
+    }
+
+    pub fn set_audio_host(&mut self, host: AudioHost) {
+        if self.rec.is_recording() {
+            return;
+        }
+        self.settings.audio_host = host;
+        self.save_settings();
+        if matches!(self.audio, AudioMode::Device(_)) {
+            self.audio = AudioMode::Device(host);
+        }
+        self.stop();
+        match self.rec.reset_input(self.audio) {
+            Err(e) if host != AudioHost::System => return self.fall_back(format!("{} could not start: {e}", host.name())),
+            Err(e) => self.error = Some(e),
+            Ok(()) => {}
+        }
+        let Some(rate) = self.player.take().map(|p| p.rate) else { return };
+        self.ensure_player(rate);
+        if let Some(doc) = &self.doc
+            && let Some(p) = &mut self.player
+            && self.mode == Mode::Waveform
+            && p.rate == doc.rate()
+        {
+            p.set_session(doc.session().clone());
+        }
+    }
+
+    fn fall_back(&mut self, problem: String) {
+        let system = AudioHost::System.name();
+        log::warn!("audio: {problem}; using {system}");
+        self.set_audio_host(AudioHost::System);
+        self.error = Some(format!("{problem}. Using {system}."));
     }
 
     pub fn latency_report(&self) -> LatencyReport {
@@ -721,11 +772,17 @@ impl State {
             return;
         }
         self.player = None;
-        let output = match self.audio {
-            AudioMode::Device => Output::Device,
-            AudioMode::Simulated => Output::Null,
+        let opened = match self.audio {
+            AudioMode::Simulated => Player::open(rate, Output::Null),
+            AudioMode::Device(host) => match Player::open(rate, Output::Device(host)) {
+                Err(e) if host != AudioHost::System => {
+                    self.fall_back(format!("{} could not start: {e}", host.name()));
+                    Player::open(rate, Output::Device(AudioHost::System))
+                }
+                opened => opened,
+            },
         };
-        match Player::open(rate, output) {
+        match opened {
             Ok(p) => self.player = Some(p),
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -1238,7 +1295,7 @@ impl State {
     fn record_wave(&mut self) -> Result<(), String> {
         let fresh = self.doc.as_ref().is_none_or(Doc::is_blank);
         let rate = if fresh { None } else { self.doc.as_ref().map(Doc::rate) };
-        self.rec.open(self.audio, rate)?;
+        self.open_input(rate)?;
         if fresh {
             self.new_doc(self.rec.rate().unwrap_or(NEW_FILE_RATE), self.rec.channels());
         }
@@ -1260,7 +1317,7 @@ impl State {
         if armed.is_empty() {
             return Err("Arm a track to record".into());
         }
-        self.rec.open(self.audio, multi::has_audio(&session).then_some(session.rate))?;
+        self.open_input(multi::has_audio(&session).then_some(session.rate))?;
         self.stop();
         let at = self.multi.selection.map_or(self.multi.cursor, |s| s.start);
         self.ensure_player(session.rate);
@@ -1324,13 +1381,23 @@ impl State {
         }
     }
 
+    fn open_input(&mut self, rate: Option<u32>) -> Result<(), String> {
+        match (self.rec.open(self.audio, rate), self.audio) {
+            (Err(e), AudioMode::Device(host)) if host != AudioHost::System => {
+                self.fall_back(format!("{} could not start: {e}", host.name()));
+                self.rec.open(self.audio, rate)
+            }
+            (opened, _) => opened,
+        }
+    }
+
     pub fn meter_input(&mut self) {
         if self.rec.is_recording() {
             return;
         }
         if self.rec.is_open() {
             self.rec.close();
-        } else if let Err(e) = self.rec.open(self.audio, None) {
+        } else if let Err(e) = self.open_input(None) {
             self.error = Some(e);
         }
         self.sync_ticking();
