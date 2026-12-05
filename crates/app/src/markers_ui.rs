@@ -253,10 +253,9 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
     if keys::typing(s) || s.rec.is_recording() {
         return false;
     }
-    let plain = !e.mods.cmd && !e.mods.ctrl && !e.mods.alt && !e.mods.shift;
     let chord = e.mods.cmd && e.mods.alt && !e.mods.shift;
     match &e.key {
-        Key::Text(t) if plain && t.eq_ignore_ascii_case("m") => add(s),
+        _ if keys::is_add_marker(e) => add(s),
         Key::Right if chord => jump(s, true),
         Key::Left if chord => jump(s, false),
         _ => false,

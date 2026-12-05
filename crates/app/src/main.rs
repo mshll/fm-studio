@@ -88,7 +88,7 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.dialog.is_some() {
         return false;
     }
-    if keys::ignores_repeat(e, tx.key_repeat()) {
+    if keys::ignores_repeat(e, tx.key_repeat(), keys::typing(s)) {
         return true;
     }
     if keys::delete_key(s, e) || markers_ui::on_key(s, e) {
