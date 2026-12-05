@@ -227,11 +227,7 @@ fn transport(s: &State, width: f32) -> El {
 
 fn record_button(s: &State) -> El {
     let recording = s.rec.is_recording();
-    let enabled = recording
-        || match s.mode {
-            Mode::Waveform => s.opening.is_none() && !s.fx.busy(),
-            Mode::Multitrack => s.multi.session().is_some(),
-        };
+    let enabled = recording || s.can_record();
     let dot = el().w(8.0).h(8.0).radius(4.0).fill(if enabled { theme::RECORD } else { theme::INK_DIM });
     let label = text("Record").font(theme::LABEL).color(if enabled { theme::INK } else { theme::INK_DIM });
     let b = el()
