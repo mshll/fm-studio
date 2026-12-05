@@ -15,7 +15,7 @@ const SMOOTH_BINS: usize = 2;
 const ATTACK_MS: f32 = 5.0;
 const RELEASE_MS: f32 = 40.0;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NoisePrint {
     rate: u32,
     power: Vec<Vec<f32>>,
@@ -65,6 +65,17 @@ impl NoisePrint {
 
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    pub fn from_parts(rate: u32, power: Vec<Vec<f32>>) -> Option<NoisePrint> {
+        let valid = rate > 0
+            && !power.is_empty()
+            && power.iter().all(|p| p.len() == BINS && p.iter().all(|v| v.is_finite() && *v >= 0.0));
+        valid.then_some(NoisePrint { rate, power })
+    }
+
+    pub fn power(&self) -> &[Vec<f32>] {
+        &self.power
     }
 }
 

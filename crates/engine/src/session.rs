@@ -1,4 +1,4 @@
-use crate::{FadeShape, Peak, Peaks, fade_in_gain, fade_out_gain};
+use crate::{Envelope, FadeShape, Peak, Peaks, Rack, fade_in_gain, fade_out_gain};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -21,16 +21,28 @@ pub struct Clip {
     pub fade_in: Fade,
     pub fade_out: Fade,
     pub gain: f32,
+    pub volume: Envelope,
+    pub pan: Envelope,
 }
 
 impl Clip {
     pub fn whole(source: Arc<Peaks>, at: u64) -> Clip {
         let len = source.data().frames() as u64;
-        Clip { source: Some(source), offset: 0, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE, gain: 1.0 }
+        Clip { source: Some(source), ..Clip::silence(len, at) }
     }
 
     pub fn silence(len: u64, at: u64) -> Clip {
-        Clip { source: None, offset: 0, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE, gain: 1.0 }
+        Clip {
+            source: None,
+            offset: 0,
+            len,
+            at,
+            fade_in: Fade::NONE,
+            fade_out: Fade::NONE,
+            gain: 1.0,
+            volume: Envelope::default(),
+            pan: Envelope::default(),
+        }
     }
 
     pub fn end(&self) -> u64 {
@@ -66,11 +78,21 @@ pub struct Track {
     pub mute: bool,
     pub solo: bool,
     pub armed: bool,
+    pub rack: Rack,
 }
 
 impl Track {
     pub fn new(name: impl Into<String>) -> Track {
-        Track { name: name.into(), clips: Vec::new(), gain: 1.0, pan: 0.0, mute: false, solo: false, armed: false }
+        Track {
+            name: name.into(),
+            clips: Vec::new(),
+            gain: 1.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            armed: false,
+            rack: Rack::default(),
+        }
     }
 
     fn peak(&self, channel: usize, first: usize, a: u64, b: u64, level: Option<usize>) -> Peak {
@@ -85,12 +107,22 @@ impl Track {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marker {
+    pub id: u64,
+    pub name: String,
+    pub at: u64,
+    pub len: u64,
+}
+
 #[derive(Clone)]
 pub struct Session {
     pub rate: u32,
     pub channels: usize,
     pub tracks: Vec<Track>,
     pub master: f32,
+    pub master_rack: Rack,
+    pub markers: Vec<Marker>,
 }
 
 impl Session {
@@ -99,11 +131,11 @@ impl Session {
         let channels = source.data().channels.len();
         let mut track = Track::new(name);
         track.clips.push(Clip::whole(source, 0));
-        Session { rate, channels, tracks: vec![track], master: 1.0 }
+        Session { tracks: vec![track], ..Session::empty(rate, channels) }
     }
 
     pub fn empty(rate: u32, channels: usize) -> Session {
-        Session { rate, channels, tracks: Vec::new(), master: 1.0 }
+        Session { rate, channels, tracks: Vec::new(), master: 1.0, master_rack: Rack::default(), markers: Vec::new() }
     }
 
     pub fn audible(&self, track: usize) -> bool {

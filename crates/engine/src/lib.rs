@@ -6,11 +6,13 @@ mod decode;
 mod document;
 mod edit;
 mod effects;
+mod envelope;
 mod export;
 mod fade;
 mod mix;
 mod peaks;
 mod player;
+mod rack;
 mod record;
 mod resample;
 mod session;
@@ -36,13 +38,15 @@ pub use effects::{
 pub use export::{
     DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings, LoudnessPreset, LoudnessTarget, Mp3Mode, export,
 };
+pub use envelope::{Envelope, MAX_ENVELOPE_DB, Point, max_envelope_gain};
 pub use fade::{FadeShape, db_to_gain, fade_in_gain, fade_out_gain, gain_to_db};
 pub use mix::{render, render_all};
 pub use peaks::{Peak, PeakBuilder, Peaks};
 pub use player::{Output, Player, PlayerError, Pull};
+pub use rack::{Rack, RackEffect, RackTarget, Slot, build};
 pub use record::{Input, InputInfo, Push, RecordError, Recorder, input_devices};
 pub use resample::{Resampler, resample};
-pub use session::{Clip, Fade, Session, Track};
+pub use session::{Clip, Fade, Marker, Session, Track};
 pub use session_file::{SessionError, load_session, save_session, write_session};
 pub use sesx::{ImportNote, Imported, import_sesx};
 pub use span::Span;

@@ -540,7 +540,7 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
         at: c.at,
         fade_in: c.fade_in,
         fade_out: c.fade_out,
-        gain: 1.0,
+        ..Clip::silence(0, 0)
     };
     for x in handles(&clip, v) {
         let x = x - c.left;
