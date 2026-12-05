@@ -117,3 +117,58 @@ fn a_fade_handle_sits_where_the_visible_curve_ends() {
     t.clips[0].fade_out = fade(500, 400);
     assert_eq!(handles(&t.clips[0], &viewport()), [150.0, 200.0]);
 }
+
+fn mixing_runtime() -> rune::Runtime<State> {
+    let mut s = State::new();
+    s.audio = crate::app::AudioMode::Simulated;
+    let mut session = Session::empty(48_000, 2);
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.0; 480_000]]))));
+    let mut track = Track::new("Voice");
+    track.clips.push(Clip::whole(source, 48_000));
+    session.tracks.push(track);
+    s.multi.set_session(session, None);
+    s.set_mode(Mode::Multitrack);
+    let mut rt = rune::Runtime::new(s, crate::view::view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0);
+    rt
+}
+
+fn rect(rt: &rune::Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map_or([0.0; 4], |e| e.rect)
+}
+
+#[test]
+fn a_press_on_a_clips_volume_line_adds_a_point_through_the_view() {
+    let mut rt = mixing_runtime();
+    let lane = rect(&rt, "lane-0");
+    let x = lane[0] + rt.state.multi.viewport.x_of(96_000.0);
+    let y = lane[1] + envelope_edit::y_of(Line::Volume, 1.0, LANE_H);
+
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(2.0);
+
+    let points = rt.state.multi.session().map_or(0, |s| s.tracks[0].clips[0].volume.points.len());
+    assert_eq!(points, 1);
+    assert!(rt.state.multi.point.is_some());
+}
+
+#[test]
+fn the_fx_control_opens_and_closes_the_track_rack() {
+    let mut rt = mixing_runtime();
+    let fx = rect(&rt, "fx-0");
+    let (x, y) = (fx[0] + fx[2] / 2.0, fx[1] + fx[3] / 2.0);
+
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(2.0);
+    assert_eq!(rt.state.multi.rack, Some(RackTarget::Track(0)));
+    assert!(rect(&rt, "rack")[2] > 0.0);
+
+    let close = rect(&rt, "rack-close");
+    rt.pointer_down(close[0] + 4.0, close[1] + 4.0);
+    rt.pointer_up(close[0] + 4.0, close[1] + 4.0);
+    rt.frame(3.0);
+    assert_eq!(rt.state.multi.rack, None);
+}

@@ -1075,12 +1075,11 @@ fn each_rack_change_is_one_undo_step() {
 fn moving_a_slot_to_its_own_place_adds_no_undo_step() {
     let mut m = multi(session(1));
     let id = m.insert_effect(RackTarget::Master, 0, Values::of(Kind::Amplify), None).unwrap_or_default();
-    m.undo();
-    m.redo();
 
     assert!(!m.move_effect(RackTarget::Master, id, 5));
     assert!(!m.remove_effect(RackTarget::Master, id + 1));
-    assert!(m.can_redo() || m.can_undo());
+    m.undo();
+    assert!(!m.can_undo());
 }
 
 #[test]
@@ -1213,4 +1212,18 @@ fn a_duck_with_nothing_to_duck_says_so_and_adds_no_step() {
 
     assert!(!s.multi.can_undo());
     assert_eq!(s.error.as_deref(), Some("Nothing to duck: Track 2 never rises above -30 dB"));
+}
+
+#[test]
+fn an_edit_that_moves_clips_drops_the_selected_point() {
+    let mut m = clip_session();
+    let (hit, x, y) = on_line(300.0);
+    m.press_envelope(0, hit, x, y, LANE);
+    m.release_envelope(false);
+    m.cursor = 500;
+
+    assert!(m.split());
+
+    assert_eq!(m.point, None);
+    assert!(!m.delete_point());
 }
