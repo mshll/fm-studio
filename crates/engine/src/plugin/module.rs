@@ -1,16 +1,32 @@
 use super::PluginError;
 use libloading::Library;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use vst3::ComPtr;
 use vst3::Steinberg::IPluginFactory;
 
 type Exit = unsafe extern "system" fn() -> bool;
 
-pub(super) struct Module {
+struct Loaded {
     exit: Option<Exit>,
     #[cfg(target_os = "macos")]
     _bundle: mac::Bundle,
     library: Library,
+}
+
+pub(super) struct Module {
+    bundle: PathBuf,
+    loaded: Arc<Loaded>,
+}
+
+static OPEN: Mutex<BTreeMap<PathBuf, (Arc<Loaded>, usize)>> = Mutex::new(BTreeMap::new());
+
+fn open_modules() -> MutexGuard<'static, BTreeMap<PathBuf, (Arc<Loaded>, usize)>> {
+    OPEN.lock().unwrap_or_else(|e| {
+        log::error!("the plugin module table was left mid-change: {e}");
+        e.into_inner()
+    })
 }
 
 fn load_error(e: impl std::fmt::Display) -> PluginError {
@@ -43,15 +59,51 @@ impl Module {
         if !bundle.exists() {
             return Err(PluginError::Missing(bundle.to_path_buf()));
         }
+        let mut open = open_modules();
+        if let Some((loaded, users)) = open.get_mut(bundle) {
+            *users += 1;
+            return Ok(Module { bundle: bundle.to_path_buf(), loaded: loaded.clone() });
+        }
         let binary = binary(bundle);
         if !binary.is_file() {
             return Err(PluginError::Load("the plugin has no version for this computer".into()));
         }
-        Module::enter(bundle, &binary)
+        let loaded = Arc::new(Loaded::enter(bundle, &binary)?);
+        open.insert(bundle.to_path_buf(), (loaded.clone(), 1));
+        Ok(Module { bundle: bundle.to_path_buf(), loaded })
     }
 
+    pub(super) fn factory(&self) -> Result<ComPtr<IPluginFactory>, PluginError> {
+        let get = unsafe {
+            self.loaded.library.get::<unsafe extern "system" fn() -> *mut IPluginFactory>(b"GetPluginFactory")
+        }
+        .map_err(|_| PluginError::Load("not a VST3 plugin".into()))?;
+        unsafe { ComPtr::from_raw(get()) }.ok_or_else(|| PluginError::Load("the plugin has no effects".into()))
+    }
+}
+
+impl Drop for Module {
+    fn drop(&mut self) {
+        let mut open = open_modules();
+        let last = open.get_mut(&self.bundle).is_some_and(|(_, users)| {
+            *users -= 1;
+            *users == 0
+        });
+        if !last {
+            return;
+        }
+        open.remove(&self.bundle);
+        if let Some(exit) = self.loaded.exit
+            && !unsafe { exit() }
+        {
+            log::warn!("a plugin reported an error while shutting down");
+        }
+    }
+}
+
+impl Loaded {
     #[cfg(target_os = "windows")]
-    fn enter(_bundle: &Path, binary: &Path) -> Result<Module, PluginError> {
+    fn enter(_bundle: &Path, binary: &Path) -> Result<Loaded, PluginError> {
         let library = unsafe { Library::new(binary) }.map_err(load_error)?;
         let started = match unsafe { library.get::<unsafe extern "system" fn() -> bool>(b"InitDll") } {
             Ok(init) => unsafe { init() },
@@ -61,11 +113,11 @@ impl Module {
             return Err(PluginError::Load("the plugin failed to start".into()));
         }
         let exit = unsafe { library.get::<Exit>(b"ExitDll") }.ok().map(|f| *f);
-        Ok(Module { exit, library })
+        Ok(Loaded { exit, library })
     }
 
     #[cfg(target_os = "macos")]
-    fn enter(bundle: &Path, binary: &Path) -> Result<Module, PluginError> {
+    fn enter(bundle: &Path, binary: &Path) -> Result<Loaded, PluginError> {
         let handle = mac::Bundle::create(bundle).ok_or_else(|| load_error("not a bundle"))?;
         let library = unsafe { Library::new(binary) }.map_err(load_error)?;
         let entry = unsafe { library.get::<unsafe extern "system" fn(*mut std::ffi::c_void) -> bool>(b"bundleEntry") };
@@ -77,11 +129,11 @@ impl Module {
             return Err(PluginError::Load("the plugin failed to start".into()));
         }
         let exit = unsafe { library.get::<Exit>(b"bundleExit") }.ok().map(|f| *f);
-        Ok(Module { exit, _bundle: handle, library })
+        Ok(Loaded { exit, _bundle: handle, library })
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    fn enter(_bundle: &Path, binary: &Path) -> Result<Module, PluginError> {
+    fn enter(_bundle: &Path, binary: &Path) -> Result<Loaded, PluginError> {
         use libloading::os::unix;
         let raw = unsafe { unix::Library::open(Some(binary), unix::RTLD_LAZY | unix::RTLD_LOCAL) }
             .map_err(load_error)?
@@ -96,26 +148,13 @@ impl Module {
             return Err(PluginError::Load("the plugin failed to start".into()));
         }
         let exit = unsafe { library.get::<Exit>(b"ModuleExit") }.ok().map(|f| *f);
-        Ok(Module { exit, library })
-    }
-
-    pub(super) fn factory(&self) -> Result<ComPtr<IPluginFactory>, PluginError> {
-        let get =
-            unsafe { self.library.get::<unsafe extern "system" fn() -> *mut IPluginFactory>(b"GetPluginFactory") }
-                .map_err(|_| PluginError::Load("not a VST3 plugin".into()))?;
-        unsafe { ComPtr::from_raw(get()) }.ok_or_else(|| PluginError::Load("the plugin has no effects".into()))
+        Ok(Loaded { exit, library })
     }
 }
 
-impl Drop for Module {
-    fn drop(&mut self) {
-        if let Some(exit) = self.exit
-            && !unsafe { exit() }
-        {
-            log::warn!("a plugin reported an error while shutting down");
-        }
-    }
-}
+#[cfg(test)]
+#[path = "module_tests.rs"]
+mod tests;
 
 #[cfg(target_os = "macos")]
 mod mac {
