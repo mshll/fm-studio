@@ -411,7 +411,7 @@ impl Player {
     pub fn set_session(&mut self, session: Arc<Session>) {
         let same = self.session.as_ref().is_some_and(|old| same_clips(old, &session));
         if self.params.push(Box::new(Params::of(&session))).is_err() {
-            eprintln!("player: the parameter ring is full");
+            log::warn!("player: the parameter ring is full");
         }
         self.session = Some(session);
         if !same && self.is_playing() {
@@ -430,7 +430,7 @@ impl Player {
         let (Some(jobs), Some(session)) = (&self.jobs, &self.session) else { return };
         let job = Job { generation: self.generation, session: session.clone(), from };
         if jobs.send(job).is_err() {
-            eprintln!("player: the streamer thread has stopped");
+            log::warn!("player: the streamer thread has stopped");
         }
     }
 
@@ -470,7 +470,7 @@ fn join(handle: Option<JoinHandle<()>>) {
     if let Some(handle) = handle
         && handle.join().is_err()
     {
-        eprintln!("player: a worker thread panicked");
+        log::warn!("player: a worker thread panicked");
     }
 }
 
@@ -507,7 +507,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     device.build_output_stream(
         config,
         move |out: &mut [T], _| callback.fill(out),
-        |e| eprintln!("audio stream: {e}"),
+        |e| log::error!("audio stream: {e}"),
         None,
     )
 }
