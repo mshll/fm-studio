@@ -265,3 +265,12 @@ fn a_stream_error_is_counted_for_the_streamer_to_report() {
 
     assert_eq!(shared.stream_errors.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn a_stopped_player_is_ready_even_with_a_drained_ring() {
+    let (mut callback, _ring) = hand_fed(&[1.0, 2.0]);
+    callback.fill(&mut [0.0f32; 4]);
+    callback.shared.state.fetch_and(!1, Ordering::AcqRel);
+
+    assert!(Pull { callback }.ready());
+}
