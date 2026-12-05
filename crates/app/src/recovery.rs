@@ -220,6 +220,10 @@ impl Recovery {
         !self.busy.load(Ordering::Acquire) && self.wave.matches(want.wave.as_ref()) && self.multi.matches(want.multi.as_ref())
     }
 
+    pub fn due(&self, want: &Want) -> bool {
+        !self.settled(want) && (self.force || self.last.is_none_or(|t| t.elapsed() >= EVERY))
+    }
+
     pub fn tick(&mut self, want: Want, wake: impl Fn() + Send + 'static) {
         if self.busy.load(Ordering::Acquire) {
             return;

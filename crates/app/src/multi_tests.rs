@@ -1194,7 +1194,7 @@ fn a_favorite_adds_its_live_steps_in_one_step_and_names_the_rest() {
 
 #[test]
 fn the_insert_menu_offers_live_effects_only() {
-    let text = format!("{:?}", rack_menu(false, &[]));
+    let text = format!("{:?}", rack_menu(false, &[], Vec::new()));
 
     assert!(text.contains("\"eq\"") && text.contains("\"limiter\""));
     assert!(!text.contains("\"normalize\"") && !text.contains("\"reverse\""));
@@ -1288,8 +1288,8 @@ fn a_noise_reduction_slot_runs_only_with_a_print_at_the_session_rate() {
 
 #[test]
 fn the_insert_menu_names_why_noise_reduction_is_off() {
-    let without = format!("{:?}", rack_menu(false, &[]));
-    let with = format!("{:?}", rack_menu(true, &[]));
+    let without = format!("{:?}", rack_menu(false, &[], Vec::new()));
+    let with = format!("{:?}", rack_menu(true, &[], Vec::new()));
 
     assert!(without.contains("Noise Reduction (needs a noise print at the session rate)"));
     assert!(with.contains("Noise Reduction…") && !with.contains("needs a noise print"));
@@ -1404,4 +1404,78 @@ fn an_edit_that_moves_clips_drops_the_selected_point() {
 
     assert_eq!(m.point, None);
     assert!(!m.delete_point());
+}
+
+fn plugin_info(dir: &Path) -> fm_studio_engine::PluginInfo {
+    let bundle = crate::test_plugin::install(dir);
+    fm_studio_engine::scan_bundle(&bundle).expect("scanned").remove(0)
+}
+
+fn plugin_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fm-studio-multi-plugin-{name}-{}", std::process::id()));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("clear old test files");
+    }
+    std::fs::create_dir_all(&dir).expect("test folder");
+    dir
+}
+
+fn master_plugin(session: &Session) -> Option<Arc<PluginSlot>> {
+    session.master_rack.slots.first().and_then(|x| x.plugin.clone())
+}
+
+#[test]
+fn saving_writes_the_live_plugin_state_into_the_session_file() {
+    let dir = plugin_dir("save");
+    let mut s = shell();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let waker: rune::Waker = Arc::new(move || {
+        if let Ok(tx) = tx.lock() {
+            tx.send(()).expect("test is waiting");
+        }
+    });
+    assert!(s.shared.waker.set(waker).is_ok());
+    plugins::insert(&mut s, RackTarget::Master, plugin_info(&dir));
+    let slot = s.multi.session().and_then(|x| x.master_rack.slots.first()).map(|x| x.id).expect("a slot");
+    let edited = fm_studio_engine::PluginState { component: 0.6f64.to_le_bytes().to_vec(), controller: Vec::new() };
+    s.player.as_mut().and_then(|p| p.plugin(slot)).expect("live").set_state(&edited).expect("state set");
+    let path = dir.join("Show.fmsession");
+
+    start_save(&mut s, path.clone());
+    rx.recv().expect("saved");
+    poll(&mut s);
+
+    assert_eq!(s.error, None);
+    assert!(!s.multi.is_dirty());
+    let saved = load_session(&path).expect("saved session");
+    assert_eq!(master_plugin(&saved).map(|p| p.state.clone()), Some(edited));
+}
+
+#[test]
+fn a_session_whose_plugin_is_missing_opens_says_so_once_and_keeps_the_slot() {
+    let dir = plugin_dir("missing");
+    let mut info = plugin_info(&dir);
+    info.path = dir.join("Gone.vst3");
+    let mut session = Session::empty(NEW_RATE, NEW_CHANNELS);
+    let state = fm_studio_engine::PluginState { component: 0.4f64.to_le_bytes().to_vec(), controller: Vec::new() };
+    session.insert_plugin(RackTarget::Master, 0, PluginSlot { info: info.clone(), state, latency: 0 });
+    let path = dir.join("Show.fmsession");
+    save_session(&session, &path).expect("saved");
+    let mut s = shell();
+    s.multi.opening = Some(path.clone());
+
+    deliver(&s, open_job(s.multi.generation, path.clone()));
+    poll(&mut s);
+
+    let expected = format!("{} could not load: the plugin file is missing. It stays in the rack but does nothing.", info.name);
+    assert_eq!(s.error.as_deref(), Some(expected.as_str()));
+    let opened = s.multi.session().cloned().expect("opened");
+    assert_eq!(master_plugin(&opened), master_plugin(&session));
+    assert!(!s.multi.is_dirty());
+    s.error = None;
+    s.player = None;
+    sync_player(&mut s);
+    assert_eq!(s.error, None);
+    assert_eq!(s.multi.session().and_then(|x| master_plugin(x)), master_plugin(&session));
 }

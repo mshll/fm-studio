@@ -17,10 +17,14 @@ mod marker_view;
 mod markers_ui;
 mod multi;
 mod multi_view;
+mod plugins;
 mod record;
 mod recovery;
 mod scenes;
 mod spectral;
+#[cfg(test)]
+#[path = "../../engine/src/plugin/test_plugin.rs"]
+mod test_plugin;
 mod settings;
 mod sheet;
 mod sheet_view;
@@ -32,7 +36,8 @@ mod wave;
 use app::{Mode, Pending, State};
 use keys::Command;
 use rune::{App, AppSpec, Chrome, CloseResponse, Key, KeyEvent, LaunchArgs, QuitResponse, Tx, Waker};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -43,6 +48,9 @@ fn init() -> State {
     let mut s = State::new();
     let found = s.launch();
     s.offer_recovery(&found);
+    if !rune::is_headless() {
+        plugins::start_listing(&mut s, fm_studio_engine::plugin_dirs());
+    }
     if let Some(path) = rune::extra_args().first() {
         s.open_at_launch(path.into());
     }
@@ -66,13 +74,15 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     crash::offer::<State>(tx);
+    plugins::show_notice(s);
     let changed = s.poll(tx);
     let multi = multi::poll(s);
+    let plugins = plugins::poll(s, tx);
     let sheets = sheet::poll(s);
     multi::finish(s, tx);
     s.autosave();
     let spectral = s.spectral.poll();
-    multi || sheets || changed || spectral
+    multi || plugins || sheets || changed || spectral
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -177,6 +187,12 @@ fn on_open_files(s: &mut State, paths: &[PathBuf], tx: &mut Tx) {
 }
 
 fn main() {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let [flag, bundle] = args.as_slice()
+        && flag == plugins::SCAN_FLAG
+    {
+        std::process::exit(plugins::scan_main(Path::new(bundle)));
+    }
     update::startup();
     if !rune::is_headless() && !rune::single_instance(INSTANCE_ID) {
         return;

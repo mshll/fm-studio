@@ -2,7 +2,7 @@ use crate::app::LatencyReport;
 use crate::app::{Mode, Shared, State, file_name};
 use crate::dialog::{Configure, Dialog, Kind, Param, Values};
 use crate::favorites::{self, Draft};
-use crate::{multi, sheet_view};
+use crate::{multi, plugins, sheet_view};
 use fm_studio_engine::{
     AudioHost, BatchProgress, BatchReport, BatchSettings, Chain, DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings,
     LoudnessPreset, LoudnessTarget, Mp3Mode, NoisePrint, Session, Span, WavFormat, export, run_batch,
@@ -531,6 +531,9 @@ pub fn choose_export(s: &mut State, tx: &mut Tx) {
 }
 
 fn start_export(s: &mut State, path: PathBuf) {
+    if s.mode == Mode::Multitrack {
+        plugins::flush(s);
+    }
     let Some((session, span, _, _)) = subject(s).filter(|_| can_export(s)) else { return };
     let settings = s.sheets.export.settings();
     let progress = Progress::new();

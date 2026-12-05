@@ -4,6 +4,7 @@ use crate::fx::{self, Done, Fx, Job, Outcome, Work};
 use crate::handles::{self, Edge, FadeDrag};
 use crate::markers_ui::MarkerUi;
 use crate::multi::{self, Multi};
+use crate::plugins::{self, Plugins};
 use crate::record::{Rec, Target, meter_frac};
 use crate::spectral::Spectral;
 use crate::recovery::{self, MultiMeta, Recovered, Recovery, TakeMeta, TakeTarget, WaveMeta, Want};
@@ -184,6 +185,7 @@ pub struct State {
     pub fade_drag: Option<FadeDrag>,
     pub spectral: Spectral,
     pub sheets: Sheets,
+    pub plugins: Plugins,
     pub window_w: f32,
     pub spare_edit: TextEdit,
     pub settings: Settings,
@@ -238,6 +240,7 @@ impl State {
             fx: Fx::default(),
             fade_drag: None,
             sheets: Sheets::default(),
+            plugins: Plugins::new(Arc::new(plugins::scan_child)),
             window_w: 0.0,
             spare_edit: TextEdit::new(""),
             settings: Settings::default(),
@@ -265,6 +268,9 @@ impl State {
         self.data_dir = settings::data_dir();
         let Some(dir) = self.data_dir.clone() else { return Vec::new() };
         self.settings = Settings::load(&dir);
+        if !rune::is_headless() {
+            self.plugins.load(&dir);
+        }
         let host = self.settings.audio_host;
         if matches!(self.audio, AudioMode::Device(_)) {
             self.audio = AudioMode::Device(host);
@@ -391,6 +397,9 @@ impl State {
     }
 
     pub fn autosave(&mut self) {
+        if self.recovery.as_ref().is_some_and(|r| r.due(&self.want())) {
+            plugins::flush(self);
+        }
         let want = self.want();
         let shared = self.shared.clone();
         let Some(r) = &mut self.recovery else { return };
@@ -497,6 +506,7 @@ impl State {
         }
         let Some(rate) = self.player.take().map(|p| p.rate) else { return };
         self.ensure_player(rate);
+        multi::sync_player(self);
         if let Some(doc) = &self.doc
             && let Some(p) = &mut self.player
             && self.mode == Mode::Waveform
@@ -764,7 +774,11 @@ impl State {
         self.finish_record();
         self.close_dialog();
         self.stop();
+        if self.mode == Mode::Multitrack {
+            plugins::flush(self);
+        }
         self.mode = mode;
+        multi::sync_player(self);
     }
 
     pub fn ensure_player(&mut self, rate: u32) {
@@ -783,7 +797,10 @@ impl State {
             },
         };
         match opened {
-            Ok(p) => self.player = Some(p),
+            Ok(mut p) => {
+                plugins::prepare(&mut p, &self.plugins);
+                self.player = Some(p);
+            }
             Err(e) => self.error = Some(e.to_string()),
         }
     }
