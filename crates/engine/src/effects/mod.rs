@@ -13,9 +13,11 @@ pub use dynamics::{Compressor, Limiter};
 pub use eq::{BandKind, Eq, EqBand};
 pub use fade::{FadeIn, FadeOut};
 pub use loudness::loudness;
+pub(crate) use loudness::LoudnessMeter;
 pub use noise::{NoisePrint, NoiseReduction};
 pub use repair::{DcRemove, HumRemoval, Mains, dc_offset};
 pub use true_peak::{TruePeakLimiter, true_peak_db};
+pub(crate) use true_peak::TruePeakMeter;
 pub use volume::{Amplify, NormalizeTarget, normalize, peak_db};
 
 use crate::{Clip, PeakBuilder, Peaks, SampleWriter, Session, Span, Track, render_all};
