@@ -50,10 +50,10 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
 
 pub fn open_dialog(tx: &mut Tx) {
     let options = FileDialogOptions {
-        title: "Open audio".into(),
+        title: "Open".into(),
         filters: vec![(
-            "Audio".into(),
-            ["wav", "mp3", "flac", "ogg", "m4a", "aac", "aif", "aiff"].map(String::from).to_vec(),
+            "Audio and sessions".into(),
+            ["wav", "mp3", "flac", "ogg", "m4a", "aac", "aif", "aiff", "fmsession"].map(String::from).to_vec(),
         )],
         ..FileDialogOptions::default()
     };
