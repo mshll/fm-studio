@@ -1,8 +1,8 @@
 use crate::app::{State, file_name};
 use crate::editor::Viewport;
 use crate::multi::{self, MAX_DB, MIN_DB, Param, Part, Toggle};
-use crate::theme;
-use crate::view::button;
+use crate::view::{Shown, button};
+use crate::{sheet, theme};
 use fm_studio_engine::{Clip, Fade, Peaks, Session, Track, fade_in_gain, fade_out_gain};
 use rune::{
     Color, Cursor, Drag, El, LineCap, Phase, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo, row, text,
@@ -111,7 +111,7 @@ pub fn pan_span(pan: f32) -> [f32; 2] {
     [p.min(0.5), p.max(0.5)]
 }
 
-pub fn toolbar(s: &State) -> El {
+pub fn toolbar(s: &State, shown: Shown) -> El {
     let m = &s.multi;
     let session = m.session();
     let has = session.is_some();
@@ -122,20 +122,12 @@ pub fn toolbar(s: &State) -> El {
         .items_center()
         .child(button("add-files", "Add files", !s.rec.is_recording(), |_, tx| multi::add_dialog(tx)))
         .child(button("add-track", "Add track", has, |s, _| multi::add_track(s)))
-        .child(button("split", "Split", frames > 0, |s, _| multi::split(s)))
-        .child(button("mixdown", "Mixdown", false, |s, _| {
-            s.multi.session().map(|x| multi::mixdown_span(x, s.multi.selection));
-        }))
-        .child(button("save-session", "Save session", can_save, multi::save));
-    let busy = if m.adding > 0 {
-        Some("Adding files…")
-    } else if s.saving && has {
-        Some("Saving…")
-    } else {
-        None
-    };
-    if let Some(note) = busy {
-        bar = bar.child(text(note).font(theme::NUM).color(theme::INK_DIM).pl(8.0));
+        .child(button("split", "Split", frames > 0, |s, _| multi::split(s)));
+    if shown.mixdown {
+        bar = bar.child(button("mixdown", "Mixdown", sheet::can_export(s), |s, _| sheet::open_export(s)));
+    }
+    if shown.save_session {
+        bar = bar.child(button("save-session", "Save session", can_save, multi::save));
     }
     bar
 }

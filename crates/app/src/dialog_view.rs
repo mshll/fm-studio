@@ -1,6 +1,6 @@
 use crate::app::State;
 use crate::dialog::{Dialog, EQ_BANDS, Kind, Param};
-use crate::theme;
+use crate::{sheet, theme};
 use fm_studio_engine::{BandKind, Eq};
 use rune::{El, Phase, TextEdit, Tx, col, el, row, text, text_input};
 
@@ -39,22 +39,31 @@ pub fn view(s: &State, d: &Dialog) -> El {
         panel.child(eq_grid(d))
     } else {
         d.shown().into_iter().fold(panel, |p, i| match d.params.get(i) {
-            Some(param) => p.child(param_row(i, param)),
+            Some(param) => p.child(param_row(Access::dialog(i), param, LABEL_W)),
             None => p,
         })
     };
-    let previewing = s.fx.previewing || s.fx.rendering_preview;
-    let footer = row()
-        .gap(8.0)
-        .items_center()
-        .child(button("dialog-preview", if previewing { "Stop" } else { "Preview" }, |s, _| s.toggle_preview()))
-        .child(el().grow(1.0))
-        .child(button("dialog-cancel", "Cancel", |s, _| s.close_dialog()))
-        .child(button("dialog-apply", "Apply", |s, tx| {
-            s.apply_dialog();
-            s.sync_title(tx);
-        })
-        .default_button());
+    let footer = if d.configure.is_some() {
+        row()
+            .gap(8.0)
+            .items_center()
+            .child(el().grow(1.0))
+            .child(button("dialog-cancel", "Cancel", |s, _| s.close_dialog()))
+            .child(button("dialog-ok", "OK", |s, _| sheet::confirm_configure(s)).default_button())
+    } else {
+        let previewing = s.fx.previewing || s.fx.rendering_preview;
+        row()
+            .gap(8.0)
+            .items_center()
+            .child(button("dialog-preview", if previewing { "Stop" } else { "Preview" }, |s, _| s.toggle_preview()))
+            .child(el().grow(1.0))
+            .child(button("dialog-cancel", "Cancel", |s, _| s.close_dialog()))
+            .child(button("dialog-apply", "Apply", |s, tx| {
+                s.apply_dialog();
+                s.sync_title(tx);
+            })
+            .default_button())
+    };
     el().key("effect-scrim")
         .absolute(0.0, 0.0)
         .w_full()
@@ -64,7 +73,7 @@ pub fn view(s: &State, d: &Dialog) -> El {
         .child(panel.child(footer))
 }
 
-fn button(key: &str, label: &str, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+pub fn button(key: &str, label: &str, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     el().key(key)
         .role("button")
         .label(label)
@@ -106,11 +115,25 @@ fn segmented(options: &'static [&'static str], index: usize) -> El {
     )
 }
 
-fn param_mut(s: &mut State, i: usize) -> Option<&mut Param> {
+#[derive(Clone, Copy)]
+pub struct Access {
+    pub key: &'static str,
+    pub i: usize,
+    pub param: fn(&mut State, usize) -> Option<&mut Param>,
+    pub edit: fn(&mut State, usize) -> &mut TextEdit,
+}
+
+impl Access {
+    fn dialog(i: usize) -> Access {
+        Access { key: "", i, param: dialog_param, edit: dialog_edit }
+    }
+}
+
+fn dialog_param(s: &mut State, i: usize) -> Option<&mut Param> {
     s.dialog.as_mut().and_then(|d| d.params.get_mut(i))
 }
 
-fn edit_of(s: &mut State, i: usize) -> &mut TextEdit {
+fn dialog_edit(s: &mut State, i: usize) -> &mut TextEdit {
     let State { dialog, spare_edit, .. } = s;
     match dialog.as_mut().and_then(|d| d.params.get_mut(i)) {
         Some(p) => &mut p.edit,
@@ -118,30 +141,30 @@ fn edit_of(s: &mut State, i: usize) -> &mut TextEdit {
     }
 }
 
-fn field(i: usize, p: &Param, w: f32) -> El {
+pub fn field(a: Access, p: &Param, w: f32) -> El {
     let input = text_input(&p.edit, theme::NUM)
-        .key(format!("field-{i}"))
+        .key(format!("{}field-{}", a.key, a.i))
         .label(p.label)
         .single_line()
         .w_full()
-        .on_edit(move |s: &mut State| edit_of(s, i))
+        .on_edit(move |s: &mut State| (a.edit)(s, a.i))
         .on_step(move |s: &mut State, steps, _| {
-            if let Some(p) = param_mut(s, i) {
+            if let Some(p) = (a.param)(s, a.i) {
                 p.step_by(steps);
             }
         })
         .on_focus_change(move |s: &mut State, focused, _| {
-            if !focused && let Some(p) = param_mut(s, i) {
+            if !focused && let Some(p) = (a.param)(s, a.i) {
                 p.commit_text();
             }
         });
     el().w(w).h(24.0).px(6.0).items_center().radius(4.0).fill(theme::LANE).border(1.0, theme::HAIRLINE).child(input)
 }
 
-fn slider(i: usize, p: &Param) -> El {
+fn slider(a: Access, p: &Param) -> El {
     let frac = p.frac();
     let x = frac * (SLIDER_W - 10.0);
-    el().key(format!("slider-{i}"))
+    el().key(format!("{}slider-{}", a.key, a.i))
         .role("slider")
         .label(p.label)
         .range_value(f64::from(p.value), f64::from(p.min), f64::from(p.max))
@@ -153,25 +176,25 @@ fn slider(i: usize, p: &Param) -> El {
         .child(el().w(10.0).h(10.0).radius(5.0).fill(theme::INK).absolute(x, 5.0))
         .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
             if d.phase != Phase::Up
-                && let Some(p) = param_mut(s, i)
+                && let Some(p) = (a.param)(s, a.i)
             {
                 p.set_frac((d.x - 5.0) / (d.w - 10.0).max(1.0));
             }
         })
         .on_step(move |s: &mut State, steps, _| {
-            if let Some(p) = param_mut(s, i) {
+            if let Some(p) = (a.param)(s, a.i) {
                 p.step_by(steps);
             }
         })
 }
 
-fn param_row(i: usize, p: &Param) -> El {
+pub fn param_row(a: Access, p: &Param, label_w: f32) -> El {
     row()
         .gap(10.0)
         .items_center()
-        .child(text(p.label).font(theme::LABEL).color(theme::INK_DIM).w(LABEL_W - 10.0))
-        .child(slider(i, p))
-        .child(field(i, p, FIELD_W))
+        .child(text(p.label).font(theme::LABEL).color(theme::INK_DIM).w(label_w - 10.0))
+        .child(slider(a, p))
+        .child(field(a, p, FIELD_W))
         .child(text(p.unit).font(theme::NUM).color(theme::INK_DIM))
 }
 
@@ -222,7 +245,7 @@ fn eq_grid(d: &Dialog) -> El {
                     .child(text(unit).font(theme::NUM).color(theme::INK_DIM)),
             ),
             |r, b| match d.params.get(b * 3 + k) {
-                Some(p) => r.child(field(b * 3 + k, p, EQ_FIELD_W)),
+                Some(p) => r.child(field(Access::dialog(b * 3 + k), p, EQ_FIELD_W)),
                 None => r,
             },
         )
