@@ -62,6 +62,7 @@ pub fn load(path: &Path) -> Result<Peaks, LoadError> {
                     Some(sink) => sink,
                     None => sink.insert((SampleWriter::new(rate, planes.len()).map_err(LoadError::Io)?, PeakBuilder::new(planes.len()))),
                 };
+                fit(&mut planes, writer.channels());
                 let slices: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
                 writer.write_planar(&slices).map_err(LoadError::Io)?;
                 peaks.push_planar(&slices);
@@ -74,6 +75,15 @@ pub fn load(path: &Path) -> Result<Peaks, LoadError> {
     let data = writer.finish().map_err(LoadError::Io)?;
     let data = AudioData { origin: OnceLock::from(path.to_path_buf()), ..data };
     Ok(peaks.finish(Arc::new(data)))
+}
+
+fn fit(planes: &mut Vec<Vec<f32>>, channels: usize) {
+    let frames = planes.first().map_or(0, Vec::len);
+    planes.truncate(channels);
+    planes.resize_with(channels, Vec::new);
+    for plane in planes.iter_mut() {
+        plane.resize(frames, 0.0);
+    }
 }
 
 #[cfg(test)]
