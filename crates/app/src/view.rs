@@ -86,6 +86,7 @@ pub(crate) fn button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut Sta
         return b.disabled(true).child(text(label).font(theme::LABEL).color(theme::INK_DIM));
     }
     b.focusable(true)
+        .keyboard_focus_only()
         .hover_fill(theme::CONTROL_HOVER)
         .press_fill(theme::CONTROL_PRESS)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
@@ -176,6 +177,7 @@ fn views(s: &State) -> El {
             (false, true) => b.disabled(true),
             (false, false) => b
                 .focusable(true)
+                .keyboard_focus_only()
                 .hover_fill(theme::CONTROL_HOVER)
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     s.set_mode(mode);
@@ -247,6 +249,7 @@ fn record_button(s: &State) -> El {
         return b.disabled(true);
     }
     b.focusable(true)
+        .keyboard_focus_only()
         .hover_fill(if recording { theme::RECORD_ACTIVE } else { theme::CONTROL_HOVER })
         .press_fill(theme::CONTROL_PRESS)
         .on_press_tx(|s: &mut State, tx: &mut Tx| s.toggle_record(tx))
@@ -265,6 +268,7 @@ fn input_meter(s: &State) -> El {
         .radius(4.0)
         .hover_fill(theme::CONTROL_HOVER)
         .focusable(true)
+        .keyboard_focus_only()
         .child(text(s.rec.shown_name(s.audio).to_string()).font(theme::SMALL).color(theme::INK_DIM).truncate())
         .child(text("▾").font(theme::SMALL).color(theme::INK_DIM))
         .on_press_tx(|s: &mut State, tx: &mut Tx| {
@@ -560,6 +564,7 @@ fn with_update(s: &State, bar: El) -> El {
         .role("button")
         .label("Restart to update")
         .focusable(true)
+        .keyboard_focus_only()
         .h(20.0)
         .px(6.0)
         .items_center()
