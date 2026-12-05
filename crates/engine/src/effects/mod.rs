@@ -1,0 +1,213 @@
+mod biquad;
+mod dynamics;
+mod eq;
+mod fade;
+mod loudness;
+mod noise;
+mod repair;
+mod volume;
+
+pub use biquad::Biquad;
+pub use dynamics::{Compressor, Limiter};
+pub use eq::{BandKind, Eq, EqBand};
+pub use fade::{FadeIn, FadeOut};
+pub use loudness::loudness;
+pub use noise::{NoisePrint, NoiseReduction};
+pub use repair::{DcRemove, HumRemoval, Mains, dc_offset};
+pub use volume::{Amplify, NormalizeTarget, normalize, peak_db};
+
+use crate::{Clip, PeakBuilder, Peaks, SampleWriter, Session, Span, Track, render_all};
+use std::io;
+use std::sync::Arc;
+
+const BLOCK: usize = 4096;
+
+#[derive(Debug, Clone)]
+pub struct Planar {
+    data: Vec<Vec<f32>>,
+    frames: usize,
+}
+
+impl Planar {
+    pub fn new(channels: usize, frames: usize) -> Planar {
+        Planar { data: vec![vec![0.0; frames]; channels], frames }
+    }
+
+    pub fn channels(&self) -> usize {
+        self.data.len()
+    }
+
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    pub fn set_frames(&mut self, frames: usize) {
+        self.frames = frames.min(self.data.first().map_or(0, Vec::len));
+    }
+
+    pub fn channel(&self, c: usize) -> &[f32] {
+        &self.data[c][..self.frames]
+    }
+
+    pub fn channel_mut(&mut self, c: usize) -> &mut [f32] {
+        &mut self.data[c][..self.frames]
+    }
+
+    fn deinterleave(&mut self, interleaved: &[f32], live: usize) {
+        let channels = self.channels();
+        for (c, ch) in self.data.iter_mut().enumerate() {
+            for (i, v) in ch[..live].iter_mut().enumerate() {
+                *v = interleaved[i * channels + c];
+            }
+            ch[live..self.frames].fill(0.0);
+        }
+    }
+
+    fn slices(&self, from: usize) -> Vec<&[f32]> {
+        self.data.iter().map(|c| &c[from..self.frames]).collect()
+    }
+}
+
+pub trait Effect: Send {
+    fn name(&self) -> &str;
+    fn prepare(&mut self, rate: u32, channels: usize, len: u64, max_block: usize);
+    fn latency(&self) -> u64 {
+        0
+    }
+    fn process(&mut self, pos: u64, block: &mut Planar);
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Invert;
+
+impl Effect for Invert {
+    fn name(&self) -> &str {
+        "Invert"
+    }
+
+    fn prepare(&mut self, _rate: u32, _channels: usize, _len: u64, _max_block: usize) {}
+
+    fn process(&mut self, _pos: u64, block: &mut Planar) {
+        for c in 0..block.channels() {
+            for v in block.channel_mut(c) {
+                *v = -*v;
+            }
+        }
+    }
+}
+
+pub fn apply(session: &Session, span: Span, effect: &mut dyn Effect) -> io::Result<(Session, Span)> {
+    let span = target(session, span);
+    if span.is_empty() {
+        return Ok((session.clone(), span));
+    }
+    let peaks = run(session, span, effect)?;
+    Ok((replace(session, span, peaks), span))
+}
+
+pub fn preview(session: &Session, span: Span, effect: &mut dyn Effect, max_frames: u64) -> io::Result<Session> {
+    let span = target(session, span);
+    let span = Span::between(span.start, span.end.min(span.start.saturating_add(max_frames)));
+    if span.is_empty() {
+        let mut empty = Session::empty(session.rate, session.channels);
+        empty.tracks.push(Track::new("Preview"));
+        return Ok(empty);
+    }
+    let peaks = run(session, span, effect)?;
+    Ok(Session::single(Arc::new(peaks), "Preview"))
+}
+
+pub fn reverse(session: &Session, span: Span) -> io::Result<(Session, Span)> {
+    let span = target(session, span);
+    if span.is_empty() {
+        return Ok((session.clone(), span));
+    }
+    let channels = session.channels.max(1);
+    let mut sink = Sink::new(session.rate, channels)?;
+    let mut interleaved = vec![0.0; BLOCK * channels];
+    let mut reversed = vec![0.0; BLOCK * channels];
+    let mut end = span.end;
+    while end > span.start {
+        let n = (end - span.start).min(BLOCK as u64) as usize;
+        end -= n as u64;
+        let block = &mut interleaved[..n * channels];
+        render_all(session, end, block, channels);
+        for (dst, src) in reversed.chunks_exact_mut(channels).zip(block.chunks_exact(channels).rev()) {
+            dst.copy_from_slice(src);
+        }
+        sink.write_interleaved(&reversed[..n * channels])?;
+    }
+    Ok((replace(session, span, sink.finish()?), span))
+}
+
+fn target(session: &Session, span: Span) -> Span {
+    let frames = session.frames();
+    if span.is_empty() { Span::between(0, frames) } else { Span::between(span.start.min(frames), span.end.min(frames)) }
+}
+
+fn replace(session: &Session, span: Span, peaks: Peaks) -> Session {
+    let source = Arc::new(peaks);
+    let mut next = session.clone();
+    for track in 0..next.tracks.len() {
+        next.place(track, Clip::whole(source.clone(), span.start));
+    }
+    next
+}
+
+fn run(session: &Session, span: Span, effect: &mut dyn Effect) -> io::Result<Peaks> {
+    let channels = session.channels.max(1);
+    let len = span.len();
+    effect.prepare(session.rate, channels, len, BLOCK);
+    let latency = effect.latency();
+    let total = len + latency;
+    let mut sink = Sink::new(session.rate, channels)?;
+    let mut block = Planar::new(channels, BLOCK);
+    let mut interleaved = vec![0.0; BLOCK * channels];
+    let mut skip = latency;
+    let mut pos = 0;
+    while pos < total {
+        let n = (total - pos).min(BLOCK as u64) as usize;
+        let live = len.saturating_sub(pos).min(n as u64) as usize;
+        render_all(session, span.start + pos, &mut interleaved[..live * channels], channels);
+        block.set_frames(n);
+        block.deinterleave(&interleaved, live);
+        effect.process(pos, &mut block);
+        let dropped = skip.min(n as u64) as usize;
+        skip -= dropped as u64;
+        sink.write_planar(&block.slices(dropped))?;
+        pos += n as u64;
+    }
+    sink.finish()
+}
+
+struct Sink {
+    writer: SampleWriter,
+    peaks: PeakBuilder,
+}
+
+impl Sink {
+    fn new(rate: u32, channels: usize) -> io::Result<Sink> {
+        Ok(Sink { writer: SampleWriter::new(rate, channels)?, peaks: PeakBuilder::new(channels) })
+    }
+
+    fn write_planar(&mut self, channels: &[&[f32]]) -> io::Result<()> {
+        self.writer.write_planar(channels)?;
+        self.peaks.push_planar(channels);
+        Ok(())
+    }
+
+    fn write_interleaved(&mut self, samples: &[f32]) -> io::Result<()> {
+        self.writer.write_interleaved(samples)?;
+        self.peaks.push_interleaved(samples);
+        Ok(())
+    }
+
+    fn finish(self) -> io::Result<Peaks> {
+        let data = self.writer.finish()?;
+        Ok(self.peaks.finish(Arc::new(data)))
+    }
+}
+
+#[cfg(test)]
+#[path = "effects_tests.rs"]
+mod tests;

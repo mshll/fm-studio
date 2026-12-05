@@ -1,4 +1,4 @@
-use crate::{Session, render_all};
+use crate::{Session, Span, render_all};
 use std::fs::File;
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
@@ -43,12 +43,16 @@ pub fn wav_format(path: &Path) -> Option<WavFormat> {
 }
 
 pub fn save_wav(session: &Session, format: WavFormat, path: &Path) -> io::Result<()> {
-    let bytes = session.frames() * session.channels as u64 * u64::from(format.bytes_per_sample());
+    save_wav_span(session, Span::between(0, session.frames()), format, path)
+}
+
+pub fn save_wav_span(session: &Session, span: Span, format: WavFormat, path: &Path) -> io::Result<()> {
+    let bytes = span.len() * session.channels as u64 * u64::from(format.bytes_per_sample());
     if bytes > MAX_DATA_BYTES {
         return Err(io::Error::new(io::ErrorKind::FileTooLarge, "too long for a WAV file (4 GB limit)"));
     }
     let tmp = temp_path(path);
-    match write(session, format, &tmp).and_then(|()| std::fs::rename(&tmp, path)) {
+    match write(session, span, format, &tmp).and_then(|()| std::fs::rename(&tmp, path)) {
         Ok(()) => Ok(()),
         Err(e) => match std::fs::remove_file(&tmp) {
             Err(r) if r.kind() != io::ErrorKind::NotFound => {
@@ -64,16 +68,15 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.fm-studio-tmp"))
 }
 
-fn write(session: &Session, format: WavFormat, path: &Path) -> io::Result<()> {
+fn write(session: &Session, span: Span, format: WavFormat, path: &Path) -> io::Result<()> {
     let channels = session.channels;
     let file = File::create(path)?;
     let mut writer = hound::WavWriter::new(BufWriter::new(&file), format.spec(session.rate, channels)).map_err(to_io)?;
     let mut dither = Dither(0x9E37_79B9_7F4A_7C15);
     let mut buf = vec![0.0; BLOCK * channels];
-    let frames = session.frames();
-    let mut pos = 0;
-    while pos < frames {
-        let n = (frames - pos).min(BLOCK as u64) as usize;
+    let mut pos = span.start;
+    while pos < span.end {
+        let n = (span.end - pos).min(BLOCK as u64) as usize;
         let out = &mut buf[..n * channels];
         render_all(session, pos, out, channels);
         for &v in out.iter() {

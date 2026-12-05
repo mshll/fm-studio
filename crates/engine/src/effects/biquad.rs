@@ -1,0 +1,88 @@
+use std::f64::consts::TAU;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+struct Design {
+    a: f64,
+    cos: f64,
+    alpha: f64,
+}
+
+impl Design {
+    fn new(rate: u32, freq: f32, q: f32, gain_db: f32) -> Design {
+        let w0 = TAU * f64::from(freq) / f64::from(rate.max(1));
+        Design { a: 10f64.powf(f64::from(gain_db) / 40.0), cos: w0.cos(), alpha: w0.sin() / (2.0 * f64::from(q)) }
+    }
+}
+
+impl Biquad {
+    fn new(b: [f64; 3], a: [f64; 3]) -> Biquad {
+        Biquad { b0: b[0] / a[0], b1: b[1] / a[0], b2: b[2] / a[0], a1: a[1] / a[0], a2: a[2] / a[0], z1: 0.0, z2: 0.0 }
+    }
+
+    pub fn peaking(rate: u32, freq: f32, q: f32, gain_db: f32) -> Biquad {
+        let Design { a, cos, alpha } = Design::new(rate, freq, q, gain_db);
+        Biquad::new([1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a], [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a])
+    }
+
+    pub fn low_shelf(rate: u32, freq: f32, q: f32, gain_db: f32) -> Biquad {
+        let Design { a, cos, alpha } = Design::new(rate, freq, q, gain_db);
+        let sq = 2.0 * a.sqrt() * alpha;
+        Biquad::new(
+            [a * ((a + 1.0) - (a - 1.0) * cos + sq), 2.0 * a * ((a - 1.0) - (a + 1.0) * cos), a * ((a + 1.0) - (a - 1.0) * cos - sq)],
+            [(a + 1.0) + (a - 1.0) * cos + sq, -2.0 * ((a - 1.0) + (a + 1.0) * cos), (a + 1.0) + (a - 1.0) * cos - sq],
+        )
+    }
+
+    pub fn high_shelf(rate: u32, freq: f32, q: f32, gain_db: f32) -> Biquad {
+        let Design { a, cos, alpha } = Design::new(rate, freq, q, gain_db);
+        let sq = 2.0 * a.sqrt() * alpha;
+        Biquad::new(
+            [a * ((a + 1.0) + (a - 1.0) * cos + sq), -2.0 * a * ((a - 1.0) + (a + 1.0) * cos), a * ((a + 1.0) + (a - 1.0) * cos - sq)],
+            [(a + 1.0) - (a - 1.0) * cos + sq, 2.0 * ((a - 1.0) - (a + 1.0) * cos), (a + 1.0) - (a - 1.0) * cos - sq],
+        )
+    }
+
+    pub fn notch(rate: u32, freq: f32, q: f32) -> Biquad {
+        let Design { cos, alpha, .. } = Design::new(rate, freq, q, 0.0);
+        Biquad::new([1.0, -2.0 * cos, 1.0], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
+    }
+
+    pub fn low_pass(rate: u32, freq: f32, q: f32) -> Biquad {
+        let Design { cos, alpha, .. } = Design::new(rate, freq, q, 0.0);
+        let b = (1.0 - cos) / 2.0;
+        Biquad::new([b, 1.0 - cos, b], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
+    }
+
+    pub fn high_pass(rate: u32, freq: f32, q: f32) -> Biquad {
+        let Design { cos, alpha, .. } = Design::new(rate, freq, q, 0.0);
+        let b = (1.0 + cos) / 2.0;
+        Biquad::new([b, -(1.0 + cos), b], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
+    }
+
+    pub fn process(&mut self, x: f32) -> f32 {
+        let x = f64::from(x);
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y as f32
+    }
+
+    pub fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+}
+
+#[cfg(test)]
+#[path = "biquad_tests.rs"]
+mod tests;
