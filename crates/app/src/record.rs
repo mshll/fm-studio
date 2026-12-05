@@ -41,6 +41,7 @@ pub struct Rec {
     pub hold: [Live<[f32; 2]>; 2],
     pub clip: Live<f32>,
     recorder: Option<Recorder>,
+    requested: Option<u32>,
     levels: [f32; 2],
     held: [(f32, f64); 2],
     clipped_at: Option<f64>,
@@ -58,6 +59,7 @@ impl Rec {
             hold: [Live::new([hold_x(0.0), 0.0]), Live::new([hold_x(0.0), 0.0])],
             clip: Live::new(0.0),
             recorder: None,
+            requested: None,
             levels: [0.0; 2],
             held: [(0.0, 0.0); 2],
             clipped_at: None,
@@ -108,13 +110,13 @@ impl Rec {
         if !reopen {
             return Ok(());
         }
-        let rate = self.rate();
+        let rate = self.requested;
         self.close();
         self.open(audio, rate)
     }
 
     pub fn open(&mut self, audio: AudioMode, rate: Option<u32>) -> Result<(), String> {
-        let usable = |r: &Recorder| r.failure().is_none() && rate.is_none_or(|rate| r.rate() == rate);
+        let usable = |r: &Recorder| r.failure().is_none() && rate.map_or(self.requested.is_none(), |rate| r.rate() == rate);
         if self.recorder.as_ref().is_some_and(usable) {
             return Ok(());
         }
@@ -128,6 +130,7 @@ impl Rec {
             None => format!("{}: {e}", self.input_name),
         })?;
         self.recorder = Some(recorder);
+        self.requested = rate;
         Ok(())
     }
 

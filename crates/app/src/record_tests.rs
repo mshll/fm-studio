@@ -98,3 +98,14 @@ fn lost_audio_is_counted_at_the_device_rate() {
     let stopped = rec.stop();
     assert_eq!(stopped.problem.as_deref(), Some("5000 ms of audio was lost"));
 }
+
+#[test]
+fn an_input_opened_at_another_rate_reopens_at_its_own_rate() {
+    let mut rec = Rec::new();
+    rec.open(AudioMode::Simulated, Some(22_050)).expect("open at 22.05 kHz");
+
+    rec.open(AudioMode::Simulated, None).expect("open at the input's rate");
+
+    assert_eq!(rec.rate(), Some(48_000));
+    rec.close();
+}
