@@ -1,7 +1,8 @@
-use crate::dialog::{Dialog, Kind};
+use crate::dialog::{Configure, Dialog, Kind};
 use crate::editor::{Selection, Side, Viewport, timecode};
 use crate::fx::{self, Done, Fx, Job, Outcome, Work};
 use crate::handles::{self, Edge, FadeDrag};
+use crate::markers_ui::MarkerUi;
 use crate::multi::{self, Multi};
 use crate::record::{Rec, Target, meter_frac};
 use crate::spectral::Spectral;
@@ -20,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use fm_studio_engine::{
-    Clip, Clipboard, Document, FadeIn, FadeOut, NoisePrint, Output, Peaks, Player, Session, Span, Track, WavFormat, apply,
+    Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, Session, Span, Track, WavFormat, apply,
 };
 
 const UPDATE_DELAY: Duration = Duration::from_secs(3);
@@ -161,6 +162,7 @@ pub struct State {
     pub mode: Mode,
     pub audio: AudioMode,
     pub multi: Multi,
+    pub markers: MarkerUi,
     pub rec: Rec,
     pub dialog: Option<Dialog>,
     pub noise_print: Option<Arc<NoisePrint>>,
@@ -213,6 +215,7 @@ impl State {
             mode: Mode::Waveform,
             audio: if rune::is_headless() { AudioMode::Simulated } else { AudioMode::Device },
             multi: Multi::new(),
+            markers: MarkerUi::new(),
             rec: Rec::new(),
             dialog: None,
             noise_print: None,
@@ -1011,6 +1014,14 @@ impl State {
         self.show(after);
     }
 
+    pub fn commit_markers(&mut self, markers: Vec<Marker>) {
+        let Some(doc) = &self.doc else { return };
+        let mut next = Session::clone(doc.session());
+        next.markers = markers;
+        let span = self.span();
+        self.commit(next, span);
+    }
+
     fn show(&mut self, span: Span) {
         let Some(doc) = &self.doc else { return };
         let session = doc.session().clone();
@@ -1384,6 +1395,9 @@ impl State {
     }
 
     pub fn close_dialog(&mut self) {
+        if self.dialog.as_ref().is_some_and(|d| matches!(d.configure, Some(Configure::Insert { .. } | Configure::Slot { .. }))) {
+            multi::rack_dialog_cancelled(self);
+        }
         self.dialog = None;
         self.close_preview();
     }

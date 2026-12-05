@@ -16,9 +16,9 @@ fn a_missing_file_gives_the_defaults() {
 #[test]
 fn saved_settings_load_back() {
     let dir = temp("round-trip");
-    Settings { latency_ms: -25 }.save(&dir).expect("save");
+    Settings { latency_ms: -25, ..Settings::default() }.save(&dir).expect("save");
 
-    assert_eq!(Settings::load(&dir), Settings { latency_ms: -25 });
+    assert_eq!(Settings::load(&dir), Settings { latency_ms: -25, ..Settings::default() });
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 

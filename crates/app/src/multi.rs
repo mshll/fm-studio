@@ -1,8 +1,9 @@
 use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name};
+use crate::dialog::{Configure, Values};
 use crate::editor::{Selection, Viewport};
 use crate::keys::Command;
 use fm_studio_engine::{
-    Clip, Document, Edge, Fade, FadeShape, ImportNote, Imported, Peaks, Session, Span, db_to_gain, gain_to_db,
+    Clip, Document, Edge, Fade, FadeShape, ImportNote, Imported, Marker, Peaks, Session, Span, db_to_gain, gain_to_db,
     import_sesx, load_session, resample, save_session,
 };
 use rune::{Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, TextEdit, Tx};
@@ -214,6 +215,12 @@ impl Multi {
         doc.commit(span, next);
         self.preview = None;
         self.reselect(picked);
+    }
+
+    pub fn commit_markers(&mut self, markers: Vec<Marker>) {
+        let Some(mut next) = self.edited() else { return };
+        next.markers = markers;
+        self.commit(next);
     }
 
     fn picked(&self) -> Option<(usize, ClipKey)> {
@@ -528,6 +535,18 @@ impl Multi {
             }
         }
     }
+}
+
+pub fn rack_dialog_changed(s: &mut State) {
+    let _ = s;
+}
+
+pub fn rack_dialog_applied(s: &mut State, configure: Configure, values: Values) {
+    let _ = (s, configure, values);
+}
+
+pub fn rack_dialog_cancelled(s: &mut State) {
+    let _ = s;
 }
 
 pub fn extent(session: &Session) -> u64 {

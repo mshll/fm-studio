@@ -1,6 +1,6 @@
 use crate::fx::{self, Outcome, Work};
 pub use fm_studio_engine::{EQ_BANDS, EffectKind as Kind, EffectSettings as Values};
-use fm_studio_engine::{Amplify, NoisePrint, NormalizeTarget, Session, Span, normalize, preview};
+use fm_studio_engine::{Amplify, NoisePrint, RackTarget, NormalizeTarget, Session, Span, normalize, preview};
 use rune::{PopupItem, PopupMenu, TextEdit};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -105,6 +105,8 @@ pub struct Choice {
 pub enum Configure {
     Add,
     Step(usize),
+    Insert { target: RackTarget, index: usize },
+    Slot { target: RackTarget, id: u64 },
 }
 
 pub struct Dialog {
