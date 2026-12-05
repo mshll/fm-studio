@@ -174,11 +174,11 @@ fn list_row(key: String) -> El {
     row().key(key).w_full().h(ROW_H).px(10.0).gap(4.0).items_center()
 }
 
-fn effect_menu(has_print: bool) -> PopupMenu {
+pub fn effect_menu(has_print: bool) -> PopupMenu {
     GROUPS.iter().fold(PopupMenu::new(), |menu, (title, kinds)| {
         let items = kinds
             .iter()
-            .filter(|k| !matches!(k, Kind::CapturePrint | Kind::Silence))
+            .filter(|k| sheet::is_batch_step(**k))
             .map(|k| PopupItem::new(k.id(), k.name()).enabled(*k != Kind::NoiseReduction || has_print));
         menu.submenu(*title, PopupMenu::new().items(items))
     })

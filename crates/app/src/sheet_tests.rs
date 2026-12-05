@@ -300,3 +300,14 @@ fn export_needs_audio_to_export() {
     open_export(&mut s);
     assert_eq!(s.sheets.open, Some(Open::Export));
 }
+
+#[test]
+fn fades_are_not_batch_steps() {
+    let mut s = State::new();
+    add_step(&mut s, Kind::FadeIn);
+    add_step(&mut s, Kind::FadeOut);
+    assert!(s.dialog.is_none() && s.sheets.batch.steps.is_empty());
+    let menu = crate::sheet_view::effect_menu(true);
+    assert!(menu.find("fade-in").is_none() && menu.find("fade-out").is_none());
+    assert!(menu.find("amplify").is_some());
+}
