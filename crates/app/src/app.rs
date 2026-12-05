@@ -5,6 +5,7 @@ use crate::handles::{self, Edge, FadeDrag};
 use crate::multi::{self, Multi};
 use crate::record::{Rec, Target};
 use crate::spectral::Spectral;
+use crate::sheet::Sheets;
 use crate::update::{self, Update};
 use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, QuitResponse, TextEdit, Tx, Waker};
 use std::ffi::OsString;
@@ -134,6 +135,7 @@ pub struct State {
     pub fx: Fx,
     pub fade_drag: Option<FadeDrag>,
     pub spectral: Spectral,
+    pub sheets: Sheets,
     pub window_w: f32,
     pub spare_edit: TextEdit,
     skip_doc: Option<(Pending, Option<Arc<Session>>)>,
@@ -171,6 +173,7 @@ impl State {
             noise_from: None,
             fx: Fx::default(),
             fade_drag: None,
+            sheets: Sheets::default(),
             window_w: 0.0,
             spare_edit: TextEdit::new(""),
             skip_doc: None,

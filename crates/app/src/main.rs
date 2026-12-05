@@ -15,6 +15,7 @@ mod multi_view;
 mod record;
 mod scenes;
 mod spectral;
+mod sheet;
 mod theme;
 mod update;
 mod view;
@@ -55,9 +56,10 @@ fn setup(s: &mut State, waker: Waker) {
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let changed = s.poll(tx);
     let multi = multi::poll(s);
+    let sheets = sheet::poll(s);
     multi::finish(s, tx);
     let spectral = s.spectral.poll();
-    multi || changed || spectral
+    multi || sheets || changed || spectral
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -69,6 +71,9 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if sheet::is_open(s) {
+        return sheet::on_key(s, e, tx);
+    }
     if s.dialog.is_some() {
         return false;
     }
