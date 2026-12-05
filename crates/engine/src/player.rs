@@ -1,4 +1,5 @@
-use crate::mix::{self, TrackGains};
+use crate::mix::{self, Mixer, TrackGains};
+use crate::rack::{self, Racks, SlotState};
 use crate::record::Latency;
 use crate::{Clip, Session};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -48,11 +49,21 @@ impl From<cpal::Error> for PlayerError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CallbackStats {
+    pub callbacks: u64,
+    pub mean: Duration,
+    pub max: Duration,
+    pub over_budget: u64,
+}
+
 struct Params {
     generation: u64,
     tracks: Vec<TrackGains>,
     master: f32,
     frames: u64,
+    slots: Vec<SlotState>,
+    racks: Option<Racks>,
 }
 
 impl Params {
@@ -62,6 +73,8 @@ impl Params {
             tracks: mix::track_gains(session).collect(),
             master: session.master,
             frames: session.frames(),
+            slots: Vec::new(),
+            racks: None,
         }
     }
 }
@@ -76,6 +89,7 @@ struct Job {
     generation: u64,
     session: Arc<Session>,
     from: u64,
+    latency: u64,
 }
 
 #[derive(Default)]
@@ -87,6 +101,40 @@ struct Shared {
     stream_errors: AtomicU64,
     meter: [AtomicU32; 2],
     latency: Latency,
+    timing: Timing,
+}
+
+#[derive(Default)]
+struct Timing {
+    callbacks: AtomicU64,
+    total_ns: AtomicU64,
+    max_ns: AtomicU64,
+    over_budget: AtomicU64,
+}
+
+impl Timing {
+    fn record(&self, elapsed: Duration, frames: usize, rate: u32) {
+        let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+        let budget = frames as u64 * 1_000_000_000 / u64::from(rate.max(1));
+        self.callbacks.fetch_add(1, Ordering::Relaxed);
+        self.total_ns.fetch_add(ns, Ordering::Relaxed);
+        self.max_ns.fetch_max(ns, Ordering::Relaxed);
+        if ns > budget {
+            self.over_budget.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn read(&self, take: bool) -> CallbackStats {
+        let get = |a: &AtomicU64| if take { a.swap(0, Ordering::Relaxed) } else { a.load(Ordering::Relaxed) };
+        let callbacks = get(&self.callbacks);
+        let total = get(&self.total_ns);
+        CallbackStats {
+            callbacks,
+            mean: Duration::from_nanos(total.checked_div(callbacks).unwrap_or(0)),
+            max: Duration::from_nanos(get(&self.max_ns)),
+            over_budget: get(&self.over_budget),
+        }
+    }
 }
 
 const GENERATION_BITS: u32 = 20;
@@ -126,15 +174,16 @@ struct Callback {
     pending: Option<Box<Params>>,
     feed: Option<Box<Feed>>,
     shared: Arc<Shared>,
-    layer: Vec<f32>,
+    mixer: Mixer,
+    warm: bool,
     mix: Vec<f32>,
     channels: usize,
-    used: usize,
+    rate: u32,
 }
 
 impl Callback {
     fn new(
-        channels: usize,
+        (rate, channels): (u32, usize),
         shared: Arc<Shared>,
         params_rx: rtrb::Consumer<Box<Params>>,
         feeds: rtrb::Consumer<Box<Feed>>,
@@ -149,16 +198,41 @@ impl Callback {
             pending: None,
             feed: None,
             shared,
-            layer: vec![0.0; MAX_BLOCK * channels],
+            mixer: Mixer::new(Racks::new(&Session::empty(rate, channels), channels.min(2), 0), channels, channels.min(2), MAX_BLOCK),
+            warm: false,
             mix: vec![0.0; MAX_BLOCK * channels],
             channels,
-            used: channels.min(2),
+            rate,
         }
+    }
+
+    fn adopt(&mut self, mut params: Box<Params>) {
+        if let Some(racks) = &mut params.racks {
+            std::mem::swap(&mut self.mixer.racks, racks);
+            self.warm = true;
+        }
+        self.mixer.racks.update(&params.slots);
+        if let Some(old) = self.params.replace(params) {
+            // WARNING: callers check for a free used slot first, so nothing is freed on the audio thread.
+            let _ = self.used_params.push(old);
+        }
+    }
+
+    fn defer(&mut self, mut params: Box<Params>) {
+        if let Some(mut old) = self.pending.take() {
+            if params.racks.is_none() {
+                params.racks = old.racks.take();
+            }
+            // WARNING: callers check for a free used slot first, so nothing is freed on the audio thread.
+            let _ = self.used_params.push(old);
+        }
+        self.pending = Some(params);
     }
 
     fn drain(&mut self) {
         while self.used_feeds.slots() > 0 {
             let Ok(feed) = self.feeds.pop() else { break };
+            self.warm = true;
             if let Some(old) = self.feed.replace(feed) {
                 // WARNING: the slot check above keeps this push from failing, so nothing is freed on the audio thread.
                 let _ = self.used_feeds.push(old);
@@ -166,24 +240,25 @@ impl Callback {
         }
         let current = self.feed.as_ref().map_or(0, |f| f.generation);
         // WARNING: a due pending entry must move up before newer params are popped, or it would overwrite them.
-        if self.used_params.slots() > 0 && self.pending.as_ref().is_some_and(|p| p.generation <= current) {
-            let due = self.pending.take();
-            if let Some(old) = std::mem::replace(&mut self.params, due) {
-                let _ = self.used_params.push(old);
-            }
+        if self.used_params.slots() > 0
+            && let Some(due) = self.pending.take_if(|p| p.generation <= current)
+        {
+            self.adopt(due);
         }
         while self.used_params.slots() > 0 {
             let Ok(params) = self.params_rx.pop() else { break };
-            let slot = if params.generation <= current { &mut self.params } else { &mut self.pending };
-            if let Some(old) = slot.replace(params) {
-                // WARNING: the slot check above keeps this push from failing, so nothing is freed on the audio thread.
-                let _ = self.used_params.push(old);
+            if params.generation <= current {
+                self.adopt(params);
+            } else {
+                self.defer(params);
             }
         }
     }
 
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T]) {
-        self.shared.demand.fetch_max((out.len() / self.channels) as u64, Ordering::Relaxed);
+        let started = Instant::now();
+        let frames = out.len() / self.channels;
+        self.shared.demand.fetch_max(frames as u64, Ordering::Relaxed);
         self.drain();
         for chunk in out.chunks_mut(MAX_BLOCK * self.channels) {
             let n = chunk.len();
@@ -192,6 +267,7 @@ impl Callback {
                 *o = T::from_sample(*s);
             }
         }
+        self.shared.timing.record(started.elapsed(), frames, self.rate);
     }
 
     fn render(&mut self, n: usize) {
@@ -206,16 +282,14 @@ impl Callback {
         if !playing(state) || tag(feed.generation) != generation_of(state) {
             return;
         }
-        let layer = &mut self.layer[..n];
-        let mut short = false;
-        for (i, (ring, owed)) in feed.rings.iter_mut().zip(&mut feed.owed).enumerate() {
-            short |= !pop(ring, owed, layer);
-            if let Some(gains) = params.tracks.get(i).filter(|g| g.audible) {
-                mix::add_layer(layer, mix, self.channels, self.used, *gains);
-            }
+        let tracks = feed.rings.len();
+        let Feed { rings, owed, .. } = &mut **feed;
+        let mut pull = |i: usize, layer: &mut [f32]| pop(&mut rings[i], &mut owed[i], layer);
+        if self.warm {
+            self.mixer.warm_up(tracks, &mut pull, &params.tracks);
+            self.warm = false;
         }
-        mix::apply_master(mix, self.channels, self.used, params.master);
-        if short {
+        if !self.mixer.render(tracks, &mut pull, &params.tracks, params.master, mix) {
             self.shared.underruns.fetch_add(1, Ordering::Relaxed);
         }
         let mut peak = [0.0f32; 2];
@@ -259,7 +333,7 @@ struct Source {
 impl Source {
     fn render_block(&mut self, buf: &mut [f32], channels: usize) {
         for (track, ring) in self.session.tracks.iter().zip(&mut self.rings) {
-            mix::layer(track, self.next, buf, channels, channels.min(2));
+            mix::layer_panned(track, self.next, buf, channels, channels.min(2), self.session.channels >= 2);
             if let Ok(chunk) = ring.write_chunk_uninit(buf.len()) {
                 chunk.fill_from_iter(buf.iter().copied());
             }
@@ -318,7 +392,8 @@ impl Streamer {
 
     fn start(&mut self, job: Job, buf: &mut [f32]) -> Source {
         let demand = usize::try_from(self.shared.demand.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
-        let prime = PRIME_FRAMES.max(demand).div_ceil(BLOCK);
+        let latency = usize::try_from(job.latency).unwrap_or(usize::MAX);
+        let prime = PRIME_FRAMES.max(demand).saturating_add(latency).div_ceil(BLOCK);
         let capacity = (2 * prime).max(RING_BLOCKS) * BLOCK * self.channels;
         let (rings, consumers): (Vec<_>, Vec<_>) =
             job.session.tracks.iter().map(|_| rtrb::RingBuffer::new(capacity)).unzip();
@@ -344,6 +419,10 @@ pub struct Player {
     shared: Arc<Shared>,
     session: Option<Arc<Session>>,
     generation: u64,
+    channels: usize,
+    states: Vec<SlotState>,
+    version: u64,
+    rebuild: bool,
     pub device: String,
     pub rate: u32,
 }
@@ -402,7 +481,7 @@ impl Player {
             channels,
         };
         let streamer = std::thread::Builder::new().name("fm-studio streamer".into()).spawn(move || streamer.run()).ok();
-        let callback = Callback::new(channels, shared.clone(), params_rx, feeds, (used_params, used_feeds));
+        let callback = Callback::new((rate, channels), shared.clone(), params_rx, feeds, (used_params, used_feeds));
         let player = Player {
             _stream: None,
             pacer: None,
@@ -412,6 +491,10 @@ impl Player {
             shared,
             session: None,
             generation: 0,
+            channels,
+            states: Vec::new(),
+            version: 0,
+            rebuild: true,
             device,
             rate,
         };
@@ -468,11 +551,24 @@ impl Player {
     }
 
     pub fn set_session(&mut self, session: Arc<Session>) {
-        let same = self.session.as_ref().is_some_and(|old| same_clips(old, &session));
+        let old = self.session.as_deref();
+        let rebuild = self.rebuild || !old.is_some_and(|old| rack::same_structure(old, &session));
+        let same = !rebuild
+            && old.is_some_and(|old| same_clips(old, &session) && old.rack_latencies() == session.rack_latencies());
         let refill = !same && self.is_playing();
         let generation = self.generation + u64::from(refill);
-        if self.params.push(Box::new(Params::of(&session, generation))).is_err() {
+        let slots = session.slot_states(&self.states, &mut self.version);
+        let params = Params {
+            slots: slots.clone(),
+            racks: rebuild.then(|| Racks::new(&session, self.channels.min(2), MAX_BLOCK)),
+            ..Params::of(&session, generation)
+        };
+        if self.params.push(Box::new(params)).is_ok() {
+            self.states = slots;
+            self.rebuild = false;
+        } else {
             log::warn!("player: the parameter ring is full");
+            self.rebuild = true;
         }
         self.session = Some(session);
         if refill {
@@ -488,7 +584,7 @@ impl Player {
         self.generation += 1;
         self.shared.state.store(state(from, self.generation, true), Ordering::Release);
         let (Some(jobs), Some(session)) = (&self.jobs, &self.session) else { return };
-        let job = Job { generation: self.generation, session: session.clone(), from };
+        let job = Job { generation: self.generation, session: session.clone(), from, latency: session.warm_up_frames() };
         if jobs.send(job).is_err() {
             log::warn!("player: the streamer thread has stopped");
         }
@@ -516,6 +612,14 @@ impl Player {
 
     pub fn output_latency(&self) -> Option<Duration> {
         self.shared.latency.get()
+    }
+
+    pub fn callback_stats(&self) -> CallbackStats {
+        self.shared.timing.read(false)
+    }
+
+    pub fn take_callback_stats(&self) -> CallbackStats {
+        self.shared.timing.read(true)
     }
 }
 
@@ -551,7 +655,10 @@ fn same_clip(a: &Clip, b: &Clip) -> bool {
         (None, None) => true,
         _ => false,
     };
-    source && (a.offset, a.len, a.at, a.fade_in, a.fade_out, a.gain) == (b.offset, b.len, b.at, b.fade_in, b.fade_out, b.gain)
+    source
+        && (a.offset, a.len, a.at, a.fade_in, a.fade_out, a.gain) == (b.offset, b.len, b.at, b.fade_in, b.fade_out, b.gain)
+        && a.volume == b.volume
+        && a.pan == b.pan
 }
 
 fn format_rank(f: SampleFormat) -> u8 {

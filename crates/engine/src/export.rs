@@ -1,6 +1,6 @@
 use crate::effects::{LoudnessMeter, TruePeakMeter};
 use crate::wav::{Dither, WavSink, quantise, wav_spec};
-use crate::{Effect, Planar, Resampler, Session, Span, TruePeakLimiter, WavFormat, db_to_gain, render_all};
+use crate::{Effect, Planar, Renderer, Resampler, Session, Span, TruePeakLimiter, WavFormat, db_to_gain};
 use flacenc::component::{BitRepr, Stream, StreamInfo};
 use flacenc::error::{Verified, Verify};
 use flacenc::source::{Context, Fill, FrameBuf};
@@ -248,6 +248,7 @@ fn pass(
     });
     let latency = limiter.as_ref().map_or(0, |(_, l)| l.latency());
     let total = len + latency;
+    let mut renderer = Renderer::new(session, span.start, channels);
     let mut rendered = vec![0.0; block_frames * channels];
     let mut planar = Planar::new(channels, block_frames);
     let mut out = Vec::with_capacity(block_frames * channels);
@@ -257,7 +258,7 @@ fn pass(
         let n = (total - pos).min(block_frames as u64) as usize;
         let live = len.saturating_sub(pos).min(n as u64) as usize;
         let block = &mut rendered[..n * channels];
-        render_all(session, span.start + pos, &mut block[..live * channels], channels);
+        renderer.render(&mut block[..live * channels]);
         block[live * channels..].fill(0.0);
         match &mut limiter {
             Some((stage, limiter)) => {
