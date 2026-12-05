@@ -16,12 +16,17 @@ const TICK_STEPS: [f64; 22] = [
     600.0, 900.0, 1800.0, 3600.0,
 ];
 const MIN_TICK_GAP: f64 = 90.0;
-const TOOLBAR_INPUT_MIN_W: f32 = 1180.0;
-const TOOLBAR_ZOOM_MIN_W: f32 = 1060.0;
-const TOOLBAR_MULTI_ZOOM_MIN_W: f32 = 1400.0;
-const TOOLBAR_TIME_MIN_W: f32 = 960.0;
-const TOOLBAR_VIEWS_MIN_W: f32 = 820.0;
-const TOOLBAR_DELETE_MIN_W: f32 = 700.0;
+const TOOLBAR_CLIPBOARD_MIN_W: f32 = 780.0;
+const TOOLBAR_DELETE_MIN_W: f32 = 840.0;
+const TOOLBAR_TIME_MIN_W: f32 = 1000.0;
+const TOOLBAR_ZOOM_MIN_W: f32 = 1120.0;
+const TOOLBAR_INPUT_MIN_W: f32 = 1260.0;
+const TOOLBAR_MULTI_UNDO_MIN_W: f32 = 720.0;
+const TOOLBAR_MULTI_MIXDOWN_MIN_W: f32 = 780.0;
+const TOOLBAR_MULTI_SAVE_SESSION_MIN_W: f32 = 880.0;
+const TOOLBAR_MULTI_TIME_MIN_W: f32 = 1040.0;
+const TOOLBAR_MULTI_ZOOM_MIN_W: f32 = 1160.0;
+const TOOLBAR_MULTI_INPUT_MIN_W: f32 = 1300.0;
 const STATUS_UPDATE_NOTE_MIN_W: f32 = 760.0;
 const STATUS_UPDATE_SELECTION_BUTTON_MIN_W: f32 = 960.0;
 const STATUS_UPDATE_SELECTION_NOTE_MIN_W: f32 = 1100.0;
@@ -104,38 +109,62 @@ pub(crate) fn group(children: impl IntoIterator<Item = El>) -> El {
     children.into_iter().fold(row().gap(4.0).items_center(), El::child)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    pub clipboard: bool,
+    pub delete: bool,
+    pub undo: bool,
+    pub mixdown: bool,
+    pub save_session: bool,
+    pub time: bool,
+    pub zoom: bool,
+    pub input: bool,
+}
+
+pub fn shown(mode: Mode, width: f32) -> Shown {
+    let wave = mode == Mode::Waveform;
+    Shown {
+        clipboard: wave && width >= TOOLBAR_CLIPBOARD_MIN_W,
+        delete: wave && width >= TOOLBAR_DELETE_MIN_W,
+        undo: wave || width >= TOOLBAR_MULTI_UNDO_MIN_W,
+        mixdown: !wave && width >= TOOLBAR_MULTI_MIXDOWN_MIN_W,
+        save_session: !wave && width >= TOOLBAR_MULTI_SAVE_SESSION_MIN_W,
+        time: width >= if wave { TOOLBAR_TIME_MIN_W } else { TOOLBAR_MULTI_TIME_MIN_W },
+        zoom: width >= if wave { TOOLBAR_ZOOM_MIN_W } else { TOOLBAR_MULTI_ZOOM_MIN_W },
+        input: width >= if wave { TOOLBAR_INPUT_MIN_W } else { TOOLBAR_MULTI_INPUT_MIN_W },
+    }
+}
+
 fn toolbar(s: &State) -> El {
-    let width = s.window_w;
+    let shown = shown(s.mode, s.window_w);
     let recording = s.rec.is_recording();
     let mut bar = row().key("toolbar").w_full().h(theme::BAR_H).px(12.0).gap(12.0).items_center();
-    let open = button("open", "Open", !recording, |_, tx| open_dialog(tx));
+    let file = file_button();
     bar = match s.mode {
-        Mode::Waveform => bar.child(group([open, button("save", "Save", s.can_save(), |s, tx| s.save(tx))]).key("file")),
-        Mode::Multitrack => bar.child(open),
+        Mode::Waveform => bar.child(group([file, button("save", "Save", s.can_save(), |s, tx| s.save(tx))]).key("file-group")),
+        Mode::Multitrack => bar.child(file),
     };
-    if width >= TOOLBAR_VIEWS_MIN_W {
-        bar = bar.child(views(s));
-    }
-    bar = bar.child(transport(s, width));
-    if width >= TOOLBAR_INPUT_MIN_W {
+    bar = bar.child(views(s)).child(transport(s, shown.time));
+    if shown.input {
         bar = bar.child(input_meter(s));
     }
     bar = match s.mode {
-        Mode::Waveform if s.doc.is_some() => bar.child(edit_groups(s, width)),
+        Mode::Waveform if s.doc.is_some() => bar.child(edit_groups(s, shown)),
         Mode::Waveform => bar,
-        Mode::Multitrack => bar
-            .child(group([
-                button("undo", "Undo", s.multi.can_undo() && !recording, |s, _| multi::undo(s)),
-                button("redo", "Redo", s.multi.can_redo() && !recording, |s, _| multi::redo(s)),
-            ])
-            .key("history"))
-            .child(multi_view::toolbar(s).key("multi-tools")),
+        Mode::Multitrack => {
+            if shown.undo {
+                bar = bar.child(
+                    group([
+                        button("undo", "Undo", s.multi.can_undo() && !recording, |s, _| multi::undo(s)),
+                        button("redo", "Redo", s.multi.can_redo() && !recording, |s, _| multi::redo(s)),
+                    ])
+                    .key("history"),
+                );
+            }
+            bar.child(multi_view::toolbar(s, shown).key("multi-tools"))
+        }
     };
-    let zoom_min = match s.mode {
-        Mode::Waveform => TOOLBAR_ZOOM_MIN_W,
-        Mode::Multitrack => TOOLBAR_MULTI_ZOOM_MIN_W,
-    };
-    if width < zoom_min || (s.mode == Mode::Waveform && s.doc.is_none()) {
+    if !shown.zoom || (s.mode == Mode::Waveform && s.doc.is_none()) {
         return bar;
     }
     bar.child(el().key("spacer").grow(1.0)).child(group([
@@ -150,6 +179,66 @@ fn toolbar(s: &State) -> El {
         }),
     ])
     .key("zoom"))
+}
+
+fn file_button() -> El {
+    button("file", "File", true, |s, tx| {
+        tx.popup_menu(file_menu(s), "file", |s: &mut State, picked, tx| {
+            if let Some(id) = picked {
+                file_command(s, id, tx);
+                s.sync_title(tx);
+            }
+        });
+    })
+}
+
+fn shortcut(item: PopupItem, keys: &str) -> PopupItem {
+    match keys.parse() {
+        Ok(k) => item.key_equivalent(k),
+        Err(_) => item,
+    }
+}
+
+pub fn file_menu(s: &State) -> PopupMenu {
+    let recording = s.rec.is_recording();
+    let wave = s.mode == Mode::Waveform;
+    let session = s.multi.session().is_some() && !s.saving;
+    let (save, save_as) = match s.mode {
+        Mode::Waveform => (s.can_save(), s.can_save_as()),
+        Mode::Multitrack => (session && (s.multi.is_dirty() || s.multi.path().is_none()), session),
+    };
+    let new_file = PopupItem::new("new-file", "New File").enabled(!recording);
+    let new_session = PopupItem::new("new-session", "New Session").enabled(!recording);
+    let (new_file, new_session) =
+        if wave { (shortcut(new_file, "mod+shift+n"), new_session) } else { (new_file, shortcut(new_session, "mod+shift+n")) };
+    PopupMenu::new()
+        .item(new_file)
+        .item(new_session)
+        .item(shortcut(PopupItem::new("open", "Open…").enabled(!recording), "mod+o"))
+        .separator()
+        .item(shortcut(PopupItem::new("save", "Save").enabled(save), "mod+s"))
+        .item(shortcut(PopupItem::new("save-as", "Save As…").enabled(save_as), "mod+shift+s"))
+        .separator()
+        .item(PopupItem::new("export", "Export…").enabled(sheet::can_export(s)))
+        .item(PopupItem::new("batch", "Batch Process…").enabled(!recording))
+        .separator()
+        .item(PopupItem::new("preferences", "Preferences…"))
+}
+
+fn file_command(s: &mut State, id: &str, tx: &mut Tx) {
+    match (id, s.mode) {
+        ("new-file", _) => s.request(Pending::NewFile, tx),
+        ("new-session", _) => s.request(Pending::NewSession, tx),
+        ("open", _) => open_dialog(tx),
+        ("save", Mode::Waveform) if s.can_save() => s.save(tx),
+        ("save", Mode::Multitrack) => multi::save(s, tx),
+        ("save-as", Mode::Waveform) if s.can_save_as() => s.save_as(tx),
+        ("save-as", Mode::Multitrack) => multi::save_as(s, tx),
+        ("export", _) => sheet::open_export(s),
+        ("batch", _) => sheet::open_batch(s),
+        ("preferences", _) => sheet::open_preferences(s),
+        _ => {}
+    }
 }
 
 fn zoom(s: &mut State, factor: f64) {
@@ -203,7 +292,7 @@ fn views(s: &State) -> El {
         .child(segment("view-multi", "Multitrack", Mode::Multitrack))
 }
 
-fn transport(s: &State, width: f32) -> El {
+fn transport(s: &State, time: bool) -> El {
     let recording = s.rec.is_recording();
     let running = s.playhead.is_some();
     let can_play = match s.mode {
@@ -218,7 +307,7 @@ fn transport(s: &State, width: f32) -> El {
         button("play", if running { "Stop" } else { "Play" }, can_play || recording, |s, _| s.toggle_play()),
         record_button(s),
     ];
-    if let Some(rate) = rate.filter(|_| width >= TOOLBAR_TIME_MIN_W) {
+    if let Some(rate) = rate.filter(|_| time) {
         items.push(
             text(timecode(s.marker(), rate))
                 .live_text(&s.live_time)
@@ -325,26 +414,25 @@ fn meter_bar(s: &State, c: usize) -> El {
         .child(el().w(1.0).h(3.0).fill(theme::INK).absolute(0.0, 0.0).live_offset(&s.rec.hold[c]))
 }
 
-fn edit_groups(s: &State, width: f32) -> El {
+fn edit_groups(s: &State, shown: Shown) -> El {
     let selected = s.can_edit_selection();
-    let mut clipboard = vec![
-        button("cut", "Cut", selected, |s, _| s.cut()),
-        button("copy", "Copy", selected, |s, _| s.copy()),
-        button("paste", "Paste", s.can_paste(), |s, _| s.paste()),
-    ];
-    if width >= TOOLBAR_DELETE_MIN_W {
+    let mut clipboard = Vec::new();
+    if shown.clipboard {
+        clipboard.push(button("cut", "Cut", selected, |s, _| s.cut()));
+        clipboard.push(button("copy", "Copy", selected, |s, _| s.copy()));
+        clipboard.push(button("paste", "Paste", s.can_paste(), |s, _| s.paste()));
+    }
+    if shown.delete {
         clipboard.push(button("delete", "Delete", selected, |s, _| s.delete()));
     }
-    row()
-        .key("edit")
-        .gap(12.0)
-        .items_center()
-        .child(group([
-            button("undo", "Undo", s.can_undo(), |s, _| s.undo()),
-            button("redo", "Redo", s.can_redo(), |s, _| s.redo()),
-        ]))
-        .child(group(clipboard))
-        .child(effects_button(s))
+    let mut edit = row().key("edit").gap(12.0).items_center().child(group([
+        button("undo", "Undo", s.can_undo(), |s, _| s.undo()),
+        button("redo", "Redo", s.can_redo(), |s, _| s.redo()),
+    ]));
+    if !clipboard.is_empty() {
+        edit = edit.child(group(clipboard));
+    }
+    edit.child(effects_button(s))
 }
 
 fn effects_button(s: &State) -> El {
@@ -557,10 +645,18 @@ fn status(s: &State) -> El {
             bar = bar.child(text(p.device.clone()).font(theme::NUM).color(theme::INK_DIM).truncate());
         }
     } else {
-        bar = bar.child(el().grow(1.0));
+        bar = bar.child(text(sheet::version()).font(theme::NUM).color(theme::INK_DIM)).child(el().grow(1.0));
+    }
+    if s.mode == Mode::Multitrack && s.multi.adding > 0 {
+        bar = bar.child(text("Adding files…").font(theme::NUM).color(theme::INK_DIM));
     }
     if s.saving {
         bar = bar.child(text("Saving…").font(theme::NUM).color(theme::INK_DIM));
+    }
+    if let Some(x) = &s.sheets.exporting {
+        bar = bar
+            .child(text(format!("Exporting {} {}%", x.name, x.percent())).font(theme::NUM).color(theme::INK_DIM).truncate())
+            .child(status_button("cancel-export", "Cancel", |s, _| sheet::cancel_export(s)));
     }
     if let Some(name) = &s.fx.running {
         bar = bar.child(text(format!("Applying {name}…")).font(theme::NUM).color(theme::INK_DIM));
@@ -579,10 +675,14 @@ fn with_update(s: &State, bar: El) -> El {
         UpdateLine::Button => None,
         UpdateLine::Note(note) => Some(text(note).font(theme::SMALL).color(theme::INK_DIM)),
     };
-    let restart = el()
-        .key("restart-update")
+    let restart = status_button("restart-update", "Restart to update", |s, tx| s.request_update(tx));
+    bar.child(note.into_iter().fold(row().gap(6.0).items_center(), El::child).child(restart))
+}
+
+fn status_button(key: &str, label: &str, on: fn(&mut State, &mut Tx)) -> El {
+    el().key(key)
         .role("button")
-        .label("Restart to update")
+        .label(label)
         .focusable(true)
         .keyboard_focus_only()
         .h(20.0)
@@ -591,9 +691,8 @@ fn with_update(s: &State, bar: El) -> El {
         .radius(theme::RADIUS)
         .hover_fill(theme::CONTROL_HOVER)
         .press_fill(theme::CONTROL_PRESS)
-        .on_press_tx(|s: &mut State, tx: &mut Tx| s.request_update(tx))
-        .child(text("Restart to update").font(theme::SMALL).color(theme::INK));
-    bar.child(note.into_iter().fold(row().gap(6.0).items_center(), El::child).child(restart))
+        .on_press_tx(on)
+        .child(text(label.to_string()).font(theme::SMALL).color(theme::INK))
 }
 
 pub fn empty_hint(platform: KeyPlatform) -> String {

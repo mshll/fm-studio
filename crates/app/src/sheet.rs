@@ -1,23 +1,590 @@
-use crate::app::State;
-use rune::{El, KeyEvent, Tx};
+use crate::a1_shim::LatencyReport;
+use crate::app::{Mode, Shared, State, file_name};
+use crate::dialog::{Configure, Dialog, Kind, Param, Values};
+use crate::fx::Outcome;
+use crate::{multi, sheet_view};
+use fm_studio_engine::{
+    BatchProgress, BatchReport, BatchSettings, DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings,
+    LoudnessPreset, LoudnessTarget, Mp3Mode, NoisePrint, Session, Span, WavFormat, export, run_batch,
+};
+use rune::{El, FileDialogOptions, Key, KeyEvent, Tx};
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
-#[derive(Default)]
-pub struct Sheets {
-    open: bool,
+pub const FORMATS: [&str; 4] = ["WAV", "MP3", "FLAC", "OGG Vorbis"];
+pub const WAV_DEPTHS: [(&str, WavFormat); 3] =
+    [("16-bit", WavFormat::Int16), ("24-bit", WavFormat::Int24), ("32-bit float", WavFormat::Float32)];
+pub const MP3_MODES: [(&str, Mp3Mode); 4] =
+    [("320 kbps", Mp3Mode::Cbr(320)), ("V0", Mp3Mode::Vbr(0)), ("V2", Mp3Mode::Vbr(2)), ("V4", Mp3Mode::Vbr(4))];
+pub const FLAC_DEPTHS: [(&str, u8); 2] = [("16-bit", 16), ("24-bit", 24)];
+pub const AUDIO_EXTENSIONS: [&str; 8] = ["wav", "mp3", "flac", "ogg", "m4a", "aac", "aif", "aiff"];
+const PERCENT: f32 = 100.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Open {
+    Export,
+    Batch,
+    Preferences,
 }
 
-pub fn poll(_s: &mut State) -> bool {
-    false
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Vorbis,
+    Ceiling,
+    Extra,
+}
+
+pub struct Output {
+    pub format: usize,
+    pub wav: usize,
+    pub mp3: usize,
+    pub flac: usize,
+    pub vorbis: Param,
+    pub loudness: usize,
+    pub ceiling: Param,
+}
+
+impl Default for Output {
+    fn default() -> Output {
+        Output {
+            format: 0,
+            wav: 1,
+            mp3: 2,
+            flac: 1,
+            vorbis: Param::new("Quality", "", (0.0, 10.0, 0.5), 1, 6.0),
+            loudness: 0,
+            ceiling: Param::new("True peak ceiling", "dBTP", (-12.0, 0.0, 0.1), 1, DEFAULT_CEILING_DBTP),
+        }
+    }
+}
+
+pub fn loudness_options() -> Vec<&'static str> {
+    std::iter::once("Off").chain(LoudnessPreset::ALL.iter().map(|p| p.label())).collect()
+}
+
+impl Output {
+    pub fn format(&self) -> ExportFormat {
+        match self.format {
+            1 => ExportFormat::Mp3(MP3_MODES[self.mp3.min(MP3_MODES.len() - 1)].1),
+            2 => ExportFormat::Flac { bits: FLAC_DEPTHS[self.flac.min(FLAC_DEPTHS.len() - 1)].1 },
+            3 => ExportFormat::Vorbis { quality: self.vorbis.current() },
+            _ => ExportFormat::Wav(WAV_DEPTHS[self.wav.min(WAV_DEPTHS.len() - 1)].1),
+        }
+    }
+
+    pub fn loudness(&self) -> Option<LoudnessTarget> {
+        let preset = LoudnessPreset::ALL.get(self.loudness.checked_sub(1)?)?;
+        Some(preset.target(self.ceiling.current()))
+    }
+
+    pub fn settings(&self) -> ExportSettings {
+        ExportSettings { format: self.format(), loudness: self.loudness() }
+    }
+
+    pub fn option(&self) -> Option<(&'static str, Vec<&'static str>, usize)> {
+        match self.format {
+            0 => Some(("Bit depth", WAV_DEPTHS.iter().map(|(l, _)| *l).collect(), self.wav)),
+            1 => Some(("Bitrate", MP3_MODES.iter().map(|(l, _)| *l).collect(), self.mp3)),
+            2 => Some(("Bit depth", FLAC_DEPTHS.iter().map(|(l, _)| *l).collect(), self.flac)),
+            _ => None,
+        }
+    }
+
+    pub fn set_option(&mut self, i: usize) {
+        match self.format {
+            0 => self.wav = i.min(WAV_DEPTHS.len() - 1),
+            1 => self.mp3 = i.min(MP3_MODES.len() - 1),
+            2 => self.flac = i.min(FLAC_DEPTHS.len() - 1),
+            _ => {}
+        }
+    }
+
+    pub fn commit_text(&mut self) {
+        self.vorbis.commit_text();
+        self.ceiling.commit_text();
+    }
+}
+
+struct Progress<T> {
+    fraction: AtomicU32,
+    file: Mutex<Option<BatchProgress>>,
+    done: Mutex<Option<T>>,
+}
+
+impl<T> Progress<T> {
+    fn new() -> Arc<Progress<T>> {
+        Arc::new(Progress { fraction: AtomicU32::new(0), file: Mutex::new(None), done: Mutex::new(None) })
+    }
+
+    fn percent(&self) -> u32 {
+        self.fraction.load(Ordering::Relaxed)
+    }
+
+    fn report(&self, fraction: f32, shared: &Shared) {
+        let percent = (fraction.clamp(0.0, 1.0) * PERCENT).floor() as u32;
+        if self.fraction.swap(percent, Ordering::Relaxed) != percent {
+            shared.wake();
+        }
+    }
+
+    fn finish(&self, value: T, shared: &Shared) {
+        if let Ok(mut done) = self.done.lock() {
+            *done = Some(value);
+        }
+        shared.wake();
+    }
+
+    fn take(&self) -> Option<T> {
+        self.done.lock().ok().and_then(|mut d| d.take())
+    }
+}
+
+pub struct Exporting {
+    pub name: String,
+    progress: Arc<Progress<Option<String>>>,
+    cancel: Arc<AtomicBool>,
+    shown: u32,
+}
+
+impl Exporting {
+    pub fn percent(&self) -> u32 {
+        self.shown
+    }
+}
+
+pub struct Running {
+    progress: Arc<Progress<BatchReport>>,
+    cancel: Arc<AtomicBool>,
+    pub at: Option<BatchProgress>,
+    pub percent: u32,
+}
+
+#[derive(Default)]
+pub struct Batch {
+    pub inputs: Vec<PathBuf>,
+    pub steps: Vec<Values>,
+    pub output: Output,
+    pub folder: Option<PathBuf>,
+    pub overwrite: bool,
+    pub run: Option<Running>,
+    pub report: Option<BatchReport>,
+}
+
+impl Batch {
+    pub fn can_run(&self) -> bool {
+        self.run.is_none() && !self.inputs.is_empty() && self.folder.is_some()
+    }
+
+    pub fn add_inputs(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for p in paths {
+            if !self.inputs.contains(&p) {
+                self.inputs.push(p);
+            }
+        }
+        self.report = None;
+    }
+
+    pub fn move_step(&mut self, i: usize, up: bool) {
+        let j = if up { i.checked_sub(1) } else { Some(i + 1) };
+        if let Some(j) = j.filter(|j| *j < self.steps.len() && i < self.steps.len()) {
+            self.steps.swap(i, j);
+        }
+    }
+
+    pub fn configured(&mut self, configure: Configure, values: Values) {
+        match configure {
+            Configure::Add => self.steps.push(values),
+            Configure::Step(i) => {
+                if let Some(step) = self.steps.get_mut(i) {
+                    *step = values;
+                }
+            }
+        }
+    }
+
+    pub fn settings(&self) -> Option<BatchSettings> {
+        Some(BatchSettings {
+            inputs: self.inputs.clone(),
+            out_dir: self.folder.clone()?,
+            export: self.output.settings(),
+            overwrite: self.overwrite,
+        })
+    }
+}
+
+pub struct Sheets {
+    pub open: Option<Open>,
+    pub export: Output,
+    pub batch: Batch,
+    pub extra: Param,
+    pub exporting: Option<Exporting>,
+}
+
+impl Default for Sheets {
+    fn default() -> Sheets {
+        Sheets {
+            open: None,
+            export: Output::default(),
+            batch: Batch::default(),
+            extra: Param::new("Extra", "ms", (-1000.0, 1000.0, 1.0), 0, 0.0),
+            exporting: None,
+        }
+    }
+}
+
+impl Sheets {
+    pub fn output_mut(&mut self) -> &mut Output {
+        match self.open {
+            Some(Open::Batch) => &mut self.batch.output,
+            _ => &mut self.export,
+        }
+    }
+
+    pub fn field(&mut self, f: Field) -> &mut Param {
+        match f {
+            Field::Vorbis => &mut self.output_mut().vorbis,
+            Field::Ceiling => &mut self.output_mut().ceiling,
+            Field::Extra => &mut self.extra,
+        }
+    }
+}
+
+pub struct Recipe {
+    pub steps: Vec<Values>,
+    pub print: Option<Arc<NoisePrint>>,
+}
+
+impl Recipe {
+    pub fn apply(&self, mut session: Session) -> io::Result<Session> {
+        for step in &self.steps {
+            if step.kind == Kind::NoiseReduction
+                && let Some(print) = self.print.as_ref().filter(|p| p.rate() != session.rate)
+            {
+                return Err(io::Error::other(format!("the noise print is {} Hz and this file is {} Hz", print.rate(), session.rate)));
+            }
+            let work = step.work(self.print.clone()).ok_or_else(|| io::Error::other(format!("{} needs a noise print", step.kind.name())))?;
+            if let Outcome::Edit(next, _) = work(&session, Span::between(0, session.frames()))? {
+                session = next;
+            }
+        }
+        Ok(session)
+    }
+}
+
+pub fn version() -> String {
+    format!("FM Studio {}", env!("CARGO_PKG_VERSION"))
+}
+
+pub fn latency(ms: Option<f64>) -> String {
+    ms.map_or_else(|| "Not measured yet".to_string(), |ms| format!("{ms:.1} ms"))
+}
+
+pub fn total_ms(report: &LatencyReport, extra_ms: f32) -> f64 {
+    report.total_ms - f64::from(report.extra_ms) + f64::from(extra_ms.round())
+}
+
+pub fn progress_line(p: BatchProgress) -> String {
+    format!("File {} of {}", p.file + 1, p.files)
+}
+
+fn files(n: usize) -> String {
+    if n == 1 { "1 file".to_string() } else { format!("{n} files") }
+}
+
+pub fn summary(report: &BatchReport) -> String {
+    let mut line = format!("{} written", files(report.written.len()));
+    if !report.failed.is_empty() {
+        line.push_str(&format!(", {} failed", report.failed.len()));
+    }
+    if report.cancelled {
+        line.push_str(", then cancelled");
+    }
+    line
+}
+
+pub fn is_audio(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| AUDIO_EXTENSIONS.iter().any(|a| a.eq_ignore_ascii_case(e)))
+}
+
+pub fn audio_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found: Vec<PathBuf> =
+        std::fs::read_dir(dir)?.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file() && is_audio(p)).collect();
+    found.sort();
+    Ok(found)
+}
+
+pub fn with_extension(path: PathBuf, extension: &str) -> PathBuf {
+    let matches = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(extension));
+    if matches { path } else { path.with_extension(extension) }
+}
+
+fn stem(name: &str) -> String {
+    Path::new(name).file_stem().map_or_else(|| name.to_string(), |s| s.to_string_lossy().into_owned())
+}
+
+pub fn export_name(mode: Mode, name: &str, extension: &str) -> String {
+    match mode {
+        Mode::Waveform => format!("{}.{extension}", stem(name)),
+        Mode::Multitrack => format!("{} Mixdown.{extension}", stem(name)),
+    }
+}
+
+pub fn can_export(s: &State) -> bool {
+    let idle = !s.rec.is_recording() && s.sheets.exporting.is_none();
+    idle && match s.mode {
+        Mode::Waveform => s.opening.is_none() && s.doc.as_ref().is_some_and(|d| d.frames() > 0),
+        Mode::Multitrack => s.multi.opening.is_none() && s.multi.session().is_some_and(|x| x.frames() > 0),
+    }
+}
+
+fn subject(s: &State) -> Option<(Arc<Session>, Span, String, Option<PathBuf>)> {
+    match s.mode {
+        Mode::Waveform => {
+            let doc = s.doc.as_ref()?;
+            let session = doc.session().clone();
+            let span = Span::between(0, session.frames());
+            let folder = doc.path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf);
+            Some((session, span, doc.name.clone(), folder))
+        }
+        Mode::Multitrack => {
+            let session = s.multi.session()?.clone();
+            let span = multi::mixdown_span(&session, s.multi.selection);
+            let folder = s.multi.path().and_then(Path::parent).map(Path::to_path_buf);
+            Some((session, span, s.multi.name().unwrap_or_default(), folder))
+        }
+    }
+}
+
+pub fn poll(s: &mut State) -> bool {
+    let mut changed = false;
+    if let Some(x) = &mut s.sheets.exporting {
+        if let Some(error) = x.progress.take() {
+            s.sheets.exporting = None;
+            if error.is_some() {
+                s.error = error;
+            }
+            changed = true;
+        } else if x.progress.percent() != x.shown {
+            x.shown = x.progress.percent();
+            changed = true;
+        }
+    }
+    if let Some(run) = &mut s.sheets.batch.run {
+        if let Some(report) = run.progress.take() {
+            s.sheets.batch.run = None;
+            s.sheets.batch.report = Some(report);
+            changed = true;
+        } else {
+            let at = run.progress.file.lock().ok().and_then(|f| *f);
+            let percent = run.progress.percent();
+            changed |= at != run.at || percent != run.percent;
+            run.at = at;
+            run.percent = percent;
+        }
+    }
+    changed
 }
 
 pub fn is_open(s: &State) -> bool {
-    s.sheets.open
+    s.sheets.open.is_some()
 }
 
-pub fn on_key(_s: &mut State, _e: &KeyEvent, _tx: &mut Tx) -> bool {
-    false
+pub fn on_key(s: &mut State, e: &KeyEvent, _tx: &mut Tx) -> bool {
+    if e.key != Key::Escape || e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.shift {
+        return false;
+    }
+    if s.dialog.is_some() {
+        s.close_dialog();
+    } else {
+        cancel(s);
+    }
+    true
 }
 
-pub fn view(_s: &State) -> Option<El> {
-    None
+pub fn view(s: &State) -> Option<El> {
+    sheet_view::view(s)
 }
+
+pub fn cancel(s: &mut State) {
+    match (&s.sheets.open, &s.sheets.batch.run) {
+        (Some(Open::Batch), Some(run)) => run.cancel.store(true, Ordering::Relaxed),
+        _ => s.sheets.open = None,
+    }
+}
+
+pub fn open_export(s: &mut State) {
+    if can_export(s) {
+        s.sheets.open = Some(Open::Export);
+    }
+}
+
+pub fn open_batch(s: &mut State) {
+    s.sheets.open = Some(Open::Batch);
+}
+
+pub fn open_preferences(s: &mut State) {
+    let extra = s.latency_report().extra_ms;
+    s.sheets.extra.set(extra as f32);
+    s.sheets.open = Some(Open::Preferences);
+}
+
+pub fn confirm_preferences(s: &mut State) {
+    s.sheets.extra.commit_text();
+    let ms = s.sheets.extra.value.round() as i32;
+    s.set_latency_ms(ms);
+    s.sheets.open = None;
+}
+
+pub fn choose_export(s: &mut State, tx: &mut Tx) {
+    s.sheets.export.commit_text();
+    let Some((_, _, name, folder)) = subject(s).filter(|_| can_export(s)) else { return };
+    let format = s.sheets.export.format();
+    let extension = format.extension();
+    let options = FileDialogOptions {
+        title: "Export".into(),
+        file_name: Some(export_name(s.mode, &name, extension)),
+        directory: folder,
+        filters: vec![(format.label().into(), vec![extension.into()])],
+        ..FileDialogOptions::default()
+    };
+    tx.save_file(options, move |s: &mut State, picked, _| match picked {
+        Ok(Some(path)) => start_export(s, with_extension(path, extension)),
+        Ok(None) => {}
+        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
+    });
+}
+
+fn start_export(s: &mut State, path: PathBuf) {
+    let Some((session, span, _, _)) = subject(s).filter(|_| can_export(s)) else { return };
+    let settings = s.sheets.export.settings();
+    let progress = Progress::new();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let name = file_name(&path);
+    s.sheets.open = None;
+    s.error = None;
+    s.sheets.exporting = Some(Exporting { name: name.clone(), progress: progress.clone(), cancel: cancel.clone(), shown: 0 });
+    let shared = s.shared.clone();
+    std::thread::spawn(move || {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            export(&session, span, &settings, &path, &mut |f| {
+                progress.report(f, &shared);
+                !cancel.load(Ordering::Relaxed)
+            })
+        }));
+        let error = match result {
+            Ok(Ok(())) | Ok(Err(ExportError::Cancelled)) => None,
+            Ok(Err(e)) => Some(format!("{name}: {e}")),
+            Err(_) => Some(format!("{name}: the export stopped unexpectedly")),
+        };
+        progress.finish(error, &shared);
+    });
+}
+
+pub fn cancel_export(s: &mut State) {
+    if let Some(x) = &s.sheets.exporting {
+        x.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn add_files(tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Add files".into(),
+        filters: vec![("Audio".into(), AUDIO_EXTENSIONS.map(String::from).to_vec())],
+        ..FileDialogOptions::default()
+    };
+    tx.open_files(options, |s: &mut State, picked, _| match picked {
+        Ok(Some(paths)) => s.sheets.batch.add_inputs(paths),
+        Ok(None) => {}
+        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
+    });
+}
+
+pub fn add_folder(tx: &mut Tx) {
+    let options = FileDialogOptions { title: "Add folder".into(), ..FileDialogOptions::default() };
+    tx.open_folder(options, |s: &mut State, picked, _| match picked.map(|p| p.map(|dir| audio_files(&dir))) {
+        Ok(Some(Ok(paths))) => s.sheets.batch.add_inputs(paths),
+        Ok(Some(Err(e))) => s.error = Some(format!("The folder could not be read: {e}")),
+        Ok(None) => {}
+        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
+    });
+}
+
+pub fn choose_folder(tx: &mut Tx) {
+    let options = FileDialogOptions { title: "Output folder".into(), ..FileDialogOptions::default() };
+    tx.open_folder(options, |s: &mut State, picked, _| match picked {
+        Ok(Some(dir)) => s.sheets.batch.folder = Some(dir),
+        Ok(None) => {}
+        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
+    });
+}
+
+pub fn add_step(s: &mut State, kind: Kind) {
+    if kind == Kind::NoiseReduction && s.noise_print.is_none() {
+        return;
+    }
+    let values = Values::of(kind);
+    if !kind.has_dialog() {
+        s.sheets.batch.steps.push(values);
+        return;
+    }
+    let mut dialog = Dialog::configure(&values, Configure::Add);
+    if kind == Kind::NoiseReduction {
+        dialog.note = s.noise_from.clone();
+    }
+    s.dialog = Some(dialog);
+}
+
+pub fn edit_step(s: &mut State, i: usize) {
+    let Some(values) = s.sheets.batch.steps.get(i) else { return };
+    let mut dialog = Dialog::configure(values, Configure::Step(i));
+    if values.kind == Kind::NoiseReduction {
+        dialog.note = s.noise_from.clone();
+    }
+    s.dialog = Some(dialog);
+}
+
+pub fn confirm_configure(s: &mut State) {
+    let Some(mut dialog) = s.dialog.take() else { return };
+    let Some(configure) = dialog.configure else { return };
+    dialog.params.iter_mut().for_each(Param::commit_text);
+    s.sheets.batch.configured(configure, dialog.values());
+}
+
+pub fn run_batch_sheet(s: &mut State) {
+    s.sheets.batch.output.commit_text();
+    let Some(settings) = s.sheets.batch.settings().filter(|_| s.sheets.batch.can_run()) else { return };
+    let recipe = Recipe { steps: s.sheets.batch.steps.clone(), print: s.noise_print.clone() };
+    let progress = Progress::new();
+    let cancel = Arc::new(AtomicBool::new(false));
+    s.sheets.batch.report = None;
+    s.sheets.batch.run = Some(Running { progress: progress.clone(), cancel: cancel.clone(), at: None, percent: 0 });
+    let shared = s.shared.clone();
+    std::thread::spawn(move || {
+        let mut process = |session: Session| {
+            catch_unwind(AssertUnwindSafe(|| recipe.apply(session)))
+                .unwrap_or_else(|_| Err(io::Error::other("an effect stopped unexpectedly")))
+        };
+        let mut moved = |p: BatchProgress| {
+            if let Ok(mut file) = progress.file.lock()
+                && file.is_none_or(|f| f.file != p.file)
+            {
+                *file = Some(p);
+                shared.wake();
+            }
+            progress.report(p.fraction, &shared);
+        };
+        let report = catch_unwind(AssertUnwindSafe(|| run_batch(&settings, &mut process, &mut moved, &cancel)))
+            .unwrap_or_else(|_| BatchReport {
+                failed: vec![(PathBuf::new(), "the batch stopped unexpectedly".to_string())],
+                ..BatchReport::default()
+            });
+        progress.finish(report, &shared);
+    });
+}
+
+#[cfg(test)]
+#[path = "sheet_tests.rs"]
+mod tests;
