@@ -1003,3 +1003,56 @@ fn a_slot_that_failed_in_one_session_loads_when_another_session_reuses_its_id() 
 
     assert_eq!(player.take_plugin_events(), vec![PluginEvent::Loaded { slot: id, latency: 0 }]);
 }
+
+#[test]
+fn a_missing_plugin_loads_once_its_bundle_appears() {
+    let dir = Dir::new("appears");
+    let bundle = dir.0.join("FMStudioTestFilter.vst3");
+    let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
+    let session = Arc::new(session);
+    let (mut player, _pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.take_plugin_events();
+    assert_eq!(crate::plugin::test_plugin::install(&dir.0), bundle);
+
+    player.set_session(session);
+
+    assert_eq!(player.take_plugin_events(), vec![PluginEvent::Loaded { slot: id, latency: 0 }]);
+}
+
+fn corrupt() -> crate::PluginState {
+    crate::PluginState { component: vec![1, 2, 3], controller: Vec::new() }
+}
+
+#[test]
+fn a_state_the_plugin_refuses_fails_the_load_and_passes_audio_through() {
+    let dir = Dir::new("refused");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, corrupt()));
+    let mut dry = session.clone();
+    dry.tracks[0].rack.slots.clear();
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+
+    let live = played_through(&mut player, &mut pull, &session);
+
+    let events = player.take_plugin_events();
+    assert!(matches!(events[..], [PluginEvent::Failed { slot, error: PluginError::State(_), .. }] if slot == id));
+    assert!(player.plugin(id).is_none());
+    assert_eq!(bits(&live), bits(&rendered(&dry, CHANNELS)));
+}
+
+#[test]
+fn a_state_a_live_plugin_refuses_unloads_it() {
+    let dir = Dir::new("refused-live");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
+    let (mut player, _pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+    player.take_plugin_events();
+
+    player.set_session(Arc::new(with_state(&session, id, corrupt())));
+
+    let events = player.take_plugin_events();
+    assert!(matches!(events[..], [PluginEvent::Failed { slot, error: PluginError::State(_), .. }] if slot == id));
+    assert!(player.plugin(id).is_none());
+}
