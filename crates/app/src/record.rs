@@ -109,7 +109,8 @@ impl Rec {
     }
 
     pub fn open(&mut self, audio: AudioMode, rate: Option<u32>) -> Result<(), String> {
-        if self.recorder.as_ref().is_some_and(|r| rate.is_none_or(|rate| r.rate() == rate)) {
+        let usable = |r: &Recorder| r.failure().is_none() && rate.is_none_or(|rate| r.rate() == rate);
+        if self.recorder.as_ref().is_some_and(usable) {
             return Ok(());
         }
         self.close();
@@ -150,7 +151,7 @@ impl Rec {
         let Some(recorder) = &mut self.recorder else { return Stopped { target, take: Ok(None), problem: None } };
         let failure = recorder.failure();
         let take = recorder.stop().map_err(|e| format!("The recording could not be finished: {e}"));
-        let lost = recorder.dropped() * 1_000 / u64::from(recorder.rate().max(1));
+        let lost = (recorder.dropped() * 1_000).div_ceil(u64::from(recorder.rate().max(1)));
         let problem = match &failure {
             Some(failure) => Some(format!("Recording stopped: {failure}")),
             None => (lost > 0).then(|| format!("{lost} ms of audio was lost")),
