@@ -1,0 +1,10 @@
+[package]
+name = "fm-studio-test-plugin"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
