@@ -59,7 +59,9 @@ impl Drop for Claimed<'_> {
 
 impl Instance {
     pub(super) fn flush(&self) {
-        self.handler.resend();
+        if !self.handler.resend() {
+            return;
+        }
         let Some(mut inbox) = self.feed.claim() else { return };
         let Inbox { consumer, changes, outgoing } = &mut *inbox;
         while !consumer.is_empty() {
@@ -82,7 +84,9 @@ impl Instance {
             unsafe { self.processor.process(&mut data) };
             changes.clear();
             outgoing.clear();
-            self.handler.resend();
+            if !self.handler.resend() {
+                return;
+            }
         }
     }
 }
