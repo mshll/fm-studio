@@ -153,9 +153,9 @@ fn a_failed_autosave_keeps_the_description_of_a_landed_take() {
     let want = wave(&take);
     let same = Want { wave: want.wave.clone(), multi: None };
     r.adopt_take(&take);
-    r.landing.lock().expect("landing").landed = false;
+    let landed = r.landing.lock().expect("landing").landed.take();
     autosave(&mut r, want);
-    r.landing.lock().expect("landing").landed = true;
+    r.landing.lock().expect("landing").landed = landed;
     *r.failed.lock().expect("lock") = Some("disk full".into());
 
     r.tick(same, || {});
@@ -284,7 +284,7 @@ fn a_take_already_in_the_autosave_is_not_placed_twice() {
     let mut r = Recovery::claim(&data).expect("claim");
     let take = backed_up(&mut r, 4_800);
     r.adopt_take(&take);
-    r.landing.lock().expect("landing").landed = false;
+    r.landing.lock().expect("landing").landed = None;
     autosave(&mut r, wave(&take));
     let dir = r.dir.clone();
     drop(r);
@@ -311,6 +311,30 @@ fn a_new_take_keeps_its_description_from_an_older_landing() {
 
     assert!(r.dir.join(TAKE_META).is_file());
     r.close();
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_landed_take_dropped_during_an_older_autosave_keeps_its_file() {
+    let data = temp("dropped");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let take = backed_up(&mut r, 4_800);
+    let writing = r.writing.clone();
+    let gate = writing.lock().expect("gate");
+    let (tx, rx) = mpsc::channel();
+    r.soon();
+    r.tick(wave(&tone(480)), move || tx.send(()).expect("test is waiting"));
+
+    r.adopt_take(&take);
+    drop(take);
+    drop(gate);
+    rx.recv().expect("autosave finished");
+    let dir = r.dir.clone();
+    drop(r);
+
+    let back = read(&dir);
+    assert!(back.problems.is_empty(), "{:?}", back.problems);
+    assert_eq!(back.take.map(|(p, _)| p.data().frames()), Some(4_800));
     std::fs::remove_dir_all(&data).expect("clean up");
 }
 
