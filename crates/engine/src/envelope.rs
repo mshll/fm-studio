@@ -84,3 +84,7 @@ fn lerp(a: Point, b: Point, pos: u64) -> f32 {
 pub fn max_envelope_gain() -> f32 {
     db_to_gain(MAX_ENVELOPE_DB)
 }
+
+#[cfg(test)]
+#[path = "envelope_tests.rs"]
+mod tests;
