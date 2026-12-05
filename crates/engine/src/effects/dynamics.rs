@@ -1,4 +1,4 @@
-use super::{Effect, Planar};
+use super::{Effect, Planar, settle};
 use crate::{db_to_gain, gain_to_db};
 
 #[derive(Debug, Clone)]
@@ -90,6 +90,10 @@ impl Effect for Compressor {
             peak: 0.0,
             envelope: 0.0,
         };
+    }
+
+    fn preroll(&self, rate: u32) -> u64 {
+        settle(f64::from(coefficient(self.attack_ms, rate))) + settle(f64::from(coefficient(self.release_ms, rate)))
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {

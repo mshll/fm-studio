@@ -167,3 +167,16 @@ fn the_lookahead_minimum_covers_a_long_rising_run() {
         assert_eq!(minimum, want, "frame {n}");
     }
 }
+
+#[test]
+fn compressor_on_a_selection_matches_the_whole_file_result() {
+    let input = tone(RATE as usize * 2, |_| -6.0);
+    let (start, end) = (RATE as usize, RATE as usize + 4_800);
+
+    let whole = processed(&input, &mut Compressor::default());
+    let part = rendered(&apply(&input, Span::between(start as u64, end as u64), &mut Compressor::default()).unwrap().0);
+
+    let diff = frames(&whole, start, end).iter().zip(frames(&part, start, end)).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+    println!("compressor selection vs whole file: max diff {diff}");
+    assert!(diff < 1e-3, "{diff}");
+}

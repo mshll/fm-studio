@@ -1,4 +1,4 @@
-use super::{Biquad, Effect, Planar};
+use super::{Biquad, Effect, Planar, settle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BandKind {
@@ -67,6 +67,10 @@ impl Effect for Eq {
     fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
         let chain: Vec<Biquad> = self.bands.iter().filter_map(|b| b.filter(rate)).collect();
         self.chains = vec![chain; channels];
+    }
+
+    fn preroll(&self, rate: u32) -> u64 {
+        self.bands.iter().filter_map(|b| b.filter(rate)).map(|f| settle(f.radius())).max().unwrap_or(0)
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {

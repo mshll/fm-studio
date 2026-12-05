@@ -1,4 +1,4 @@
-use super::{BLOCK, Biquad, Effect, Planar, target};
+use super::{BLOCK, Biquad, Effect, Planar, settle, target};
 use crate::{Session, Span, render_all};
 
 #[derive(Debug, Clone, Default)]
@@ -68,19 +68,28 @@ impl Effect for DcRemove {
     }
 }
 
+impl HumRemoval {
+    fn chain(&self, rate: u32) -> Vec<Biquad> {
+        let nyquist = rate as f32 / 2.0;
+        (1..=self.harmonics)
+            .map(|k| k as f32 * self.mains.hz())
+            .take_while(|f| *f < nyquist)
+            .map(|f| Biquad::notch(rate, f, self.q.max(0.01)))
+            .collect()
+    }
+}
+
 impl Effect for HumRemoval {
     fn name(&self) -> &str {
         "Hum Removal"
     }
 
     fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
-        let nyquist = rate as f32 / 2.0;
-        let chain: Vec<Biquad> = (1..=self.harmonics)
-            .map(|k| k as f32 * self.mains.hz())
-            .take_while(|f| *f < nyquist)
-            .map(|f| Biquad::notch(rate, f, self.q.max(0.01)))
-            .collect();
-        self.notches = vec![chain; channels];
+        self.notches = vec![self.chain(rate); channels];
+    }
+
+    fn preroll(&self, rate: u32) -> u64 {
+        self.chain(rate).iter().map(|n| settle(n.radius())).max().unwrap_or(0)
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {

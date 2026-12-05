@@ -123,3 +123,19 @@ fn a_band_at_or_above_nyquist_stays_stable() {
         "{measured} dB"
     );
 }
+
+#[test]
+fn eq_on_a_short_selection_matches_the_whole_file_result() {
+    let session = sine(60.0);
+    let mut eq = Eq::default();
+    eq.bands[1] = EqBand { kind: BandKind::Peak, freq: 60.0, gain_db: -12.0, q: 8.0, enabled: true };
+    let (start, end) = (RATE as usize, RATE as usize * 6 / 5);
+
+    let whole = rendered(&apply(&session, Span::at(0), &mut eq.clone()).unwrap().0);
+    let part = rendered(&apply(&session, Span::between(start as u64, end as u64), &mut eq).unwrap().0);
+
+    let rms = |v: &[f32]| (v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+    let diff = 20.0 * (rms(&part[start * 2..end * 2]) / rms(&whole[start * 2..end * 2])).log10();
+    println!("selection vs whole file: {diff:.3} dB");
+    assert!(diff.abs() < 0.2, "{diff} dB");
+}

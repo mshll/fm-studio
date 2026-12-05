@@ -21,6 +21,11 @@ use std::io;
 use std::sync::Arc;
 
 const BLOCK: usize = 4096;
+const SETTLED: f64 = 1e-3;
+
+fn settle(radius: f64) -> u64 {
+    if radius > 0.0 && radius < 1.0 { (SETTLED.ln() / radius.ln()).ceil() as u64 } else { 0 }
+}
 
 #[derive(Debug, Clone)]
 pub struct Planar {
@@ -72,6 +77,9 @@ pub trait Effect: Send {
     fn name(&self) -> &str;
     fn prepare(&mut self, rate: u32, channels: usize, len: u64, max_block: usize);
     fn latency(&self) -> u64 {
+        0
+    }
+    fn preroll(&self, _rate: u32) -> u64 {
         0
     }
     fn process(&mut self, pos: u64, block: &mut Planar);
@@ -163,6 +171,15 @@ fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64) -> i
     let mut sink = Sink::new(session.rate, channels)?;
     let mut block = Planar::new(channels, BLOCK);
     let mut interleaved = vec![0.0; BLOCK * channels];
+    let mut at = span.start - effect.preroll(session.rate).min(span.start);
+    while at < span.start {
+        let n = (span.start - at).min(BLOCK as u64) as usize;
+        render_all(session, at, &mut interleaved[..n * channels], channels);
+        block.set_frames(n);
+        block.deinterleave(&interleaved, n);
+        effect.process(0, &mut block);
+        at += n as u64;
+    }
     let mut skip = latency;
     let mut pos = 0;
     while pos < total {
