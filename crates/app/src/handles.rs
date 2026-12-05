@@ -2,6 +2,7 @@ use fm_studio_engine::{FadeShape, Span, fade_in_gain, fade_out_gain};
 
 pub const SIZE: f32 = 9.0;
 pub const SHAPE_DEAD_ZONE: f32 = 12.0;
+pub const DRAG_SLOP: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {

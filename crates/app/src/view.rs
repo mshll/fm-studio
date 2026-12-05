@@ -498,8 +498,10 @@ fn fade_handle(s: &State, edge: Edge) -> El {
         .hover_fill(theme::INK)
         .absolute(left, 0.0)
         .on_drag(move |s: &mut State, d: &mut rune::Drag, _| match d.phase {
-            Phase::Down | Phase::Move => s.fade_handle(edge, left + d.x, d.dy),
-            Phase::Up => s.release_fade_handle(d.cancelled()),
+            Phase::Down => {}
+            Phase::Move if d.dx.abs().max(d.dy.abs()) >= handles::DRAG_SLOP => s.fade_handle(edge, left + d.x, d.dy),
+            Phase::Move => s.fade_drag = None,
+            Phase::Up => s.release_fade_handle(!d.cancelled() && d.dx.abs().max(d.dy.abs()) >= handles::DRAG_SLOP),
         })
 }
 
@@ -552,7 +554,7 @@ fn status(s: &State) -> El {
 fn with_update(s: &State, bar: El) -> El {
     let Some(update) = &s.update else { return bar };
     let selecting = s.doc.is_some() && s.selection.is_some();
-    let note = match update_line(update.version(), s.viewport.width, selecting) {
+    let note = match update_line(update.version(), s.window_w, selecting) {
         UpdateLine::Hidden => return bar,
         UpdateLine::Button => None,
         UpdateLine::Note(note) => Some(text(note).font(theme::SMALL).color(theme::INK_DIM)),

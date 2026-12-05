@@ -40,6 +40,10 @@ impl Doc {
     pub fn rate(&self) -> u32 {
         self.session().rate
     }
+
+    pub fn is_blank(&self) -> bool {
+        self.format.is_none() && self.frames() == 0 && !self.document.can_undo() && self.path == Path::new(UNTITLED)
+    }
 }
 
 struct Opened {
@@ -62,7 +66,7 @@ pub struct Shared {
     inbox: Mutex<Option<(PathBuf, Result<Opened, String>)>>,
     saves: Mutex<Option<Saved>>,
     update: Mutex<Option<Update>>,
-    fx: Mutex<Option<Done>>,
+    fx: Mutex<Vec<Done>>,
     pub ticking: AtomicBool,
 }
 
@@ -255,9 +259,10 @@ impl State {
         if let Some(saved) = saved {
             self.finish_save(saved, tx);
         }
-        if let Some(done) = self.shared.fx.lock().ok().and_then(|mut i| i.take()) {
+        let finished = self.shared.fx.lock().map(|mut i| std::mem::take(&mut *i)).unwrap_or_default();
+        changed |= !finished.is_empty();
+        for done in finished {
             self.finish_fx(done);
-            changed = true;
         }
         if changed {
             self.sync_title(tx);
@@ -401,6 +406,7 @@ impl State {
     }
 
     fn resolve(&mut self, action: Pending, tx: &mut Tx) -> bool {
+        self.finish_record();
         let (doc, session) = concerns(&action);
         let skip_doc = self.skip_doc.take().is_some_and(|a| a == action);
         if doc && !skip_doc && self.is_dirty() {
@@ -439,6 +445,7 @@ impl State {
     }
 
     fn may_leave(&mut self, action: Pending, tx: &mut Tx) -> bool {
+        self.finish_record();
         let dirty = self.is_dirty() || self.multi.is_dirty();
         match close_step(self.saving, dirty) {
             CloseStep::Close => true,
@@ -446,11 +453,7 @@ impl State {
                 self.pending = Some(action);
                 false
             }
-            CloseStep::Ask if self.resolve(action, tx) => {
-                self.finish_record();
-                true
-            }
-            CloseStep::Ask => false,
+            CloseStep::Ask => self.resolve(action, tx),
         }
     }
 
@@ -657,6 +660,10 @@ impl State {
     }
 
     pub fn toggle_play(&mut self) {
+        if self.rec.is_recording() {
+            self.finish_record();
+            return;
+        }
         if self.playhead.is_some() {
             self.stop();
             return;
@@ -726,7 +733,7 @@ impl State {
     }
 
     fn record_wave(&mut self) -> Result<(), String> {
-        let fresh = self.doc.as_ref().is_none_or(|d| d.frames() == 0);
+        let fresh = self.doc.as_ref().is_none_or(Doc::is_blank);
         let rate = if fresh { None } else { self.doc.as_ref().map(Doc::rate) };
         self.rec.open(self.audio, rate)?;
         if fresh {
@@ -872,7 +879,7 @@ impl State {
         std::thread::spawn(move || {
             let done = job.run();
             if let Ok(mut slot) = shared.fx.lock() {
-                *slot = Some(done);
+                slot.push(done);
             }
             shared.wake();
         });
@@ -973,9 +980,9 @@ impl State {
         self.fade_drag = Some(handles::drag(edge, frames, frame, dy));
     }
 
-    pub fn release_fade_handle(&mut self, cancelled: bool) {
+    pub fn release_fade_handle(&mut self, commit: bool) {
         let Some(drag) = self.fade_drag.take() else { return };
-        if cancelled || drag.len < 2 || !self.can_apply_effect() {
+        if !commit || drag.len < 2 || !self.can_apply_effect() {
             return;
         }
         let span = drag.span(self.frames());
