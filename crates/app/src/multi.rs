@@ -316,6 +316,7 @@ impl Multi {
     fn back(&mut self, span: Option<Span>, picked: Option<(usize, ClipKey)>) {
         let Some(span) = span else { return };
         self.preview = None;
+        self.gesture = None;
         self.point = None;
         self.selection = (!span.is_empty()).then_some(span);
         self.cursor = span.start;
@@ -372,6 +373,7 @@ impl Multi {
         next.tracks[t].clips.remove(c);
         self.selected = None;
         self.point = None;
+        self.gesture = None;
         self.commit(next);
         true
     }
@@ -638,6 +640,12 @@ impl Multi {
 
     pub fn delete_point(&mut self) -> bool {
         let Some(at) = self.point.take() else { return false };
+        if let Some(gesture) = self.gesture.take() {
+            self.preview = None;
+            if matches!(gesture, Gesture::Point { added: Some(_), .. }) {
+                return true;
+            }
+        }
         let Some(mut next) = self.edited() else { return false };
         let Some(env) = next.tracks.get_mut(at.track).and_then(|t| t.clips.get_mut(at.clip)).map(|c| at.line.envelope_mut(c)) else {
             return false;
