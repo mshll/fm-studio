@@ -1,0 +1,365 @@
+use rtrb::{Consumer, Producer};
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::panic::{self, AssertUnwindSafe};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use vst3::Steinberg::Vst::*;
+use vst3::Steinberg::*;
+use vst3::{Class, ComWrapper, Interface};
+
+const QUEUES: usize = 128;
+const POINTS: usize = 16;
+
+pub(super) type Waker = Arc<dyn Fn() + Send + Sync>;
+
+pub(super) fn guard<T>(fallback: T, call: impl FnOnce() -> T) -> T {
+    panic::catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(|_| {
+        log::error!("a plugin callback panicked");
+        fallback
+    })
+}
+
+pub(super) fn raw<C: Class, I: Interface>(object: &ComWrapper<C>) -> *mut I {
+    object.as_com_ref::<I>().map_or(ptr::null_mut(), |r| r.as_ptr())
+}
+
+pub(super) struct HostApp;
+
+impl Class for HostApp {
+    type Interfaces = (IHostApplication,);
+}
+
+impl IHostApplicationTrait for HostApp {
+    unsafe fn getName(&self, name: *mut String128) -> tresult {
+        guard(kInternalError, || {
+            let name = unsafe { &mut *name };
+            for (d, s) in name.iter_mut().zip("FM Studio".encode_utf16().chain([0])) {
+                *d = s;
+            }
+            kResultOk
+        })
+    }
+
+    unsafe fn createInstance(&self, _cid: *mut TUID, _iid: *mut TUID, obj: *mut *mut c_void) -> tresult {
+        guard(kInternalError, || {
+            if !obj.is_null() {
+                unsafe { *obj = ptr::null_mut() };
+            }
+            kResultFalse
+        })
+    }
+}
+
+pub(super) struct Handler {
+    producer: Mutex<Producer<(ParamID, f64)>>,
+    edited: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl Class for Handler {
+    type Interfaces = (IComponentHandler, IComponentHandler2);
+}
+
+impl Handler {
+    pub(super) fn new(producer: Producer<(ParamID, f64)>) -> Handler {
+        Handler { producer: Mutex::new(producer), edited: AtomicBool::new(false), waker: Mutex::new(None) }
+    }
+
+    pub(super) fn push(&self, id: ParamID, value: f64) {
+        match self.producer.lock() {
+            Ok(mut producer) => {
+                if producer.push((id, value)).is_err() {
+                    log::warn!("plugin parameter queue full, dropped a change to parameter {id}");
+                }
+            }
+            Err(e) => log::error!("plugin parameter queue unusable: {e}"),
+        }
+    }
+
+    pub(super) fn take_edited(&self) -> bool {
+        self.edited.swap(false, Ordering::AcqRel)
+    }
+
+    pub(super) fn set_waker(&self, wake: Waker) {
+        match self.waker.lock() {
+            Ok(mut waker) => *waker = Some(wake),
+            Err(e) => log::error!("plugin edit waker unusable: {e}"),
+        }
+    }
+
+    fn mark_edited(&self) {
+        self.edited.store(true, Ordering::Release);
+        let wake = match self.waker.lock() {
+            Ok(waker) => waker.clone(),
+            Err(e) => {
+                log::error!("plugin edit waker unusable: {e}");
+                None
+            }
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
+impl IComponentHandlerTrait for Handler {
+    unsafe fn beginEdit(&self, _id: ParamID) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn performEdit(&self, id: ParamID, value_normalized: ParamValue) -> tresult {
+        guard(kInternalError, || {
+            self.push(id, value_normalized);
+            kResultOk
+        })
+    }
+
+    unsafe fn endEdit(&self, _id: ParamID) -> tresult {
+        guard(kInternalError, || {
+            self.mark_edited();
+            kResultOk
+        })
+    }
+
+    unsafe fn restartComponent(&self, _flags: int32) -> tresult {
+        guard(kInternalError, || {
+            self.mark_edited();
+            kResultOk
+        })
+    }
+}
+
+impl IComponentHandler2Trait for Handler {
+    unsafe fn setDirty(&self, _state: TBool) -> tresult {
+        guard(kInternalError, || {
+            self.mark_edited();
+            kResultOk
+        })
+    }
+
+    unsafe fn requestOpenEditor(&self, _name: FIDString) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn startGroupEdit(&self) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn finishGroupEdit(&self) -> tresult {
+        kResultOk
+    }
+}
+
+pub(super) struct Stream {
+    data: RefCell<Vec<u8>>,
+    pos: Cell<usize>,
+}
+
+impl Class for Stream {
+    type Interfaces = (IBStream,);
+}
+
+impl Stream {
+    pub(super) fn new(data: Vec<u8>) -> ComWrapper<Stream> {
+        ComWrapper::new(Stream { data: RefCell::new(data), pos: Cell::new(0) })
+    }
+
+    pub(super) fn rewind(&self) {
+        self.pos.set(0);
+    }
+
+    pub(super) fn bytes(&self) -> Vec<u8> {
+        self.data.borrow().clone()
+    }
+}
+
+impl IBStreamTrait for Stream {
+    unsafe fn read(&self, buffer: *mut c_void, num_bytes: int32, num_bytes_read: *mut int32) -> tresult {
+        guard(kInternalError, || {
+            let data = self.data.borrow();
+            let pos = self.pos.get().min(data.len());
+            let n = usize::try_from(num_bytes).unwrap_or(0).min(data.len() - pos);
+            if n > 0 {
+                unsafe { ptr::copy_nonoverlapping(data[pos..].as_ptr(), buffer.cast::<u8>(), n) };
+            }
+            self.pos.set(pos + n);
+            if !num_bytes_read.is_null() {
+                unsafe { *num_bytes_read = n as int32 };
+            }
+            kResultOk
+        })
+    }
+
+    unsafe fn write(&self, buffer: *mut c_void, num_bytes: int32, num_bytes_written: *mut int32) -> tresult {
+        guard(kInternalError, || {
+            let n = usize::try_from(num_bytes).unwrap_or(0);
+            let mut data = self.data.borrow_mut();
+            let pos = self.pos.get();
+            if data.len() < pos + n {
+                data.resize(pos + n, 0);
+            }
+            if n > 0 {
+                unsafe { ptr::copy_nonoverlapping(buffer.cast::<u8>(), data[pos..].as_mut_ptr(), n) };
+            }
+            self.pos.set(pos + n);
+            if !num_bytes_written.is_null() {
+                unsafe { *num_bytes_written = n as int32 };
+            }
+            kResultOk
+        })
+    }
+
+    unsafe fn seek(&self, pos: int64, mode: int32, result: *mut int64) -> tresult {
+        guard(kInternalError, || {
+            let base = match mode as IBStream_::IStreamSeekMode {
+                IBStream_::IStreamSeekMode_::kIBSeekSet => 0,
+                IBStream_::IStreamSeekMode_::kIBSeekCur => self.pos.get() as int64,
+                IBStream_::IStreamSeekMode_::kIBSeekEnd => self.data.borrow().len() as int64,
+                _ => return kInvalidArgument,
+            };
+            let Ok(target) = usize::try_from(base + pos) else { return kInvalidArgument };
+            self.pos.set(target);
+            if !result.is_null() {
+                unsafe { *result = target as int64 };
+            }
+            kResultOk
+        })
+    }
+
+    unsafe fn tell(&self, pos: *mut int64) -> tresult {
+        guard(kInternalError, || {
+            if pos.is_null() {
+                return kInvalidArgument;
+            }
+            unsafe { *pos = self.pos.get() as int64 };
+            kResultOk
+        })
+    }
+}
+
+pub(super) struct Queue {
+    id: Cell<ParamID>,
+    points: [Cell<(int32, ParamValue)>; POINTS],
+    count: Cell<usize>,
+}
+
+impl Class for Queue {
+    type Interfaces = (IParamValueQueue,);
+}
+
+impl IParamValueQueueTrait for Queue {
+    unsafe fn getParameterId(&self) -> ParamID {
+        self.id.get()
+    }
+
+    unsafe fn getPointCount(&self) -> int32 {
+        self.count.get() as int32
+    }
+
+    unsafe fn getPoint(&self, index: int32, sample_offset: *mut int32, value: *mut ParamValue) -> tresult {
+        guard(kInternalError, || {
+            let point = usize::try_from(index).ok().filter(|&i| i < self.count.get()).map(|i| self.points[i].get());
+            let Some((offset, v)) = point else { return kInvalidArgument };
+            unsafe {
+                *sample_offset = offset;
+                *value = v;
+            }
+            kResultOk
+        })
+    }
+
+    unsafe fn addPoint(&self, sample_offset: int32, value: ParamValue, index: *mut int32) -> tresult {
+        guard(kInternalError, || {
+            let count = self.count.get();
+            if count == POINTS {
+                return kResultFalse;
+            }
+            self.points[count].set((sample_offset, value));
+            self.count.set(count + 1);
+            if !index.is_null() {
+                unsafe { *index = count as int32 };
+            }
+            kResultOk
+        })
+    }
+}
+
+pub(super) struct Changes {
+    queues: Vec<ComWrapper<Queue>>,
+    used: Cell<usize>,
+}
+
+impl Class for Changes {
+    type Interfaces = (IParameterChanges,);
+}
+
+impl Changes {
+    pub(super) fn new() -> ComWrapper<Changes> {
+        let queue = || {
+            ComWrapper::new(Queue {
+                id: Cell::new(0),
+                points: std::array::from_fn(|_| Cell::new((0, 0.0))),
+                count: Cell::new(0),
+            })
+        };
+        ComWrapper::new(Changes { queues: (0..QUEUES).map(|_| queue()).collect(), used: Cell::new(0) })
+    }
+
+    pub(super) fn clear(&self) {
+        self.used.set(0);
+    }
+
+    pub(super) fn drain(&self, consumer: &mut Consumer<(ParamID, f64)>) {
+        while let Ok(&(id, value)) = consumer.peek() {
+            let Some(slot) = self.slot(id) else { return };
+            let queue = &self.queues[slot];
+            queue.points[0].set((0, value));
+            queue.count.set(1);
+            if consumer.pop().is_err() {
+                return;
+            }
+        }
+    }
+
+    fn slot(&self, id: ParamID) -> Option<usize> {
+        let used = self.used.get();
+        if let Some(slot) = self.queues[..used].iter().position(|q| q.id.get() == id) {
+            return Some(slot);
+        }
+        let queue = self.queues.get(used)?;
+        queue.id.set(id);
+        queue.count.set(0);
+        self.used.set(used + 1);
+        Some(used)
+    }
+
+    fn pointer(&self, index: usize) -> *mut IParamValueQueue {
+        self.queues.get(index).and_then(|q| q.as_com_ref::<IParamValueQueue>()).map_or(ptr::null_mut(), |q| q.as_ptr())
+    }
+}
+
+impl IParameterChangesTrait for Changes {
+    unsafe fn getParameterCount(&self) -> int32 {
+        self.used.get() as int32
+    }
+
+    unsafe fn getParameterData(&self, index: int32) -> *mut IParamValueQueue {
+        guard(ptr::null_mut(), || match usize::try_from(index) {
+            Ok(i) if i < self.used.get() => self.pointer(i),
+            _ => ptr::null_mut(),
+        })
+    }
+
+    unsafe fn addParameterData(&self, id: *const ParamID, index: *mut int32) -> *mut IParamValueQueue {
+        guard(ptr::null_mut(), || {
+            let id = unsafe { *id };
+            let Some(slot) = self.slot(id) else { return ptr::null_mut() };
+            if !index.is_null() {
+                unsafe { *index = slot as int32 };
+            }
+            self.pointer(slot)
+        })
+    }
+}
