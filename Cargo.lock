@@ -1164,7 +1164,11 @@ version = "0.1.1"
 dependencies = [
  "cpal",
  "hound",
+ "memmap2",
+ "realfft",
  "rtrb",
+ "serde",
+ "serde_json",
  "symphonia 0.6.1",
 ]
 
@@ -3068,6 +3072,15 @@ dependencies = [
  "bytemuck",
  "font-types",
  "once_cell",
+]
+
+[[package]]
+name = "realfft"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]

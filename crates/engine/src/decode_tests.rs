@@ -25,14 +25,31 @@ fn loads_a_stereo_float_wav_sample_exact() {
     let right: Vec<f32> = left.iter().map(|v| -v).collect();
     write_wav(&path, 44_100, &[left.clone(), right.clone()]);
 
-    let data = load(&path).unwrap();
+    let peaks = load(&path).unwrap();
 
+    let data = peaks.data();
     assert_eq!(data.rate, 44_100);
-    assert_eq!(data.channels, vec![left, right]);
+    assert_eq!(&data.channels[0][..], &left[..]);
+    assert_eq!(&data.channels[1][..], &right[..]);
+    assert_eq!(data.origin.get(), Some(&path));
+}
+
+#[test]
+fn load_builds_the_same_peaks_as_a_whole_file_build() {
+    let dir = std::env::temp_dir().join(format!("fm-studio-decode-peaks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("mono.wav");
+    let samples: Vec<f32> = (0..20_001).map(|i| ((i * 7919) % 2003) as f32 / 2003.0 - 0.5).collect();
+    write_wav(&path, 48_000, std::slice::from_ref(&samples));
+
+    let peaks = load(&path).unwrap();
+
+    let whole = Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![samples])));
+    assert_eq!(peaks.columns(0, 0.0, 300.0, 70), whole.columns(0, 0.0, 300.0, 70));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn a_missing_file_is_an_io_error() {
-    let err = load(Path::new("definitely-not-here.wav")).unwrap_err();
-    assert!(matches!(err, LoadError::Io(_)));
+    assert!(matches!(load(Path::new("definitely-not-here.wav")), Err(LoadError::Io(_))));
 }

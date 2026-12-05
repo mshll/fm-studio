@@ -15,7 +15,7 @@ fn edited_stereo() -> Session {
     let frames = 100_000;
     let left: Vec<f32> = (0..frames).map(|i| (i as f32 * 0.013).sin() * 0.9).collect();
     let right: Vec<f32> = (0..frames).map(|i| (i as f32 * 0.007).cos() * 0.6 - 0.01).collect();
-    let source = Arc::new(Peaks::build(Arc::new(AudioData { rate: 44_100, channels: vec![left, right] })));
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(44_100, vec![left, right]))));
     let mut session = Session::single(source, "a");
     let clipboard = session.cut(Span::between(10_001, 20_003));
     session.paste(Span::at(70_000), &clipboard).unwrap();
@@ -30,7 +30,8 @@ fn expected(session: &Session) -> Vec<f32> {
 }
 
 fn decoded(path: &Path) -> Vec<f32> {
-    let data = load(path).unwrap();
+    let peaks = load(path).unwrap();
+    let data = peaks.data();
     (0..data.frames()).flat_map(|i| data.channels.iter().map(move |c| c[i])).collect()
 }
 
@@ -46,7 +47,7 @@ fn assert_round_trip(format: WavFormat, tolerance: f32) {
     let worst = want.iter().zip(&got).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(worst <= tolerance, "{format:?} off by {worst}");
     assert_eq!(wav_format(&path), Some(format));
-    assert_eq!(load(&path).unwrap().rate, 44_100);
+    assert_eq!(load(&path).unwrap().data().rate, 44_100);
 }
 
 #[test]
@@ -88,7 +89,7 @@ fn an_unedited_16_bit_file_saves_sample_identical() {
     let original = dir.join("in.wav");
     let samples: Vec<i32> = (0..70_000).map(|i| ((i * 7919) % 65_536) - 32_768).collect();
     write_int(&original, 16, &samples);
-    let source = Arc::new(Peaks::build(Arc::new(load(&original).unwrap())));
+    let source = Arc::new(load(&original).unwrap());
     let path = dir.join("out.wav");
 
     save_wav(&Session::single(source, "in"), WavFormat::Int16, &path).unwrap();
@@ -157,7 +158,7 @@ fn int16_dither_spreads_off_grid_samples_but_leaves_grid_samples_alone() {
 
 #[test]
 fn a_mix_over_full_scale_clamps_in_every_integer_format() {
-    let source = Arc::new(Peaks::build(Arc::new(AudioData { rate: 48_000, channels: vec![vec![0.9, -0.9, 0.2]] })));
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.9, -0.9, 0.2]]))));
     let mut session = Session::single(source, "loud");
     session.tracks[0].gain = 2.0;
     let dir = dir("clamp");

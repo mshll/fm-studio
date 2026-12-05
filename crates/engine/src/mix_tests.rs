@@ -3,7 +3,7 @@ use crate::{AudioData, Clip, Peaks, Track};
 use std::sync::Arc;
 
 fn source(samples: Vec<f32>) -> Arc<Peaks> {
-    Arc::new(Peaks::build(Arc::new(AudioData { rate: 48_000, channels: vec![samples] })))
+    Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![samples]))))
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn a_trimmed_clip_reads_from_its_offset() {
 }
 
 fn multi(channels: Vec<Vec<f32>>) -> Arc<Peaks> {
-    Arc::new(Peaks::build(Arc::new(AudioData { rate: 48_000, channels })))
+    Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, channels))))
 }
 
 fn one_clip(source: Arc<Peaks>, channels: usize) -> Session {

@@ -1,7 +1,8 @@
-use crate::AudioData;
+use crate::{AudioData, PeakBuilder, Peaks, SampleWriter};
 use std::fmt;
 use std::fs::File;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
@@ -30,7 +31,7 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-pub fn load(path: &Path) -> Result<AudioData, LoadError> {
+pub fn load(path: &Path) -> Result<Peaks, LoadError> {
     let file = File::open(path).map_err(LoadError::Io)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -46,37 +47,33 @@ pub fn load(path: &Path) -> Result<AudioData, LoadError> {
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(LoadError::Format)?;
     let track_id = track.id;
-    let expected = track.num_frames.unwrap_or(0) as usize;
 
-    let mut rate = 0;
-    let mut channels: Vec<Vec<f32>> = Vec::new();
     let mut planes: Vec<Vec<f32>> = Vec::new();
+    let mut sink: Option<(SampleWriter, PeakBuilder)> = None;
     while let Some(packet) = format.next_packet().map_err(LoadError::Format)? {
         if packet.track_id != track_id {
             continue;
         }
         match decoder.decode(&packet) {
             Ok(buf) => {
-                rate = buf.spec().rate();
+                let rate = buf.spec().rate();
                 buf.copy_to_vecs_planar(&mut planes);
-                if channels.is_empty() {
-                    channels = planes.iter().map(|_| Vec::with_capacity(expected)).collect();
-                }
-                for (dst, src) in channels.iter_mut().zip(&planes) {
-                    dst.extend_from_slice(src);
-                }
+                let (writer, peaks) = match &mut sink {
+                    Some(sink) => sink,
+                    None => sink.insert((SampleWriter::new(rate, planes.len()).map_err(LoadError::Io)?, PeakBuilder::new(planes.len()))),
+                };
+                let slices: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
+                writer.write_planar(&slices).map_err(LoadError::Io)?;
+                peaks.push_planar(&slices);
             }
             Err(SymError::DecodeError(_)) => continue,
             Err(e) => return Err(LoadError::Format(e)),
         }
     }
-    for ch in &mut channels {
-        ch.shrink_to_fit();
-    }
-    if channels.is_empty() || channels[0].is_empty() {
-        return Err(LoadError::Empty);
-    }
-    Ok(AudioData { rate, channels })
+    let Some((writer, peaks)) = sink.filter(|(w, _)| w.frames() > 0) else { return Err(LoadError::Empty) };
+    let data = writer.finish().map_err(LoadError::Io)?;
+    let data = AudioData { origin: OnceLock::from(path.to_path_buf()), ..data };
+    Ok(peaks.finish(Arc::new(data)))
 }
 
 #[cfg(test)]
