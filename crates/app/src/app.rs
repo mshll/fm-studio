@@ -801,7 +801,7 @@ impl State {
         let Some(doc) = self.doc.as_ref().filter(|d| d.id == id) else { return };
         let len = take.data().frames() as u64;
         let mut next = Session::clone(doc.session());
-        next.place(0, Clip::whole(take, at));
+        next.overwrite(0, Clip::whole(take, at));
         self.commit(next, Span::between(at, at + len));
     }
 

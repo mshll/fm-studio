@@ -127,3 +127,14 @@ fn recording_waits_while_a_session_opens() {
     s.record();
     assert!(!s.rec.is_recording());
 }
+
+#[test]
+fn a_take_past_the_end_fills_the_gap_with_silence() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    let id = s.doc.as_ref().map_or(0, |d| d.id);
+    s.place_take(id, generated(48_000, 100), 9_600);
+    let session = s.doc.as_ref().map(|d| d.session().clone()).expect("doc");
+    let covered: u64 = session.tracks[0].clips.iter().map(|c| c.len).sum();
+    assert_eq!((session.frames(), covered), (9_700, 9_700));
+}
