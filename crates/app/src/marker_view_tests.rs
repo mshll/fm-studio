@@ -118,6 +118,34 @@ fn a_press_inside_a_range_past_its_name_scrubs_the_ruler() {
     assert_eq!(rt.state.selection, None);
 }
 
+fn double_click(rt: &mut Runtime<State>, key: &str, t: f64) {
+    let r = rect(rt, key);
+    let (x, y) = (r[0] + 4.0, r[1] + r[3] * 0.5);
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    for dt in [0.0, 0.1] {
+        rt.frame(t + dt);
+    }
+}
+
+#[test]
+fn renaming_a_second_marker_keeps_the_first_name_typed() {
+    let mut rt = run(wave());
+    double_click(&mut rt, "marker-1", 0.3);
+    rt.key(rune::KeyEvent { key: rune::Key::Text("Intro".into()), mods: rune::Mods::default() });
+    rt.frame(0.5);
+
+    double_click(&mut rt, "marker-2", 0.6);
+
+    let names: Vec<String> = markers_ui::shown(&rt.state).into_iter().map(|m| m.name).collect();
+    assert_eq!(names, ["Intro", "Marker 02"]);
+    assert_eq!(markers_ui::renaming(&rt.state), Some(2));
+    let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+    assert_eq!(focused.as_deref(), Some("marker-rename-field"));
+}
+
 #[test]
 fn a_right_click_on_a_range_flag_opens_its_menu() {
     let mut rt = run(wave());

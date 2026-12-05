@@ -194,6 +194,9 @@ pub fn release(s: &mut State, cancelled: bool) {
 }
 
 pub fn begin_rename(s: &mut State, id: u64) {
+    if s.markers.renaming.is_some() {
+        commit_rename(s);
+    }
     let Some(name) = session(s).and_then(|x| x.marker(id)).map(|m| m.name.clone()) else { return };
     if !editable(s) {
         return;

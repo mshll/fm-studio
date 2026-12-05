@@ -281,6 +281,19 @@ fn a_rename_does_not_carry_over_to_the_other_view() {
 }
 
 #[test]
+fn renaming_another_marker_commits_the_open_rename_first() {
+    let mut s = wave();
+    let ids = with_markers(&mut s, &[(1_000, 0), (2_000, 0)]);
+    begin_rename(&mut s, ids[0]);
+    s.markers.edit = TextEdit::new("Intro");
+
+    begin_rename(&mut s, ids[1]);
+
+    assert_eq!(markers(&s), [("Intro".to_string(), 1_000, 0), ("Marker 02".to_string(), 2_000, 0)]);
+    assert_eq!((renaming(&s), s.markers.edit.text.as_str()), (Some(ids[1]), "Marker 02"));
+}
+
+#[test]
 fn a_drag_does_not_carry_over_to_the_other_view() {
     let mut s = both_views();
     let ids = with_markers(&mut s, &[(1_000, 0)]);
