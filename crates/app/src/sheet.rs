@@ -87,7 +87,7 @@ impl Output {
     pub fn option(&self) -> Option<(&'static str, Vec<&'static str>, usize)> {
         match self.format {
             0 => Some(("Bit depth", WAV_DEPTHS.iter().map(|(l, _)| *l).collect(), self.wav)),
-            1 => Some(("Bitrate", MP3_MODES.iter().map(|(l, _)| *l).collect(), self.mp3)),
+            1 => Some(("Quality", MP3_MODES.iter().map(|(l, _)| *l).collect(), self.mp3)),
             2 => Some(("Bit depth", FLAC_DEPTHS.iter().map(|(l, _)| *l).collect(), self.flac)),
             _ => None,
         }
@@ -229,7 +229,7 @@ impl Default for Sheets {
             open: None,
             export: Output::default(),
             batch: Batch::default(),
-            extra: Param::new("Extra", "ms", (-1000.0, 1000.0, 1.0), 0, 0.0),
+            extra: Param::new("Move takes earlier", "ms", (-1000.0, 1000.0, 1.0), 0, 0.0),
             exporting: None,
         }
     }
@@ -431,9 +431,12 @@ pub fn open_preferences(s: &mut State) {
     s.sheets.open = Some(Open::Preferences);
 }
 
+pub fn typed_ms(extra: &Param) -> i32 {
+    extra.current().round() as i32
+}
+
 pub fn confirm_preferences(s: &mut State) {
-    s.sheets.extra.commit_text();
-    let ms = s.sheets.extra.value.round() as i32;
+    let ms = typed_ms(&s.sheets.extra);
     s.set_latency_ms(ms);
     s.sheets.open = None;
 }

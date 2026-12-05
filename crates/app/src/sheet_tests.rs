@@ -19,7 +19,7 @@ fn the_option_lists_name_every_format_and_its_choices() {
     let o = Output::default();
     assert_eq!(o.option(), Some(("Bit depth", vec!["16-bit", "24-bit", "32-bit float"], 1)));
     let mp3 = Output { format: 1, ..Output::default() };
-    assert_eq!(mp3.option(), Some(("Bitrate", vec!["320 kbps", "V0", "V2", "V4"], 2)));
+    assert_eq!(mp3.option(), Some(("Quality", vec!["320 kbps", "V0", "V2", "V4"], 2)));
     let flac = Output { format: 2, ..Output::default() };
     assert_eq!(flac.option(), Some(("Bit depth", vec!["16-bit", "24-bit"], 1)));
     assert_eq!(Output { format: 3, ..Output::default() }.option(), None);
@@ -143,6 +143,9 @@ fn noise_reduction_refuses_a_file_at_another_rate_than_the_print() {
     let recipe = Recipe { steps: vec![Values::of(Kind::NoiseReduction)], print: Some(Arc::new(print)) };
     let e = recipe.apply(tone(48_000, 48_000)).err().expect("refused");
     assert_eq!(e.to_string(), "the noise print is 44100 Hz and this file is 48000 Hz");
+    let matching = NoisePrint::capture(&tone(48_000, 48_000), Span::between(0, 48_000)).expect("print");
+    let recipe = Recipe { steps: vec![Values::of(Kind::NoiseReduction)], print: Some(Arc::new(matching)) };
+    assert_eq!(recipe.apply(tone(48_000, 48_000)).expect("reduced").frames(), 48_000);
     let without = Recipe { steps: vec![Values::of(Kind::NoiseReduction)], print: None };
     assert!(without.apply(tone(48_000, 48_000)).is_err());
 }
@@ -217,24 +220,83 @@ fn a_step_without_settings_is_added_at_once() {
 }
 
 #[test]
-fn return_in_preferences_saves_the_typed_latency() {
+fn the_typed_latency_counts_in_whole_clamped_milliseconds() {
+    let mut extra = Sheets::default().extra;
+    extra.edit.replace_text("25.4 ms");
+    assert_eq!(typed_ms(&extra), 25);
+    extra.edit.replace_text("-5000");
+    assert_eq!(typed_ms(&extra), -1000);
+    extra.edit.replace_text("soon");
+    assert_eq!(typed_ms(&extra), 0);
+}
+
+fn simulated() -> (State, std::sync::mpsc::Receiver<()>) {
     let mut s = State::new();
-    open_preferences(&mut s);
-    s.sheets.extra.edit.replace_text("25");
-    let mut rt = runtime(s);
-    rt.key(KeyEvent::from(Key::Enter));
-    rt.frame(1.0);
-    assert_eq!(rt.state.sheets.open, None);
-    assert_eq!(rt.state.latency_report().extra_ms, 25);
-    rt.state.set_latency_ms(0);
+    s.audio = crate::app::AudioMode::Simulated;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waker: rune::Waker = Arc::new(move || {
+        let _ = tx.send(());
+    });
+    let _ = s.shared.waker.set(waker);
+    (s, rx)
+}
+
+fn generated(s: &mut State, frames: usize) {
+    let wave: Vec<f32> = (0..frames).map(|i| 0.25 * (i as f32 * 0.05).sin()).collect();
+    s.load_generated("Tone.wav", Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![wave])))));
+}
+
+#[test]
+fn an_export_runs_in_the_background_and_writes_the_whole_file() {
+    let dir = temp_dir("export");
+    let (mut s, rx) = simulated();
+    generated(&mut s, 24_000);
+    s.sheets.export.format = 2;
+    open_export(&mut s);
+    start_export(&mut s, dir.join("Tone.flac"));
+    assert_eq!(s.sheets.open, None);
+    while s.sheets.exporting.is_some() {
+        rx.recv().expect("wake");
+        poll(&mut s);
+    }
+    assert_eq!(s.error, None);
+    let out = fm_studio_engine::load(&dir.join("Tone.flac")).expect("decodes");
+    assert_eq!(out.data().frames(), 24_000);
+    s.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_batch_run_reports_each_written_file() {
+    let dir = temp_dir("batch");
+    let (mut s, rx) = simulated();
+    let input = dir.join("Take.wav");
+    fm_studio_engine::save_wav(&tone(48_000, 12_000), WavFormat::Int16, &input).expect("input");
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).expect("out");
+    open_batch(&mut s);
+    s.sheets.batch.add_inputs([input, dir.join("Missing.wav")]);
+    s.sheets.batch.folder = Some(out.clone());
+    s.sheets.batch.steps.push(Values::of(Kind::Amplify));
+    run_batch_sheet(&mut s);
+    assert!(!s.sheets.batch.can_run());
+    while s.sheets.batch.run.is_some() {
+        rx.recv().expect("wake");
+        poll(&mut s);
+    }
+    let report = s.sheets.batch.report.as_ref().expect("report");
+    assert_eq!(report.written, vec![out.join("Take.wav")]);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(summary(report), "1 file written, 1 failed");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn export_needs_audio_to_export() {
-    let mut s = State::new();
+    let (mut s, _rx) = simulated();
     open_export(&mut s);
     assert_eq!(s.sheets.open, None);
-    s.load_generated("A.wav", Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.0; 480]])))));
+    generated(&mut s, 480);
     open_export(&mut s);
     assert_eq!(s.sheets.open, Some(Open::Export));
 }

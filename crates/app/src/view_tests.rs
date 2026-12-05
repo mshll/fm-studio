@@ -129,3 +129,10 @@ fn the_status_bar_names_the_version_with_nothing_open() {
     let version = crate::sheet::version();
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(version.as_str())));
 }
+
+#[test]
+fn every_file_menu_shortcut_parses() {
+    for keys in ["mod+shift+n", "mod+o", "mod+s", "mod+shift+s"] {
+        assert!(keys.parse::<rune::Shortcut>().is_ok(), "{keys}");
+    }
+}
