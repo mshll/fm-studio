@@ -11,7 +11,7 @@ fn ramp(from: u32, n: u32) -> Arc<Peaks> {
 }
 
 fn clip(source: &Arc<Peaks>, offset: u64, len: u64, at: u64) -> Clip {
-    Clip { source: Some(source.clone()), offset, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE, gain: 1.0 }
+    Clip { source: Some(source.clone()), offset, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE, gain: 1.0, ..Clip::silence(0, 0) }
 }
 
 fn session(tracks: Vec<Vec<Clip>>) -> Session {

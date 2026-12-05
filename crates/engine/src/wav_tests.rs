@@ -176,7 +176,7 @@ fn a_mix_over_full_scale_clamps_in_every_integer_format() {
 fn a_session_too_long_for_wav_fails_before_writing_anything() {
     let mut track = Track::new("long");
     track.clips.push(Clip::silence(1 << 31, 0));
-    let session = Session { rate: 48_000, channels: 2, tracks: vec![track], master: 1.0 };
+    let session = Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 2) };
     let dir = dir("too-long");
     let path = dir.join("out.wav");
 
@@ -201,7 +201,7 @@ fn a_span_saves_only_that_range_of_the_mix() {
 fn silent(frames: u64, channels: usize) -> Session {
     let mut track = Track::new("a");
     track.clips.push(Clip::silence(frames, 0));
-    Session { rate: 48_000, channels, tracks: vec![track], master: 1.0 }
+    Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, channels) }
 }
 
 #[test]

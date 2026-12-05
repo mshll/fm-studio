@@ -311,6 +311,7 @@ fn a_multitrack_session_maps_every_field_and_renders_the_same() {
         fade_in: Fade::NONE,
         fade_out: Fade::NONE,
         gain: 1.0,
+        ..Clip::silence(0, 0)
     };
     let mut expected = Session::empty(48_000, 2);
     let mut t = Track::new("Host");

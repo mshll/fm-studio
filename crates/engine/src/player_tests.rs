@@ -25,7 +25,7 @@ fn session() -> Session {
     let mut muted = Track::new("c");
     muted.clips.push(Clip::whole(source(vec![vec![0.9; 9_000]]), 0));
     muted.mute = true;
-    Session { rate: 48_000, channels: 2, tracks: vec![a, b, muted], master: 0.7 }
+    Session { tracks: vec![a, b, muted], master: 0.7, ..Session::empty(48_000, 2) }
 }
 
 fn await_ready(pull: &Pull) {
@@ -243,7 +243,7 @@ fn a_clip_change_while_playing_refills_from_the_current_position() {
 fn the_meter_reports_the_master_peak_since_the_last_read() {
     let mut track = Track::new("a");
     track.clips.push(Clip::whole(source(vec![vec![0.5, -0.75, 0.25], vec![0.1, 0.2, -0.4]]), 0));
-    let session = Arc::new(Session { rate: 48_000, channels: 2, tracks: vec![track], master: 0.5 });
+    let session = Arc::new(Session { tracks: vec![track], master: 0.5, ..Session::empty(48_000, 2) });
     let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
     player.set_session(session);
     player.play(0);
@@ -279,7 +279,7 @@ fn hand_fed(frames: &[f32]) -> (Callback, rtrb::Producer<f32>) {
     ring.push_entire_slice(frames).unwrap();
     let mut track = Track::new("a");
     track.clips.push(Clip::silence(1_000, 0));
-    let session = Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 };
+    let session = Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) };
     params_tx.push(Box::new(Params::of(&session, 1))).map_err(|_| "params").unwrap();
     let feed = Feed { generation: 1, rings: vec![consumer], owed: vec![0], bounds: Bounds::WHOLE };
     feeds_tx.push(Box::new(feed)).map_err(|_| "feed").unwrap();
