@@ -31,12 +31,12 @@ impl Effect for Amplify {
     }
 }
 
-pub fn normalize(session: &Session, span: Span, to: NormalizeTarget) -> Amplify {
+pub fn normalize(session: &Session, span: Span, to: NormalizeTarget) -> Option<Amplify> {
     let change = match to {
         NormalizeTarget::Peak(db) => f64::from(db) - f64::from(peak_db(session, span)),
         NormalizeTarget::Loudness(lufs) => f64::from(lufs) - super::loudness(session, span),
     };
-    Amplify { gain_db: if change.is_finite() { change as f32 } else { 0.0 } }
+    change.is_finite().then_some(Amplify { gain_db: change as f32 })
 }
 
 pub fn peak_db(session: &Session, span: Span) -> f32 {
