@@ -806,11 +806,14 @@ impl State {
         let Some(session) = self.multi.session().cloned() else { return Ok(()) };
         self.stop();
         let at = self.multi.selection.map_or(self.multi.cursor, |s| s.start);
-        self.rec.start(Target::Multi { at, tracks: armed })?;
         self.ensure_player(session.rate);
         if let Some(player) = &mut self.player {
             player.set_session(session);
             player.play(at);
+        }
+        if let Err(e) = self.rec.start(Target::Multi { at, tracks: armed }) {
+            self.stop();
+            return Err(e);
         }
         self.playhead = Some(at);
         Ok(())
