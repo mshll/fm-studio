@@ -236,6 +236,18 @@ fn a_missing_bundle_or_unknown_class_is_reported() {
 }
 
 #[test]
+fn a_plugin_without_a_window_refuses_to_open_one() {
+    let dir = Dir::new("editor");
+    let plugin = load(&install(&dir.0), 2);
+    let (_fx, mut control) = plugin.split();
+
+    let opened = control.open_editor("Test Filter");
+
+    assert!(matches!(opened, Err(PluginError::Editor(_))));
+    assert!(!control.editor_open());
+}
+
+#[test]
 fn processing_does_not_allocate_on_the_calling_thread() {
     let dir = Dir::new("alloc");
     let plugin = load(&install(&dir.0), 2);
