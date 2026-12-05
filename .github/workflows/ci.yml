@@ -60,6 +60,28 @@ jobs:
           path: snap.png
           if-no-files-found: error
 
+      - name: Cache ASIO SDK
+        if: runner.os == 'Windows'
+        id: asio-sdk
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/asio_sdk
+          key: asio-sdk-v1
+
+      - name: Download ASIO SDK
+        if: runner.os == 'Windows' && steps.asio-sdk.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP asio_sdk.zip
+          $out = Join-Path $env:RUNNER_TEMP asio_sdk_extract
+          Invoke-WebRequest -Uri https://www.steinberg.net/asiosdk -OutFile $zip
+          Expand-Archive $zip -DestinationPath $out
+          $sdk = Get-ChildItem $out -Directory | Where-Object Name -like 'asio*' | Select-Object -First 1
+          if (-not $sdk) { throw 'ASIO SDK folder not found in archive' }
+          Move-Item $sdk.FullName (Join-Path $env:RUNNER_TEMP asio_sdk)
+
       - name: Clippy (ASIO)
         if: runner.os == 'Windows'
+        env:
+          CPAL_ASIO_DIR: ${{ runner.temp }}/asio_sdk
         run: cargo clippy --workspace --all-targets --features fm-studio/asio -- -D warnings
