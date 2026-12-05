@@ -4,6 +4,7 @@ mod buffer;
 mod chain;
 mod decode;
 mod document;
+mod duck;
 mod edit;
 mod effects;
 mod envelope;
@@ -30,6 +31,7 @@ pub use buffer::{AudioData, Origin};
 pub use chain::{Chain, EQ_BANDS, EffectKind, EffectSettings, FADE_SHAPES};
 pub use decode::{LoadError, load};
 pub use document::Document;
+pub use duck::{Duck, auto_duck, duck_regions};
 pub use edit::{Clipboard, EditError};
 pub use effects::{
     Amplify, BandKind, Biquad, Compressor, DcRemove, Effect, Eq, EqBand, FadeIn, FadeOut, HumRemoval, Invert, Limiter,
