@@ -270,6 +270,10 @@ impl State {
             self.sync_title(tx);
         }
         changed |= self.rec.poll();
+        if self.rec.failed() {
+            self.finish_record();
+            changed = true;
+        }
         if self.fx.previewing && !self.player.as_ref().is_some_and(Player::is_playing) {
             self.end_preview();
             changed = true;
@@ -804,16 +808,19 @@ impl State {
         if !self.rec.is_recording() {
             return;
         }
-        let (target, take) = self.rec.stop();
+        let stopped = self.rec.stop();
         if let Some(p) = &mut self.player {
             p.stop();
         }
         self.playhead = None;
-        match (target, take) {
+        match (stopped.target, stopped.take) {
             (_, Err(e)) => self.error = Some(e),
             (Some(Target::Wave { doc, at }), Ok(Some(take))) => self.place_take(doc, take, at),
             (Some(Target::Multi { at, tracks }), Ok(Some(take))) => multi::add_recording(self, take, at, &tracks),
             _ => {}
+        }
+        if let Some(problem) = stopped.problem {
+            self.error = Some(problem);
         }
         if let Some(doc) = &self.doc
             && let Some(p) = &mut self.player

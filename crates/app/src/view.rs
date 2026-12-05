@@ -276,7 +276,9 @@ fn input_meter(s: &State) -> El {
             tx.popup_menu(menu, "input", |s: &mut State, picked, tx| match picked {
                 Some("meter") => s.meter_input(),
                 Some(id) => {
-                    s.rec.choose(s.audio, id);
+                    if let Err(e) = s.rec.choose(s.audio, id) {
+                        s.error = Some(e);
+                    }
                     s.sync_title(tx);
                 }
                 None => {}

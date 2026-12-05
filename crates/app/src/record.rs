@@ -25,6 +25,12 @@ impl Target {
     }
 }
 
+pub struct Stopped {
+    pub target: Option<Target>,
+    pub take: Result<Option<Arc<Peaks>>, String>,
+    pub problem: Option<String>,
+}
+
 pub struct Rec {
     pub input: Input,
     pub input_name: String,
@@ -89,16 +95,17 @@ impl Rec {
         self.recorder.as_ref().filter(|_| self.is_recording()).map_or(0, Recorder::recorded)
     }
 
-    pub fn choose(&mut self, audio: AudioMode, id: &str) {
-        let Some((input, name)) = inputs(audio).into_iter().find(|(_, name)| item_id(name) == id) else { return };
+    pub fn choose(&mut self, audio: AudioMode, id: &str) -> Result<(), String> {
+        let Some((input, name)) = inputs(audio).into_iter().find(|(_, name)| item_id(name) == id) else { return Ok(()) };
         let reopen = self.is_open() && self.input != input;
         self.input = input;
         self.input_name = name;
-        if reopen {
-            let rate = self.rate();
-            self.close();
-            let _ = self.open(audio, rate);
+        if !reopen {
+            return Ok(());
         }
+        let rate = self.rate();
+        self.close();
+        self.open(audio, rate)
     }
 
     pub fn open(&mut self, audio: AudioMode, rate: Option<u32>) -> Result<(), String> {
@@ -133,11 +140,25 @@ impl Rec {
         Ok(())
     }
 
-    pub fn stop(&mut self) -> (Option<Target>, Result<Option<Arc<Peaks>>, String>) {
+    pub fn failed(&self) -> bool {
+        self.recorder.as_ref().is_some_and(|r| self.is_recording() && r.failure().is_some())
+    }
+
+    pub fn stop(&mut self) -> Stopped {
         let target = self.target.take();
         self.live.clear();
-        let Some(recorder) = &mut self.recorder else { return (target, Ok(None)) };
-        (target, recorder.stop().map_err(|e| format!("The recording could not be finished: {e}")))
+        let Some(recorder) = &mut self.recorder else { return Stopped { target, take: Ok(None), problem: None } };
+        let failure = recorder.failure();
+        let take = recorder.stop().map_err(|e| format!("The recording could not be finished: {e}"));
+        let lost = recorder.dropped() * 1_000 / u64::from(recorder.rate().max(1));
+        let problem = match &failure {
+            Some(failure) => Some(format!("Recording stopped: {failure}")),
+            None => (lost > 0).then(|| format!("{lost} ms of audio was lost")),
+        };
+        if failure.is_some() {
+            self.close();
+        }
+        Stopped { target, take, problem }
     }
 
     pub fn poll(&mut self) -> bool {
