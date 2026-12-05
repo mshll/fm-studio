@@ -993,6 +993,37 @@ fn saving_writes_the_markers_beside_the_file() {
     std::fs::remove_dir_all(&data).expect("clean up");
 }
 
+fn saved(s: &mut State, woken: &std::sync::mpsc::Receiver<()>) -> Saved {
+    loop {
+        woken.recv().expect("wake");
+        if let Some(saved) = s.shared.saves.lock().ok().and_then(|mut i| i.take()) {
+            return saved;
+        }
+    }
+}
+
+#[test]
+fn a_failed_marker_write_keeps_the_file_dirty_and_drops_the_pending_quit() {
+    let data = temp_data("markers-fail");
+    std::fs::create_dir_all(&data).expect("dir");
+    let path = data.join("Show.wav");
+    std::fs::create_dir_all(fm_studio_engine::markers_path(&path)).expect("a folder where the marker file goes");
+    let mut s = simulated();
+    let woken = wakes(&s);
+    s.load_generated("Show.wav", generated(48_000, 4_800));
+    s.commit_markers(vec![marker("Intro", 100, 0)]);
+    s.pending = Some(Pending::Quit);
+
+    s.start_save(path.clone(), WavFormat::Int16);
+    let done = saved(&mut s, &woken);
+
+    assert_eq!(s.land_save(done), None);
+    assert!(s.is_dirty());
+    assert!(s.error.as_deref().is_some_and(|e| e.starts_with("The markers of Show.wav could not be saved")), "{:?}", s.error);
+    assert_eq!(s.doc.as_ref().map(|d| d.path.clone()), Some(path));
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
 #[test]
 fn markers_wait_for_a_running_effect() {
     let mut s = simulated();
