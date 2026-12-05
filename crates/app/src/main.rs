@@ -48,7 +48,7 @@ fn init() -> State {
     let mut s = State::new();
     let found = s.launch();
     s.offer_recovery(&found);
-    if !rune::is_headless() {
+    if !plugins::isolated() {
         plugins::start_listing(&mut s, fm_studio_engine::plugin_dirs());
     }
     if let Some(path) = rune::extra_args().first() {
@@ -221,4 +221,5 @@ fn main() {
         }
     })
     .run();
+    plugins::stop_scans();
 }

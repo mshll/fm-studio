@@ -3,7 +3,7 @@ use crate::dialog::{Dialog, Kind, Values};
 use crate::favorites;
 use crate::multi::envelope_edit::Line;
 use crate::multi::{PointRef, Stats};
-use crate::plugins::Status;
+use crate::plugins::{self, Status};
 use crate::recovery;
 use crate::settings::Favorite;
 use fm_studio_engine::{
@@ -318,7 +318,7 @@ fn mixing_rack_plugins(s: &mut State) {
     s.multi.set_session(session, None);
     let [(reverb, Some(reverb_id)), (esser, Some(esser_id))] = ids else { return };
     s.plugins.mark(reverb_id, &reverb, Status::Live { editor: true });
-    s.plugins.mark(esser_id, &esser, Status::Failed(format!("Could not load: {}", PluginError::Missing(esser.clone()))));
+    s.plugins.mark(esser_id, &esser, plugins::failed(&PluginError::Missing(esser.clone())));
     s.multi.rack = Some(target);
     s.multi.viewport.width = 798.0;
     s.multi.fit();
