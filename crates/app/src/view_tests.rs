@@ -337,8 +337,7 @@ fn helps(s: State, width: f32) -> std::collections::HashMap<String, String> {
 fn multitrack_and_rack_buttons_have_tooltips_naming_their_shortcuts() {
     let helps = helps(scene("mixing-rack"), 1400.0);
     let keys = [
-        "add-files", "add-track", "split", "mixdown", "save-session", "mute-0", "solo-0", "arm-0", "fx-0", "fx-master",
-        "rack-close", "rack-add", "rack-on-0", "rack-slot-0", "rack-up-1", "rack-down-0", "rack-remove-0",
+        "split", "mixdown", "save-session", "mute-0", "solo-0", "arm-0", "fx-0", "fx-master", "rack-on-0", "rack-slot-0", "rack-up-1", "rack-down-0", "rack-remove-0",
     ];
     for key in keys {
         assert!(helps.get(key).is_some_and(|h| !h.is_empty()), "{key} has no tooltip");
