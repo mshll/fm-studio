@@ -82,6 +82,10 @@ struct Shared {
     fresh: Mutex<Vec<Vec<Peak>>>,
 }
 
+fn is_fatal(kind: cpal::ErrorKind) -> bool {
+    !matches!(kind, cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied)
+}
+
 fn device_failed(shared: &Shared) {
     shared.recording.store(false, Ordering::SeqCst);
     shared.device_lost.store(true, Ordering::Release);
@@ -457,7 +461,11 @@ where
     device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| push.feed(data),
-        move |_| device_failed(&shared),
+        move |e: cpal::Error| {
+            if is_fatal(e.kind()) {
+                device_failed(&shared);
+            }
+        },
         None,
     )
 }

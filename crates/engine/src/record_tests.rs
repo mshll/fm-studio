@@ -274,3 +274,16 @@ fn a_disk_write_error_keeps_the_take_up_to_the_last_good_write() {
     assert!(recorder.failure().is_some_and(|f| f.starts_with("could not write the recording to disk")));
     assert!(!recorder.shared.recording.load(Ordering::SeqCst));
 }
+
+#[test]
+fn a_glitch_or_a_rerouted_default_device_keeps_recording() {
+    assert!(!is_fatal(cpal::ErrorKind::Xrun));
+    assert!(!is_fatal(cpal::ErrorKind::DeviceChanged));
+    assert!(!is_fatal(cpal::ErrorKind::RealtimeDenied));
+}
+
+#[test]
+fn a_lost_or_invalidated_device_stops_the_take() {
+    assert!(is_fatal(cpal::ErrorKind::DeviceNotAvailable));
+    assert!(is_fatal(cpal::ErrorKind::StreamInvalidated));
+}
