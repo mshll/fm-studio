@@ -43,14 +43,15 @@ impl Clip {
 
     pub(crate) fn fade_gain(&self, i: u64) -> f32 {
         let mut gain = 1.0;
-        let fade_in = self.fade_in.len.min(self.len);
-        if i < fade_in {
-            gain *= fade_in_gain(self.fade_in.shape, i, fade_in);
+        let fade_in = self.fade_in;
+        let j = i + fade_in.skip;
+        if j < fade_in.len {
+            gain *= fade_in_gain(fade_in.shape, j, fade_in.len);
         }
-        let fade_out = self.fade_out.len.min(self.len);
-        let out_from = self.len - fade_out;
-        if i >= out_from {
-            gain *= fade_out_gain(self.fade_out.shape, i - out_from, fade_out);
+        let fade_out = self.fade_out;
+        let visible = fade_out.len.saturating_sub(fade_out.skip);
+        if visible > 0 && i + visible >= self.len {
+            gain *= fade_out_gain(fade_out.shape, i + visible - self.len, fade_out.len);
         }
         gain
     }

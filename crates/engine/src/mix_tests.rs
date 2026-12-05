@@ -216,8 +216,16 @@ fn logarithmic_and_s_curve_fades_follow_their_formulas() {
 }
 
 #[test]
-fn overlapping_fades_multiply_and_are_clamped_to_the_clip() {
-    assert_eq!(faded(3, fade(3, FadeShape::Linear), fade(30, FadeShape::Linear)), vec![0.0, 0.25, 0.0]);
+fn overlapping_fades_multiply_and_keep_their_full_curve() {
+    assert_close(faded(3, fade(3, FadeShape::Linear), fade(30, FadeShape::Linear)), &[0.0, 0.5 / 29.0, 0.0]);
+}
+
+#[test]
+fn skipped_fade_frames_lie_outside_the_clip() {
+    let fade_in = Fade { len: 5, shape: FadeShape::Linear, skip: 2 };
+    let fade_out = Fade { len: 5, shape: FadeShape::Linear, skip: 3 };
+    assert_eq!(faded(4, fade_in, Fade::NONE), vec![0.5, 0.75, 1.0, 1.0]);
+    assert_eq!(faded(4, Fade::NONE, fade_out), vec![1.0, 1.0, 1.0, 0.75]);
 }
 
 #[test]

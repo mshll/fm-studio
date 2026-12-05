@@ -128,11 +128,16 @@ pub(crate) fn pieces(clips: &[Clip], from: u64, to: u64) -> impl Iterator<Item =
             offset: c.offset + (a - c.at),
             len: b - a,
             at: a,
-            fade_in: if a == c.at { c.fade_in } else { Fade::NONE },
-            fade_out: if b == c.end() { c.fade_out } else { Fade::NONE },
+            fade_in: skipped(c.fade_in, a - c.at),
+            fade_out: skipped(c.fade_out, c.end() - b),
             gain: c.gain,
         })
     })
+}
+
+fn skipped(fade: Fade, frames: u64) -> Fade {
+    let skip = fade.skip + frames;
+    if skip < fade.len { Fade { skip, ..fade } } else { Fade::NONE }
 }
 
 pub(crate) fn pad(clips: &mut Vec<Clip>, to: u64) {
