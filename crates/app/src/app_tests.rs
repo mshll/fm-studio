@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::AtomicUsize;
 
 #[test]
 fn title_names_the_app_without_a_file() {
@@ -356,23 +357,111 @@ fn the_latency_setting_is_clamped_and_saved() {
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
+static HOST_OPENS: AtomicUsize = AtomicUsize::new(0);
+static PLUGIN_HOST_OPENS: AtomicUsize = AtomicUsize::new(0);
+
+fn counted(rate: u32, _: Output) -> Result<Player, PlayerError> {
+    HOST_OPENS.fetch_add(1, Ordering::SeqCst);
+    Player::open(rate, Output::Null)
+}
+
+fn counted_with_plugins(rate: u32, _: Output) -> Result<Player, PlayerError> {
+    PLUGIN_HOST_OPENS.fetch_add(1, Ordering::SeqCst);
+    Player::open(rate, Output::Null)
+}
+
+fn asio_fails(rate: u32, output: Output) -> Result<Player, PlayerError> {
+    match output {
+        Output::Device(AudioHost::Asio) => Err(PlayerError::NoDevice),
+        _ => Player::open(rate, Output::Null),
+    }
+}
+
+fn settings_dir(name: &str, host: AudioHost) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fm-studio-app-{name}-{}", std::process::id()));
+    let mut settings = Settings::default();
+    settings.audio_host = host;
+    settings.save(&dir).expect("settings saved");
+    dir
+}
+
 #[test]
 fn choosing_an_audio_system_saves_it_and_reopens_the_open_audio() {
     let dir = std::env::temp_dir().join(format!("fm-studio-app-audio-host-{}", std::process::id()));
     let mut s = simulated();
+    s.opener = counted;
     s.data_dir = Some(dir.clone());
     s.load_generated("A.wav", generated(48_000, 48_000 * 60));
     s.toggle_play();
     s.rec.input = fm_studio_engine::Input::Named("Line in".into());
     s.rec.open(s.audio, Some(22_050)).expect("open the input");
+    let opened = HOST_OPENS.load(Ordering::SeqCst);
 
     s.set_audio_host(AudioHost::Asio);
 
+    assert_eq!(HOST_OPENS.load(Ordering::SeqCst), opened + 1);
     assert_eq!((s.audio_host(), Settings::load(&dir).audio_host), (AudioHost::Asio, AudioHost::Asio));
     let player = s.player.as_ref().map(|p| (p.rate, p.is_playing()));
     assert_eq!((s.playhead, player), (None, Some((48_000, false))));
     assert_eq!((&s.rec.input, s.rec.rate()), (&fm_studio_engine::Input::Default, Some(22_050)));
     s.rec.close();
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn a_new_audio_system_gets_the_session_with_the_live_plugin_settings() {
+    let dir = std::env::temp_dir().join(format!("fm-studio-app-host-plugin-{}", std::process::id()));
+    let bundle = crate::test_plugin::install(&dir);
+    let info = fm_studio_engine::scan_bundle(&bundle).expect("scanned").remove(0);
+    let mut s = simulated();
+    s.opener = counted_with_plugins;
+    multi::new_session(&mut s);
+    plugins::insert(&mut s, fm_studio_engine::RackTarget::Master, info);
+    let slot = s.multi.session().and_then(|x| x.master_rack.slots.first()).map(|x| x.id).expect("a slot");
+    let turned = fm_studio_engine::PluginState { component: 0.75f64.to_le_bytes().to_vec(), controller: Vec::new() };
+    s.player.as_mut().and_then(|p| p.plugin(slot)).expect("live").set_state(&turned).expect("state set");
+    let opened = PLUGIN_HOST_OPENS.load(Ordering::SeqCst);
+
+    s.set_audio_host(AudioHost::Asio);
+
+    assert_eq!(PLUGIN_HOST_OPENS.load(Ordering::SeqCst), opened + 1);
+    let live = s.player.as_mut().and_then(|p| p.plugin(slot)).map(|c| c.state());
+    assert_eq!(live, Some(Ok(turned.clone())));
+    let kept = s.multi.session().and_then(|x| x.master_rack.slots.first()).and_then(|x| x.plugin.as_ref()).map(|p| p.state.clone());
+    assert_eq!(kept, Some(turned));
+}
+
+#[test]
+fn an_audio_system_that_fails_to_start_is_swapped_for_this_run_only() {
+    let dir = settings_dir("host-fails", AudioHost::Asio);
+    let mut s = State::new();
+    s.audio = AudioMode::Device(AudioHost::Asio);
+    s.opener = asio_fails;
+    s.data_dir = Some(dir.clone());
+    s.settings = Settings::load(&dir);
+
+    s.ensure_player(48_000);
+
+    assert_eq!((s.audio, s.player.as_ref().map(|p| p.rate)), (AudioMode::Device(AudioHost::System), Some(48_000)));
+    let system = AudioHost::System.name();
+    assert_eq!(s.error, Some(format!("ASIO could not start: no audio output device. Using {system}.")));
+    assert_eq!((s.settings.audio_host, Settings::load(&dir).audio_host), (AudioHost::Asio, AudioHost::Asio));
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn a_saved_audio_system_missing_at_startup_is_kept_for_the_next_launch() {
+    let dir = settings_dir("host-missing", AudioHost::Asio);
+    let mut s = State::new();
+    s.audio = AudioMode::Device(AudioHost::System);
+    s.data_dir = Some(dir.clone());
+    s.settings = Settings::load(&dir);
+
+    s.start_audio(&[AudioHost::System]);
+
+    assert_eq!(s.audio, AudioMode::Device(AudioHost::System));
+    assert_eq!(s.error, Some(format!("ASIO is not available. Using {}.", AudioHost::System.name())));
+    assert_eq!((s.settings.audio_host, Settings::load(&dir).audio_host), (AudioHost::Asio, AudioHost::Asio));
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
