@@ -94,12 +94,12 @@ pub fn toolbar(s: &State) -> El {
         .child(button("add-files", "Add files", !s.rec.is_recording(), |_, tx| multi::add_dialog(tx)))
         .child(button("add-track", "Add track", has, |s, _| multi::add_track(s)))
         .child(button("split", "Split", frames > 0, |s, _| multi::split(s)))
-        .child(button("mixdown", "Mixdown", frames > 0 && !m.mixing, multi::mixdown))
+        .child(button("mixdown", "Mixdown", false, |s, _| {
+            s.multi.session().map(|x| multi::mixdown_span(x, s.multi.selection));
+        }))
         .child(button("save-session", "Save session", can_save, multi::save));
     let busy = if m.adding > 0 {
         Some("Adding files…")
-    } else if m.mixing {
-        Some("Mixing down…")
     } else if s.saving && has {
         Some("Saving…")
     } else {

@@ -1,4 +1,6 @@
-use rune::KeyEvent;
+use crate::app::{Mode, State};
+use crate::{multi, sheet};
+use rune::{Key, KeyEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -31,6 +33,27 @@ pub fn command(e: &KeyEvent) -> Option<Command> {
         ('k', false) => Some(Command::Split),
         (_, false) => Some(Command::Save),
     }
+}
+
+pub fn is_delete(e: &KeyEvent, typing: bool) -> bool {
+    !typing && !e.mods.cmd && !e.mods.ctrl && !e.mods.alt && matches!(e.key, Key::Delete | Key::Backspace)
+}
+
+pub fn typing(s: &State) -> bool {
+    s.multi.editing.is_some() || s.dialog.is_some() || sheet::is_open(s) || s.spare_edit.focused
+}
+
+pub fn delete_key(s: &mut State, e: &KeyEvent) -> bool {
+    if !is_delete(e, typing(s)) || s.rec.is_recording() {
+        return false;
+    }
+    match s.mode {
+        Mode::Waveform if s.doc.is_some() => s.delete(),
+        Mode::Waveform => return false,
+        Mode::Multitrack if s.multi.session().is_some() => multi::delete_clip(s),
+        Mode::Multitrack => return false,
+    }
+    true
 }
 
 #[cfg(test)]

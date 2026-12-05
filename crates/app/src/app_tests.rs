@@ -253,15 +253,14 @@ fn armed_session(rate: u32) -> Session {
 }
 
 #[test]
-fn recording_into_an_empty_session_takes_the_input_rate() {
+fn recording_into_an_empty_session_opens_the_input_at_its_own_rate_with_no_undo_step() {
     let mut s = simulated();
     s.set_mode(Mode::Multitrack);
     s.multi.set_session(armed_session(44_100), None);
     s.record();
-    let input = s.rec.rate();
+    let (input, undo) = (s.rec.rate(), s.multi.can_undo());
     s.finish_record();
-    assert_ne!(input, Some(44_100));
-    assert_eq!(s.multi.session().map(|x| x.rate), input);
+    assert_eq!((input, undo), (Some(48_000), false));
 }
 
 #[test]
@@ -294,4 +293,74 @@ fn a_session_save_in_flight_keeps_dont_save() {
     s.pending = Some(Pending::Quit);
     s.forget_unfinished_skip();
     assert!(s.skips_file_prompt(&Pending::Quit));
+}
+
+fn wait_for_fx(s: &mut State, rx: &std::sync::mpsc::Receiver<()>) {
+    rx.recv().expect("the job finished");
+    let finished = s.shared.fx.lock().map(|mut i| std::mem::take(&mut *i)).unwrap_or_default();
+    for done in finished {
+        s.finish_fx(done);
+    }
+}
+
+#[test]
+fn a_paste_at_another_rate_is_resampled_in_one_undo_step() {
+    let mut s = simulated();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let waker: Waker = Arc::new(move || {
+        if let Ok(tx) = tx.lock() {
+            tx.send(()).expect("test is waiting");
+        }
+    });
+    assert!(s.shared.waker.set(waker).is_ok());
+    let source = Session::single(generated(44_100, 44_100), "B");
+    s.clipboard = Some(source.copy(Span::between(0, 44_100)));
+    s.load_generated("A.wav", generated(48_000, 4_800));
+
+    s.paste();
+    assert_eq!(s.fx.running.as_deref(), Some("Paste"));
+    wait_for_fx(&mut s, &rx);
+
+    assert_eq!(s.frames(), 4_800 + 48_000);
+    assert_eq!(s.selection, Some(Span::between(0, 48_000)));
+    s.undo();
+    assert_eq!(s.frames(), 4_800);
+    assert!(!s.can_undo());
+}
+
+#[test]
+fn the_latency_report_adds_the_extra_setting_to_what_was_measured() {
+    let mut s = simulated();
+    s.settings.latency_ms = 25;
+    s.measured = Measured { output: Some(Duration::from_millis(10)), input: None };
+
+    let report = s.latency_report();
+
+    assert_eq!(report.output_ms, Some(10.0));
+    assert_eq!(report.input_ms, None);
+    assert_eq!(report.extra_ms, 25);
+    assert!((report.total_ms - 35.0).abs() < 1e-9);
+}
+
+#[test]
+fn the_latency_setting_is_clamped_and_saved() {
+    let dir = std::env::temp_dir().join(format!("fm-studio-app-latency-{}", std::process::id()));
+    let mut s = simulated();
+    s.data_dir = Some(dir.clone());
+
+    s.set_latency_ms(5_000);
+
+    assert_eq!(s.settings.latency_ms, 1_000);
+    assert_eq!(Settings::load(&dir).latency_ms, 1_000);
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn without_a_data_dir_the_latency_setting_is_kept_in_memory() {
+    let mut s = simulated();
+
+    s.set_latency_ms(-30);
+
+    assert_eq!((s.settings.latency_ms, s.error.as_deref()), (-30, None));
 }
