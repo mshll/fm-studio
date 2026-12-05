@@ -5,6 +5,10 @@ fn chord(c: char, shift: bool) -> KeyEvent {
     KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, ctrl: true, shift, ..Mods::default() } }
 }
 
+fn mac_chord(c: char, shift: bool) -> KeyEvent {
+    KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, logo: true, shift, ..Mods::default() } }
+}
+
 #[test]
 fn plain_chords_map_to_their_commands() {
     assert_eq!(command(&chord('x', false)), Some(Command::Cut));
@@ -33,4 +37,23 @@ fn other_shifted_chords_do_nothing() {
 fn plain_keys_are_not_commands() {
     let delete = KeyEvent { key: Key::Delete, mods: Mods::default() };
     assert_eq!(command(&delete), None);
+}
+
+#[test]
+fn mac_command_chords_map_like_ctrl_chords() {
+    for c in ['o', 'a', 'x', 'c', 'v', 'z', 's'] {
+        for shift in [false, true] {
+            assert_eq!(command(&mac_chord(c, shift)), command(&chord(c, shift)));
+        }
+    }
+    assert_eq!(command(&mac_chord('s', false)), Some(Command::Save));
+    assert_eq!(command(&mac_chord('z', true)), Some(Command::Redo));
+}
+
+#[test]
+fn mac_control_letters_are_not_commands() {
+    for c in ["o", "a", "x", "c", "v", "z", "s"] {
+        let control = KeyEvent { key: Key::Text(c.into()), mods: Mods { ctrl: true, ..Mods::default() } };
+        assert_eq!(command(&control), None);
+    }
 }
