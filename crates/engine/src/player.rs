@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 const MAX_BLOCK: usize = 8192;
 const BLOCK: usize = 1024;
 const RING_BLOCKS: usize = 16;
-const PRIME_BLOCKS: usize = 2;
+const PRIME_FRAMES: usize = 8192;
 const RING_SLOTS: usize = 256;
 const IDLE: Duration = Duration::from_millis(5);
 const NULL_CHANNELS: usize = 2;
@@ -48,20 +48,25 @@ impl From<cpal::Error> for PlayerError {
 }
 
 struct Params {
+    generation: u64,
     tracks: Vec<TrackGains>,
     master: f32,
     frames: u64,
 }
 
 impl Params {
-    fn of(session: &Session) -> Params {
-        Params { tracks: mix::track_gains(session).collect(), master: session.master, frames: session.frames() }
+    fn of(session: &Session, generation: u64) -> Params {
+        Params {
+            generation,
+            tracks: mix::track_gains(session).collect(),
+            master: session.master,
+            frames: session.frames(),
+        }
     }
 }
 
 struct Feed {
     generation: u64,
-    from: u64,
     rings: Vec<rtrb::Consumer<f32>>,
     owed: Vec<usize>,
 }
@@ -74,15 +79,40 @@ struct Job {
 
 #[derive(Default)]
 struct Shared {
-    position: AtomicU64,
     state: AtomicU64,
     primed: AtomicU64,
+    demand: AtomicU64,
     underruns: AtomicU64,
+    stream_errors: AtomicU64,
     meter: [AtomicU32; 2],
 }
 
-fn state(generation: u64, playing: bool) -> u64 {
-    generation << 1 | u64::from(playing)
+const GENERATION_BITS: u32 = 20;
+const GENERATION_MASK: u64 = (1 << GENERATION_BITS) - 1;
+const POSITION_SHIFT: u32 = GENERATION_BITS + 1;
+
+fn state(position: u64, generation: u64, playing: bool) -> u64 {
+    position.min(u64::MAX >> POSITION_SHIFT) << POSITION_SHIFT | tag(generation) << 1 | u64::from(playing)
+}
+
+fn tag(generation: u64) -> u64 {
+    generation & GENERATION_MASK
+}
+
+fn generation_of(state: u64) -> u64 {
+    state >> 1 & GENERATION_MASK
+}
+
+fn position_of(state: u64) -> u64 {
+    state >> POSITION_SHIFT
+}
+
+fn playing(state: u64) -> bool {
+    state & 1 == 1
+}
+
+fn stream_failed(shared: &Shared) {
+    shared.stream_errors.fetch_add(1, Ordering::Relaxed);
 }
 
 struct Callback {
@@ -91,8 +121,8 @@ struct Callback {
     used_params: rtrb::Producer<Box<Params>>,
     used_feeds: rtrb::Producer<Box<Feed>>,
     params: Option<Box<Params>>,
+    pending: Option<Box<Params>>,
     feed: Option<Box<Feed>>,
-    pos: u64,
     shared: Arc<Shared>,
     layer: Vec<f32>,
     mix: Vec<f32>,
@@ -114,8 +144,8 @@ impl Callback {
             used_params,
             used_feeds,
             params: None,
+            pending: None,
             feed: None,
-            pos: 0,
             shared,
             layer: vec![0.0; MAX_BLOCK * channels],
             mix: vec![0.0; MAX_BLOCK * channels],
@@ -125,24 +155,33 @@ impl Callback {
     }
 
     fn drain(&mut self) {
-        while self.used_params.slots() > 0 {
-            let Ok(params) = self.params_rx.pop() else { break };
-            if let Some(old) = self.params.replace(params) {
-                // WARNING: the slot check above keeps this push from failing, so nothing is freed on the audio thread.
-                let _ = self.used_params.push(old);
-            }
-        }
         while self.used_feeds.slots() > 0 {
             let Ok(feed) = self.feeds.pop() else { break };
-            self.pos = feed.from;
             if let Some(old) = self.feed.replace(feed) {
                 // WARNING: the slot check above keeps this push from failing, so nothing is freed on the audio thread.
                 let _ = self.used_feeds.push(old);
             }
         }
+        let current = self.feed.as_ref().map_or(0, |f| f.generation);
+        // WARNING: a due pending entry must move up before newer params are popped, or it would overwrite them.
+        if self.used_params.slots() > 0 && self.pending.as_ref().is_some_and(|p| p.generation <= current) {
+            let due = self.pending.take();
+            if let Some(old) = std::mem::replace(&mut self.params, due) {
+                let _ = self.used_params.push(old);
+            }
+        }
+        while self.used_params.slots() > 0 {
+            let Ok(params) = self.params_rx.pop() else { break };
+            let slot = if params.generation <= current { &mut self.params } else { &mut self.pending };
+            if let Some(old) = slot.replace(params) {
+                // WARNING: the slot check above keeps this push from failing, so nothing is freed on the audio thread.
+                let _ = self.used_params.push(old);
+            }
+        }
     }
 
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T]) {
+        self.shared.demand.fetch_max((out.len() / self.channels) as u64, Ordering::Relaxed);
         self.drain();
         for chunk in out.chunks_mut(MAX_BLOCK * self.channels) {
             let n = chunk.len();
@@ -154,11 +193,15 @@ impl Callback {
     }
 
     fn render(&mut self, n: usize) {
+        let state = self.shared.state.load(Ordering::Acquire);
+        self.render_at(state, n);
+    }
+
+    fn render_at(&mut self, state: u64, n: usize) {
         let mix = &mut self.mix[..n];
         mix.fill(0.0);
-        let state = self.shared.state.load(Ordering::Acquire);
         let (Some(feed), Some(params)) = (&mut self.feed, &self.params) else { return };
-        if state & 1 == 0 || feed.generation != state >> 1 {
+        if !playing(state) || tag(feed.generation) != generation_of(state) {
             return;
         }
         let layer = &mut self.layer[..n];
@@ -181,11 +224,9 @@ impl Callback {
         for (m, p) in self.shared.meter.iter().zip(peak) {
             m.fetch_max(p.to_bits(), Ordering::Relaxed);
         }
-        self.pos += (n / self.channels) as u64;
-        self.shared.position.store(self.pos, Ordering::Relaxed);
-        if self.pos >= params.frames {
-            let _ = self.shared.state.compare_exchange(state, state & !1, Ordering::AcqRel, Ordering::Relaxed);
-        }
+        let position = position_of(state) + (n / self.channels) as u64;
+        let next = self::state(position, feed.generation, position < params.frames);
+        let _ = self.shared.state.compare_exchange(state, next, Ordering::AcqRel, Ordering::Relaxed);
     }
 }
 
@@ -242,6 +283,7 @@ impl Streamer {
     fn run(mut self) {
         let mut buf = vec![0.0; BLOCK * self.channels];
         let mut source: Option<Source> = None;
+        let mut errors = 0;
         loop {
             let mut job = match self.jobs.recv_timeout(IDLE) {
                 Ok(job) => Some(job),
@@ -256,6 +298,14 @@ impl Streamer {
             if let Some(job) = job {
                 source = Some(self.start(job, &mut buf));
             }
+            if !playing(self.shared.state.load(Ordering::Acquire)) {
+                source = None;
+            }
+            let reported = self.shared.stream_errors.load(Ordering::Relaxed);
+            if reported > errors {
+                log::error!("audio output stream reported {} errors", reported - errors);
+                errors = reported;
+            }
             if let Some(source) = &mut source {
                 while source.has_room(buf.len()) {
                     source.render_block(&mut buf, self.channels);
@@ -265,14 +315,17 @@ impl Streamer {
     }
 
     fn start(&mut self, job: Job, buf: &mut [f32]) -> Source {
+        let demand = usize::try_from(self.shared.demand.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
+        let prime = PRIME_FRAMES.max(demand).div_ceil(BLOCK);
+        let capacity = (2 * prime).max(RING_BLOCKS) * BLOCK * self.channels;
         let (rings, consumers): (Vec<_>, Vec<_>) =
-            job.session.tracks.iter().map(|_| rtrb::RingBuffer::new(BLOCK * RING_BLOCKS * self.channels)).unzip();
+            job.session.tracks.iter().map(|_| rtrb::RingBuffer::new(capacity)).unzip();
         let mut source = Source { session: job.session, next: job.from, rings };
-        for _ in 0..PRIME_BLOCKS {
+        for _ in 0..prime {
             source.render_block(buf, self.channels);
         }
         let owed = vec![0; consumers.len()];
-        let feed = Box::new(Feed { generation: job.generation, from: job.from, rings: consumers, owed });
+        let feed = Box::new(Feed { generation: job.generation, rings: consumers, owed });
         if self.feeds.push(feed).is_ok() {
             self.shared.primed.store(job.generation, Ordering::Release);
         }
@@ -304,12 +357,12 @@ impl Pull {
 
     pub fn ready(&self) -> bool {
         let cb = &self.callback;
-        let generation = cb.shared.state.load(Ordering::Acquire) >> 1;
+        let generation = generation_of(cb.shared.state.load(Ordering::Acquire));
         match &cb.feed {
-            Some(feed) if feed.generation == generation => {
+            Some(feed) if tag(feed.generation) == generation => {
                 feed.rings.iter().zip(&feed.owed).all(|(r, owed)| *owed == 0 && r.slots() >= BLOCK * cb.channels)
             }
-            _ => cb.shared.primed.load(Ordering::Acquire) == generation,
+            _ => tag(cb.shared.primed.load(Ordering::Acquire)) == generation,
         }
     }
 }
@@ -410,11 +463,13 @@ impl Player {
 
     pub fn set_session(&mut self, session: Arc<Session>) {
         let same = self.session.as_ref().is_some_and(|old| same_clips(old, &session));
-        if self.params.push(Box::new(Params::of(&session))).is_err() {
+        let refill = !same && self.is_playing();
+        let generation = self.generation + u64::from(refill);
+        if self.params.push(Box::new(Params::of(&session, generation))).is_err() {
             log::warn!("player: the parameter ring is full");
         }
         self.session = Some(session);
-        if !same && self.is_playing() {
+        if refill {
             self.start(self.position());
         }
     }
@@ -425,8 +480,7 @@ impl Player {
 
     fn start(&mut self, from: u64) {
         self.generation += 1;
-        self.shared.position.store(from, Ordering::Relaxed);
-        self.shared.state.store(state(self.generation, true), Ordering::Release);
+        self.shared.state.store(state(from, self.generation, true), Ordering::Release);
         let (Some(jobs), Some(session)) = (&self.jobs, &self.session) else { return };
         let job = Job { generation: self.generation, session: session.clone(), from };
         if jobs.send(job).is_err() {
@@ -435,15 +489,15 @@ impl Player {
     }
 
     pub fn stop(&mut self) {
-        self.shared.state.store(state(self.generation, false), Ordering::Release);
+        self.shared.state.fetch_and(!1, Ordering::AcqRel);
     }
 
     pub fn position(&self) -> u64 {
-        self.shared.position.load(Ordering::Relaxed)
+        position_of(self.shared.state.load(Ordering::Acquire))
     }
 
     pub fn is_playing(&self) -> bool {
-        self.shared.state.load(Ordering::Acquire) & 1 == 1
+        playing(self.shared.state.load(Ordering::Acquire))
     }
 
     pub fn meter(&self) -> [f32; 2] {
@@ -504,12 +558,8 @@ fn build<T: SizedSample + FromSample<f32>>(
     config: StreamConfig,
     mut callback: Callback,
 ) -> Result<cpal::Stream, cpal::Error> {
-    device.build_output_stream(
-        config,
-        move |out: &mut [T], _| callback.fill(out),
-        |e| log::error!("audio stream: {e}"),
-        None,
-    )
+    let shared = callback.shared.clone();
+    device.build_output_stream(config, move |out: &mut [T], _| callback.fill(out), move |_| stream_failed(&shared), None)
 }
 
 #[cfg(test)]
