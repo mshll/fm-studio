@@ -145,7 +145,7 @@ fn on_open_files(s: &mut State, paths: &[PathBuf], tx: &mut Tx) {
 
 fn main() {
     update::startup();
-    if !rune::single_instance(INSTANCE_ID) {
+    if !rune::is_headless() && !rune::single_instance(INSTANCE_ID) {
         return;
     }
     std::thread::spawn(fm_studio_engine::sweep_cache);
