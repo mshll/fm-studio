@@ -1,5 +1,5 @@
 use super::*;
-use crate::{AudioData, render_all};
+use crate::{AudioData, EffectKind, RackTarget, render_all};
 use std::path::Component;
 
 struct Dir(PathBuf);
@@ -161,7 +161,7 @@ fn zero_gain_round_trips_as_silence() {
 }
 
 #[test]
-fn json_follows_the_version_1_shape() {
+fn json_follows_the_version_2_shape() {
     let dir = Dir::new("shape");
     let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(10, 0.2)]);
     let mut s = Session::empty(48_000, 2);
@@ -175,7 +175,7 @@ fn json_follows_the_version_1_shape() {
 
     let v = json(&path);
     assert_eq!(v["format"], "fm-studio-session");
-    assert_eq!(v["version"], 1);
+    assert_eq!(v["version"], 2);
     assert_eq!(v["rate"], 48_000);
     assert_eq!(v["channels"], 2);
     assert_eq!(v["master_db"], 0.0);
@@ -183,6 +183,10 @@ fn json_follows_the_version_1_shape() {
     assert_eq!(v["tracks"][0]["clips"][0]["source"], 0);
     assert_eq!(v["tracks"][0]["clips"][0]["fade_in"], serde_json::json!({"len": 0, "shape": "linear", "skip": 0}));
     assert_eq!(v["tracks"][0]["clips"][0]["fade_out"], serde_json::json!({"len": 4, "shape": "s_curve", "skip": 0}));
+    let absent = |o: &serde_json::Value, keys: &[&str]| keys.iter().all(|k| o.get(k).is_none());
+    assert!(absent(&v, &["master_rack", "markers"]));
+    assert!(absent(&v["tracks"][0], &["rack"]));
+    assert!(absent(&v["tracks"][0]["clips"][0], &["volume", "pan"]));
 }
 
 #[test]
@@ -332,7 +336,7 @@ fn wrong_format_or_version_is_a_parse_error() {
     ));
     assert!(parse_error(
         "version",
-        r#"{"format":"fm-studio-session","version":2,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
+        r#"{"format":"fm-studio-session","version":3,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
     ));
 }
 
@@ -534,4 +538,181 @@ fn a_clip_without_a_gain_key_loads_at_unity() {
     std::fs::write(&path, body).unwrap();
 
     assert_eq!(load_session(&path).unwrap().tracks[0].clips[0].gain, 1.0);
+}
+
+type ClipFields = (bool, u64, u64, u64, Fade, Fade, f32, Envelope, Envelope);
+
+fn clip_fields(c: &Clip) -> ClipFields {
+    (c.source.is_some(), c.offset, c.len, c.at, c.fade_in, c.fade_out, c.gain, c.volume.clone(), c.pan.clone())
+}
+
+fn assert_same(loaded: &Session, expected: &Session) {
+    assert_eq!((loaded.rate, loaded.channels, loaded.master), (expected.rate, expected.channels, expected.master));
+    assert_eq!(loaded.master_rack, expected.master_rack);
+    assert_eq!(loaded.markers, expected.markers);
+    assert_eq!(loaded.tracks.len(), expected.tracks.len());
+    for (l, e) in loaded.tracks.iter().zip(&expected.tracks) {
+        let mix = |t: &Track| (t.name.clone(), t.gain, t.pan, t.mute, t.solo, t.armed);
+        assert_eq!(mix(l), mix(e));
+        assert_eq!(l.rack, e.rack);
+        let clips = |t: &Track| t.clips.iter().map(clip_fields).collect::<Vec<_>>();
+        assert_eq!(clips(l), clips(e));
+    }
+    assert_close(&rendered(loaded), &rendered(expected));
+}
+
+#[test]
+fn a_0_2_era_file_loads_as_before() {
+    let dir = Dir::new("era-0-2");
+    let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(100, 0.07)]);
+    let path = dir.0.join("s.fmsession");
+    let body = r#"{"format":"fm-studio-session","version":1,"rate":48000,"channels":2,
+        "sources":[{"path":"a.wav"}],
+        "tracks":[{"name":"Vox","pan":-0.5,"mute":false,"solo":false,"armed":true,
+          "clips":[{"source":0,"offset":10,"len":50,"at":5,"fade_in":{"len":20,"shape":"s_curve"},"fade_out":{"len":80,"shape":"linear"}},
+                   {"source":null,"offset":0,"len":10,"at":55,"fade_in":{"len":0,"shape":"linear"},"fade_out":{"len":0,"shape":"linear"}}]},
+          {"name":"Bed","pan":0.0,"mute":false,"solo":false,"armed":false,"clips":[]}]}"#;
+    std::fs::write(&path, body).unwrap();
+
+    let loaded = load_session(&path).unwrap();
+
+    let mut expected = Session::empty(48_000, 2);
+    expected.add_track("Vox");
+    expected.add_track("Bed");
+    let vox = &mut expected.tracks[0];
+    vox.pan = -0.5;
+    vox.armed = true;
+    let mut first = clip(&a, 10, 50, 5);
+    first.fade_in = Fade { len: 20, shape: FadeShape::SCurve, skip: 0 };
+    first.fade_out = Fade { len: 50, shape: FadeShape::Linear, skip: 0 };
+    vox.clips = vec![first, Clip::silence(10, 55)];
+    assert_same(&loaded, &expected);
+}
+
+#[test]
+fn a_0_3_era_file_loads_as_before() {
+    let dir = Dir::new("era-0-3");
+    let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(100, 0.07), wave(100, 0.03)]);
+    let path = dir.0.join("s.fmsession");
+    let body = r#"{"format":"fm-studio-session","version":1,"rate":48000,"channels":2,"master_db":-6.0,
+        "sources":[{"path":"a.wav"}],
+        "tracks":[{"name":"Vox","gain_db":-3.0,"pan":0.25,"mute":false,"solo":true,"armed":false,
+          "clips":[{"source":0,"offset":0,"len":60,"at":0,"fade_in":{"len":30,"shape":"logarithmic","skip":10},
+                    "fade_out":{"len":5,"shape":"linear","skip":0},"gain_db":6.0},
+                   {"source":0,"offset":60,"len":40,"at":60,"fade_in":{"len":0,"shape":"linear","skip":0},
+                    "fade_out":{"len":0,"shape":"linear","skip":0},"gain_db":null}]}]}"#;
+    std::fs::write(&path, body).unwrap();
+
+    let loaded = load_session(&path).unwrap();
+
+    let mut expected = Session::empty(48_000, 2);
+    expected.master = db_to_gain(-6.0);
+    expected.add_track("Vox");
+    let vox = &mut expected.tracks[0];
+    (vox.gain, vox.pan, vox.solo) = (db_to_gain(-3.0), 0.25, true);
+    let mut first = clip(&a, 0, 60, 0);
+    first.fade_in = Fade { len: 30, shape: FadeShape::Logarithmic, skip: 10 };
+    first.fade_out = Fade { len: 5, shape: FadeShape::Linear, skip: 0 };
+    first.gain = db_to_gain(6.0);
+    vox.clips = vec![first, Clip { gain: 0.0, ..clip(&a, 60, 40, 60) }];
+    assert_same(&loaded, &expected);
+}
+
+fn print() -> Arc<NoisePrint> {
+    let power = (0..2).map(|c| (0..1025).map(|i| ((i + c) as f32 * 0.37).sin().abs() * 1e-3).collect()).collect();
+    Arc::new(NoisePrint::from_parts(48_000, power).unwrap())
+}
+
+fn points(points: &[(u64, f32)]) -> Envelope {
+    Envelope { points: points.iter().map(|&(pos, value)| Point { pos, value }).collect() }
+}
+
+#[test]
+fn version_2_round_trips_racks_envelopes_and_markers() {
+    let dir = Dir::new("v2");
+    let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(400, 0.05), wave(400, 0.02)]);
+    let mut s = Session::empty(48_000, 2);
+    s.add_track("Vox");
+    s.add_track("Bed");
+    let mut c = clip(&a, 100, 200, 0);
+    c.volume = points(&[(100, 1.0), (150, 0.25), (299, 1.7)]);
+    c.pan = points(&[(120, -0.4)]);
+    s.tracks[0].clips = vec![c, clip(&a, 0, 50, 200)];
+    let mut eq = EffectSettings::of(EffectKind::Eq);
+    eq.bands_on[2] = false;
+    let comp = s.insert_slot(RackTarget::Track(0), 0, EffectSettings::of(EffectKind::Compressor), None).unwrap();
+    s.insert_slot(RackTarget::Track(0), 1, EffectSettings::of(EffectKind::NoiseReduction), Some(print()));
+    s.insert_slot(RackTarget::Track(1), 0, eq, None);
+    s.insert_slot(RackTarget::Master, 0, EffectSettings::of(EffectKind::Limiter), None);
+    s.slot_mut(RackTarget::Track(0), comp).unwrap().bypass = true;
+    let intro = s.add_marker(30, 0);
+    s.rename_marker(intro, "Intro");
+    s.add_marker(10, 90);
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    assert_same(&loaded, &s);
+    assert_eq!(loaded.tracks[0].rack.slots[1].print.as_deref(), Some(&*print()));
+    let v = json(&path);
+    assert_eq!(v["tracks"][0]["rack"][0]["bypass"], true);
+    assert_eq!(v["tracks"][0]["rack"][1]["print"]["rate"], 48_000);
+    assert_eq!(v["tracks"][0]["clips"][0]["pan"][0]["pos"], 120);
+    assert!(v["tracks"][0]["clips"][1].get("volume").is_none());
+    assert_eq!(v["master_rack"][0]["effect"]["kind"], "limiter");
+    assert_eq!(v["markers"][1], serde_json::json!({"id": 1, "name": "Intro", "at": 30, "len": 0}));
+}
+
+fn v2(tracks: &str, rest: &str) -> String {
+    format!(
+        r#"{{"format":"fm-studio-session","version":2,"rate":48000,"channels":2,"master_db":0.0,"sources":[],
+        "tracks":[{tracks}]{rest}}}"#
+    )
+}
+
+fn track_json(extra: &str, volume: &str) -> String {
+    format!(
+        r#"{{"name":"t","gain_db":0.0,"pan":0.0,"mute":false,"solo":false,"armed":false{extra},
+        "clips":[{{"source":null,"offset":0,"len":10,"at":0,"fade_in":{{"len":0,"shape":"linear","skip":0}},
+        "fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0,"volume":[{volume}]}}]}}"#
+    )
+}
+
+const AMP: &str = r#"{"kind":"amplify","values":[0.0],"choice":0,"bands_on":[true,true,true,true,true]}"#;
+
+#[test]
+fn a_hand_written_version_2_file_loads() {
+    let rack = format!(r#","rack":[{{"id":4,"effect":{AMP},"bypass":false}}]"#);
+    let body = v2(&track_json(&rack, r#"{"pos":0,"value":0.5},{"pos":9,"value":1.0}"#), r#","markers":[]"#);
+
+    assert!(!parse_error("v2-ok", &body));
+}
+
+#[test]
+fn damaged_version_2_fields_are_parse_errors() {
+    let slot = |id: u64, values: &str, print: &str| {
+        format!(
+            r#"{{"id":{id},"effect":{{"kind":"amplify","values":[{values}],"choice":0,"bands_on":[true,true,true,true,true]}},"bypass":false{print}}}"#
+        )
+    };
+    let rack = |slots: &[String]| format!(r#","rack":[{}]"#, slots.join(","));
+    let plain = track_json("", "");
+    let master = format!(r#","master_rack":[{}]"#, slot(3, "0.0", ""));
+    let twins = r#","markers":[{"id":1,"name":"a","at":0,"len":0},{"id":1,"name":"b","at":5,"len":0}]"#;
+    let cases = [
+        ("unsorted", v2(&track_json("", r#"{"pos":5,"value":1.0},{"pos":4,"value":1.0}"#), "")),
+        ("same-pos", v2(&track_json("", r#"{"pos":5,"value":1.0},{"pos":5,"value":0.5}"#), "")),
+        ("infinite", v2(&track_json("", r#"{"pos":5,"value":1e39}"#), "")),
+        ("slot-ids", v2(&track_json(&rack(&[slot(1, "0.0", ""), slot(1, "0.0", "")]), ""), "")),
+        ("slot-ids-master", v2(&track_json(&rack(&[slot(3, "0.0", "")]), ""), &master)),
+        ("effect-value", v2(&track_json(&rack(&[slot(1, "1e39", "")]), ""), "")),
+        ("print", v2(&track_json(&rack(&[slot(1, "0.0", r#","print":{"rate":48000,"power":[[1.0,2.0]]}"#)]), ""), "")),
+        ("marker-far", v2(&plain, r#","markers":[{"id":1,"name":"a","at":1099511627776,"len":1}]"#)),
+        ("marker-ids", v2(&plain, twins)),
+        ("version-0", v2(&plain, "").replace(r#""version":2"#, r#""version":0"#)),
+    ];
+    for (name, body) in cases {
+        assert!(parse_error(name, &body), "{name} loaded");
+    }
 }
