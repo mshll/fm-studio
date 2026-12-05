@@ -28,7 +28,7 @@ The tag push builds and packs three packages with vpk:
 | Platform | Package |
 | --- | --- |
 | win | `Setup.exe` |
-| osx | arm64 `.pkg`, unsigned, ad-hoc signed |
+| osx | arm64 `.pkg` |
 | linux | x64 `AppImage` |
 
 It then publishes all of them to one GitHub release. The release has three channels: `win`, `osx` and `linux`, each with its own `releases.<channel>.json`. Assets:
@@ -131,15 +131,62 @@ $feed = "$env:TEMP\fm-feed"
 
 Do not commit a version bump made only for this test.
 
-## Unsigned builds
+## Code signing
 
-No build is code-signed.
+The `Release` workflow signs a platform only when that platform's secrets are set (repo Settings > Secrets and variables > Actions). Without them it packs unsigned (see [Unsigned builds](#unsigned-builds)).
+
+### Windows: Azure Artifact Signing
+
+vpk signs `Setup.exe` and the packed binaries through `--azureTrustedSignFile` and the signtool and Artifact Signing dlib that ship inside vpk. Artifact Signing was formerly called Trusted Signing.
+
+One-time setup, in the Azure portal ([Velopack guide](https://docs.velopack.io/packaging/signing#signing-via-azure-artifact-signing)):
+
+1. An Azure account with an active subscription. Register the `Microsoft.CodeSigning` resource provider.
+2. Create an Artifact Signing account. Note its name and region endpoint, e.g. `https://eus.codesigning.azure.net`.
+3. Complete identity validation, then create a Public Trust certificate profile.
+4. Register an app in Microsoft Entra ID and create a client secret for it. Give the app the "Artifact Signing Certificate Profile Signer" role on the signing account.
+
+| Secret | Value |
+| --- | --- |
+| `AZURE_TENANT_ID` | Directory (tenant) ID of the Entra app |
+| `AZURE_CLIENT_ID` | Application (client) ID of the Entra app |
+| `AZURE_CLIENT_SECRET` | The app's client secret. Its presence turns signing on |
+| `AZURE_SIGNING_ENDPOINT` | Endpoint of the signing account's region |
+| `AZURE_SIGNING_ACCOUNT` | Signing account name |
+| `AZURE_SIGNING_PROFILE` | Certificate profile name |
+
+A certificate from another vendor works too: pass its signtool arguments to `vpk pack` with `--signParams`, e.g. `--signParams "/f C:\path\cert.pfx /p <password> /fd SHA256 /tr http://timestamp.digicert.com /td SHA256"`. Most vendors no longer issue a downloadable `.pfx`, so CI uses Artifact Signing.
+
+### macOS: Developer ID and notarization
+
+vpk signs the app with the Developer ID Application identity, signs the `.pkg` with the Developer ID Installer identity, and notarizes both with Apple.
+
+One-time setup ([Velopack guide](https://docs.velopack.io/packaging/signing#signing--notarizing-on-osx)):
+
+1. Join the Apple Developer Program.
+2. In [Certificates](https://developer.apple.com/account/resources/certificates), create a "Developer ID Application" and a "Developer ID Installer" certificate. Install both on a Mac.
+3. In Keychain Access > My Certificates, export each one as a `.p12`, with one password for both. Encode each: `base64 -i cert.p12 | pbcopy`.
+4. Create an app-specific password for your Apple ID at [account.apple.com](https://account.apple.com) > Sign-In and Security.
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_APP_P12_BASE64` | Base64 of the Developer ID Application `.p12`. Its presence turns signing on |
+| `MACOS_INSTALLER_P12_BASE64` | Base64 of the Developer ID Installer `.p12` |
+| `MACOS_P12_PASSWORD` | The `.p12` export password |
+| `APPLE_SIGNING_NAME` | The name in the certificates without the team, e.g. `Jane Doe` for "Developer ID Application: Jane Doe (AB12CD34EF)" |
+| `APPLE_ID` | The Apple ID email |
+| `APPLE_APP_PASSWORD` | The app-specific password |
+| `APPLE_TEAM_ID` | Team ID from [Membership details](https://developer.apple.com/account#MembershipDetailsCard) |
+
+The workflow imports the certificates into a temporary keychain and deletes it at the end of the job.
+
+### Unsigned builds
+
+Without the secrets, Windows builds are unsigned and macOS builds are ad-hoc signed.
 
 - Windows: on the first run of Setup.exe, SmartScreen shows "Windows protected your PC". Click "More info", then "Run anyway".
 - macOS: Gatekeeper blocks the first open of the downloaded `.pkg`. Open System Settings > Privacy & Security, scroll to the message about FM Studio (or the `.pkg`) and click "Open Anyway".
 - Linux: no signing step. Run `chmod +x FMStudio.AppImage`, then start it. It needs libasound2 (ALSA). Desktop distros have it.
-
-To sign Windows builds later, pass `--signParams` to `vpk pack`.
 
 ## Update source
 
