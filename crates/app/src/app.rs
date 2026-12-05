@@ -1,6 +1,6 @@
 use crate::editor::{Selection, Viewport, timecode};
 use crate::update::{self, Update};
-use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, Tx, Waker};
+use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, QuitResponse, Tx, Waker};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,6 +66,7 @@ impl Shared {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pending {
     Close,
+    Quit,
     Open(PathBuf),
     Update,
 }
@@ -280,22 +281,30 @@ impl State {
     }
 
     pub fn close_request(&mut self, tx: &mut Tx) -> CloseResponse {
+        if self.may_leave(Pending::Close, tx) { CloseResponse::Close } else { CloseResponse::Defer }
+    }
+
+    pub fn quit_request(&mut self, tx: &mut Tx) -> QuitResponse {
+        if self.may_leave(Pending::Quit, tx) { QuitResponse::Quit } else { QuitResponse::Defer }
+    }
+
+    fn may_leave(&mut self, action: Pending, tx: &mut Tx) -> bool {
         match close_step(self.saving, self.is_dirty()) {
-            CloseStep::Close => return CloseResponse::Close,
+            CloseStep::Close => return true,
             CloseStep::AfterSave => {
-                self.pending = Some(Pending::Close);
-                return CloseResponse::Defer;
+                self.pending = Some(action);
+                return false;
             }
             CloseStep::Ask => {}
         }
         match self.ask() {
             Answer::Save => {
-                self.pending = Some(Pending::Close);
+                self.pending = Some(action);
                 self.save(tx);
-                CloseResponse::Defer
+                false
             }
-            Answer::Discard => CloseResponse::Close,
-            Answer::Cancel => CloseResponse::Defer,
+            Answer::Discard => true,
+            Answer::Cancel => false,
         }
     }
 
@@ -316,6 +325,7 @@ impl State {
     fn run(&mut self, action: Pending, tx: &mut Tx) {
         match action {
             Pending::Close => tx.close_window(),
+            Pending::Quit => tx.quit(),
             Pending::Open(path) => self.open(path),
             Pending::Update => self.restart_to_update(),
         }

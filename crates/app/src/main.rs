@@ -13,7 +13,8 @@ mod wave;
 
 use app::{Pending, State};
 use keys::Command;
-use rune::{App, AppSpec, CloseResponse, Key, KeyEvent, LaunchArgs, Tx, Waker};
+use rune::{App, AppSpec, CloseResponse, Key, KeyEvent, LaunchArgs, QuitResponse, Tx, Waker};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -93,6 +94,16 @@ fn on_close_request(s: &mut State, tx: &mut Tx) -> CloseResponse {
     s.close_request(tx)
 }
 
+fn on_quit_request(s: &mut State, tx: &mut Tx) -> QuitResponse {
+    s.quit_request(tx)
+}
+
+fn on_open_files(s: &mut State, paths: &[PathBuf], tx: &mut Tx) {
+    if let Some(path) = paths.iter().find(|p| p.is_file()) {
+        s.request(Pending::Open(path.clone()), tx);
+    }
+}
+
 fn main() {
     update::startup();
     if !rune::single_instance(INSTANCE_ID) {
@@ -107,7 +118,9 @@ fn main() {
         on_key: Some(on_key),
         ..AppSpec::new("FM Studio", (1280.0, 760.0), init, view::view)
     })
-    .on_close_request(on_close_request);
+    .on_close_request(on_close_request)
+    .on_quit_request(on_quit_request)
+    .on_open_files(on_open_files);
     let window = app.handle();
     app.on_open_args(move |s: &mut State, launch: LaunchArgs, tx: &mut Tx| {
         window.open();
