@@ -81,3 +81,39 @@ fn pan_fills_from_the_centre() {
     assert_eq!(pan_span(-100.0), [0.0, 0.5]);
     assert_eq!(pan_span(50.0), [0.5, 0.75]);
 }
+
+fn fade(len: u64, skip: u64) -> Fade {
+    Fade { len, shape: FadeShape::Linear, skip }
+}
+
+#[test]
+fn a_cut_fade_in_starts_part_way_up_its_curve() {
+    let curve = fade_in_curve(fade(101, 50), 200, 4);
+    assert_eq!(curve.first(), Some(&[0.0, 0.5]));
+    assert_eq!(curve.last(), Some(&[51.0, 1.0]));
+}
+
+#[test]
+fn a_fade_longer_than_its_clip_keeps_its_slope_and_stops_short() {
+    let curve = fade_in_curve(fade(201, 0), 100, 4);
+    assert_eq!(curve.first(), Some(&[0.0, 0.0]));
+    assert_eq!(curve.last(), Some(&[100.0, 0.5]));
+    let out = fade_out_curve(fade(201, 0), 100, 4);
+    assert_eq!(out.first().map(|p| (p[0], (p[1] * 1000.0).round())), Some((0.0, 495.0)));
+    assert_eq!(out.last(), Some(&[100.0, 0.0]));
+}
+
+#[test]
+fn a_cut_fade_out_ends_above_silence_at_the_clip_end() {
+    let out = fade_out_curve(fade(101, 50), 200, 4);
+    assert_eq!(out.first(), Some(&[149.0, 1.0]));
+    assert_eq!(out.last().map(|p| (p[0], (p[1] * 1000.0).round())), Some((200.0, 490.0)));
+}
+
+#[test]
+fn a_fade_handle_sits_where_the_visible_curve_ends() {
+    let mut t = track(0, 0);
+    t.clips[0].fade_in = fade(80, 30);
+    t.clips[0].fade_out = fade(500, 400);
+    assert_eq!(handles(&t.clips[0], &viewport()), [150.0, 200.0]);
+}
