@@ -159,7 +159,7 @@ A certificate from another vendor works too: pass its signtool arguments to `vpk
 
 ### macOS: Developer ID and notarization
 
-vpk signs the app with the Developer ID Application identity, signs the `.pkg` with the Developer ID Installer identity, and notarizes both with Apple.
+vpk signs the app with the Developer ID Application identity, signs the `.pkg` with the Developer ID Installer identity, and notarizes both with Apple. Signed builds run with the hardened runtime and the entitlements in `.github/fm-studio.entitlements`: microphone input, and third-party plugins.
 
 One-time setup ([Velopack guide](https://docs.velopack.io/packaging/signing#signing--notarizing-on-osx)):
 
