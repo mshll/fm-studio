@@ -2,7 +2,7 @@ use crate::app::{Doc, Pending, State, file_name};
 use crate::editor::timecode;
 use crate::theme;
 use crate::wave::{self, WaveView};
-use rune::{Cx, El, FileDialogOptions, LineCap, Phase, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo, row, text};
+use rune::{Cx, El, FileDialogOptions, KeyPlatform, Keybind, LineCap, Phase, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo, row, text};
 use std::sync::Arc;
 
 const TICK_STEPS: [f64; 22] = [
@@ -185,7 +185,7 @@ fn body(s: &State) -> El {
         (None, None, Some(e)) => area.center().child(text(e.clone()).font(theme::BODY).color(theme::DANGER)),
         (None, None, None) => area
             .center()
-            .child(text("Drop an audio file here, or press Ctrl+O").font(theme::BODY).color(theme::INK_DIM)),
+            .child(text(empty_hint(KeyPlatform::current())).font(theme::BODY).color(theme::INK_DIM)),
         (Some(doc), None, _) => area.child(waveform(s, doc)),
     }
 }
@@ -291,6 +291,10 @@ fn with_update(s: &State, bar: El) -> El {
         .on_press_tx(|s: &mut State, tx: &mut Tx| s.request_update(tx))
         .child(text("Restart to update").font(theme::SMALL).color(theme::INK));
     bar.child(note.into_iter().fold(row().gap(6.0).items_center(), El::child).child(restart))
+}
+
+pub fn empty_hint(platform: KeyPlatform) -> String {
+    format!("Drop an audio file here, or press {}", Keybind::new("mod+o").label_on(platform))
 }
 
 #[derive(Debug, PartialEq)]
