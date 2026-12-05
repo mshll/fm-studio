@@ -69,6 +69,14 @@ impl Biquad {
         Biquad::new([b, -(1.0 + cos), b], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
     }
 
+    pub(crate) fn identity() -> Biquad {
+        Biquad::new([1.0, 0.0, 0.0], [1.0, 0.0, 0.0])
+    }
+
+    pub(crate) fn retune(&mut self, to: &Biquad) {
+        (self.b0, self.b1, self.b2, self.a1, self.a2) = (to.b0, to.b1, to.b2, to.a1, to.a2);
+    }
+
     pub fn process(&mut self, x: f32) -> f32 {
         let x = f64::from(x);
         let y = self.b0 * x + self.z1;

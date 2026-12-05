@@ -175,42 +175,50 @@ impl EffectSettings {
         FADE_SHAPES.get(self.choice).copied().unwrap_or(FadeShape::Linear)
     }
 
+    pub(crate) fn amplify(&self) -> Amplify {
+        Amplify { gain_db: self.value(0) }
+    }
+
+    pub(crate) fn compressor(&self) -> Compressor {
+        let mut c = Compressor::default();
+        c.threshold_db = self.value(0);
+        c.ratio = self.value(1);
+        c.attack_ms = self.value(2);
+        c.release_ms = self.value(3);
+        c.makeup_db = self.value(4);
+        c
+    }
+
+    pub(crate) fn limiter(&self) -> Limiter {
+        let mut l = Limiter::default();
+        l.ceiling_db = self.value(0);
+        l.input_gain_db = self.value(1);
+        l.lookahead_ms = self.value(2);
+        l.release_ms = self.value(3);
+        l
+    }
+
+    pub(crate) fn noise(&self, print: Arc<NoisePrint>) -> NoiseReduction {
+        NoiseReduction::new(print, self.value(0), self.value(1) / 100.0)
+    }
+
+    pub(crate) fn hum(&self) -> HumRemoval {
+        let mut h = HumRemoval::default();
+        h.mains = if self.choice == 1 { Mains::Hz60 } else { Mains::Hz50 };
+        h.harmonics = self.value(0).round() as usize;
+        h.q = self.value(1);
+        h
+    }
+
     pub fn effect(&self, print: Option<Arc<NoisePrint>>) -> Option<Box<dyn Effect>> {
         Some(match self.kind {
-            EffectKind::Amplify => Box::new(Amplify { gain_db: self.value(0) }),
+            EffectKind::Amplify => Box::new(self.amplify()),
             EffectKind::FadeIn => Box::new(FadeIn::new(self.shape())),
             EffectKind::FadeOut => Box::new(FadeOut::new(self.shape())),
-            EffectKind::Compressor => {
-                let mut c = Compressor::default();
-                c.threshold_db = self.value(0);
-                c.ratio = self.value(1);
-                c.attack_ms = self.value(2);
-                c.release_ms = self.value(3);
-                c.makeup_db = self.value(4);
-                Box::new(c)
-            }
-            EffectKind::Limiter => {
-                let mut l = Limiter::default();
-                l.ceiling_db = self.value(0);
-                l.input_gain_db = self.value(1);
-                l.lookahead_ms = self.value(2);
-                l.release_ms = self.value(3);
-                Box::new(l)
-            }
-            EffectKind::NoiseReduction => {
-                let mut n = NoiseReduction::default();
-                n.print = print?;
-                n.reduction_db = self.value(0);
-                n.sensitivity = self.value(1) / 100.0;
-                Box::new(n)
-            }
-            EffectKind::Hum => {
-                let mut h = HumRemoval::default();
-                h.mains = if self.choice == 1 { Mains::Hz60 } else { Mains::Hz50 };
-                h.harmonics = self.value(0).round() as usize;
-                h.q = self.value(1);
-                Box::new(h)
-            }
+            EffectKind::Compressor => Box::new(self.compressor()),
+            EffectKind::Limiter => Box::new(self.limiter()),
+            EffectKind::NoiseReduction => Box::new(self.noise(print?)),
+            EffectKind::Hum => Box::new(self.hum()),
             EffectKind::Eq => Box::new(self.eq()),
             EffectKind::Invert => Box::new(Invert),
             _ => return None,

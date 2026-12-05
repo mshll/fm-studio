@@ -1,5 +1,5 @@
-use super::{Effect, Planar};
-use crate::{Session, Span, db_to_gain, render_all};
+use super::{Effect, Live, Planar};
+use crate::{EffectSettings, Session, Span, db_to_gain, render_all};
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use std::f32::consts::TAU;
@@ -7,6 +7,7 @@ use std::fmt;
 use std::sync::Arc;
 
 const SIZE: usize = 2048;
+pub(crate) const NOISE_LATENCY: u64 = SIZE as u64;
 const HOP: usize = SIZE / 4;
 const BINS: usize = SIZE / 2 + 1;
 const OVERLAP_GAIN: f32 = 1.5;
@@ -99,11 +100,11 @@ impl Effect for NoiseReduction {
     }
 
     fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
-        self.gate = (self.print.rate == rate && !self.print.power.is_empty()).then(|| self.gate(rate, channels));
+        self.gate = self.live(rate).then(|| self.gate(rate, channels));
     }
 
     fn latency(&self) -> u64 {
-        if self.gate.is_some() { SIZE as u64 } else { 0 }
+        if self.gate.is_some() { NOISE_LATENCY } else { 0 }
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
@@ -115,14 +116,55 @@ impl Effect for NoiseReduction {
     }
 }
 
+impl Live for NoiseReduction {
+    fn retune(&mut self, settings: &EffectSettings, _rate: u32) {
+        let from = settings.noise(self.print.clone());
+        (self.reduction_db, self.sensitivity) = (from.reduction_db, from.sensitivity);
+        let (factor, floor) = (self.factor(), self.floor());
+        if let Some(gate) = &mut self.gate {
+            gate.floor = floor;
+            for (c, lane) in gate.lanes.iter_mut().enumerate() {
+                let power = &self.print.power[c % self.print.power.len()];
+                lane.threshold.iter_mut().zip(power).for_each(|(t, p)| *t = p * factor);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        if let Some(gate) = &mut self.gate {
+            for lane in &mut gate.lanes {
+                lane.input.fill(0.0);
+                lane.output.fill(0.0);
+                lane.gains.fill(gate.floor);
+                lane.fill = SIZE - HOP;
+            }
+        }
+    }
+}
+
 impl NoiseReduction {
+    pub(crate) fn new(print: Arc<NoisePrint>, reduction_db: f32, sensitivity: f32) -> NoiseReduction {
+        NoiseReduction { print, reduction_db, sensitivity, gate: None }
+    }
+
+    pub(crate) fn live(&self, rate: u32) -> bool {
+        self.print.rate == rate && !self.print.power.is_empty()
+    }
+
+    fn factor(&self) -> f32 {
+        db_to_gain(2.0 * SENSITIVITY_DB * self.sensitivity.clamp(0.0, 1.0))
+    }
+
+    fn floor(&self) -> f32 {
+        -self.reduction_db.max(0.0)
+    }
+
     fn gate(&self, rate: u32, channels: usize) -> Gate {
         let mut planner = RealFftPlanner::<f32>::new();
         let forward = planner.plan_fft_forward(SIZE);
         let inverse = planner.plan_fft_inverse(SIZE);
         let scratch = vec![Complex::default(); forward.get_scratch_len().max(inverse.get_scratch_len())];
-        let factor = db_to_gain(2.0 * SENSITIVITY_DB * self.sensitivity.clamp(0.0, 1.0));
-        let floor = -self.reduction_db.max(0.0);
+        let (factor, floor) = (self.factor(), self.floor());
         let lanes = (0..channels)
             .map(|c| Lane {
                 threshold: self.print.power[c % self.print.power.len()].iter().map(|p| p * factor).collect(),
