@@ -82,7 +82,7 @@ fn every_format_decodes_at_the_input_rate_and_exact_length() {
     let formats = [
         ExportFormat::Wav(WavFormat::Int16),
         ExportFormat::Wav(WavFormat::Float32),
-        ExportFormat::Mp3(Mp3Mode::Cbr(192)),
+        ExportFormat::Mp3(Mp3Mode::Vbr(0)),
         ExportFormat::Mp3(Mp3Mode::Cbr(320)),
         ExportFormat::Mp3(Mp3Mode::Vbr(2)),
         ExportFormat::Flac { bits: 16 },
@@ -109,7 +109,7 @@ fn lossy_formats_keep_the_loudness_of_the_input() {
     let want = loudness(&input, Span::at(0));
     let dir = dir("lossy");
     for format in [
-        ExportFormat::Mp3(Mp3Mode::Cbr(128)),
+        ExportFormat::Mp3(Mp3Mode::Vbr(6)),
         ExportFormat::Mp3(Mp3Mode::Cbr(320)),
         ExportFormat::Mp3(Mp3Mode::Vbr(4)),
         ExportFormat::Vorbis { quality: 3.0 },
@@ -171,7 +171,7 @@ fn flac_holds_96_khz_and_refuses_higher_rates_before_writing() {
 #[test]
 fn mp3_at_low_mpeg_rates_decodes_to_the_exact_length() {
     let dir = dir("mp3-low");
-    for rate in [8_000, 16_000, 22_050, 32_000] {
+    for rate in [8_000, 16_000, 22_050, 24_000] {
         for frames in [1, 577, 20_001] {
             let peaks = exported(&tone(rate, frames, 1), ExportFormat::Mp3(Mp3Mode::Cbr(64)), &dir);
 
@@ -186,7 +186,7 @@ fn mp3_above_48_khz_decodes_resampled_to_48_khz() {
     for (rate, to) in [(96_000, 48_000), (88_200, 44_100)] {
         let input = tone(rate, 50_001, 2);
 
-        let peaks = exported(&input, ExportFormat::Mp3(Mp3Mode::Cbr(256)), &dir);
+        let peaks = exported(&input, ExportFormat::Mp3(Mp3Mode::Cbr(320)), &dir);
 
         let frames = Resampler::output_frames(rate, to, 50_001) as usize;
         assert_eq!((peaks.data().rate, peaks.data().frames()), (to, frames), "{rate}");
@@ -197,12 +197,55 @@ fn mp3_above_48_khz_decodes_resampled_to_48_khz() {
 fn mp3_refuses_more_than_two_channels_before_writing() {
     let dir = dir("mp3-surround");
     let path = dir.join("out.mp3");
-    let mp3 = settings(ExportFormat::Mp3(Mp3Mode::Cbr(192)));
+    let mp3 = settings(ExportFormat::Mp3(Mp3Mode::Cbr(320)));
 
     let err = export(&tone(48_000, 1_000, 3), Span::between(0, 1_000), &mp3, &path, &mut |_| true);
 
     assert!(matches!(err, Err(ExportError::Unsupported(_))), "{err:?}");
     assert!(files(&dir).is_empty());
+}
+
+#[test]
+fn mp3_constant_bitrates_that_buffer_the_whole_stream_are_refused_before_writing() {
+    let dir = dir("mp3-buffered");
+    let input = tone(44_100, 1_000, 2);
+    for kbps in [64, 128, 192, 256] {
+        let mp3 = settings(ExportFormat::Mp3(Mp3Mode::Cbr(kbps)));
+
+        let err = export(&input, whole(&input), &mp3, &dir.join("out.mp3"), &mut |_| true);
+
+        assert!(matches!(err, Err(ExportError::Unsupported(_))), "{kbps}: {err:?}");
+    }
+    assert!(files(&dir).is_empty());
+}
+
+#[test]
+fn every_format_streams_to_disk_while_encoding() {
+    let input = tone(44_100, 441_000, 2);
+    let dir = dir("streaming");
+    for format in [
+        ExportFormat::Wav(WavFormat::Int16),
+        ExportFormat::Mp3(Mp3Mode::Cbr(320)),
+        ExportFormat::Mp3(Mp3Mode::Vbr(4)),
+        ExportFormat::Flac { bits: 16 },
+        ExportFormat::Vorbis { quality: 6.0 },
+    ] {
+        let path = dir.join(format!("out.{}", format.extension()));
+        let tmp = temp_path(&path);
+        let mut halfway = None;
+
+        export(&input, whole(&input), &settings(format), &path, &mut |f| {
+            if f >= 0.5 && halfway.is_none() {
+                halfway = Some(std::fs::metadata(&tmp).unwrap().len());
+            }
+            true
+        })
+        .unwrap();
+
+        let total = std::fs::metadata(&path).unwrap().len();
+        let halfway = halfway.unwrap_or_default();
+        assert!(halfway * 4 > total, "{format:?}: {halfway} of {total} bytes on disk halfway");
+    }
 }
 
 #[test]
@@ -345,7 +388,7 @@ fn cancelling_leaves_no_file_in_any_format_or_pass() {
     let leveled = Some(LoudnessPreset::Broadcast.target(DEFAULT_CEILING_DBTP));
     for (format, loudness) in [
         (ExportFormat::Wav(WavFormat::Int24), None),
-        (ExportFormat::Mp3(Mp3Mode::Cbr(192)), None),
+        (ExportFormat::Mp3(Mp3Mode::Cbr(320)), None),
         (ExportFormat::Flac { bits: 16 }, None),
         (ExportFormat::Vorbis { quality: 6.0 }, None),
         (ExportFormat::Flac { bits: 24 }, leveled),

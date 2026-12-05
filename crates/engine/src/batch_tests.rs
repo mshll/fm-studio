@@ -156,7 +156,7 @@ fn cancelling_stops_the_run_and_leaves_no_partial_output() {
     let cancel = AtomicBool::new(false);
 
     let report = run_batch(
-        &settings(inputs(&input_dir), &out_dir, ExportFormat::Mp3(crate::Mp3Mode::Cbr(128))),
+        &settings(inputs(&input_dir), &out_dir, ExportFormat::Mp3(crate::Mp3Mode::Cbr(320))),
         &mut Ok,
         &mut |p| {
             if p.file == 1 && p.fraction > 0.4 {
