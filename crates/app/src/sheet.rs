@@ -1,4 +1,4 @@
-use crate::a1_shim::LatencyReport;
+use crate::app::LatencyReport;
 use crate::app::{Mode, Shared, State, file_name};
 use crate::dialog::{Configure, Dialog, Kind, Param, Values};
 use crate::fx::Outcome;
