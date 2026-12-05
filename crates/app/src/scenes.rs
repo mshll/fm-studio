@@ -1,15 +1,25 @@
-use crate::app::{AudioMode, Mode, State};
+use crate::app::{Announce, AudioMode, Mode, State};
 use crate::dialog::{Dialog, Kind};
-use fm_studio_engine::{Clip, Fade, FadeShape, PeakBuilder, Peaks, SampleWriter, Session, Track};
+use crate::recovery;
+use fm_studio_engine::{Clip, Fade, FadeShape, PeakBuilder, Peaks, SampleWriter, Session, Span, Track};
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
 type Scene = (&'static str, fn(&mut State));
 type Lane = (&'static str, Voice, f32, &'static [(f32, f32, f32)]);
 
-pub const SCENES: &[Scene] = &[("record", record), ("effect", effect), ("multitrack", multitrack)];
+pub const SCENES: &[Scene] = &[
+    ("record", record),
+    ("record-resample", record_resample),
+    ("effect", effect),
+    ("multitrack", multitrack),
+    ("crash-edit", crash_edit),
+    ("crash-record", crash_record),
+    ("crash-recover", crash_recover),
+];
 
 const RATE: u32 = 48_000;
+const CD_RATE: u32 = 44_100;
 const BLOCK: usize = 4_096;
 
 struct Noise(u32);
@@ -50,8 +60,12 @@ fn sample(voice: Voice, t: f32, noise: &mut Noise) -> f32 {
 }
 
 fn generate(voice: Voice, seconds: f32, channels: usize) -> Option<Arc<Peaks>> {
-    let frames = (seconds * RATE as f32) as usize;
-    let mut writer = SampleWriter::new(RATE, channels).ok()?;
+    generate_at(RATE, voice, seconds, channels)
+}
+
+fn generate_at(rate: u32, voice: Voice, seconds: f32, channels: usize) -> Option<Arc<Peaks>> {
+    let frames = (seconds * rate as f32) as usize;
+    let mut writer = SampleWriter::new(rate, channels).ok()?;
     let mut peaks = PeakBuilder::new(channels);
     let mut noise = Noise(7);
     let mut planar = vec![vec![0.0f32; BLOCK]; channels];
@@ -59,7 +73,7 @@ fn generate(voice: Voice, seconds: f32, channels: usize) -> Option<Arc<Peaks>> {
     while done < frames {
         let n = (frames - done).min(BLOCK);
         for i in 0..n {
-            let t = (done + i) as f32 / RATE as f32;
+            let t = (done + i) as f32 / rate as f32;
             let v = sample(voice, t, &mut noise);
             for (c, ch) in planar.iter_mut().enumerate() {
                 ch[i] = v * (1.0 - 0.1 * c as f32);
@@ -81,6 +95,65 @@ fn record(s: &mut State) {
     }
     s.cursor = 3 * u64::from(RATE);
     s.record();
+}
+
+fn record_resample(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    if let Some(take) = generate_at(CD_RATE, Voice::Speech { pitch: 130.0, seed: 1 }, 6.0, 2) {
+        s.load_generated("Interview 44k.wav", take);
+    }
+    s.cursor = 3 * u64::from(CD_RATE);
+    s.record();
+}
+
+fn crash_edit(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let Some(take) = generate(Voice::Speech { pitch: 130.0, seed: 2 }, 6.0, 2) else { return };
+    s.load_generated("Crash edit.wav", take);
+    s.selection = Some(Span::between(0, u64::from(RATE)));
+    s.delete();
+    s.announce = Some(Announce::Autosaved);
+}
+
+fn crash_record(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let mut session = Session::empty(CD_RATE, 2);
+    let mut track = Track::new("Host");
+    if let Some(source) = generate_at(CD_RATE, Voice::Speech { pitch: 120.0, seed: 5 }, 3.0, 2) {
+        track.clips.push(Clip::whole(source, 0));
+    }
+    track.armed = true;
+    session.tracks.push(track);
+    s.multi.set_session(session, None);
+    s.set_mode(Mode::Multitrack);
+    s.set_latency_ms(25);
+    s.multi.cursor = u64::from(CD_RATE);
+    s.record();
+    s.announce = Some(Announce::BackedUp);
+}
+
+fn crash_recover(s: &mut State) {
+    let found = s.data_dir.as_deref().map(recovery::found).unwrap_or_default();
+    let Some(dir) = found.first() else {
+        println!("RECOVERED nothing");
+        return;
+    };
+    s.recover(dir);
+    let wave = s.doc.as_ref().map_or((0, false), |d| (d.frames(), d.document.is_dirty()));
+    let take = s.multi.session().and_then(|m| {
+        let clips = &m.tracks.first()?.clips;
+        let bed = clips.first()?.source.clone()?;
+        let take = clips.iter().find(|c| c.source.as_ref().is_some_and(|x| !Arc::ptr_eq(x, &bed)))?;
+        Some((take.at, take.len, m.rate))
+    });
+    let (at, len, rate) = take.unwrap_or_default();
+    println!(
+        "RECOVERED wave_frames={} wave_dirty={} multi_dirty={} take_at={at} take_len={len} rate={rate} left={}",
+        wave.0,
+        wave.1,
+        s.multi.is_dirty(),
+        dir.exists()
+    );
 }
 
 fn effect(s: &mut State) {
