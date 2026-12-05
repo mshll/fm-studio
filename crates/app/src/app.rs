@@ -223,6 +223,7 @@ impl State {
             multi::open_session(self, path);
             return;
         }
+        self.set_mode(Mode::Waveform);
         self.opening = Some(path.clone());
         self.error = None;
         let shared = self.shared.clone();
