@@ -68,6 +68,44 @@ fn a_narrow_clip_is_all_body() {
     assert_eq!(hit(&track(0, 0), &v, 5.5, 40.0, LANE_H), Some((0, Part::Body)));
 }
 
+fn on_volume() -> f32 {
+    envelope_edit::y_of(Line::Volume, 1.0, LANE_H)
+}
+
+#[test]
+fn a_press_on_the_line_at_a_clip_edge_trims_the_clip() {
+    let t = track(0, 0);
+
+    assert_eq!(target(&t, &viewport(), 102.0, on_volume(), LANE_H, false), Target::Clip(Some((0, Part::Start))));
+    assert_eq!(target(&t, &viewport(), 298.0, on_volume(), LANE_H, false), Target::Clip(Some((0, Part::End))));
+}
+
+#[test]
+fn a_press_on_the_line_away_from_the_edges_adds_a_point() {
+    let t = track(0, 0);
+
+    assert_eq!(
+        target(&t, &viewport(), 200.0, on_volume(), LANE_H, false),
+        Target::Envelope(envelope_edit::Hit { clip: 0, line: Line::Volume, point: None })
+    );
+}
+
+#[test]
+fn a_press_on_the_body_off_the_line_moves_the_clip() {
+    assert_eq!(target(&track(0, 0), &viewport(), 200.0, 60.0, LANE_H, false), Target::Clip(Some((0, Part::Body))));
+}
+
+#[test]
+fn a_point_at_a_clip_edge_is_grabbed_before_the_edge() {
+    let mut t = track(0, 0);
+    t.clips[0].volume.insert(2, 1.0);
+
+    assert_eq!(
+        target(&t, &viewport(), 102.0, on_volume(), LANE_H, false),
+        Target::Envelope(envelope_edit::Hit { clip: 0, line: Line::Volume, point: Some(0) })
+    );
+}
+
 #[test]
 fn volume_fills_from_the_left_by_db() {
     assert_eq!(volume_frac(MIN_DB), 0.0);
