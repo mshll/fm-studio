@@ -186,7 +186,7 @@ fn text(t: &str) -> KeyEvent {
 #[test]
 fn key_repeat_never_toggles_play_record_or_loop() {
     let shift_space = KeyEvent { key: Key::Text(" ".into()), mods: Mods { shift: true, ..Mods::default() } };
-    for e in [text(" "), shift_space, text("l"), text("L"), chord('l', false)] {
+    for e in [text(" "), shift_space, chord('l', false)] {
         assert!(ignores_repeat(&e, true), "{e:?}");
         assert!(!ignores_repeat(&e, false), "{e:?}");
     }
@@ -198,4 +198,10 @@ fn key_repeat_still_nudges() {
         assert!(!ignores_repeat(&plain(key), true));
     }
     assert!(!ignores_repeat(&text("="), true));
+}
+
+#[test]
+fn plain_l_is_left_free_for_audition_shuttle() {
+    assert!(!is_toggle(&text("l")));
+    assert_eq!(command(&text("l")), None);
 }
