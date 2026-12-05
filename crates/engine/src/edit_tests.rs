@@ -1,5 +1,5 @@
 use super::*;
-use crate::{AudioData, Peaks, Track, render_all};
+use crate::{AudioData, FadeShape, Peaks, Track, render_all};
 use std::sync::Arc;
 
 fn source(values: impl Iterator<Item = f32>) -> Arc<Peaks> {
@@ -10,7 +10,7 @@ fn two_clips() -> Session {
     let mut track = Track::new("a");
     track.clips.push(Clip::whole(source((1..=10).map(|v| v as f32)), 0));
     track.clips.push(Clip::whole(source((101..=110).map(|v| v as f32)), 10));
-    Session { rate: 48_000, channels: 1, tracks: vec![track] }
+    Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 }
 }
 
 fn timeline() -> Vec<f32> {
@@ -25,7 +25,7 @@ fn rendered(session: &Session) -> Vec<f32> {
 
 fn rendered_clipboard(clipboard: &Clipboard) -> Vec<f32> {
     let tracks = clipboard.tracks.iter().map(|clips| Track { clips: clips.clone(), ..Track::new("c") }).collect();
-    let mut out = rendered(&Session { rate: clipboard.rate, channels: 1, tracks });
+    let mut out = rendered(&Session { rate: clipboard.rate, channels: 1, tracks, master: 1.0 });
     out.resize(clipboard.len as usize, 0.0);
     out
 }
@@ -198,4 +198,31 @@ fn reversed_spans_act_like_their_forward_twins() {
     assert_eq!(pasted, Span::between(4, 9));
     assert_eq!(rendered(&session), expected);
     assert_invariant(&session);
+}
+
+fn faded_clip() -> Session {
+    let mut session = two_clips();
+    let clip = &mut session.tracks[0].clips[0];
+    clip.fade_in = Fade { len: 3, shape: FadeShape::Logarithmic };
+    clip.fade_out = Fade { len: 2, shape: FadeShape::SCurve };
+    session
+}
+
+#[test]
+fn a_split_piece_keeps_only_the_fades_at_the_original_ends() {
+    let mut session = faded_clip();
+    session.delete(Span::between(4, 6));
+
+    let clips = &session.tracks[0].clips;
+    assert_eq!((clips[0].fade_in.len, clips[0].fade_out), (3, Fade::NONE));
+    assert_eq!((clips[1].fade_in, clips[1].fade_out.len), (Fade::NONE, 2));
+    assert_eq!((clips[2].fade_in, clips[2].fade_out), (Fade::NONE, Fade::NONE));
+}
+
+#[test]
+fn copying_the_middle_of_a_faded_clip_drops_both_fades() {
+    let clipboard = faded_clip().copy(Span::between(2, 8));
+
+    let first = &clipboard.tracks[0][0];
+    assert_eq!((first.fade_in, first.fade_out), (Fade::NONE, Fade::NONE));
 }
