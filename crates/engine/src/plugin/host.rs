@@ -1,6 +1,7 @@
 use rtrb::{Consumer, Producer};
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,12 +43,191 @@ impl IHostApplicationTrait for HostApp {
         })
     }
 
-    unsafe fn createInstance(&self, _cid: *mut TUID, _iid: *mut TUID, obj: *mut *mut c_void) -> tresult {
+    unsafe fn createInstance(&self, cid: *mut TUID, iid: *mut TUID, obj: *mut *mut c_void) -> tresult {
         guard(kInternalError, || {
-            if !obj.is_null() {
-                unsafe { *obj = ptr::null_mut() };
+            if cid.is_null() || iid.is_null() || obj.is_null() {
+                return kInvalidArgument;
             }
-            kResultFalse
+            let (class, interface) = unsafe { (guid(&*cid), guid(&*iid)) };
+            let created = if class == IMessage::IID && interface == IMessage::IID {
+                ComWrapper::new(Message::new()).to_com_ptr::<IMessage>().map(|p| p.into_raw().cast())
+            } else if class == IAttributeList::IID && interface == IAttributeList::IID {
+                ComWrapper::new(Attributes::default()).to_com_ptr::<IAttributeList>().map(|p| p.into_raw().cast())
+            } else {
+                None
+            };
+            unsafe { *obj = created.unwrap_or(ptr::null_mut()) };
+            if created.is_some() { kResultOk } else { kResultFalse }
+        })
+    }
+}
+
+fn guid(tuid: &TUID) -> [u8; 16] {
+    tuid.map(|c| u8::from_ne_bytes(c.to_ne_bytes()))
+}
+
+struct Message {
+    id: RefCell<CString>,
+    attributes: ComWrapper<Attributes>,
+}
+
+impl Class for Message {
+    type Interfaces = (IMessage,);
+}
+
+impl Message {
+    fn new() -> Message {
+        Message { id: RefCell::default(), attributes: ComWrapper::new(Attributes::default()) }
+    }
+}
+
+impl IMessageTrait for Message {
+    unsafe fn getMessageID(&self) -> FIDString {
+        self.id.borrow().as_ptr()
+    }
+
+    unsafe fn setMessageID(&self, id: FIDString) {
+        guard((), || {
+            let id = if id.is_null() { CString::default() } else { unsafe { CStr::from_ptr(id) }.to_owned() };
+            *self.id.borrow_mut() = id;
+        });
+    }
+
+    unsafe fn getAttributes(&self) -> *mut IAttributeList {
+        raw(&self.attributes)
+    }
+}
+
+enum Attribute {
+    Int(i64),
+    Float(f64),
+    String(Vec<u16>),
+    Binary(Vec<u8>),
+}
+
+#[derive(Default)]
+struct Attributes {
+    values: RefCell<HashMap<CString, Attribute>>,
+}
+
+impl Class for Attributes {
+    type Interfaces = (IAttributeList,);
+}
+
+impl Attributes {
+    fn set(&self, id: *const c_char, value: impl FnOnce() -> Attribute) -> tresult {
+        guard(kInternalError, || {
+            if id.is_null() {
+                return kInvalidArgument;
+            }
+            let key = unsafe { CStr::from_ptr(id) }.to_owned();
+            self.values.borrow_mut().insert(key, value());
+            kResultOk
+        })
+    }
+
+    fn get(&self, id: *const c_char, read: impl FnOnce(&Attribute) -> bool) -> tresult {
+        guard(kInternalError, || {
+            if id.is_null() {
+                return kInvalidArgument;
+            }
+            match self.values.borrow().get(unsafe { CStr::from_ptr(id) }) {
+                Some(value) if read(value) => kResultOk,
+                _ => kResultFalse,
+            }
+        })
+    }
+}
+
+impl IAttributeListTrait for Attributes {
+    unsafe fn setInt(&self, id: IAttributeList_::AttrID, value: int64) -> tresult {
+        self.set(id, || Attribute::Int(value))
+    }
+
+    unsafe fn getInt(&self, id: IAttributeList_::AttrID, value: *mut int64) -> tresult {
+        self.get(id, |a| match a {
+            Attribute::Int(v) if !value.is_null() => {
+                unsafe { *value = *v };
+                true
+            }
+            _ => false,
+        })
+    }
+
+    unsafe fn setFloat(&self, id: IAttributeList_::AttrID, value: f64) -> tresult {
+        self.set(id, || Attribute::Float(value))
+    }
+
+    unsafe fn getFloat(&self, id: IAttributeList_::AttrID, value: *mut f64) -> tresult {
+        self.get(id, |a| match a {
+            Attribute::Float(v) if !value.is_null() => {
+                unsafe { *value = *v };
+                true
+            }
+            _ => false,
+        })
+    }
+
+    unsafe fn setString(&self, id: IAttributeList_::AttrID, string: *const TChar) -> tresult {
+        if string.is_null() {
+            return kInvalidArgument;
+        }
+        self.set(id, || {
+            let len = (0..).take_while(|&i| unsafe { *string.add(i) } != 0).count();
+            Attribute::String(unsafe { std::slice::from_raw_parts(string.cast::<u16>(), len) }.to_vec())
+        })
+    }
+
+    unsafe fn getString(&self, id: IAttributeList_::AttrID, string: *mut TChar, size_in_bytes: uint32) -> tresult {
+        let capacity = size_in_bytes as usize / size_of::<TChar>();
+        if string.is_null() || capacity == 0 {
+            return kInvalidArgument;
+        }
+        self.get(id, |a| match a {
+            Attribute::String(text) => {
+                let n = text.len().min(capacity - 1);
+                unsafe {
+                    ptr::copy_nonoverlapping(text.as_ptr().cast::<TChar>(), string, n);
+                    *string.add(n) = 0;
+                }
+                true
+            }
+            _ => false,
+        })
+    }
+
+    unsafe fn setBinary(&self, id: IAttributeList_::AttrID, data: *const c_void, size_in_bytes: uint32) -> tresult {
+        if data.is_null() && size_in_bytes > 0 {
+            return kInvalidArgument;
+        }
+        self.set(id, || {
+            let bytes = if size_in_bytes == 0 {
+                Vec::new()
+            } else {
+                unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size_in_bytes as usize) }.to_vec()
+            };
+            Attribute::Binary(bytes)
+        })
+    }
+
+    unsafe fn getBinary(
+        &self,
+        id: IAttributeList_::AttrID,
+        data: *mut *const c_void,
+        size_in_bytes: *mut uint32,
+    ) -> tresult {
+        if data.is_null() || size_in_bytes.is_null() {
+            return kInvalidArgument;
+        }
+        self.get(id, |a| match a {
+            Attribute::Binary(bytes) => {
+                unsafe {
+                    *data = bytes.as_ptr().cast();
+                    *size_in_bytes = bytes.len() as uint32;
+                }
+                true
+            }
+            _ => false,
         })
     }
 }
