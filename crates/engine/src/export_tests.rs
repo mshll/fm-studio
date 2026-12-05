@@ -75,7 +75,7 @@ fn decoded_session(peaks: Peaks) -> Session {
     Session::single(Arc::new(peaks), "decoded")
 }
 
-const LENGTHS: [usize; 2] = [45_000, 1_000];
+const LENGTHS: [usize; 6] = [45_000, 1_000, 1, 4_096, 4_097, 8_192];
 
 #[test]
 fn every_format_decodes_at_the_input_rate_and_exact_length() {
@@ -135,6 +135,48 @@ fn flac_decodes_to_the_quantised_input() {
             .map(|(i, c)| (data.channels[c][i] - want[i * 2 + c]).abs())
             .fold(0.0, f32::max);
         assert!(worst <= lsb, "{bits}-bit off by {worst}");
+    }
+}
+
+#[test]
+fn flac_patches_the_total_and_md5_into_streaminfo() {
+    let input = tone(48_000, 10_007, 2);
+    let path = dir("streaminfo").join("out.flac");
+
+    export(&input, whole(&input), &settings(ExportFormat::Flac { bits: 16 }), &path, &mut |_| true).unwrap();
+
+    let bytes = std::fs::read(&path).unwrap();
+    let info = &bytes[8..42];
+    let (min_block, max_block) = (u16::from_be_bytes([info[0], info[1]]), u16::from_be_bytes([info[2], info[3]]));
+    let total = u64::from_be_bytes([0, 0, 0, info[13] & 0x0F, info[14], info[15], info[16], info[17]]);
+    assert_eq!((min_block, max_block, total), (4_096, 4_096, 10_007));
+    assert!(info[18..34].iter().any(|&b| b != 0));
+}
+
+#[test]
+fn flac_holds_96_khz_and_refuses_higher_rates_before_writing() {
+    let dir = dir("flac-rates");
+    let flac = ExportFormat::Flac { bits: 24 };
+
+    let peaks = exported(&tone(96_000, 20_000, 2), flac, &dir);
+    std::fs::remove_file(dir.join("out.flac")).unwrap();
+    let high = tone(192_000, 20_000, 2);
+    let err = export(&high, whole(&high), &settings(flac), &dir.join("high.flac"), &mut |_| true);
+
+    assert_eq!((peaks.data().rate, peaks.data().frames()), (96_000, 20_000));
+    assert!(matches!(err, Err(ExportError::Unsupported(_))), "{err:?}");
+    assert!(files(&dir).is_empty());
+}
+
+#[test]
+fn mp3_at_low_mpeg_rates_decodes_to_the_exact_length() {
+    let dir = dir("mp3-low");
+    for rate in [8_000, 16_000, 22_050, 32_000] {
+        for frames in [1, 577, 20_001] {
+            let peaks = exported(&tone(rate, frames, 1), ExportFormat::Mp3(Mp3Mode::Cbr(64)), &dir);
+
+            assert_eq!((peaks.data().rate, peaks.data().frames()), (rate, frames), "{rate} Hz");
+        }
     }
 }
 
