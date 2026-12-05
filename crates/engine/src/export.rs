@@ -12,9 +12,13 @@ use std::path::{Path, PathBuf};
 
 const BLOCK_SAMPLES: usize = 65_536;
 const MIN_MEASURED_SECONDS: f64 = 0.4;
-const MAX_ROUNDS: usize = 4;
+const MAX_ROUNDS: usize = 10;
 const TOLERANCE_LU: f64 = 0.1;
+const MIN_SLOPE: f64 = 0.25;
+const MAX_SLOPE: f64 = 2.0;
+const MAX_STEP_DB: f64 = 24.0;
 const QUANTISE_MARGIN_DB: f32 = 0.05;
+const LOSSY_MARGIN_DB: f32 = 0.5;
 const MP3_RATES: [u32; 9] = [8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000];
 const FLAC_MAX_CHANNELS: usize = 8;
 const FLAC_MAX_RATE: u32 = 96_000;
@@ -140,8 +144,12 @@ pub fn export(
     let mut passes = Passes { progress, done: 0, planned: 1, last: 0.0 };
     let stage = match settings.loudness {
         Some(target) => {
-            passes.planned += MAX_ROUNDS + 2;
-            let stage = level(session, span, target, &mut passes)?;
+            passes.planned += MAX_ROUNDS + 1;
+            let margin = match settings.format {
+                ExportFormat::Mp3(_) | ExportFormat::Vorbis { .. } => LOSSY_MARGIN_DB,
+                ExportFormat::Wav(_) | ExportFormat::Flac { .. } => QUANTISE_MARGIN_DB,
+            };
+            let stage = level(session, span, target, margin, &mut passes)?;
             passes.done = passes.planned - 1;
             Some(stage)
         }
@@ -294,7 +302,20 @@ fn measure(
     Ok((loudness.lufs(), peak.db()))
 }
 
-fn level(session: &Session, span: Span, target: LoudnessTarget, passes: &mut Passes) -> Result<Stage, ExportError> {
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Trial {
+    pre_db: f32,
+    post_db: f32,
+    lufs: f64,
+}
+
+fn level(
+    session: &Session,
+    span: Span,
+    target: LoudnessTarget,
+    margin_db: f32,
+    passes: &mut Passes,
+) -> Result<Stage, ExportError> {
     if (span.len() as f64) < MIN_MEASURED_SECONDS * f64::from(session.rate) {
         return Err(ExportError::Unmeasurable);
     }
@@ -302,21 +323,44 @@ fn level(session: &Session, span: Span, target: LoudnessTarget, passes: &mut Pas
     if !input.is_finite() {
         return Err(ExportError::Unmeasurable);
     }
-    let ceiling = target.ceiling_dbtp - QUANTISE_MARGIN_DB;
-    let mut stage = Stage { pre_db: (f64::from(target.lufs) - input) as f32, ceiling_dbtp: ceiling, post_db: 0.0 };
-    for round in 0..=MAX_ROUNDS {
-        let (lufs, peak) = measure(session, span, Some(stage), passes)?;
-        let over = peak - ceiling;
-        if over > 0.0 {
-            stage.post_db -= over;
-        }
-        let miss = f64::from(target.lufs) - lufs + f64::from(over.max(0.0));
-        if (over <= 0.0 && miss.abs() <= TOLERANCE_LU) || round == MAX_ROUNDS || !lufs.is_finite() {
+    let ceiling = target.ceiling_dbtp - margin_db;
+    let goal = f64::from(target.lufs);
+    let mut trials: Vec<Trial> = Vec::with_capacity(MAX_ROUNDS);
+    let mut pre_db = (goal - input) as f32;
+    for _ in 0..MAX_ROUNDS {
+        let (lufs, peak) = measure(session, span, Some(Stage { pre_db, ceiling_dbtp: ceiling, post_db: 0.0 }), passes)?;
+        let post_db = (ceiling - peak).min(0.0);
+        let trial = Trial { pre_db, post_db, lufs: lufs + f64::from(post_db) };
+        trials.push(trial);
+        if !trial.lufs.is_finite() || (trial.lufs - goal).abs() <= TOLERANCE_LU {
             break;
         }
-        stage.pre_db += miss as f32;
+        pre_db = next_gain(&trials, trial, goal);
     }
-    Ok(stage)
+    let miss = |t: &Trial| (t.lufs - goal).abs();
+    let best = trials.iter().copied().fold(trials[0], |b, t| if miss(&t) < miss(&b) { t } else { b });
+    Ok(Stage { pre_db: best.pre_db, ceiling_dbtp: ceiling, post_db: best.post_db })
+}
+
+fn next_gain(trials: &[Trial], last: Trial, goal: f64) -> f32 {
+    let below = trials.iter().filter(|t| t.lufs < goal).max_by(|a, b| a.pre_db.total_cmp(&b.pre_db));
+    let above = trials.iter().filter(|t| t.lufs > goal).min_by(|a, b| a.pre_db.total_cmp(&b.pre_db));
+    if let (Some(lo), Some(hi)) = (below, above) {
+        let (a, b) = (f64::from(lo.pre_db), f64::from(hi.pre_db));
+        let x = a + (goal - lo.lufs) * (b - a) / (hi.lufs - lo.lufs);
+        let (left, right) = (a.min(b), a.max(b));
+        let inset = 0.1 * (right - left);
+        return x.clamp(left + inset, right - inset) as f32;
+    }
+    let base = below.or(above).copied().unwrap_or(last);
+    let slope = match trials.iter().rev().nth(1) {
+        Some(prev) if prev.pre_db != last.pre_db => {
+            (last.lufs - prev.lufs) / f64::from(last.pre_db - prev.pre_db)
+        }
+        _ => 1.0,
+    };
+    let step = ((goal - base.lufs) / slope.clamp(MIN_SLOPE, MAX_SLOPE)).clamp(-MAX_STEP_DB, MAX_STEP_DB);
+    (f64::from(base.pre_db) + step) as f32
 }
 
 fn write(

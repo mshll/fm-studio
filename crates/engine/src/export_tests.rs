@@ -248,6 +248,47 @@ fn every_loudness_preset_lands_on_target_under_the_ceiling() {
     assert!(source_peak + (music.lufs - source as f32) > music.ceiling_dbtp + 6.0);
 }
 
+fn clicks(rate: u32, seconds: f64) -> Session {
+    let mut noise = 0x1234_5678_u32;
+    let channel: Vec<f32> = (0..(f64::from(rate) * seconds) as usize)
+        .map(|i| {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            let hiss = f64::from(noise) / f64::from(u32::MAX) - 0.5;
+            if i % 4_800 < 3 { 0.99 } else { (0.02 * hiss) as f32 }
+        })
+        .collect();
+    session(rate, vec![channel.clone(), channel])
+}
+
+fn kicks(rate: u32, seconds: f64) -> Session {
+    let channel: Vec<f32> = (0..(f64::from(rate) * seconds) as usize)
+        .map(|i| {
+            let t = (i % (rate as usize / 2)) as f64 / f64::from(rate);
+            let kick = (-t * 30.0).exp() * (TAU * 60.0 * t).sin();
+            (0.9 * kick + 0.03 * (TAU * 220.0 * i as f64 / f64::from(rate)).sin()) as f32
+        })
+        .collect();
+    session(rate, vec![channel.clone(), channel])
+}
+
+#[test]
+fn presets_converge_where_limiting_flattens_the_loudness_response() {
+    let dir = dir("presets-hard");
+    for (name, input) in [("clicks", clicks(48_000, 10.0)), ("kicks", kicks(48_000, 10.0))] {
+        for preset in LoudnessPreset::ALL {
+            let target = preset.target(DEFAULT_CEILING_DBTP);
+
+            let (lufs, peak) = leveled(&input, target, WavFormat::Float32, &dir);
+
+            println!("{name} {}: {lufs:.3} LUFS, {peak:.3} dBTP", preset.label());
+            assert!((lufs - f64::from(target.lufs)).abs() <= 0.5, "{name} {preset:?}: {lufs}");
+            assert!(peak <= target.ceiling_dbtp, "{name} {preset:?}: {peak}");
+        }
+    }
+}
+
 #[test]
 fn a_target_the_ceiling_cannot_allow_keeps_the_ceiling() {
     let input = speech(48_000, 4.0);
