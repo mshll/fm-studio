@@ -93,3 +93,13 @@ fn stepping_moves_by_whole_steps_and_stops_at_the_ends() {
     d.params[0].step_by(50);
     assert_eq!(d.params[0].value, 10.0);
 }
+
+#[test]
+fn normalizing_silence_asks_for_a_louder_range() {
+    let silence = fm_studio_engine::AudioData::from_vecs(48_000, vec![vec![0.0; 48_000]]);
+    let session = Session::single(Arc::new(fm_studio_engine::Peaks::build(Arc::new(silence))), "Silence");
+    let work = Dialog::new(Kind::Normalize).apply_work(None).expect("normalize has work");
+    let span = Span::between(0, 48_000);
+    let job = fx::Job { generation: 1, doc: 1, base: Arc::new(session), span, name: "Normalize".into(), work };
+    assert_eq!(job.run().result.err(), Some("Normalize failed: select a longer or louder range".to_string()));
+}
