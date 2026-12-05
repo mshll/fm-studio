@@ -196,3 +196,42 @@ fn a_span_saves_only_that_range_of_the_mix() {
     render_all(&session, 1_000, &mut want, 2);
     assert_eq!(decoded(&path), want);
 }
+
+fn silent(frames: u64, channels: usize) -> Session {
+    let mut track = Track::new("a");
+    track.clips.push(Clip::silence(frames, 0));
+    Session { rate: 48_000, channels, tracks: vec![track], master: 1.0 }
+}
+
+#[test]
+fn a_header_wav_cannot_hold_is_refused_before_writing() {
+    let dir = dir("many-channels");
+    let path = dir.join("out.wav");
+
+    for channels in [0, 32_768, 70_000] {
+        let err = save_wav(&silent(4, channels), WavFormat::Int16, &path).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{channels} channels");
+    }
+    let no_rate = Session { rate: 0, ..silent(4, 2) };
+    assert_eq!(save_wav(&no_rate, WavFormat::Int16, &path).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+#[test]
+fn a_size_past_u64_is_too_long_instead_of_overflowing() {
+    let dir = dir("overflow");
+
+    let err = save_wav(&silent(u64::MAX / 4, 8), WavFormat::Int32, &dir.join("out.wav")).unwrap_err();
+
+    assert_eq!(err.to_string(), "too long for a WAV file (4 GB limit)");
+}
+
+#[test]
+fn the_widest_wav_saves_with_a_block_sized_buffer() {
+    let path = dir("wide").join("out.wav");
+
+    save_wav(&silent(3, 32_767), WavFormat::Int16, &path).unwrap();
+
+    let reader = hound::WavReader::open(&path).unwrap();
+    assert_eq!((reader.spec().channels, reader.duration()), (32_767, 3));
+}

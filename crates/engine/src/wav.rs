@@ -17,18 +17,23 @@ pub enum WavFormat {
 impl WavFormat {
     pub const DEFAULT: WavFormat = WavFormat::Int24;
 
-    fn bytes_per_sample(self) -> u16 {
-        self.spec(0, 0).bits_per_sample / 8
-    }
-
-    fn spec(self, rate: u32, channels: usize) -> hound::WavSpec {
-        let (bits_per_sample, sample_format) = match self {
+    fn sample(self) -> (u16, hound::SampleFormat) {
+        match self {
             WavFormat::Int16 => (16, hound::SampleFormat::Int),
             WavFormat::Int24 => (24, hound::SampleFormat::Int),
             WavFormat::Int32 => (32, hound::SampleFormat::Int),
             WavFormat::Float32 => (32, hound::SampleFormat::Float),
-        };
-        hound::WavSpec { channels: channels as u16, sample_rate: rate, bits_per_sample, sample_format }
+        }
+    }
+
+    fn spec(self, rate: u32, channels: usize) -> io::Result<hound::WavSpec> {
+        let (bits_per_sample, sample_format) = self.sample();
+        let block_align = usize::from(bits_per_sample / 8).checked_mul(channels).and_then(|b| u16::try_from(b).ok());
+        let fits = rate > 0 && block_align.is_some_and(|b| b > 0 && u32::from(b).checked_mul(rate).is_some());
+        match u16::try_from(channels) {
+            Ok(channels) if fits => Ok(hound::WavSpec { channels, sample_rate: rate, bits_per_sample, sample_format }),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "a WAV file cannot hold this many channels at this rate")),
+        }
     }
 }
 
@@ -47,12 +52,13 @@ pub fn save_wav(session: &Session, format: WavFormat, path: &Path) -> io::Result
 }
 
 pub fn save_wav_span(session: &Session, span: Span, format: WavFormat, path: &Path) -> io::Result<()> {
-    let bytes = span.len() * session.channels as u64 * u64::from(format.bytes_per_sample());
-    if bytes > MAX_DATA_BYTES {
+    let spec = format.spec(session.rate, session.channels)?;
+    let bytes = span.len().checked_mul(u64::from(spec.channels) * u64::from(spec.bits_per_sample / 8));
+    if bytes.is_none_or(|b| b > MAX_DATA_BYTES) {
         return Err(io::Error::new(io::ErrorKind::FileTooLarge, "too long for a WAV file (4 GB limit)"));
     }
     let tmp = temp_path(path);
-    match write(session, span, format, &tmp).and_then(|()| std::fs::rename(&tmp, path)) {
+    match write(session, span, spec, format, &tmp).and_then(|()| std::fs::rename(&tmp, path)) {
         Ok(()) => Ok(()),
         Err(e) => match std::fs::remove_file(&tmp) {
             Err(r) if r.kind() != io::ErrorKind::NotFound => {
@@ -68,15 +74,16 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.fm-studio-tmp"))
 }
 
-fn write(session: &Session, span: Span, format: WavFormat, path: &Path) -> io::Result<()> {
+fn write(session: &Session, span: Span, spec: hound::WavSpec, format: WavFormat, path: &Path) -> io::Result<()> {
     let channels = session.channels;
     let file = File::create(path)?;
-    let mut writer = hound::WavWriter::new(BufWriter::new(&file), format.spec(session.rate, channels)).map_err(to_io)?;
+    let mut writer = hound::WavWriter::new(BufWriter::new(&file), spec).map_err(to_io)?;
     let mut dither = Dither(0x9E37_79B9_7F4A_7C15);
-    let mut buf = vec![0.0; BLOCK * channels];
+    let block = (BLOCK / channels).max(1);
+    let mut buf = vec![0.0; block * channels];
     let mut pos = span.start;
     while pos < span.end {
-        let n = (span.end - pos).min(BLOCK as u64) as usize;
+        let n = (span.end - pos).min(block as u64) as usize;
         let out = &mut buf[..n * channels];
         render_all(session, pos, out, channels);
         for &v in out.iter() {
