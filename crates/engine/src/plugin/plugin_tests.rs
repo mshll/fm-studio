@@ -248,6 +248,59 @@ fn set_parameter_reaches_the_processor() {
 }
 
 #[test]
+fn set_parameter_reaches_the_state_without_processing() {
+    let dir = Dir::new("parameter-state");
+    let plugin = load(&install(&dir.0), 2);
+    let (_fx, mut control) = plugin.split();
+
+    control.set_parameter(0, 0.9);
+
+    assert_eq!(control.state().unwrap(), amount_state(0.9));
+}
+
+#[test]
+fn a_plugin_edit_reaches_the_state_without_processing() {
+    let dir = Dir::new("edit-state");
+    let plugin = load(&install(&dir.0), 2);
+    let (_fx, mut control) = plugin.split();
+    let handler = control.instance.handler.to_com_ptr::<IComponentHandler>().unwrap();
+
+    unsafe { handler.performEdit(0, 0.7) };
+
+    assert_eq!(control.state().unwrap(), amount_state(0.7));
+}
+
+#[test]
+fn restoring_a_state_drops_parameter_changes_queued_before_it() {
+    let dir = Dir::new("parameter-restore");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, mut control) = plugin.split();
+    let input = signal(2, 300);
+    control.set_parameter(0, 0.9);
+
+    control.set_state(&amount_state(0.3)).unwrap();
+
+    assert_eq!(run(&mut fx, &input, 100)[0], filtered(&input[0], 0.3));
+    assert_eq!(control.state().unwrap(), amount_state(0.3));
+}
+
+#[test]
+fn edits_past_a_full_queue_still_reach_the_processor() {
+    let dir = Dir::new("parameter-flood");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, mut control) = plugin.split();
+    let input = signal(2, 300);
+    let last = 3000;
+
+    for i in 0..=last {
+        control.set_parameter(0, f64::from(i) / f64::from(last) * 0.5);
+    }
+
+    assert_eq!(control.state().unwrap(), amount_state(0.5));
+    assert_eq!(run(&mut fx, &input, 100)[0], filtered(&input[0], 0.5));
+}
+
+#[test]
 fn a_missing_bundle_or_unknown_class_is_reported() {
     let dir = Dir::new("errors");
     let bundle = install(&dir.0);

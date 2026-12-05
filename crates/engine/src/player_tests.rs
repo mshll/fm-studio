@@ -1087,3 +1087,16 @@ fn an_offline_render_compensates_the_latency_of_the_restored_state() {
     let skip = 64 * CHANNELS;
     assert_eq!(bits(&shifted[..shifted.len() - skip]), bits(&on_time[skip..]));
 }
+
+#[test]
+fn an_edit_while_stopped_reaches_the_state_read_for_saving() {
+    let dir = Dir::new("stopped-edit");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
+    let (mut player, _pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session));
+
+    player.plugin(id).expect("loaded").set_parameter(0, 0.9);
+
+    assert_eq!(read_state(&mut player, id), amount(0.9));
+}
