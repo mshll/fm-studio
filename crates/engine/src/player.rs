@@ -357,7 +357,11 @@ impl Pull {
 
     pub fn ready(&self) -> bool {
         let cb = &self.callback;
-        let generation = generation_of(cb.shared.state.load(Ordering::Acquire));
+        let state = cb.shared.state.load(Ordering::Acquire);
+        let generation = generation_of(state);
+        if !playing(state) {
+            return true;
+        }
         match &cb.feed {
             Some(feed) if tag(feed.generation) == generation => {
                 feed.rings.iter().zip(&feed.owed).all(|(r, owed)| *owed == 0 && r.slots() >= BLOCK * cb.channels)
