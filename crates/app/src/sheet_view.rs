@@ -280,7 +280,9 @@ fn batch(s: &State) -> El {
         .child(locked(output(&b.output), running))
         .child(labeled("Folder", folder))
         .child(locked(
-            checkbox("batch-overwrite", "Overwrite existing files", b.overwrite, |s| s.sheets.batch.overwrite = !s.sheets.batch.overwrite),
+            checkbox("batch-overwrite", "Overwrite existing files, originals included", b.overwrite, |s| {
+                s.sheets.batch.overwrite = !s.sheets.batch.overwrite;
+            }),
             running,
         ));
     if let Some(e) = &b.error {
