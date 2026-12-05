@@ -963,26 +963,36 @@ impl State {
     }
 
     fn finish_save(&mut self, saved: Saved, tx: &mut Tx) {
+        if let Some(action) = self.land_save(saved) {
+            self.request(action, tx);
+        }
+    }
+
+    fn land_save(&mut self, saved: Saved) -> Option<Pending> {
         self.saving = false;
         let pending = self.pending.take();
         if let Err(e) = saved.result {
             self.error = Some(e);
-            return;
+            return None;
         }
+        let markers_saved = saved.markers.is_ok();
         if let Err(e) = saved.markers {
             self.error = Some(format!("The markers of {} could not be saved: {e}", file_name(&saved.path)));
         }
-        let Some(doc) = self.doc.as_mut().filter(|d| d.id == saved.doc) else { return };
+        let doc = self.doc.as_mut().filter(|d| d.id == saved.doc)?;
+        doc.name = file_name(&saved.path);
+        doc.path = saved.path;
+        doc.format = Some(saved.format);
+        if !markers_saved {
+            return None;
+        }
         doc.document.mark_saved(&saved.snapshot);
         if let Some(r) = &mut self.recovery {
             r.soon();
         }
-        doc.name = file_name(&saved.path);
-        doc.path = saved.path;
-        doc.format = Some(saved.format);
         match after_save(pending, doc.document.is_dirty()) {
-            AfterSave::Run(action) | AfterSave::Ask(action) => self.request(action, tx),
-            AfterSave::Nothing => {}
+            AfterSave::Run(action) | AfterSave::Ask(action) => Some(action),
+            AfterSave::Nothing => None,
         }
     }
 
