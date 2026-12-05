@@ -263,6 +263,10 @@ impl SampleWriter {
         self.frames
     }
 
+    pub(crate) fn channels(&self) -> usize {
+        self.files.len()
+    }
+
     pub fn finish(mut self) -> io::Result<AudioData> {
         let frames = usize::try_from(self.frames).map_err(io::Error::other)?;
         let channels = self.files.iter_mut().map(|f| f.finish(frames)).collect::<io::Result<_>>()?;

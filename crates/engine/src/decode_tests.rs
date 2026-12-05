@@ -53,3 +53,21 @@ fn load_builds_the_same_peaks_as_a_whole_file_build() {
 fn a_missing_file_is_an_io_error() {
     assert!(matches!(load(Path::new("definitely-not-here.wav")), Err(LoadError::Io(_))));
 }
+
+#[test]
+fn a_packet_with_extra_channels_keeps_only_the_first_ones() {
+    let mut planes = vec![vec![1.0, 2.0], vec![3.0, 4.0], vec![5.0, 6.0]];
+
+    fit(&mut planes, 2);
+
+    assert_eq!(planes, vec![vec![1.0, 2.0], vec![3.0, 4.0]]);
+}
+
+#[test]
+fn a_packet_with_missing_channels_fills_them_with_silence() {
+    let mut planes = vec![vec![1.0, 2.0, 3.0]];
+
+    fit(&mut planes, 3);
+
+    assert_eq!(planes, vec![vec![1.0, 2.0, 3.0], vec![0.0; 3], vec![0.0; 3]]);
+}
