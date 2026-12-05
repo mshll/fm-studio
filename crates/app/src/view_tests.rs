@@ -123,6 +123,14 @@ fn narrow_windows_drop_controls_that_the_file_menu_or_a_shortcut_still_reach() {
 }
 
 #[test]
+fn the_default_window_shows_the_input_picker_in_both_views() {
+    for name in ["record", "multitrack"] {
+        let items = toolbar_items(name, 1280.0);
+        assert!(items.iter().any(|(k, _, _)| k == "input"), "{name} at 1280 pt lacks the input picker");
+    }
+}
+
+#[test]
 fn the_status_bar_names_the_version_with_nothing_open() {
     let mut rt = rune::Runtime::new(State::new(), view, (640.0, 360.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
