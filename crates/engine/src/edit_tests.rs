@@ -209,7 +209,7 @@ fn faded_clip() -> Session {
 }
 
 #[test]
-fn a_split_piece_keeps_only_the_fades_at_the_original_ends() {
+fn deleting_outside_the_fades_leaves_them_on_the_outer_pieces() {
     let mut session = faded_clip();
     session.delete(Span::between(4, 6));
 
