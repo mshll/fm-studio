@@ -6,7 +6,7 @@ use crate::settings::Favorite;
 use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
 use fm_studio_engine::{
     CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, ImportNote, Imported, Marker, NoisePrint, Peaks,
-    RackTarget, Session, Span, auto_duck, db_to_gain, gain_to_db, import_sesx, load_session, resample, save_session,
+    RackTarget, Session, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session, resample, save_session,
 };
 use rune::{
     Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, PopupItem, PopupMenu, TextEdit, Tx,
@@ -114,7 +114,7 @@ enum Done {
     Imported { generation: u64, path: PathBuf, result: Result<Imported, String> },
     Added { generation: u64, at: u64, track: Option<usize>, files: Vec<(String, Result<Arc<Peaks>, String>)> },
     Saved { generation: u64, snapshot: Arc<Session>, path: PathBuf, result: Result<(), String> },
-    Ducked { generation: u64, base: Arc<Session>, result: Session },
+    Ducked { generation: u64, base: Arc<Session>, result: Option<Session> },
 }
 
 pub struct Multi {
@@ -941,21 +941,20 @@ pub fn run_duck(s: &mut State) {
     form.running = true;
     let generation = s.multi.generation;
     spawn(s, move || {
-        let result = auto_duck(&base, music, voice, &duck);
+        let result = (!duck_regions(&base, voice, &duck).is_empty()).then(|| auto_duck(&base, music, voice, &duck));
         Done::Ducked { generation, base, result }
     });
 }
 
-fn land_duck(s: &mut State, generation: u64, base: &Arc<Session>, result: Session) {
+fn land_duck(s: &mut State, generation: u64, base: &Arc<Session>, result: Option<Session>) {
     let Some(form) = s.multi.duck.take() else { return };
     let current = s.multi.session().filter(|x| generation == s.multi.generation && Arc::ptr_eq(x, base));
     let Some(current) = current else { return };
-    let ducked = |x: &Session| x.tracks.get(form.music).map(|t| t.clips.iter().map(|c| c.volume.clone()).collect::<Vec<_>>());
-    if ducked(current) == ducked(&result) {
+    let Some(result) = result else {
         let voice = form.voice.and_then(|v| current.tracks.get(v)).map_or_else(String::new, |t| t.name.clone());
         s.error = Some(format!("Nothing to duck: {voice} never rises above {:.0} dB", form.duck().threshold_db));
         return;
-    }
+    };
     s.multi.commit(result);
     sync_player(s);
 }
