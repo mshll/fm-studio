@@ -135,7 +135,7 @@ impl Rec {
 
     pub fn start(&mut self, target: Target) -> Result<(), String> {
         let Some(recorder) = &mut self.recorder else { return Err("No input is open".into()) };
-        recorder.start().map_err(|e| format!("Recording could not start: {e}"))?;
+        recorder.start(None).map_err(|e| format!("Recording could not start: {e}"))?;
         self.live = vec![Vec::new(); recorder.channels().max(1)];
         self.target = Some(target);
         Ok(())
