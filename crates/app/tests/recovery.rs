@@ -67,9 +67,16 @@ fn crash(data: &Path, scene: &str) -> PathBuf {
     found.into_iter().next().unwrap_or_default()
 }
 
-fn recover(data: &Path) -> Vec<(String, String)> {
+fn recover(data: &Path, crashed: &Path) -> Vec<(String, String)> {
     let mut run = Running::start(data, "crash-recover");
     let line = run.wait_for("RECOVERED");
+    run.wait_for("READY");
+    assert!(!crashed.exists(), "the crashed folder is removed once the recovered work is autosaved");
+    let own = folders(data);
+    assert_eq!(own.len(), 1, "only the new folder is left: {own:?}");
+    for path in ["waveform.fmsession", "multitrack.fmsession"].map(|n| own[0].join(n)).iter().filter(|p| p.exists()) {
+        load_session(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    }
     line.split_whitespace()
         .skip(1)
         .filter_map(|pair| pair.split_once('='))
@@ -89,10 +96,9 @@ fn an_edit_survives_a_crash_and_comes_back_unsaved() {
     let session = load_session(&folder.join("waveform.fmsession")).expect("autosaved waveform");
     assert_eq!(session.frames(), 5 * 48_000);
 
-    let fields = recover(&data);
+    let fields = recover(&data, &folder);
     assert_eq!(value(&fields, "wave_frames"), (5 * 48_000).to_string());
     assert_eq!(value(&fields, "wave_dirty"), "true");
-    assert_eq!(value(&fields, "left"), "false");
     std::fs::remove_dir_all(&data).expect("clean up");
 }
 
@@ -106,12 +112,11 @@ fn a_take_survives_a_crash_and_lands_where_it_was_recorded() {
     assert_eq!(take.data().rate, session.rate);
     assert!(take.data().frames() >= session.rate as usize, "{} frames backed up", take.data().frames());
 
-    let fields = recover(&data);
+    let fields = recover(&data, &folder);
     let shift = (25 * 44_100 + 500) / 1000;
     assert_eq!(value(&fields, "rate"), "44100");
     assert_eq!(value(&fields, "take_at"), (44_100 - shift).to_string());
     assert!(value(&fields, "take_len").parse::<usize>().is_ok_and(|len| len >= 44_100));
     assert_eq!(value(&fields, "multi_dirty"), "true");
-    assert_eq!(value(&fields, "left"), "false");
     std::fs::remove_dir_all(&data).expect("clean up");
 }
