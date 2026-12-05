@@ -16,3 +16,10 @@ fn selection_facts_push_the_note_out_first_then_the_button() {
     assert_eq!(update_line("0.1.1", 1000.0, true), UpdateLine::Button);
     assert_eq!(update_line("0.1.1", 880.0, true), UpdateLine::Hidden);
 }
+
+#[test]
+fn the_empty_hint_names_the_open_shortcut_of_each_platform() {
+    assert_eq!(empty_hint(KeyPlatform::Windows), "Drop an audio file here, or press Ctrl+O");
+    assert_eq!(empty_hint(KeyPlatform::Linux), "Drop an audio file here, or press Ctrl+O");
+    assert_eq!(empty_hint(KeyPlatform::Mac), "Drop an audio file here, or press ⌘O");
+}
