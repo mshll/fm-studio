@@ -286,6 +286,7 @@ impl Multi {
         let Some(doc) = &mut self.document else { return };
         doc.commit(span, next);
         self.preview = None;
+        self.point = None;
         self.reselect(picked);
     }
 
@@ -617,7 +618,9 @@ impl Multi {
             }
             return;
         }
+        let point = self.point;
         self.commit(Session::clone(&preview));
+        self.point = point;
     }
 
     fn moved_point(&self, at: PointRef, added: Option<(u64, f32)>, pos: u64, value: f32) -> Option<Session> {
@@ -1354,7 +1357,7 @@ pub fn add_recording(s: &mut State, take: Arc<Peaks>, at: u64, tracks: &[usize])
 }
 
 pub fn delete_clip(s: &mut State) {
-    if editable(s) && (s.multi.delete_point() || s.multi.delete_clip()) {
+    if editable(s) && s.multi.duck.is_none() && (s.multi.delete_point() || s.multi.delete_clip()) {
         sync_player(s);
     }
 }
@@ -1417,10 +1420,7 @@ pub fn envelope_drag(s: &mut State, track: usize, hit: Hit, d: &Drag, lane_h: f3
     }
     match d.phase {
         Phase::Down => s.multi.press_envelope(track, hit, d.x, d.y, lane_h),
-        Phase::Move => {
-            s.multi.drag_envelope(d.x, d.y, d.dx, d.dy, lane_h);
-            sync_player(s);
-        }
+        Phase::Move => s.multi.drag_envelope(d.x, d.y, d.dx, d.dy, lane_h),
         Phase::Up => {
             s.multi.drag_envelope(d.x, d.y, d.dx, d.dy, lane_h);
             s.multi.release_envelope(d.cancelled());
