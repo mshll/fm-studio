@@ -59,7 +59,7 @@ fn audio_the_ring_dropped_is_reported_in_milliseconds() {
     let mut rec = Rec::new();
     let (recorder, mut push) = Recorder::manual(1_000, 1);
     rec.recorder = Some(recorder);
-    rec.start(Target::Wave { doc: 1, at: 0 }).expect("start");
+    rec.start(Target::Wave { doc: 1, at: 0 }, None).expect("start");
     push.push(&[0.1; 5_000]);
     let stopped = rec.stop();
     assert_eq!(stopped.problem.as_deref(), Some("5000 ms of audio was lost"));
@@ -70,7 +70,7 @@ fn a_clean_take_reports_no_problem() {
     let mut rec = Rec::new();
     let (recorder, mut push) = Recorder::manual(1_000, 1);
     rec.recorder = Some(recorder);
-    rec.start(Target::Wave { doc: 1, at: 0 }).expect("start");
+    rec.start(Target::Wave { doc: 1, at: 0 }, None).expect("start");
     push.push(&[0.1; 500]);
     let stopped = rec.stop();
     assert_eq!(stopped.problem, None);
@@ -82,8 +82,19 @@ fn a_drop_shorter_than_a_millisecond_is_still_reported() {
     let mut rec = Rec::new();
     let (recorder, mut push) = Recorder::manual(48_000, 1);
     rec.recorder = Some(recorder);
-    rec.start(Target::Wave { doc: 1, at: 0 }).expect("start");
+    rec.start(Target::Wave { doc: 1, at: 0 }, None).expect("start");
     push.push(&vec![0.1; 48_000 * 4 + 10]);
     let stopped = rec.stop();
     assert_eq!(stopped.problem.as_deref(), Some("4001 ms of audio was lost"));
+}
+
+#[test]
+fn lost_audio_is_counted_at_the_device_rate() {
+    let mut rec = Rec::new();
+    let (recorder, mut push) = Recorder::manual_at(1_000, 2_000, 1);
+    rec.recorder = Some(recorder);
+    rec.start(Target::Wave { doc: 1, at: 0 }, None).expect("start");
+    push.push(&[0.1; 5_000]);
+    let stopped = rec.stop();
+    assert_eq!(stopped.problem.as_deref(), Some("5000 ms of audio was lost"));
 }

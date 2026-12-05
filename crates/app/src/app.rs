@@ -5,10 +5,13 @@ use crate::handles::{self, Edge, FadeDrag};
 use crate::multi::{self, Multi};
 use crate::record::{Rec, Target};
 use crate::spectral::Spectral;
+use crate::recovery::{self, MultiMeta, Recovered, Recovery, TakeMeta, TakeTarget, WaveMeta, Want};
+use crate::settings::{self, Settings};
 use crate::sheet::Sheets;
 use crate::update::{self, Update};
 use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, QuitResponse, TextEdit, Tx, Waker};
 use std::ffi::OsString;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -102,6 +105,27 @@ pub enum Mode {
     Multitrack,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LatencyReport {
+    pub output_ms: Option<f64>,
+    pub input_ms: Option<f64>,
+    pub extra_ms: i32,
+    pub total_ms: f64,
+    pub last_take_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Measured {
+    pub output: Option<Duration>,
+    pub input: Option<Duration>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Announce {
+    Autosaved,
+    BackedUp,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioMode {
     Device,
@@ -138,6 +162,12 @@ pub struct State {
     pub sheets: Sheets,
     pub window_w: f32,
     pub spare_edit: TextEdit,
+    pub settings: Settings,
+    pub data_dir: Option<PathBuf>,
+    pub measured: Measured,
+    pub last_take_ms: Option<f64>,
+    pub recovery: Option<Recovery>,
+    pub announce: Option<Announce>,
     skip_doc: Option<(Pending, Option<Arc<Session>>)>,
     title: String,
     next_id: u64,
@@ -176,6 +206,12 @@ impl State {
             sheets: Sheets::default(),
             window_w: 0.0,
             spare_edit: TextEdit::new(""),
+            settings: Settings::default(),
+            data_dir: None,
+            measured: Measured::default(),
+            last_take_ms: None,
+            recovery: None,
+            announce: None,
             skip_doc: None,
             title: title(None),
             next_id: 0,
@@ -184,6 +220,167 @@ impl State {
 
     pub fn frames(&self) -> u64 {
         self.doc.as_ref().map_or(0, Doc::frames)
+    }
+
+    pub fn launch(&mut self) -> Vec<PathBuf> {
+        self.data_dir = settings::data_dir();
+        let Some(dir) = self.data_dir.clone() else { return Vec::new() };
+        self.settings = Settings::load(&dir);
+        let found = recovery::found(&dir);
+        match Recovery::claim(&dir) {
+            Ok(r) => self.recovery = Some(r),
+            Err(e) => log::warn!("recovery: autosave is off: {e}"),
+        }
+        found
+    }
+
+    pub fn offer_recovery(&mut self, found: &[PathBuf]) {
+        let Some(newest) = found.first() else { return };
+        let answer = MessageDialog::warning("FM Studio closed before your changes were saved. Recover them?")
+            .button(MessageButton::default_action("Recover"))
+            .button(MessageButton::destructive("Discard"))
+            .try_show();
+        match answer {
+            MessageResult::Clicked(0) => self.recover(newest),
+            MessageResult::Clicked(1) => found.iter().for_each(|dir| recovery::discard(dir)),
+            _ => {}
+        }
+    }
+
+    pub fn recover(&mut self, dir: &Path) {
+        let Recovered { mut wave, mut multi, take, problems } = recovery::read(dir);
+        if !problems.is_empty() {
+            self.error = Some(format!("Some changes could not be recovered: {}", problems.join("; ")));
+        }
+        if let Some((peaks, meta)) = take {
+            let placed = match (meta.target, &mut wave, &mut multi) {
+                (TakeTarget::Waveform, Some((session, _)), _) => place_wave_take(session, peaks, meta.at).map(|_| ()),
+                (TakeTarget::Multitrack, _, Some((session, _))) => {
+                    multi::place_take(session, peaks, meta.at, &meta.tracks, meta.latency_ms).map(|_| ())
+                }
+                _ => Ok(()),
+            };
+            if let Err(e) = placed {
+                self.error = Some(e);
+            }
+        }
+        let has_wave = wave.is_some();
+        if let Some((session, meta)) = wave {
+            self.set_mode(Mode::Waveform);
+            self.close_dialog();
+            self.next_id += 1;
+            let format = meta.format.as_deref().and_then(recovery::parse_format);
+            let document = Document::unsaved(session);
+            self.doc = Some(Doc { id: self.next_id, name: meta.name, path: meta.path, document, format });
+            self.opening = None;
+            self.selection = None;
+            self.cursor = 0;
+            self.viewport.fit(self.frames());
+        }
+        if let Some((session, meta)) = multi {
+            self.multi.restore(session, meta.path);
+            if !has_wave {
+                self.set_mode(Mode::Multitrack);
+            }
+        }
+        recovery::discard(dir);
+        if let Some(r) = &mut self.recovery {
+            r.soon();
+        }
+    }
+
+    fn want(&self) -> Want {
+        let target = self.rec.target.as_ref();
+        let wave = self
+            .doc
+            .as_ref()
+            .filter(|d| d.document.is_dirty() || matches!(target, Some(Target::Wave { doc, .. }) if *doc == d.id))
+            .map(|d| {
+                let meta = WaveMeta { name: d.name.clone(), path: d.path.clone(), format: d.format.map(recovery::format_name), rate: d.rate() };
+                (d.session().clone(), meta)
+            });
+        let multi = self
+            .multi
+            .session()
+            .filter(|_| self.multi.is_dirty() || matches!(target, Some(Target::Multi { .. })))
+            .map(|session| (session.clone(), MultiMeta { path: self.multi.path().map(Path::to_path_buf) }));
+        Want { wave, multi }
+    }
+
+    fn autosave(&mut self) {
+        let want = self.want();
+        let shared = self.shared.clone();
+        let Some(r) = &mut self.recovery else { return };
+        r.tick(want, move || shared.wake());
+        if let Some(e) = r.problem() {
+            self.error = Some(format!("Autosave failed: {e}"));
+        }
+        let now = self.want();
+        let settled = self.recovery.as_ref().is_some_and(|r| r.settled(&now));
+        let ready = match self.announce {
+            Some(Announce::Autosaved) => settled,
+            Some(Announce::BackedUp) => {
+                let rate = u64::from(self.rec.rate().unwrap_or(1));
+                settled && self.rec.recorded() >= rate * 3 / 2
+            }
+            None => false,
+        };
+        if ready {
+            self.announce = None;
+            let mut out = io::stdout().lock();
+            if let Err(e) = writeln!(out, "READY").and_then(|()| out.flush()) {
+                log::warn!("could not announce: {e}");
+            }
+        }
+    }
+
+    pub fn end_recovery(&mut self) {
+        if let Some(r) = self.recovery.take() {
+            r.close();
+        }
+    }
+
+    fn backup(&self) -> Option<PathBuf> {
+        self.recovery.as_ref().map(Recovery::take_path)
+    }
+
+    fn note_take(&mut self, target: TakeTarget, at: u64, tracks: Vec<usize>) {
+        let rate = self.rec.rate().unwrap_or(1);
+        let latency_ms = self.latency_report().total_ms;
+        let Some(r) = self.recovery.as_mut().filter(|r| r.take_path().is_file()) else { return };
+        if let Err(e) = r.start_take(&TakeMeta { target, at, tracks, rate, latency_ms }) {
+            log::warn!("recovery: could not describe the take: {e}");
+        }
+    }
+
+    pub fn set_latency_ms(&mut self, ms: i32) {
+        let ms = settings::clamp_latency(ms);
+        if ms == self.settings.latency_ms {
+            return;
+        }
+        self.settings.latency_ms = ms;
+        let Some(dir) = &self.data_dir else { return };
+        if let Err(e) = self.settings.save(dir) {
+            self.error = Some(format!("The settings could not be saved: {e}"));
+        }
+    }
+
+    pub fn latency_report(&self) -> LatencyReport {
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let output_ms = self.measured.output.map(ms);
+        let input_ms = self.measured.input.map(ms);
+        let extra_ms = self.settings.latency_ms;
+        let total_ms = output_ms.unwrap_or(0.0) + input_ms.unwrap_or(0.0) + f64::from(extra_ms);
+        LatencyReport { output_ms, input_ms, extra_ms, total_ms, last_take_ms: self.last_take_ms }
+    }
+
+    fn measure_latency(&mut self) {
+        if let Some(d) = self.player.as_ref().and_then(Player::output_latency) {
+            self.measured.output = Some(d);
+        }
+        if let Some(d) = self.rec.input_latency() {
+            self.measured.input = Some(d);
+        }
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -252,6 +449,7 @@ impl State {
 
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         self.forget_unfinished_skip();
+        self.measure_latency();
         let opened = self.shared.inbox.lock().ok().and_then(|mut i| i.take()).and_then(|(path, opened)| self.latest_open(&path).then_some(opened));
         let saved = self.shared.saves.lock().ok().and_then(|mut i| i.take());
         let update = self.shared.update.lock().ok().and_then(|mut i| i.take());
@@ -304,12 +502,18 @@ impl State {
         }
         self.sync_ticking();
         self.sync_live();
+        self.autosave();
         changed
     }
 
     fn follow_recording(&mut self) -> bool {
         let Some(at) = self.rec.target.as_ref().map(Target::at) else { return false };
-        let marker = at + self.rec.recorded();
+        let rate = match self.mode {
+            Mode::Waveform => self.doc.as_ref().map(Doc::rate),
+            Mode::Multitrack => self.multi.session().map(|s| s.rate),
+        };
+        let recorded = self.rec.recorded();
+        let marker = at + rate.zip(self.rec.rate()).map_or(recorded, |(to, from)| multi::rescale(recorded, from, to));
         self.playhead = Some(marker);
         let frames = self.view_frames().max(marker);
         let viewport = self.view_mut();
@@ -491,14 +695,18 @@ impl State {
     fn may_leave(&mut self, action: Pending, tx: &mut Tx) -> bool {
         self.finish_record();
         let dirty = self.is_dirty() || self.multi.is_dirty();
-        match close_step(self.saving, dirty) {
+        let leave = match close_step(self.saving, dirty) {
             CloseStep::Close => true,
             CloseStep::AfterSave => {
                 self.pending = Some(action);
                 false
             }
             CloseStep::Ask => self.resolve(action, tx),
+        };
+        if leave {
+            self.end_recovery();
         }
+        leave
     }
 
     fn run(&mut self, action: Pending, tx: &mut Tx) {
@@ -506,10 +714,12 @@ impl State {
         match action {
             Pending::Close => {
                 self.finish_record();
+                self.end_recovery();
                 tx.close_window();
             }
             Pending::Quit => {
                 self.finish_record();
+                self.end_recovery();
                 tx.quit();
             }
             Pending::Open(path) => self.open(path),
@@ -644,6 +854,17 @@ impl State {
     pub fn paste(&mut self) {
         let target = self.span();
         let (Some(doc), Some(clipboard)) = (self.ready(), &self.clipboard) else { return };
+        if clipboard.rate != doc.rate() {
+            let (clipboard, rate) = (clipboard.clone(), doc.rate());
+            let work: Work = Box::new(move |session, span| {
+                let clipboard = clipboard.resample(rate)?;
+                let mut next = Session::clone(session);
+                let pasted = next.paste(span, &clipboard).map_err(|e| io::Error::other(e.to_string()))?;
+                Ok(Outcome::Edit(next, pasted))
+            });
+            self.start_job("Paste", target, work, false);
+            return;
+        }
         let mut next = Session::clone(doc.session());
         match next.paste(target, clipboard) {
             Ok(pasted) => self.commit(next, pasted),
@@ -793,24 +1014,22 @@ impl State {
             self.new_doc(self.rec.rate().unwrap_or(NEW_FILE_RATE), self.rec.channels());
         }
         self.stop();
+        let backup = self.backup();
         let Some(doc) = &self.doc else { return Ok(()) };
         let at = self.selection.map_or(self.cursor, |s| s.start).min(doc.frames());
-        self.rec.start(Target::Wave { doc: doc.id, at })?;
+        self.rec.start(Target::Wave { doc: doc.id, at }, backup)?;
+        self.note_take(TakeTarget::Waveform, at, Vec::new());
         self.playhead = Some(at);
         Ok(())
     }
 
     fn record_multi(&mut self) -> Result<(), String> {
-        let Some(rate) = self.multi.session().map(|s| s.rate) else { return Ok(()) };
+        let Some(session) = self.multi.session().cloned() else { return Ok(()) };
         let armed = self.multi.armed();
         if armed.is_empty() {
             return Err("Arm a track to record".into());
         }
-        self.rec.open(self.audio, None)?;
-        if !self.multi.set_rate_if_empty(self.rec.rate().unwrap_or(rate)) {
-            self.rec.open(self.audio, Some(rate))?;
-        }
-        let Some(session) = self.multi.session().cloned() else { return Ok(()) };
+        self.rec.open(self.audio, multi::has_audio(&session).then_some(session.rate))?;
         self.stop();
         let at = self.multi.selection.map_or(self.multi.cursor, |s| s.start);
         self.ensure_player(session.rate);
@@ -818,10 +1037,12 @@ impl State {
             player.set_session(session);
             player.play(at);
         }
-        if let Err(e) = self.rec.start(Target::Multi { at, tracks: armed }) {
+        let backup = self.backup();
+        if let Err(e) = self.rec.start(Target::Multi { at, tracks: armed.clone() }, backup) {
             self.stop();
             return Err(e);
         }
+        self.note_take(TakeTarget::Multitrack, at, armed);
         self.playhead = Some(at);
         Ok(())
     }
@@ -835,11 +1056,20 @@ impl State {
             p.stop();
         }
         self.playhead = None;
-        match (stopped.target, stopped.take) {
-            (_, Err(e)) => self.error = Some(e),
-            (Some(Target::Wave { doc, at }), Ok(Some(take))) => self.place_take(doc, take, at),
-            (Some(Target::Multi { at, tracks }), Ok(Some(take))) => multi::add_recording(self, take, at, &tracks),
+        let take = stopped.take.unwrap_or_else(|e| {
+            self.error = Some(e);
+            None
+        });
+        match (stopped.target, &take) {
+            (Some(Target::Wave { doc, at }), Some(take)) => self.place_take(doc, take.clone(), at),
+            (Some(Target::Multi { at, tracks }), Some(take)) => multi::add_recording(self, take.clone(), at, &tracks),
             _ => {}
+        }
+        if let Some(r) = &mut self.recovery {
+            match &take {
+                Some(take) => r.adopt_take(take),
+                None => r.end_take(),
+            }
         }
         if let Some(problem) = stopped.problem {
             self.error = Some(problem);
@@ -856,10 +1086,11 @@ impl State {
 
     fn place_take(&mut self, id: u64, take: Arc<Peaks>, at: u64) {
         let Some(doc) = self.doc.as_ref().filter(|d| d.id == id) else { return };
-        let len = take.data().frames() as u64;
         let mut next = Session::clone(doc.session());
-        next.overwrite(0, Clip::whole(take, at));
-        self.commit(next, Span::between(at, at + len));
+        match place_wave_take(&mut next, take, at) {
+            Ok(span) => self.commit(next, span),
+            Err(e) => self.error = Some(e),
+        }
     }
 
     pub fn meter_input(&mut self) {
@@ -1120,6 +1351,13 @@ impl State {
     fn frame_at(&self, x: f32) -> u64 {
         self.viewport.frame_at(x).clamp(0.0, self.frames() as f64).round() as u64
     }
+}
+
+pub fn place_wave_take(session: &mut Session, take: Arc<Peaks>, at: u64) -> Result<Span, String> {
+    let take = fm_studio_engine::resample(&take, session.rate).map_err(|e| format!("The take could not be placed: {e}"))?;
+    let len = take.data().frames() as u64;
+    session.overwrite(0, Clip::whole(take, at));
+    Ok(Span::between(at, at + len))
 }
 
 fn ask(name: &str) -> Answer {

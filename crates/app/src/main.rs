@@ -35,6 +35,8 @@ const INSTANCE_ID: &str = "com.mshll.fmstudio";
 
 fn init() -> State {
     let mut s = State::new();
+    let found = s.launch();
+    s.offer_recovery(&found);
     if let Some(path) = rune::extra_args().first() {
         s.open(path.into());
     }
@@ -78,6 +80,9 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.dialog.is_some() {
         return false;
+    }
+    if keys::delete_key(s, e) {
+        return true;
     }
     let Some(command) = keys::command(e) else {
         return handle_plain_key(s, e, tx);
@@ -125,7 +130,6 @@ fn handle_plain_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Home => s.move_cursor(0),
         Key::End => s.move_cursor(s.frames()),
         Key::Escape => s.selection = None,
-        Key::Delete => s.delete(),
         _ => return false,
     }
     true

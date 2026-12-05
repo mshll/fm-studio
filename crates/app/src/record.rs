@@ -1,8 +1,9 @@
 use crate::app::AudioMode;
 use fm_studio_engine::{Input, Peak, Peaks, Recorder, input_devices};
 use rune::Live;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const FLOOR_DB: f32 = -60.0;
 pub const WARN_DB: f32 = -6.0;
@@ -91,6 +92,10 @@ impl Rec {
         self.recorder.as_ref().map_or(1, Recorder::channels)
     }
 
+    pub fn input_latency(&self) -> Option<Duration> {
+        self.recorder.as_ref().and_then(Recorder::input_latency)
+    }
+
     pub fn recorded(&self) -> u64 {
         self.recorder.as_ref().filter(|_| self.is_recording()).map_or(0, Recorder::recorded)
     }
@@ -133,9 +138,9 @@ impl Rec {
         }
     }
 
-    pub fn start(&mut self, target: Target) -> Result<(), String> {
+    pub fn start(&mut self, target: Target, backup: Option<PathBuf>) -> Result<(), String> {
         let Some(recorder) = &mut self.recorder else { return Err("No input is open".into()) };
-        recorder.start(None).map_err(|e| format!("Recording could not start: {e}"))?;
+        recorder.start(backup).map_err(|e| format!("Recording could not start: {e}"))?;
         self.live = vec![Vec::new(); recorder.channels().max(1)];
         self.target = Some(target);
         Ok(())
@@ -151,7 +156,7 @@ impl Rec {
         let Some(recorder) = &mut self.recorder else { return Stopped { target, take: Ok(None), problem: None } };
         let failure = recorder.failure();
         let take = recorder.stop().map_err(|e| format!("The recording could not be finished: {e}"));
-        let lost = (recorder.dropped() * 1_000).div_ceil(u64::from(recorder.rate().max(1)));
+        let lost = (recorder.dropped() * 1_000).div_ceil(u64::from(recorder.device_rate().max(1)));
         let problem = match &failure {
             Some(failure) => Some(format!("Recording stopped: {failure}")),
             None => (lost > 0).then(|| format!("{lost} ms of audio was lost")),

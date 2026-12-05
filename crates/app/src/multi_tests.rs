@@ -45,7 +45,7 @@ fn armed_lists_the_armed_tracks_in_order() {
 fn a_recording_lands_on_every_listed_track_in_one_undo_step() {
     let mut m = multi(session(3));
 
-    m.record(peaks(NEW_RATE, 100), 50, &[0, 2]);
+    m.record(peaks(NEW_RATE, 100), 50, &[0, 2], 0.0).expect("placed");
 
     let s = m.session().cloned().unwrap_or_else(|| Arc::new(session(0)));
     assert_eq!(s.tracks[0].clips.iter().filter(|c| c.source.is_some()).map(|c| (c.at, c.len)).collect::<Vec<_>>(), vec![(50, 100)]);
@@ -60,7 +60,7 @@ fn a_recording_lands_on_every_listed_track_in_one_undo_step() {
 fn a_recording_ignores_tracks_that_do_not_exist() {
     let mut m = multi(session(1));
 
-    m.record(peaks(NEW_RATE, 10), 0, &[4]);
+    m.record(peaks(NEW_RATE, 10), 0, &[4], 0.0).expect("placed");
 
     assert!(!m.can_undo());
 }
@@ -99,7 +99,7 @@ fn deleting_with_no_selected_clip_does_nothing() {
 #[test]
 fn undo_drops_a_selected_clip_that_no_longer_exists() {
     let mut m = multi(session(1));
-    m.record(peaks(NEW_RATE, 10), 0, &[0]);
+    m.record(peaks(NEW_RATE, 10), 0, &[0], 0.0).expect("placed");
     m.selected = Some((0, 0));
 
     m.undo();
@@ -437,39 +437,62 @@ fn split_outside_every_clip_adds_no_undo_step() {
 }
 
 #[test]
-fn an_empty_session_takes_the_recording_rate_in_one_undo_step() {
+fn an_empty_session_takes_the_takes_rate_in_the_takes_undo_step() {
     let mut m = multi(session(1));
+    m.cursor = 48_000;
 
-    assert!(m.set_rate_if_empty(44_100));
+    m.record(peaks(44_100, 100), 48_000, &[0], 0.0).expect("placed");
 
     assert_eq!(m.session().map(|s| s.rate), Some(44_100));
-    assert!(m.can_undo());
-}
-
-#[test]
-fn the_same_rate_adds_no_undo_step() {
-    let mut m = multi(session(1));
-
-    assert!(m.set_rate_if_empty(NEW_RATE));
-
-    assert!(!m.can_undo());
-}
-
-#[test]
-fn a_session_with_audio_keeps_its_rate() {
-    let mut s = session(1);
-    s.place(0, clip(peaks(NEW_RATE, 10), 0));
-    let mut m = multi(s);
-
-    assert!(!m.set_rate_if_empty(44_100));
-
+    assert_eq!(audio(&m, 0), vec![(44_100, 100)]);
+    assert_eq!(m.cursor, 44_100);
+    m.undo();
     assert_eq!(m.session().map(|s| s.rate), Some(NEW_RATE));
     assert!(!m.can_undo());
 }
 
 #[test]
-fn no_session_takes_no_rate() {
-    assert!(!Multi::new().set_rate_if_empty(44_100));
+fn a_session_with_audio_refuses_a_take_at_another_rate() {
+    let mut s = session(1);
+    s.place(0, clip(peaks(NEW_RATE, 10), 0));
+    let mut m = multi(s);
+
+    assert!(m.record(peaks(44_100, 10), 100, &[0], 0.0).is_err());
+
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn a_positive_shift_lands_the_take_earlier() {
+    let shifted = shifted(clip(peaks(NEW_RATE, 100), 50), 20).expect("clip");
+    assert_eq!((shifted.at, shifted.offset, shifted.len), (30, 0, 100));
+}
+
+#[test]
+fn a_shift_past_the_start_trims_the_take_instead_of_padding() {
+    let shifted = shifted(clip(peaks(NEW_RATE, 100), 5), 20).expect("clip");
+    assert_eq!((shifted.at, shifted.offset, shifted.len), (0, 15, 85));
+}
+
+#[test]
+fn a_negative_shift_lands_the_take_later() {
+    let shifted = shifted(clip(peaks(NEW_RATE, 100), 5), -20).expect("clip");
+    assert_eq!((shifted.at, shifted.offset, shifted.len), (25, 0, 100));
+}
+
+#[test]
+fn a_shift_longer_than_the_take_places_nothing() {
+    assert!(shifted(clip(peaks(NEW_RATE, 10), 5), 20).is_none());
+}
+
+#[test]
+fn a_fade_handle_sits_at_the_end_of_the_visible_curve() {
+    let mut c = clip(peaks(NEW_RATE, 100), 1000);
+    c.fade_in = Fade { len: 30, shape: FadeShape::Linear, skip: 10 };
+    c.fade_out = Fade { len: 300, shape: FadeShape::Linear, skip: 250 };
+
+    assert_eq!(held_at(&c, Part::FadeIn), 1020);
+    assert_eq!(held_at(&c, Part::FadeOut), 1050);
 }
 
 #[test]
@@ -585,7 +608,7 @@ fn a_recording_before_the_selected_clip_keeps_it_selected() {
     let mut m = multi(s);
     m.selected = Some((0, 0));
 
-    m.record(peaks(NEW_RATE, 100), 0, &[0]);
+    m.record(peaks(NEW_RATE, 100), 0, &[0], 0.0).expect("placed");
 
     assert_eq!(m.selected, Some((0, 1)));
 }
@@ -595,7 +618,7 @@ fn redo_keeps_the_selected_clip_when_it_still_exists() {
     let mut s = session(2);
     s.place(0, clip(peaks(NEW_RATE, 100), 500));
     let mut m = multi(s);
-    m.record(peaks(NEW_RATE, 100), 0, &[0]);
+    m.record(peaks(NEW_RATE, 100), 0, &[0], 0.0).expect("placed");
     m.undo();
     m.selected = Some((0, 0));
 
@@ -791,4 +814,64 @@ fn a_new_session_clears_an_import() {
     assert_eq!(s.multi.name().as_deref(), Some("Untitled Session"));
     assert!(!s.multi.is_dirty());
     assert!(s.multi.take_notice().is_none());
+}
+
+fn armed_shell(latency_ms: i32) -> State {
+    let mut s = shell();
+    s.multi.add_track();
+    s.settings.latency_ms = latency_ms;
+    s
+}
+
+fn take_on(s: &State) -> Vec<(u64, u64, u64)> {
+    s.multi.session().map_or_else(Vec::new, |x| x.tracks[0].clips.iter().filter(|c| c.source.is_some()).map(|c| (c.at, c.offset, c.len)).collect())
+}
+
+#[test]
+fn a_25_ms_setting_lands_a_take_25_ms_of_frames_earlier() {
+    let take = peaks(NEW_RATE, 48_000);
+    let mut plain = armed_shell(0);
+    let mut late = armed_shell(25);
+
+    add_recording(&mut plain, take.clone(), 96_000, &[0]);
+    add_recording(&mut late, take, 96_000, &[0]);
+
+    assert_eq!(take_on(&plain), vec![(96_000, 0, 48_000)]);
+    assert_eq!(take_on(&late), vec![(96_000 - 1_200, 0, 48_000)]);
+    assert_eq!(late.latency_report().last_take_ms, Some(25.0));
+}
+
+#[test]
+fn a_take_recorded_near_zero_loses_its_start_to_the_shift() {
+    let mut s = armed_shell(25);
+
+    add_recording(&mut s, peaks(NEW_RATE, 48_000), 200, &[0]);
+
+    assert_eq!(take_on(&s), vec![(0, 1_000, 47_000)]);
+}
+
+#[test]
+fn a_file_added_at_another_rate_is_resampled_to_the_session() {
+    let mut s = shell();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let waker: rune::Waker = Arc::new(move || {
+        if let Ok(tx) = tx.lock() {
+            tx.send(()).expect("test is waiting");
+        }
+    });
+    assert!(s.shared.waker.set(waker).is_ok());
+    let generation = s.multi.generation;
+    s.multi.adding = 2;
+    deliver(&s, Done::Added { generation, at: 0, track: None, files: vec![("a.wav".into(), Ok(peaks(NEW_RATE, 480)))] });
+    deliver(&s, Done::Added { generation, at: 0, track: None, files: vec![("b.wav".into(), Ok(peaks(44_100, 441)))] });
+
+    poll(&mut s);
+    assert!(s.multi.busy());
+    rx.recv().expect("resampled");
+    poll(&mut s);
+
+    assert!(!s.multi.busy());
+    assert_eq!(s.error, None);
+    assert_eq!(audio(&s.multi, 1), vec![(0, 480)]);
 }

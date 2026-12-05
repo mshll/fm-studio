@@ -1,9 +1,9 @@
-use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name, with_wav_extension};
+use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name};
 use crate::editor::{Selection, Viewport};
 use crate::keys::Command;
 use fm_studio_engine::{
-    Clip, Document, Edge, Fade, FadeShape, ImportNote, Imported, Peaks, Session, Span, WavFormat, db_to_gain, gain_to_db,
-    import_sesx, load_session, save_session, save_wav_span,
+    Clip, Document, Edge, Fade, FadeShape, ImportNote, Imported, Peaks, Session, Span, db_to_gain, gain_to_db,
+    import_sesx, load_session, resample, save_session,
 };
 use rune::{Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, TextEdit, Tx};
 use std::path::{Path, PathBuf};
@@ -55,7 +55,6 @@ enum Done {
     Imported { generation: u64, path: PathBuf, result: Result<Imported, String> },
     Added { generation: u64, at: u64, track: Option<usize>, files: Vec<(String, Result<Arc<Peaks>, String>)> },
     Saved { generation: u64, snapshot: Arc<Session>, path: PathBuf, result: Result<(), String> },
-    Mixed(Result<(), String>),
 }
 
 pub struct Multi {
@@ -70,7 +69,6 @@ pub struct Multi {
     pub meter: [Live<f32>; 2],
     pub opening: Option<PathBuf>,
     pub adding: usize,
-    pub mixing: bool,
     preview: Option<Arc<Session>>,
     document: Option<Document>,
     path: Option<PathBuf>,
@@ -96,7 +94,6 @@ impl Multi {
             meter: [Live::new(0.0), Live::new(0.0)],
             opening: None,
             adding: 0,
-            mixing: false,
             preview: None,
             document: None,
             path: None,
@@ -167,23 +164,17 @@ impl Multi {
         self.opening.is_some() || self.adding > 0
     }
 
-    pub fn set_rate_if_empty(&mut self, rate: u32) -> bool {
-        let Some(mut next) = self.edited() else { return false };
-        if next.rate == rate {
-            return true;
-        }
-        if rate_for(&next, rate).is_err() {
-            return false;
-        }
-        next.rate = rate;
-        self.commit(next);
-        true
-    }
-
     pub fn set_session(&mut self, session: Session, path: Option<PathBuf>) {
         self.generation += 1;
         self.opening = None;
         self.install(session, path);
+    }
+
+    pub fn restore(&mut self, session: Session, path: Option<PathBuf>) {
+        self.set_session(session, path);
+        if let Some(doc) = self.document.take() {
+            self.document = Some(Document::unsaved(Session::clone(doc.session())));
+        }
     }
 
     fn install(&mut self, session: Session, path: Option<PathBuf>) {
@@ -263,16 +254,19 @@ impl Multi {
         self.back(back, picked);
     }
 
-    pub fn record(&mut self, take: Arc<Peaks>, at: u64, tracks: &[usize]) {
-        let Some(mut next) = self.edited() else { return };
-        let tracks: Vec<usize> = tracks.iter().copied().filter(|&t| t < next.tracks.len()).collect();
-        if tracks.is_empty() {
-            return;
+    pub fn record(&mut self, take: Arc<Peaks>, at: u64, tracks: &[usize], latency_ms: f64) -> Result<(), String> {
+        let Some(mut next) = self.edited() else { return Ok(()) };
+        let before = next.rate;
+        if !place_take(&mut next, take, at, tracks, latency_ms)? {
+            return Ok(());
         }
-        for &t in &tracks {
-            next.place(t, Clip::whole(take.clone(), at));
-        }
+        let rate = next.rate;
         self.commit(next);
+        if rate != before {
+            self.cursor = rescale(self.cursor, before, rate);
+            self.selection = None;
+        }
+        Ok(())
     }
 
     pub fn toggle(&mut self, track: usize, toggle: Toggle) {
@@ -507,10 +501,15 @@ impl Multi {
             self.install(Session::empty(NEW_RATE, NEW_CHANNELS), None);
         }
         let Some(mut next) = self.edited() else { return Vec::new() };
+        let before = next.rate;
         let (placed, errors) = arrange(&mut next, at, track, files);
         if placed {
-            let frames = extent(&next);
+            let (frames, rate) = (extent(&next), next.rate);
             self.commit(next);
+            if rate != before {
+                self.cursor = rescale(self.cursor, before, rate);
+                self.viewport.fit(frames);
+            }
             self.viewport.clamp(frames);
         }
         errors
@@ -533,6 +532,58 @@ impl Multi {
 pub fn extent(session: &Session) -> u64 {
     let rate = u64::from(session.rate);
     (session.frames() + rate * 5).max(rate * 30)
+}
+
+pub fn has_audio(session: &Session) -> bool {
+    session.tracks.iter().any(|t| t.clips.iter().any(|c| c.source.is_some()))
+}
+
+pub fn rescale(frame: u64, from: u32, to: u32) -> u64 {
+    if from == to || from == 0 {
+        return frame;
+    }
+    u64::try_from(u128::from(frame) * u128::from(to) / u128::from(from)).unwrap_or(u64::MAX)
+}
+
+pub fn latency_frames(ms: f64, rate: u32) -> i64 {
+    (ms * f64::from(rate) / 1000.0).round() as i64
+}
+
+pub fn shifted(mut clip: Clip, shift: i64) -> Option<Clip> {
+    let early = shift.unsigned_abs();
+    if shift < 0 {
+        clip.at = clip.at.saturating_add(early);
+        return Some(clip);
+    }
+    let trim = early.saturating_sub(clip.at);
+    if trim >= clip.len {
+        return None;
+    }
+    clip.at -= early - trim;
+    clip.offset += trim;
+    clip.len -= trim;
+    Some(clip)
+}
+
+pub fn place_take(session: &mut Session, take: Arc<Peaks>, at: u64, tracks: &[usize], latency_ms: f64) -> Result<bool, String> {
+    let tracks: Vec<usize> = tracks.iter().copied().filter(|&t| t < session.tracks.len()).collect();
+    if tracks.is_empty() {
+        return Ok(false);
+    }
+    let rate = take.data().rate;
+    let at = match rate_for(session, rate) {
+        Ok(rate) => {
+            let at = rescale(at, session.rate, rate);
+            session.rate = rate;
+            at
+        }
+        Err(own) => return Err(format!("The take is {rate} Hz and the session is {own} Hz")),
+    };
+    let Some(clip) = shifted(Clip::whole(take, at), latency_frames(latency_ms, rate)) else { return Ok(false) };
+    for t in tracks {
+        session.place(t, clip.clone());
+    }
+    Ok(true)
 }
 
 fn is_audio(session: &Session, track: usize, clip: usize) -> bool {
@@ -577,9 +628,13 @@ fn held_at(clip: &Clip, part: Part) -> u64 {
     match part {
         Part::Body | Part::Start => clip.at,
         Part::End => clip.end(),
-        Part::FadeIn => clip.at + clip.fade_in.len.min(clip.len),
-        Part::FadeOut => clip.end() - clip.fade_out.len.min(clip.len),
+        Part::FadeIn => clip.at + visible(clip.fade_in, clip.len),
+        Part::FadeOut => clip.end() - visible(clip.fade_out, clip.len),
     }
+}
+
+pub fn visible(fade: Fade, len: u64) -> u64 {
+    fade.len.saturating_sub(fade.skip).min(len)
 }
 
 pub fn target_track(track: usize, dy: f32, lane_h: f32, tracks: usize) -> usize {
@@ -698,8 +753,7 @@ pub fn meter_frac(peak: f32) -> f32 {
 }
 
 pub fn rate_for(session: &Session, rate: u32) -> Result<u32, u32> {
-    let empty = session.tracks.iter().all(|t| t.clips.iter().all(|c| c.source.is_none()));
-    if empty || session.rate == rate { Ok(rate) } else { Err(session.rate) }
+    if !has_audio(session) || session.rate == rate { Ok(rate) } else { Err(session.rate) }
 }
 
 fn arrange(session: &mut Session, at: u64, track: Option<usize>, files: Vec<(String, Arc<Peaks>)>) -> (bool, Vec<String>) {
@@ -709,7 +763,10 @@ fn arrange(session: &mut Session, at: u64, track: Option<usize>, files: Vec<(Str
     for (name, peaks) in files {
         let rate = peaks.data().rate;
         match rate_for(session, rate) {
-            Ok(rate) => session.rate = rate,
+            Ok(rate) => {
+                next_at = rescale(next_at, session.rate, rate);
+                session.rate = rate;
+            }
             Err(own) => {
                 errors.push(format!("{name} is {rate} Hz and the session is {own} Hz"));
                 continue;
@@ -810,12 +867,32 @@ pub fn add_files_to(s: &mut State, paths: Vec<PathBuf>, track: Option<usize>) {
     s.error = None;
     let at = s.multi.cursor;
     let generation = s.multi.generation;
+    let rate = s.multi.session().filter(|x| has_audio(x)).map(|x| x.rate);
     spawn(s, move || {
+        let mut rate = rate;
         let files = paths
             .iter()
             .map(|p| {
                 let name = file_name(p);
-                let peaks = fm_studio_engine::load(p).map(Arc::new).map_err(|e| format!("{name}: {e}"));
+                let peaks = fm_studio_engine::load(p).map_err(|e| e.to_string()).and_then(|peaks| {
+                    let peaks = Arc::new(peaks);
+                    let target = *rate.get_or_insert(peaks.data().rate);
+                    resample(&peaks, target).map_err(|e| e.to_string())
+                });
+                (name.clone(), peaks.map_err(|e| format!("{name}: {e}")))
+            })
+            .collect();
+        Done::Added { generation, at, track, files }
+    });
+}
+
+fn resample_files(s: &mut State, generation: u64, at: u64, track: Option<usize>, files: Vec<(String, Arc<Peaks>)>, rate: u32) {
+    s.multi.adding += 1;
+    spawn(s, move || {
+        let files = files
+            .into_iter()
+            .map(|(name, peaks)| {
+                let peaks = resample(&peaks, rate).map_err(|e| format!("{name}: {e}"));
                 (name, peaks)
             })
             .collect();
@@ -840,8 +917,18 @@ pub fn add_dialog(tx: &mut Tx) {
 }
 
 pub fn add_recording(s: &mut State, take: Arc<Peaks>, at: u64, tracks: &[usize]) {
-    s.multi.record(take, at, tracks);
+    let latency_ms = s.latency_report().total_ms;
+    match s.multi.record(take, at, tracks, latency_ms) {
+        Ok(()) => s.last_take_ms = Some(latency_ms),
+        Err(e) => s.error = Some(e),
+    }
     sync_player(s);
+}
+
+pub fn delete_clip(s: &mut State) {
+    if editable(s) && s.multi.delete_clip() {
+        sync_player(s);
+    }
 }
 
 pub fn add_track(s: &mut State) {
@@ -982,39 +1069,8 @@ fn start_save(s: &mut State, path: PathBuf) {
     });
 }
 
-pub fn mixdown(s: &mut State, tx: &mut Tx) {
-    let Some(session) = s.multi.session() else { return };
-    if s.multi.mixing || session.frames() == 0 {
-        return;
-    }
-    let options = FileDialogOptions {
-        title: "Mixdown".into(),
-        file_name: Some(format!("{} Mixdown.wav", s.multi.base_name())),
-        directory: s.multi.folder(),
-        filters: vec![("WAV".into(), vec!["wav".into()])],
-        ..FileDialogOptions::default()
-    };
-    tx.save_file(options, |s: &mut State, picked, _| match picked {
-        Ok(Some(path)) => start_mixdown(s, with_wav_extension(path)),
-        Ok(None) => {}
-        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
-    });
-}
-
 pub fn mixdown_span(session: &Session, selection: Option<Selection>) -> Span {
     selection.filter(|s| !s.is_empty()).unwrap_or(Span::between(0, session.frames()))
-}
-
-fn start_mixdown(s: &mut State, path: PathBuf) {
-    let Some(snapshot) = s.multi.session().cloned() else { return };
-    let span = mixdown_span(&snapshot, s.multi.selection);
-    s.multi.mixing = true;
-    s.error = None;
-    spawn(s, move || {
-        let result =
-            save_wav_span(&snapshot, span, WavFormat::DEFAULT, &path).map_err(|e| format!("{}: {e}", file_name(&path)));
-        Done::Mixed(result)
-    });
 }
 
 pub fn poll(s: &mut State) -> bool {
@@ -1059,7 +1115,13 @@ pub fn poll(s: &mut State) -> bool {
                         Err(e) => errors.push(e),
                     }
                 }
-                errors.extend(s.multi.place_files(at, track, decoded));
+                let rate = s.multi.session().filter(|x| has_audio(x)).map(|x| x.rate);
+                match rate {
+                    Some(rate) if decoded.iter().any(|(_, p)| p.data().rate != rate) => {
+                        resample_files(s, generation, at, track, decoded, rate)
+                    }
+                    _ => errors.extend(s.multi.place_files(at, track, decoded)),
+                }
                 s.error = (!errors.is_empty()).then(|| errors.join("; "));
                 sync_player(s);
             }
@@ -1081,12 +1143,6 @@ pub fn poll(s: &mut State) -> bool {
                     AfterSave::Nothing => None,
                     AfterSave::Run(action) | AfterSave::Ask(action) => Some(action),
                 };
-            }
-            Done::Mixed(result) => {
-                s.multi.mixing = false;
-                if let Err(e) = result {
-                    s.error = Some(e);
-                }
             }
         }
     }
@@ -1136,11 +1192,6 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
     }
     let marker = s.marker();
     match &e.key {
-        Key::Delete if editable(s) => {
-            if s.multi.delete_clip() {
-                sync_player(s);
-            }
-        }
         Key::Home => s.multi.move_cursor(0),
         Key::End => {
             let frames = s.multi.session().map_or(0, |x| x.frames());

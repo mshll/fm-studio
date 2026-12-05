@@ -1,5 +1,10 @@
 use super::*;
-use rune::{Key, Mods};
+use crate::app::AudioMode;
+use crate::dialog::{Dialog, Kind};
+use crate::multi::Param;
+use fm_studio_engine::{AudioData, Clip, Peaks, Session, Span, Track};
+use rune::Mods;
+use std::sync::Arc;
 
 fn chord(c: char, shift: bool) -> KeyEvent {
     KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, ctrl: true, shift, ..Mods::default() } }
@@ -68,4 +73,100 @@ fn shift_n_starts_a_new_file_and_plain_n_does_nothing() {
 fn k_splits_and_shift_k_does_nothing() {
     assert_eq!(command(&chord('k', false)), Some(Command::Split));
     assert_eq!(command(&chord('k', true)), None);
+}
+
+fn plain(key: Key) -> KeyEvent {
+    KeyEvent { key, mods: Mods::default() }
+}
+
+fn tone(frames: usize) -> Arc<Peaks> {
+    Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.25; frames]]))))
+}
+
+fn waveform() -> State {
+    let mut s = State::new();
+    s.audio = AudioMode::Simulated;
+    s.load_generated("take.wav", tone(1_000));
+    s.selection = Some(Span::between(100, 400));
+    s
+}
+
+fn multitrack() -> State {
+    let mut s = State::new();
+    s.audio = AudioMode::Simulated;
+    let mut session = Session::empty(48_000, 1);
+    let mut track = Track::new("Host");
+    track.clips.push(Clip::whole(tone(1_000), 0));
+    session.tracks.push(track);
+    s.multi.set_session(session, None);
+    s.set_mode(Mode::Multitrack);
+    s.multi.selected = Some((0, 0));
+    s
+}
+
+fn clips(s: &State) -> usize {
+    s.multi.session().map_or(0, |x| x.tracks[0].clips.iter().filter(|c| c.source.is_some()).count())
+}
+
+#[test]
+fn backspace_and_delete_both_delete() {
+    for key in [Key::Backspace, Key::Delete] {
+        assert!(is_delete(&plain(key.clone()), false));
+        assert!(!is_delete(&plain(key.clone()), true));
+        let chord = KeyEvent { key, mods: Mods { ctrl: true, ..Mods::default() } };
+        assert!(!is_delete(&chord, false));
+    }
+    assert!(!is_delete(&plain(Key::Text("x".into())), false));
+}
+
+#[test]
+fn either_key_deletes_the_waveform_selection() {
+    for key in [Key::Backspace, Key::Delete] {
+        let mut s = waveform();
+
+        assert!(delete_key(&mut s, &plain(key)));
+
+        assert_eq!(s.frames(), 700);
+    }
+}
+
+#[test]
+fn either_key_deletes_the_selected_clip() {
+    for key in [Key::Backspace, Key::Delete] {
+        let mut s = multitrack();
+
+        assert!(delete_key(&mut s, &plain(key)));
+
+        assert_eq!(clips(&s), 0);
+    }
+}
+
+#[test]
+fn backspace_in_a_mixer_value_edits_the_text_and_keeps_the_clip() {
+    let mut s = multitrack();
+    s.multi.begin_edit(Param::Master);
+
+    assert!(!delete_key(&mut s, &plain(Key::Backspace)));
+
+    assert_eq!(clips(&s), 1);
+}
+
+#[test]
+fn backspace_in_an_effect_dialog_keeps_the_audio() {
+    let mut s = waveform();
+    s.dialog = Some(Dialog::new(Kind::Eq));
+
+    assert!(!delete_key(&mut s, &plain(Key::Backspace)));
+
+    assert_eq!(s.frames(), 1_000);
+}
+
+#[test]
+fn backspace_in_a_focused_field_keeps_the_audio() {
+    let mut s = waveform();
+    s.spare_edit.focused = true;
+
+    assert!(!delete_key(&mut s, &plain(Key::Backspace)));
+
+    assert_eq!(s.frames(), 1_000);
 }
