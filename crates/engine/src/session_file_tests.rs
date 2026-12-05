@@ -1,5 +1,6 @@
 use super::*;
 use crate::{AudioData, render_all};
+use std::path::Component;
 
 struct Dir(PathBuf);
 
@@ -341,4 +342,88 @@ fn clips_that_cannot_render_are_a_parse_error() {
     assert!(matches!(check(format!("{},{}", clip("0", 0, 5, 0), clip("null", 0, 5, 4))), Err(SessionError::Parse(_))));
     let sorted = check(format!("{},{}", clip("0", 0, 5, 20), clip("null", 0, 5, 0))).unwrap();
     assert_eq!(sorted.tracks[0].clips.iter().map(|c| c.at).collect::<Vec<_>>(), [0, 20]);
+}
+
+fn header(rate: u32, channels: usize) -> String {
+    format!(
+        r#"{{"format":"fm-studio-session","version":1,"rate":{rate},"channels":{channels},"master_db":0.0,"sources":[],"tracks":[]}}"#
+    )
+}
+
+#[test]
+fn a_channel_count_or_rate_out_of_range_is_a_parse_error() {
+    for (rate, channels) in [(48_000, 0), (48_000, 33), (0, 2), (768_001, 2)] {
+        assert!(parse_error("header", &header(rate, channels)), "rate {rate}, {channels} channels");
+    }
+    assert!(!parse_error("header", &header(768_000, 32)));
+}
+
+#[test]
+fn a_clip_ending_past_2_pow_40_frames_is_a_parse_error() {
+    let track = |at: u64| {
+        format!(
+            r#"{{"format":"fm-studio-session","version":1,"rate":48000,"channels":1,"master_db":0.0,"sources":[],
+            "tracks":[{{"name":"t","gain_db":0.0,"pan":0.0,"mute":false,"solo":false,"armed":false,
+            "clips":[{{"source":null,"offset":0,"len":10,"at":{at},"fade_in":{{"len":0,"shape":"linear"}},"fade_out":{{"len":0,"shape":"linear"}}}}]}}]}}"#
+        )
+    };
+
+    assert!(parse_error("far-clip", &track((1 << 40) - 9)));
+    assert!(!parse_error("far-clip", &track((1 << 40) - 10)));
+}
+
+#[test]
+fn missing_gain_keys_load_as_unity_and_null_as_silence() {
+    let dir = Dir::new("missing-gain");
+    let path = dir.0.join("s.fmsession");
+    let body = r#"{"format":"fm-studio-session","version":1,"rate":48000,"channels":1,"sources":[],
+        "tracks":[{"name":"a","pan":0.0,"mute":false,"solo":false,"armed":false,"clips":[]},
+                  {"name":"b","gain_db":null,"pan":0.0,"mute":false,"solo":false,"armed":false,"clips":[]}]}"#;
+    std::fs::write(&path, body).unwrap();
+
+    let loaded = load_session(&path).unwrap();
+
+    assert_eq!((loaded.master, loaded.tracks[0].gain, loaded.tracks[1].gain), (1.0, 1.0, 0.0));
+}
+
+#[test]
+fn a_source_whose_file_is_gone_is_written_to_the_recorded_folder() {
+    let dir = Dir::new("gone-origin");
+    let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(40, 0.2)]);
+    std::fs::remove_file(dir.0.join("a.wav")).unwrap();
+    let mut s = Session::empty(48_000, 1);
+    s.add_track("Vox");
+    s.tracks[0].clips = vec![clip(&a, 0, 40, 0)];
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+
+    assert_eq!(json(&path)["sources"], serde_json::json!([{"path": "s Recorded/Vox_1.wav"}]));
+    assert_close(&rendered(&load_session(&path).unwrap()), &rendered(&s));
+}
+
+fn relative_to_cwd(path: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap();
+    let up = cwd.components().filter(|c| matches!(c, Component::Normal(_))).count();
+    let down = path.components().filter(|c| matches!(c, Component::Normal(_)));
+    std::iter::repeat_n(Component::ParentDir, up).chain(down).collect()
+}
+
+#[test]
+fn a_relative_session_path_stores_absolute_origins() {
+    let dir = Dir::new("relative");
+    write_wav(&dir.0.join("a.wav"), 48_000, &[wave(20, 0.2)]);
+    let take = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![wave(20, 0.3)]))));
+    let mut s = Session::empty(48_000, 1);
+    s.add_track("Vox");
+    s.tracks[0].clips = vec![clip(&take, 0, 20, 0)];
+    let path = relative_to_cwd(&dir.0.join("s.fmsession"));
+    assert!(path.is_relative());
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    assert!(take.data().origin.get().unwrap().is_absolute());
+    let source = loaded.tracks[0].clips[0].source.clone().unwrap();
+    assert_eq!(source.data().origin.get(), Some(&dir.0.join("s Recorded").join("Vox_1.wav")));
 }
