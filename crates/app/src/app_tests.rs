@@ -191,3 +191,11 @@ fn an_effect_landing_in_multitrack_leaves_session_playback_alone() {
     assert_eq!((s.playhead, playing), (Some(44_100 * 30), Some((44_100, true))));
     s.stop();
 }
+
+#[test]
+fn opening_an_audio_file_from_multitrack_shows_the_waveform() {
+    let mut s = simulated();
+    s.set_mode(Mode::Multitrack);
+    s.open(missing_wav());
+    assert_eq!(s.mode, Mode::Waveform);
+}
