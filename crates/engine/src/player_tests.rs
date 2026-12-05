@@ -334,3 +334,44 @@ fn callback_stats_count_every_fill_and_take_resets_them() {
     assert!(stats.max >= stats.mean && stats.mean > Duration::ZERO);
     assert_eq!(player.callback_stats(), CallbackStats::default());
 }
+
+fn limited(session: &Session, bypass: bool) -> Session {
+    let mut s = session.clone();
+    let mut limiter = crate::EffectSettings::of(crate::EffectKind::Limiter);
+    limiter.values = vec![-12.0, 6.0, 5.0, 50.0];
+    s.insert_slot(crate::RackTarget::Track(0), 0, limiter, None).expect("slot");
+    s.tracks[0].rack.slots[0].bypass = bypass;
+    s
+}
+
+#[test]
+fn a_rack_structure_or_latency_change_while_playing_refills_aligned() {
+    let session = session();
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+    player.play(0);
+    pulled(&mut pull);
+
+    for (generation, next) in [(2, limited(&session, false)), (3, limited(&session, true)), (4, limited(&session, false))] {
+        let next = Arc::new(next);
+        player.set_session(next.clone());
+        let at = player.position();
+        let mut want = vec![0.0; STEP * CHANNELS];
+        crate::Renderer::new(&next, at, CHANNELS).render(&mut want);
+
+        assert_eq!(bits(&pulled(&mut pull)), bits(&want), "generation {generation}");
+        assert_eq!(player.generation, generation);
+    }
+    assert_eq!(player.underruns(), 0);
+}
+
+#[test]
+fn a_feed_is_primed_with_the_rack_warm_up_on_top() {
+    let (mut streamer, mut feeds) = streamer(CHANNELS);
+    let job = Job { generation: 1, session: Arc::new(session()), from: 0, latency: 3_000 };
+    let mut buf = vec![0.0; BLOCK * CHANNELS];
+    let _source = streamer.start(job, &mut buf);
+    let feed = feeds.pop().map_err(|_| "feed").unwrap();
+
+    assert!(feed.rings.iter().map(rtrb::Consumer::slots).min().unwrap() / CHANNELS >= 8_192 + 3_000);
+}
