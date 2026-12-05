@@ -169,6 +169,7 @@ pub struct State {
     pub last_take_ms: Option<f64>,
     pub recovery: Option<Recovery>,
     recovered_from: Option<PathBuf>,
+    launch: Option<PathBuf>,
     pub announce: Option<Announce>,
     skip_doc: Option<(Pending, Option<Arc<Session>>)>,
     title: String,
@@ -214,6 +215,7 @@ impl State {
             last_take_ms: None,
             recovery: None,
             recovered_from: None,
+            launch: None,
             announce: None,
             skip_doc: None,
             title: title(None),
@@ -466,7 +468,19 @@ impl State {
         });
     }
 
+    pub fn open_at_launch(&mut self, path: PathBuf) {
+        let (doc, session) = concerns(&Pending::Open(path.clone()));
+        if (doc && self.is_dirty()) || (session && self.multi.is_dirty()) {
+            self.launch = Some(path);
+        } else {
+            self.open(path);
+        }
+    }
+
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
+        if let Some(path) = self.launch.take() {
+            self.request(Pending::Open(path), tx);
+        }
         self.forget_unfinished_skip();
         self.measure_latency();
         let opened = self.shared.inbox.lock().ok().and_then(|mut i| i.take()).and_then(|(path, opened)| self.latest_open(&path).then_some(opened));

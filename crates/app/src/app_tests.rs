@@ -463,3 +463,28 @@ fn the_old_folder_goes_only_once_the_recovered_work_is_autosaved() {
     s.end_recovery();
     std::fs::remove_dir_all(&data).expect("clean up");
 }
+
+#[test]
+fn a_file_given_at_launch_waits_while_recovered_work_is_unsaved() {
+    let data = temp_data("launch");
+    let old = crashed(&data, wave_want());
+    let mut s = simulated();
+    s.recover(&old);
+
+    s.open_at_launch(missing_wav());
+
+    assert_eq!(s.opening, None);
+    assert_eq!(s.doc.as_ref().map(|d| (d.name.as_str(), d.document.is_dirty())), Some(("A.wav", true)));
+    assert_eq!(s.launch, Some(missing_wav()));
+    s.end_recovery();
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_file_given_at_launch_opens_at_once_with_nothing_unsaved() {
+    let mut s = simulated();
+
+    s.open_at_launch(missing_wav());
+
+    assert_eq!((s.opening.clone(), s.launch.clone()), (Some(missing_wav()), None));
+}

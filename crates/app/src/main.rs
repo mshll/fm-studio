@@ -39,13 +39,14 @@ fn init() -> State {
     let found = s.launch();
     s.offer_recovery(&found);
     if let Some(path) = rune::extra_args().first() {
-        s.open(path.into());
+        s.open_at_launch(path.into());
     }
     s
 }
 
 fn setup(s: &mut State, waker: Waker) {
     let _ = s.shared.waker.set(waker.clone());
+    s.shared.wake();
     s.check_for_updates();
     let shared = s.shared.clone();
     std::thread::spawn(move || {
