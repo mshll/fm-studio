@@ -1,0 +1,83 @@
+use super::*;
+use fm_studio_engine::{AudioData, FadeShape};
+
+fn track(fade_in: u64, fade_out: u64) -> Track {
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.0; 200]]))));
+    let mut t = Track::new("Voice");
+    let mut clip = Clip::whole(source, 100);
+    clip.fade_in = Fade { len: fade_in, shape: FadeShape::Linear };
+    clip.fade_out = Fade { len: fade_out, shape: FadeShape::Linear };
+    t.clips.push(clip);
+    t
+}
+
+fn viewport() -> Viewport {
+    Viewport { start: 0.0, frames_per_point: 1.0, width: 400.0 }
+}
+
+#[test]
+fn the_middle_of_a_clip_is_its_body() {
+    assert_eq!(hit(&track(0, 0), &viewport(), 200.0, 40.0, LANE_H), Some((0, Part::Body)));
+}
+
+#[test]
+fn the_sides_of_a_clip_trim_it() {
+    let t = track(0, 0);
+
+    assert_eq!(hit(&t, &viewport(), 102.0, 40.0, LANE_H), Some((0, Part::Start)));
+    assert_eq!(hit(&t, &viewport(), 298.0, 40.0, LANE_H), Some((0, Part::End)));
+}
+
+#[test]
+fn the_top_corners_hold_the_fade_handles() {
+    let t = track(0, 0);
+
+    assert_eq!(hit(&t, &viewport(), 104.0, 5.0, LANE_H), Some((0, Part::FadeIn)));
+    assert_eq!(hit(&t, &viewport(), 296.0, 5.0, LANE_H), Some((0, Part::FadeOut)));
+}
+
+#[test]
+fn a_fade_handle_sits_at_the_end_of_its_fade() {
+    let t = track(50, 20);
+
+    assert_eq!(handles(&t.clips[0], &viewport()), [150.0, 280.0]);
+    assert_eq!(hit(&t, &viewport(), 150.0, 5.0, LANE_H), Some((0, Part::FadeIn)));
+    assert_eq!(hit(&t, &viewport(), 104.0, 5.0, LANE_H), Some((0, Part::Start)));
+}
+
+#[test]
+fn outside_every_clip_is_empty_lane() {
+    let t = track(0, 0);
+
+    assert_eq!(hit(&t, &viewport(), 50.0, 40.0, LANE_H), None);
+    assert_eq!(hit(&t, &viewport(), 200.0, 0.5, LANE_H), None);
+}
+
+#[test]
+fn silence_clips_are_not_hit() {
+    let mut t = Track::new("Voice");
+    t.clips.push(Clip::silence(300, 0));
+
+    assert_eq!(hit(&t, &viewport(), 100.0, 40.0, LANE_H), None);
+}
+
+#[test]
+fn a_narrow_clip_is_all_body() {
+    let v = Viewport { start: 0.0, frames_per_point: 20.0, width: 400.0 };
+
+    assert_eq!(hit(&track(0, 0), &v, 5.5, 40.0, LANE_H), Some((0, Part::Body)));
+}
+
+#[test]
+fn volume_fills_from_the_left_by_db() {
+    assert_eq!(volume_frac(MIN_DB), 0.0);
+    assert_eq!(volume_frac(MAX_DB), 1.0);
+    assert_eq!(volume_frac(0.0), 0.8);
+}
+
+#[test]
+fn pan_fills_from_the_centre() {
+    assert_eq!(pan_span(0.0), [0.5, 0.5]);
+    assert_eq!(pan_span(-100.0), [0.0, 0.5]);
+    assert_eq!(pan_span(50.0), [0.5, 0.75]);
+}

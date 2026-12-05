@@ -1,18 +1,594 @@
-use crate::app::State;
-use crate::{multi, theme};
-use rune::{El, Tx, el, row};
+use crate::app::{State, file_name};
+use crate::editor::Viewport;
+use crate::multi::{self, MAX_DB, MIN_DB, Param, Part, Toggle};
+use crate::theme;
+use fm_studio_engine::{Clip, Fade, Peaks, Session, Track, fade_in_gain, fade_out_gain};
+use rune::{
+    Color, Cursor, Drag, El, LineCap, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo, row, text,
+    text_input,
+};
 use std::path::PathBuf;
+use std::sync::Arc;
 
-pub fn body(_s: &State) -> El {
-    el().key("multitrack")
+const CLIP: Color = Color { r: 0.015_996_29, g: 0.018_500_22, b: 0.023_153_37, a: 1.0 };
+const CLIP_SELECTED: Color = Color { r: 0.026_241_22, g: 0.042_311_41, b: 0.033_104_77, a: 1.0 };
+const FADE_SHADE: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.35 };
+const ARMED: Color = theme::PLAYHEAD;
+
+pub const HEADER_W: f32 = 216.0;
+pub const LANE_H: f32 = 76.0;
+const MASTER_H: f32 = 48.0;
+const PAD: f32 = 2.0;
+const NAME_H: f32 = 16.0;
+const RADIUS: f32 = 4.0;
+pub const HANDLE: f32 = 8.0;
+const HANDLE_SLOP: f32 = 3.0;
+pub const EDGE: f32 = 5.0;
+const FADE_STEPS: u64 = 32;
+const TOGGLE_W: f32 = 22.0;
+const VOLUME_W: f32 = 84.0;
+const PAN_W: f32 = 56.0;
+const CONTROL_H: f32 = 20.0;
+const METER_TICKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
+const TICK_STEPS: [f64; 22] = [
+    0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,
+    600.0, 900.0, 1800.0, 3600.0,
+];
+const MIN_TICK_GAP: f64 = 90.0;
+
+pub fn hit(track: &Track, v: &Viewport, x: f32, y: f32, lane_h: f32) -> Option<(usize, Part)> {
+    if y < PAD || y > lane_h - PAD {
+        return None;
+    }
+    track.clips.iter().enumerate().filter(|(_, c)| c.source.is_some()).find_map(|(i, c)| {
+        let x0 = v.x_of(c.at as f64);
+        let x1 = v.x_of(c.end() as f64);
+        if x < x0 || x > x1 {
+            return None;
+        }
+        if y <= PAD + HANDLE + HANDLE_SLOP {
+            let [a, b] = handles(c, v);
+            if (x - a).abs() <= HANDLE / 2.0 + HANDLE_SLOP {
+                return Some((i, Part::FadeIn));
+            }
+            if (x - b).abs() <= HANDLE / 2.0 + HANDLE_SLOP {
+                return Some((i, Part::FadeOut));
+            }
+        }
+        let part = if x1 - x0 < EDGE * 3.0 {
+            Part::Body
+        } else if x - x0 <= EDGE {
+            Part::Start
+        } else if x1 - x <= EDGE {
+            Part::End
+        } else {
+            Part::Body
+        };
+        Some((i, part))
+    })
+}
+
+pub fn handles(clip: &Clip, v: &Viewport) -> [f32; 2] {
+    let x0 = v.x_of(clip.at as f64);
+    let x1 = v.x_of(clip.end() as f64);
+    let half = HANDLE / 2.0;
+    let px = |f: Fade| (f.len.min(clip.len) as f64 / v.frames_per_point) as f32;
+    let clamp = |x: f32| if x1 - x0 < HANDLE { (x0 + x1) / 2.0 } else { x.clamp(x0 + half, x1 - half) };
+    [clamp(x0 + px(clip.fade_in)), clamp(x1 - px(clip.fade_out))]
+}
+
+pub fn volume_frac(db: f32) -> f32 {
+    ((db - MIN_DB) / (MAX_DB - MIN_DB)).clamp(0.0, 1.0)
+}
+
+pub fn pan_span(pan: f32) -> [f32; 2] {
+    let p = 0.5 + pan.clamp(-100.0, 100.0) / 200.0;
+    [p.min(0.5), p.max(0.5)]
+}
+
+fn button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let b = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(28.0)
+        .px(10.0)
+        .items_center()
+        .radius(theme::RADIUS)
+        .fill(theme::CONTROL);
+    if !enabled {
+        return b.disabled(true).child(text(label).font(theme::LABEL).color(theme::INK_DIM));
+    }
+    b.focusable(true)
+        .hover_fill(theme::CONTROL_HOVER)
+        .press_fill(theme::CONTROL_PRESS)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            on(s, tx);
+            s.sync_title(tx);
+        })
+        .child(text(label).font(theme::LABEL).color(theme::INK))
+}
+
+pub fn toolbar(s: &State) -> El {
+    let m = &s.multi;
+    let session = m.session();
+    let has = session.is_some();
+    let frames = session.map_or(0, |x| x.frames());
+    let can_save = has && !s.saving && (m.is_dirty() || m.path().is_none());
+    let mut bar = row()
+        .gap(4.0)
+        .items_center()
+        .child(button("add-files", "Add files", !s.rec.is_recording(), |_, tx| multi::add_dialog(tx)))
+        .child(button("add-track", "Add track", has, |s, _| multi::add_track(s)))
+        .child(button("split", "Split", frames > 0, |s, _| multi::split(s)))
+        .child(button("mixdown", "Mixdown", frames > 0 && !m.mixing, multi::mixdown))
+        .child(button("save-session", "Save session", can_save, multi::save));
+    let busy = if m.adding > 0 {
+        Some("Adding files…")
+    } else if m.mixing {
+        Some("Mixing down…")
+    } else if s.saving && has {
+        Some("Saving…")
+    } else {
+        None
+    };
+    if let Some(note) = busy {
+        bar = bar.child(text(note).font(theme::NUM).color(theme::INK_DIM).pl(8.0));
+    }
+    bar
+}
+
+pub fn body(s: &State) -> El {
+    let area = col()
+        .key("multitrack")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .fill(theme::LANE)
-        .on_layout(|s: &mut State, rect: [f32; 4]| s.multi.viewport.width = rect[2])
-        .on_drop_files(|s: &mut State, paths: &[PathBuf], _: &mut Tx| multi::add_files(s, paths.to_vec()))
+        .on_drop_files(|s: &mut State, paths: &[PathBuf], _: &mut Tx| multi::add_files(s, paths.to_vec()));
+    let m = &s.multi;
+    if let Some(path) = &m.opening {
+        return area.center().child(text(format!("Opening {}…", file_name(path))).font(theme::BODY).color(theme::INK_DIM));
+    }
+    let Some(session) = m.shown() else {
+        return area.center().child(text("Drop audio files here to start a session").font(theme::BODY).color(theme::INK_DIM));
+    };
+    area.child(ruler(s, session))
+        .child(hairline())
+        .child(tracks(s, session))
+        .child(hairline())
+        .child(master(s, session))
 }
 
-pub fn toolbar(_s: &State) -> El {
-    row().gap(4.0).items_center()
+fn hairline() -> El {
+    el().w_full().h(1.0).fill(theme::HAIRLINE)
 }
+
+fn vline() -> El {
+    el().w(1.0).h_full().fill(theme::HAIRLINE)
+}
+
+fn ruler(s: &State, session: &Session) -> El {
+    let v = &s.multi.viewport;
+    let rate = f64::from(session.rate);
+    let mut lane = el()
+        .key("multi-ruler")
+        .grow(1.0)
+        .h_full()
+        .clip_soft(0.0)
+        .on_layout(|s: &mut State, rect: [f32; 4]| {
+            let first = s.multi.viewport.width <= 1.0;
+            s.multi.viewport.width = rect[2];
+            if first {
+                s.multi.fit();
+            }
+        })
+        .on_drag(|s: &mut State, d: &mut Drag, _| {
+            let frame = s.multi.frame_at(d.x);
+            s.multi.cursor = frame;
+            s.multi.selection = None;
+        });
+    let step = TICK_STEPS.iter().copied().find(|t| t * rate / v.frames_per_point >= MIN_TICK_GAP).unwrap_or(3600.0);
+    let step_frames = step * rate;
+    let first = (v.start / step_frames).floor() as u64;
+    let last = ((v.start + v.visible()) / step_frames).ceil() as u64;
+    let mut ticks = Shape::new();
+    for i in first..=last {
+        let frame = i as f64 * step_frames;
+        let x = v.x_of(frame);
+        ticks = ticks.line([x, 14.0], [x, theme::RULER_H], 1.0, LineCap::Butt, theme::HAIRLINE);
+        lane = lane.child(text(ruler_label(frame / rate, step)).font(theme::SMALL).color(theme::INK_DIM).absolute(x + 4.0, 4.0));
+    }
+    let lane = lane
+        .child(canvas(ticks.view_box(v.width.max(1.0), theme::RULER_H)).absolute(0.0, 0.0).w_full().h(theme::RULER_H))
+        .child(marker(s));
+    row()
+        .w_full()
+        .h(theme::RULER_H)
+        .fill(theme::GROUND)
+        .child(el().w(HEADER_W).h_full())
+        .child(vline())
+        .child(lane)
+}
+
+fn ruler_label(seconds: f64, step: f64) -> String {
+    let m = (seconds / 60.0).floor();
+    let sec = seconds - m * 60.0;
+    let decimals = if step >= 1.0 { 0 } else if step >= 0.1 { 1 } else if step >= 0.01 { 2 } else { 3 };
+    if decimals == 0 { format!("{m}:{:02}", sec.round()) } else { format!("{m}:{sec:0w$.d$}", w = decimals + 3, d = decimals) }
+}
+
+fn marker(s: &State) -> El {
+    el().key("marker").w(1.0).h_full().fill(theme::PLAYHEAD).absolute(0.0, 0.0).live_offset(&s.live_marker)
+}
+
+fn tracks(s: &State, session: &Arc<Session>) -> El {
+    let list = col()
+        .key("tracks")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .on_drag(|s: &mut State, d: &mut Drag, _| {
+            let x = d.x - HEADER_W - 1.0;
+            multi::ground_drag(s, d, x);
+        });
+    if session.tracks.is_empty() {
+        return list.center().child(text("Drop audio files here, or add a track").font(theme::BODY).color(theme::INK_DIM));
+    }
+    session.tracks.iter().enumerate().fold(list, |list, (t, track)| {
+        list.child(
+            row()
+                .key(format!("track-{t}"))
+                .w_full()
+                .h(LANE_H)
+                .child(header(s, t, track))
+                .child(vline())
+                .child(lane(s, t, track)),
+        )
+        .child(hairline())
+    })
+}
+
+fn header(s: &State, t: usize, track: &Track) -> El {
+    let toggles = row()
+        .gap(2.0)
+        .child(toggle(format!("mute-{t}"), "M", "Mute", track.mute, theme::INK, t, Toggle::Mute))
+        .child(toggle(format!("solo-{t}"), "S", "Solo", track.solo, theme::INK, t, Toggle::Solo))
+        .child(toggle(format!("arm-{t}"), "R", "Arm for recording", track.armed, ARMED, t, Toggle::Arm));
+    let db = multi::gain_db(track.gain);
+    let pan = (track.pan * 100.0).round();
+    col()
+        .w(HEADER_W)
+        .h_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(8.0)
+        .fill(theme::GROUND)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(text(track.name.clone()).font(theme::LABEL).color(theme::INK).truncate().grow(1.0))
+                .child(toggles),
+        )
+        .child(
+            row()
+                .gap(6.0)
+                .items_center()
+                .child(value(s, Param::Volume(t), VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]))
+                .child(value(s, Param::Pan(t), PAN_W, multi::pan_label(pan), pan_span(pan))),
+        )
+}
+
+fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, t: usize, which: Toggle) -> El {
+    let b = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .w(TOGGLE_W)
+        .h(CONTROL_H)
+        .center()
+        .radius(RADIUS)
+        .focusable(true)
+        .on_press(move |s: &mut State| multi::toggle(s, t, which));
+    if on {
+        b.fill(color).child(text(glyph).font(theme::LABEL).color(theme::GROUND))
+    } else {
+        b.fill(theme::CONTROL)
+            .hover_fill(theme::CONTROL_HOVER)
+            .press_fill(theme::CONTROL_PRESS)
+            .child(text(glyph).font(theme::LABEL).color(theme::INK_DIM))
+    }
+}
+
+fn param_key(param: Param) -> String {
+    match param {
+        Param::Volume(t) => format!("volume-{t}"),
+        Param::Pan(t) => format!("pan-{t}"),
+        Param::Master => "master-volume".to_string(),
+    }
+}
+
+fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
+    let key = param_key(param);
+    let shell = el().key(key).w(w).h(CONTROL_H).radius(RADIUS).fill(theme::CONTROL).clip_rounded(RADIUS);
+    if s.multi.editing == Some(param) {
+        return shell.px(6.0).items_center().child(
+            text_input(&s.multi.edit, theme::NUM)
+                .key("value-edit")
+                .single_line()
+                .w_full()
+                .on_edit(|s: &mut State| &mut s.multi.edit)
+                .on_submit(|s: &mut State, _| multi::submit_edit(s))
+                .on_focus_change(|s: &mut State, focused, _| {
+                    if !focused {
+                        s.multi.cancel_edit();
+                    }
+                }),
+        );
+    }
+    let a11y = match param {
+        Param::Volume(_) | Param::Master => "Volume",
+        Param::Pan(_) => "Pan",
+    };
+    shell
+        .role("slider")
+        .label(a11y)
+        .cursor(Cursor::ResizeEw)
+        .center()
+        .hover_fill(theme::CONTROL_HOVER)
+        .on_drag(move |s: &mut State, d: &mut Drag, _| multi::param_drag(s, param, d))
+        .child(el().absolute(span[0] * w, 0.0).w(((span[1] - span[0]) * w).max(0.0)).h(CONTROL_H).fill(theme::CONTROL_PRESS))
+        .child(text(label).font(theme::NUM).color(theme::INK))
+}
+
+fn lane(s: &State, t: usize, track: &Track) -> El {
+    let m = &s.multi;
+    let v = &m.viewport;
+    let mut lane = el()
+        .key(format!("lane-{t}"))
+        .grow(1.0)
+        .h_full()
+        .clip_soft(0.0)
+        .cursor(match m.hover {
+            Some((h, Part::Start | Part::End)) if h == t => Cursor::ResizeEw,
+            Some((h, Part::FadeIn | Part::FadeOut)) if h == t => Cursor::Pointer,
+            _ => Cursor::Default,
+        })
+        .on_pointer_move_local(move |s: &mut State, p, tx| {
+            let part = s.multi.shown().and_then(|x| x.tracks.get(t)).and_then(|tr| hit(tr, &s.multi.viewport, p.x, p.y, LANE_H));
+            let hover = part.map(|(_, p)| (t, p));
+            if hover == s.multi.hover {
+                tx.live_only();
+            } else {
+                s.multi.hover = hover;
+            }
+        })
+        .on_drag(move |s: &mut State, d: &mut Drag, _| {
+            let found = s.multi.shown().and_then(|x| x.tracks.get(t)).and_then(|tr| hit(tr, &s.multi.viewport, d.x, d.y, LANE_H));
+            multi::lane_drag(s, t, found, d, LANE_H);
+        })
+        .on_wheel(wheel)
+        .on_drop_files(move |s: &mut State, paths: &[PathBuf], _: &mut Tx| multi::add_files_to(s, paths.to_vec(), Some(t)));
+    for (c, clip) in track.clips.iter().enumerate() {
+        if let Some(view) = clip_el(clip, t, c, track, v, m.selected == Some((t, c))) {
+            lane = lane.child(view);
+        }
+    }
+    if let Some(sel) = m.selection.filter(|x| !x.is_empty()) {
+        let a = v.x_of(sel.start as f64).clamp(0.0, v.width);
+        let b = v.x_of(sel.end as f64).clamp(0.0, v.width);
+        lane = lane.child(el().absolute(a, 0.0).w((b - a).max(1.0)).h(LANE_H).fill(theme::SELECTION));
+    }
+    lane.child(marker(s))
+}
+
+fn wheel(s: &mut State, e: WheelEvent, _: &mut Tx) -> bool {
+    let frames = s.multi.extent();
+    if e.mods.shift || e.dx.abs() > e.dy.abs() {
+        let d = if e.dx != 0.0 { e.dx } else { e.dy };
+        s.multi.viewport.scroll_by(-d, frames);
+    } else if e.precise && !e.mods.cmd {
+        return false;
+    } else {
+        let factor = if e.dy > 0.0 { 0.8 } else { 1.25 };
+        s.multi.viewport.zoom_at(e.x, factor, frames);
+    }
+    true
+}
+
+struct ClipView {
+    source: Arc<Peaks>,
+    offset: u64,
+    len: u64,
+    at: u64,
+    fade_in: Fade,
+    fade_out: Fade,
+    selected: bool,
+    viewport: Viewport,
+    left: f32,
+}
+
+fn clip_name(clip: &Clip, track: &Track) -> String {
+    clip.source
+        .as_ref()
+        .and_then(|p| p.data().origin.get().and_then(|o| o.file_stem()).map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| track.name.clone())
+}
+
+fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selected: bool) -> Option<El> {
+    let source = clip.source.clone()?;
+    let x0 = v.x_of(clip.at as f64);
+    let x1 = v.x_of(clip.end() as f64);
+    if x1 < 0.0 || x0 > v.width {
+        return None;
+    }
+    let left = x0.max(-RADIUS);
+    let right = x1.min(v.width + RADIUS);
+    let w = (right - left).max(1.0);
+    let h = LANE_H - PAD * 2.0;
+    let version = (
+        Arc::as_ptr(&source) as usize,
+        clip.offset,
+        clip.len,
+        clip.at,
+        (clip.fade_in.len, clip.fade_in.shape as u8, clip.fade_out.len, clip.fade_out.shape as u8),
+        selected,
+        (v.start.to_bits(), v.frames_per_point.to_bits(), v.width.to_bits()),
+    );
+    let name = clip_name(clip, track);
+    let view = ClipView {
+        source,
+        offset: clip.offset,
+        len: clip.len,
+        at: clip.at,
+        fade_in: clip.fade_in,
+        fade_out: clip.fade_out,
+        selected,
+        viewport: v.clone(),
+        left,
+    };
+    let name_x = (x0.max(0.0) - left) + HANDLE + 6.0;
+    let name_w = (x1.min(v.width) - left) - name_x - HANDLE - 6.0;
+    Some(memo(format!("clip-{t}-{c}"), version, move || {
+        let mut e = el()
+            .key(format!("clip-{c}"))
+            .absolute(left, PAD)
+            .w(w)
+            .h(h)
+            .child(canvas_with(move |size, scale| clip_shape(&view, size, scale)).absolute(0.0, 0.0).w(w).h(h));
+        if name_w > 16.0 {
+            e = e.child(
+                text(name)
+                    .font(theme::SMALL)
+                    .color(if selected { theme::INK } else { theme::INK_DIM })
+                    .truncate()
+                    .max_w(name_w)
+                    .absolute(name_x, 1.0),
+            );
+        }
+        e
+    }))
+}
+
+fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
+    let v = &c.viewport;
+    let x0 = v.x_of(c.at as f64) - c.left;
+    let x1 = v.x_of((c.at + c.len) as f64) - c.left;
+    let step = 1.0 / scale;
+    let mut s = Shape::new().rounded_rect([x0, 0.0, x1 - x0, h], RADIUS, if c.selected { CLIP_SELECTED } else { CLIP });
+
+    let data = c.source.data();
+    let channels = data.channels.len().clamp(1, 2);
+    let top = NAME_H;
+    let lane_h = ((h - top - PAD) / channels as f32).max(1.0);
+    let from = x0.max(0.0);
+    let to = x1.min(w);
+    let columns = ((to - from) * scale).ceil().max(0.0) as usize;
+    let frames_per_px = v.frames_per_point / f64::from(scale);
+    let start = c.offset as f64 + (v.frame_at(from + c.left) - c.at as f64);
+    for ch in 0..channels {
+        let mid = top + lane_h * (ch as f32 + 0.5);
+        let amp = lane_h / 2.0 - 1.0;
+        s = s.line([from, mid], [to, mid], step, LineCap::Butt, theme::CENTER_LINE);
+        for (i, p) in c.source.columns(ch, start, frames_per_px, columns).iter().enumerate() {
+            let hi = mid - p.max.clamp(-1.0, 1.0) * amp;
+            let lo = (mid - p.min.clamp(-1.0, 1.0) * amp).max(hi + step);
+            s = s.rect([from + i as f32 * step, hi, step, lo - hi], theme::WAVE);
+        }
+    }
+
+    let px = |f: Fade| (f.len.min(c.len) as f64 / v.frames_per_point) as f32;
+    let line = theme::INK.alpha(0.7);
+    if c.fade_in.len > 0 {
+        let len = px(c.fade_in);
+        let curve: Vec<[f32; 2]> = (0..=FADE_STEPS)
+            .map(|k| {
+                let g = fade_in_gain(c.fade_in.shape, k, FADE_STEPS + 1);
+                [x0 + len * k as f32 / FADE_STEPS as f32, h - g * h]
+            })
+            .collect();
+        let mut shade = vec![[x0, 0.0]];
+        shade.extend(curve.iter().rev().copied());
+        s = s.fill(shade, FADE_SHADE).stroke(curve, step, line);
+    }
+    if c.fade_out.len > 0 {
+        let len = px(c.fade_out);
+        let a = x1 - len;
+        let curve: Vec<[f32; 2]> = (0..=FADE_STEPS)
+            .map(|k| {
+                let g = fade_out_gain(c.fade_out.shape, k, FADE_STEPS + 1);
+                [a + len * k as f32 / FADE_STEPS as f32, h - g * h]
+            })
+            .collect();
+        let mut shade = curve.clone();
+        shade.push([x1, 0.0]);
+        s = s.fill(shade, FADE_SHADE).stroke(curve, step, line);
+    }
+
+    let handle = if c.selected { theme::INK } else { theme::INK_DIM };
+    let clip = Clip {
+        source: None,
+        offset: c.offset,
+        len: c.len,
+        at: c.at,
+        fade_in: c.fade_in,
+        fade_out: c.fade_out,
+    };
+    for x in handles(&clip, v) {
+        let x = x - c.left;
+        s = s.rect([x - HANDLE / 2.0, 0.0, HANDLE, HANDLE], handle);
+    }
+    s
+}
+
+fn master(s: &State, session: &Session) -> El {
+    let db = multi::get_param(session, Param::Master).unwrap_or(0.0);
+    let head = row()
+        .w(HEADER_W)
+        .h_full()
+        .px(10.0)
+        .gap(8.0)
+        .items_center()
+        .fill(theme::GROUND)
+        .child(text("Master").font(theme::LABEL).color(theme::INK).grow(1.0))
+        .child(value(s, Param::Master, VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]));
+    row()
+        .w_full()
+        .h(MASTER_H)
+        .fill(theme::GROUND)
+        .child(head)
+        .child(vline())
+        .child(meter(s))
+}
+
+fn meter(s: &State) -> El {
+    let bar = |c: usize| {
+        el().w_full().h(5.0).radius(1.0).fill(theme::CONTROL).child(
+            el().w_full().h_full().radius(1.0).fill(theme::WAVE).origin(0.0, 0.5).live_w_frac(&s.multi.meter[c]),
+        )
+    };
+    let width = s.multi.viewport.width - 24.0;
+    let scale = METER_TICKS.iter().fold(el().w_full().h(12.0), |row, &db| {
+        let x = (db - multi::MIN_DB) / -multi::MIN_DB * width;
+        let label = if db == 0.0 { "0".to_string() } else { format!("{db}") };
+        let x = if db == 0.0 { x - 8.0 } else { x - 6.0 };
+        row.child(text(label).font(theme::SMALL).color(theme::INK_DIM).absolute(x.max(0.0), 0.0))
+    });
+    col()
+        .key("meter")
+        .grow(1.0)
+        .h_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(3.0)
+        .child(bar(0))
+        .child(bar(1))
+        .child(scale)
+}
+
+#[cfg(test)]
+#[path = "multi_view_tests.rs"]
+mod tests;
