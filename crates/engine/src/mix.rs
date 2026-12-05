@@ -41,9 +41,9 @@ pub(crate) fn layer(track: &Track, start: u64, out: &mut [f32], channels: usize,
             let i = t - clip.at;
             let src = (clip.offset + i) as usize;
             let dst = (t - start) as usize * channels;
-            let fade = if faded { clip.fade_gain(i) } else { 1.0 };
+            let gain = if faded { clip.fade_gain(i) * clip.gain } else { clip.gain };
             for c in 0..used {
-                out[dst + c] += data.channels[c % src_channels][src] * fade;
+                out[dst + c] += data.channels[c % src_channels][src] * gain;
             }
         }
     }

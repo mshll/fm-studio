@@ -130,6 +130,7 @@ pub(crate) fn pieces(clips: &[Clip], from: u64, to: u64) -> impl Iterator<Item =
             at: a,
             fade_in: if a == c.at { c.fade_in } else { Fade::NONE },
             fade_out: if b == c.end() { c.fade_out } else { Fade::NONE },
+            gain: c.gain,
         })
     })
 }

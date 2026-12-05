@@ -66,7 +66,7 @@ fn json(path: &Path) -> serde_json::Value {
 }
 
 fn clip(source: &Arc<Peaks>, offset: u64, len: u64, at: u64) -> Clip {
-    Clip { source: Some(source.clone()), offset, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE }
+    Clip { source: Some(source.clone()), offset, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE, gain: 1.0 }
 }
 
 #[test]
@@ -443,4 +443,33 @@ fn a_relative_session_path_stores_absolute_origins() {
     let reloaded = source.data().origin.get().unwrap().clone();
     assert!(saved.is_absolute() && reloaded.is_absolute());
     assert_eq!((saved.canonicalize().unwrap(), reloaded.canonicalize().unwrap()), (written.clone(), written));
+}
+
+#[test]
+fn clip_gain_round_trips() {
+    let dir = Dir::new("clip-gain");
+    let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(300, 0.05)]);
+    let mut s = Session::empty(48_000, 1);
+    s.add_track("a");
+    s.tracks[0].clips = vec![Clip { gain: 0.25, ..clip(&a, 0, 100, 0) }, Clip { gain: 0.0, ..clip(&a, 100, 100, 100) }, clip(&a, 200, 100, 200)];
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    let gains: Vec<f32> = loaded.tracks[0].clips.iter().map(|c| c.gain).collect();
+    assert!((gains[0] - 0.25).abs() < 1e-6 && gains[1..] == [0.0, 1.0], "{gains:?}");
+    assert_close(&rendered(&loaded), &rendered(&s));
+}
+
+#[test]
+fn a_clip_without_a_gain_key_loads_at_unity() {
+    let dir = Dir::new("old-clip");
+    let path = dir.0.join("s.fmsession");
+    let body = r#"{"format":"fm-studio-session","version":1,"rate":48000,"channels":1,"sources":[],
+        "tracks":[{"name":"a","pan":0.0,"mute":false,"solo":false,"armed":false,
+        "clips":[{"source":null,"offset":0,"len":10,"at":0,"fade_in":{"len":0,"shape":"linear"},"fade_out":{"len":0,"shape":"linear"}}]}]}"#;
+    std::fs::write(&path, body).unwrap();
+
+    assert_eq!(load_session(&path).unwrap().tracks[0].clips[0].gain, 1.0);
 }

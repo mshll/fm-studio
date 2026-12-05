@@ -545,7 +545,7 @@ fn same_clip(a: &Clip, b: &Clip) -> bool {
         (None, None) => true,
         _ => false,
     };
-    source && (a.offset, a.len, a.at, a.fade_in, a.fade_out) == (b.offset, b.len, b.at, b.fade_in, b.fade_out)
+    source && (a.offset, a.len, a.at, a.fade_in, a.fade_out, a.gain) == (b.offset, b.len, b.at, b.fade_in, b.fade_out, b.gain)
 }
 
 fn format_rank(f: SampleFormat) -> u8 {

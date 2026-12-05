@@ -394,6 +394,7 @@ struct ClipView {
     at: u64,
     fade_in: Fade,
     fade_out: Fade,
+    gain: f32,
     selected: bool,
     viewport: Viewport,
     left: f32,
@@ -423,6 +424,7 @@ fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selecte
         clip.len,
         clip.at,
         (clip.fade_in.len, clip.fade_in.shape as u8, clip.fade_out.len, clip.fade_out.shape as u8),
+        clip.gain.to_bits(),
         selected,
         (v.start.to_bits(), v.frames_per_point.to_bits(), v.width.to_bits()),
     );
@@ -434,6 +436,7 @@ fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selecte
         at: clip.at,
         fade_in: clip.fade_in,
         fade_out: clip.fade_out,
+        gain: clip.gain,
         selected,
         viewport: v.clone(),
         left,
@@ -483,8 +486,8 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
         let amp = lane_h / 2.0 - 1.0;
         s = s.line([from, mid], [to, mid], step, LineCap::Butt, theme::CENTER_LINE);
         for (i, p) in c.source.columns(ch, start, frames_per_px, columns).iter().enumerate() {
-            let hi = mid - p.max.clamp(-1.0, 1.0) * amp;
-            let lo = (mid - p.min.clamp(-1.0, 1.0) * amp).max(hi + step);
+            let hi = mid - (p.max * c.gain).clamp(-1.0, 1.0) * amp;
+            let lo = (mid - (p.min * c.gain).clamp(-1.0, 1.0) * amp).max(hi + step);
             s = s.rect([from + i as f32 * step, hi, step, lo - hi], theme::WAVE);
         }
     }
@@ -525,6 +528,7 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
         at: c.at,
         fade_in: c.fade_in,
         fade_out: c.fade_out,
+        gain: 1.0,
     };
     for x in handles(&clip, v) {
         let x = x - c.left;
