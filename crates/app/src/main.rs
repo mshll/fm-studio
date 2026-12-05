@@ -63,6 +63,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let multi = multi::poll(s);
     let sheets = sheet::poll(s);
     multi::finish(s, tx);
+    s.autosave();
     let spectral = s.spectral.poll();
     multi || sheets || changed || spectral
 }

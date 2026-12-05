@@ -886,3 +886,31 @@ fn a_file_added_at_another_rate_is_resampled_to_the_session() {
     assert_eq!(s.error, None);
     assert_eq!(audio(&s.multi, 1), vec![(0, 480)]);
 }
+
+#[test]
+fn a_file_added_in_multitrack_is_autosaved_by_the_poll_it_lands_in() {
+    let data = std::env::temp_dir().join(format!("fm-studio-multi-autosave-{}", std::process::id()));
+    let mut s = shell();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let waker: rune::Waker = Arc::new(move || {
+        if let Ok(tx) = tx.lock() {
+            tx.send(()).expect("test is waiting");
+        }
+    });
+    assert!(s.shared.waker.set(waker).is_ok());
+    let recovery = crate::recovery::Recovery::claim(&data).expect("claim");
+    let folder = recovery.take_path().parent().map(Path::to_path_buf).expect("recovery folder");
+    s.recovery = Some(recovery);
+    let generation = s.multi.generation;
+    s.multi.adding = 1;
+    deliver(&s, Done::Added { generation, at: 0, track: None, files: vec![("a.wav".into(), Ok(peaks(NEW_RATE, 480)))] });
+
+    poll(&mut s);
+    s.autosave();
+    rx.recv().expect("autosaved");
+
+    assert!(folder.join("multitrack.fmsession").is_file());
+    s.end_recovery();
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
