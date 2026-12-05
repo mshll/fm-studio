@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(not(debug_assertions), not(feature = "tooling")), windows_subsystem = "windows")]
 
-mod a1_shim;
 mod app;
 #[cfg(windows)]
 mod assoc;
