@@ -181,3 +181,44 @@ fn batch_output_names_the_file_after_the_input_stem() {
     assert_eq!(batch_output(Path::new("/in/take.wav"), &root, "mp3", true), root.join("take.mp3"));
     assert_eq!(batch_output(Path::new("/in/take.wav"), &root, "flac", false), root.join("take.flac"));
 }
+
+fn overwriting(inputs: Vec<PathBuf>, out_dir: &Path) -> BatchSettings {
+    BatchSettings { overwrite: true, ..settings(inputs, out_dir, ExportFormat::Wav(WavFormat::Int16)) }
+}
+
+#[test]
+fn overwrite_never_replaces_another_input_before_it_is_read() {
+    let root = dir("overwrite-other-input");
+    let (a, b) = (root.join("a"), root.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    write_wav(&b.join("x.wav"), 440.0);
+    write_wav(&a.join("x.wav"), 1_000.0);
+    let (from_b, from_a) = (std::fs::read(b.join("x.wav")).unwrap(), std::fs::read(a.join("x.wav")).unwrap());
+
+    let report = run(&overwriting(vec![b.join("x.wav"), a.join("x.wav")], &a));
+
+    assert_eq!(report.written, [a.join("x 2.wav"), a.join("x.wav")]);
+    assert!(report.failed.is_empty());
+    assert_eq!(std::fs::read(a.join("x 2.wav")).unwrap(), from_b);
+    assert_eq!(std::fs::read(a.join("x.wav")).unwrap(), from_a);
+    assert_eq!(std::fs::read(b.join("x.wav")).unwrap(), from_b);
+}
+
+#[test]
+fn overwrite_never_lets_two_outputs_of_a_run_share_a_name() {
+    let root = dir("overwrite-same-stem");
+    let (a, b, c) = (root.join("a"), root.join("b"), root.join("c"));
+    for d in [&a, &b, &c] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    write_wav(&a.join("x.wav"), 1_000.0);
+    write_wav(&b.join("x.wav"), 440.0);
+    std::fs::write(c.join("x.wav"), b"stale").unwrap();
+
+    let report = run(&overwriting(vec![a.join("x.wav"), b.join("x.wav")], &c));
+
+    assert_eq!(report.written, [c.join("x.wav"), c.join("x 2.wav")]);
+    assert_eq!(std::fs::read(c.join("x.wav")).unwrap(), std::fs::read(a.join("x.wav")).unwrap());
+    assert_eq!(std::fs::read(c.join("x 2.wav")).unwrap(), std::fs::read(b.join("x.wav")).unwrap());
+}
