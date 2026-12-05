@@ -193,6 +193,7 @@ pub struct State {
     pub recovery: Option<Recovery>,
     recovered_from: Option<PathBuf>,
     unoffered: Vec<PathBuf>,
+    offered: usize,
     launch: Option<PathBuf>,
     pub announce: Option<Announce>,
     resume_scrub: Option<bool>,
@@ -246,6 +247,7 @@ impl State {
             recovery: None,
             recovered_from: None,
             unoffered: Vec::new(),
+            offered: 0,
             launch: None,
             announce: None,
             resume_scrub: None,
@@ -273,6 +275,7 @@ impl State {
 
     pub fn offer_recovery(&mut self, found: &[PathBuf]) {
         self.unoffered = found.to_vec();
+        self.offered = 0;
         self.offer_next(ask_recover);
     }
 
@@ -280,10 +283,13 @@ impl State {
         self.recovered_from.is_some() || self.is_dirty() || self.multi.is_dirty()
     }
 
-    fn offer_next(&mut self, mut ask: impl FnMut(&Path) -> Offer) {
+    fn offer_next(&mut self, mut ask: impl FnMut(&Path, Option<String>) -> Offer) {
         while !self.unoffered.is_empty() && !self.holds_recovery() {
+            let count = recovery_count(self.offered + 1, self.offered + self.unoffered.len());
             let dir = self.unoffered.remove(0);
-            match ask(&dir) {
+            let offer = ask(&dir, count);
+            self.offered += 1;
+            match offer {
                 Offer::Recover => self.recover(&dir),
                 Offer::Discard => recovery::discard(&dir),
                 Offer::Later => self.unoffered.clear(),
@@ -1775,16 +1781,26 @@ pub fn place_wave_take(session: &mut Session, take: Arc<Peaks>, at: u64, limit: 
     Ok(Span::between(at, at + len))
 }
 
-fn ask_recover(dir: &Path) -> Offer {
-    let answer = MessageDialog::warning(recovery_question(&recovery::names(dir)))
-        .button(MessageButton::default_action("Recover"))
-        .button(MessageButton::destructive("Discard"))
-        .try_show();
-    match answer {
+fn ask_recover(dir: &Path, count: Option<String>) -> Offer {
+    match recovery_dialog(&recovery::names(dir), count).try_show() {
         MessageResult::Clicked(0) => Offer::Recover,
         MessageResult::Clicked(1) => Offer::Discard,
         _ => Offer::Later,
     }
+}
+
+pub fn recovery_dialog(names: &[String], count: Option<String>) -> MessageDialog {
+    let dialog = MessageDialog::warning(recovery_question(names))
+        .button(MessageButton::default_action("Recover"))
+        .button(MessageButton::destructive("Discard"));
+    match count {
+        Some(count) => dialog.detail(count),
+        None => dialog,
+    }
+}
+
+pub fn recovery_count(place: usize, total: usize) -> Option<String> {
+    (total > 1).then(|| format!("Recovered work {place} of {total}"))
 }
 
 pub fn recovery_question(names: &[String]) -> String {
