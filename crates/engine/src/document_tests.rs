@@ -81,3 +81,29 @@ fn an_unsaved_document_stays_dirty_until_marked_saved() {
     doc.mark_saved(&snapshot);
     assert!(!doc.is_dirty());
 }
+
+#[test]
+fn amending_keeps_the_history_and_a_clean_document_clean() {
+    let mut doc = Document::new(session(1));
+    doc.commit(Span::at(0), session(2));
+    let snapshot = doc.session().clone();
+    doc.mark_saved(&snapshot);
+
+    doc.amend(session(3));
+
+    assert_eq!(doc.session().rate, 3);
+    assert!(!doc.is_dirty());
+    assert!(doc.can_undo());
+    assert_eq!(doc.undo(Span::at(0)).map(|_| doc.session().rate), Some(1));
+}
+
+#[test]
+fn amending_a_dirty_document_leaves_it_dirty() {
+    let mut doc = Document::new(session(1));
+    doc.commit(Span::at(0), session(2));
+
+    doc.amend(session(3));
+
+    assert!(doc.is_dirty());
+    assert!(doc.can_undo());
+}

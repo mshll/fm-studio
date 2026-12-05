@@ -1484,7 +1484,7 @@ fn a_session_whose_plugin_is_missing_opens_says_so_once_and_keeps_the_slot() {
 fn amending_a_document_without_history_keeps_it_clean_and_adds_no_undo_step() {
     let mut m = multi(session(1));
 
-    assert!(m.amend(session(2)));
+    m.amend(session(2));
 
     assert_eq!(m.session().map(|x| x.tracks.len()), Some(2));
     assert!(!m.is_dirty());
@@ -1492,11 +1492,12 @@ fn amending_a_document_without_history_keeps_it_clean_and_adds_no_undo_step() {
 }
 
 #[test]
-fn amending_a_document_with_history_is_refused() {
+fn amending_a_document_with_history_keeps_its_undo_steps() {
     let mut m = multi(session(1));
     m.add_track();
 
-    assert!(!m.amend(session(5)));
+    m.amend(session(5));
 
-    assert_eq!(m.session().map(|x| x.tracks.len()), Some(2));
+    assert_eq!(m.session().map(|x| x.tracks.len()), Some(5));
+    assert!(m.can_undo());
 }

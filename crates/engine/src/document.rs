@@ -28,6 +28,14 @@ impl Document {
         self.future.clear();
     }
 
+    pub fn amend(&mut self, next: Session) {
+        let clean = !self.is_dirty();
+        self.session = Arc::new(next);
+        if clean {
+            self.saved = Some(self.session.clone());
+        }
+    }
+
     pub fn undo(&mut self, selection: Span) -> Option<Span> {
         let (session, span) = self.past.pop()?;
         self.future.push((std::mem::replace(&mut self.session, session), selection));
