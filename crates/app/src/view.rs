@@ -247,12 +247,9 @@ fn view_tools(s: &State) -> El {
         tip(icon_button("zoom-out", "Zoom out", Glyph::ZoomOut, theme::INK, true, |s, _| zoom(s, 2.0)), "Zoom out", Some("-")),
         tip(icon_button("zoom-in", "Zoom in", Glyph::ZoomIn, theme::INK, true, |s, _| zoom(s, 0.5)), "Zoom in", Some("=")),
         tip(
-            icon_button("zoom-fit", "Zoom to fit", Glyph::Fit, theme::INK, true, |s, _| match s.mode {
-                Mode::Waveform => s.fit_view(),
-                Mode::Multitrack => s.multi.fit(),
-            }),
+            icon_button("zoom-fit", "Zoom to fit", Glyph::Fit, theme::INK, true, |s, _| s.fit()),
             "Zoom to fit",
-            wave.then_some("backslash"),
+            Some("backslash"),
         ),
     ])
     .key("zoom");

@@ -1047,3 +1047,54 @@ fn every_crashed_folder_is_offered_one_at_a_time_newest_first() {
     assert!(s.unoffered.is_empty() && folders[0].exists());
     std::fs::remove_dir_all(&data).expect("clean up");
 }
+
+fn one_second_session() -> State {
+    let mut s = simulated();
+    s.set_mode(Mode::Multitrack);
+    let mut session = Session::empty(48_000, 2);
+    session.tracks.push(Track::new("Voice"));
+    session.tracks[0].clips.push(Clip::whole(generated(48_000, 48_000), 0));
+    s.multi.set_session(session, None);
+    s.multi.viewport.width = 1_000.0;
+    s.multi.viewport.frames_per_point = 48.0;
+    s
+}
+
+#[test]
+fn multitrack_left_and_right_nudge_by_a_twentieth_of_the_view() {
+    let mut s = one_second_session();
+    s.multi.selection = Some(Span::between(10_000, 20_000));
+    s.multi.cursor = 10_000;
+
+    s.nudge(true);
+    assert_eq!((s.multi.cursor, s.multi.selection), (12_400, None));
+
+    s.nudge(false);
+    s.nudge(false);
+    assert_eq!(s.multi.cursor, 7_600);
+}
+
+#[test]
+fn multitrack_escape_clears_the_selection_when_stopped_and_stops_while_playing() {
+    let mut s = one_second_session();
+    s.multi.selection = Some(Span::between(10_000, 20_000));
+    s.toggle_play();
+
+    s.escape();
+    assert_eq!((s.playhead, s.multi.selection), (None, Some(Span::between(10_000, 20_000))));
+
+    s.escape();
+    assert_eq!(s.multi.selection, None);
+}
+
+#[test]
+fn multitrack_fit_shows_the_whole_timeline() {
+    let mut s = one_second_session();
+    s.multi.viewport.start = 20_000.0;
+
+    s.fit();
+
+    let extent = s.multi.extent() as f64;
+    assert_eq!(s.multi.viewport.start, 0.0);
+    assert!((s.multi.viewport.visible() - extent).abs() < 1.0, "{} of {extent}", s.multi.viewport.visible());
+}
