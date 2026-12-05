@@ -104,7 +104,7 @@ jobs:
           fi
           rm -rf pack
           mkdir pack
-          cp target/release/fm-studio.exe pack/
+          cp target/release/fm-studio.exe LICENSE THIRD_PARTY_NOTICES.md pack/
           vpk pack --packId FMStudio --packVersion "$VERSION" --packDir pack --mainExe fm-studio.exe --packTitle "FM Studio" --packAuthors mshll --icon crates/app/assets/fm-studio.ico --runtime win-x64 --channel win --outputDir releases "${sign[@]}"
           test -f releases/FMStudio-win-Setup.exe
 
