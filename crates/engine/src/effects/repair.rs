@@ -1,5 +1,8 @@
-use super::{BLOCK, Biquad, Effect, Planar, settle, target};
-use crate::{Session, Span, render_all};
+use super::volume::blocks;
+use super::{Biquad, Effect, Planar, settle, target};
+use crate::{Session, Span};
+use std::io;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Clone, Default)]
 pub struct DcRemove {
@@ -36,22 +39,20 @@ impl Default for HumRemoval {
 }
 
 pub fn dc_offset(session: &Session, span: Span) -> DcRemove {
+    dc_offset_cancellable(session, span, &AtomicBool::new(false)).unwrap_or_default()
+}
+
+pub(crate) fn dc_offset_cancellable(session: &Session, span: Span, cancel: &AtomicBool) -> io::Result<DcRemove> {
     let span = target(session, span);
     let channels = session.channels.max(1);
     let mut sums = vec![0.0f64; channels];
-    let mut interleaved = vec![0.0; BLOCK * channels];
-    let mut pos = span.start;
-    while pos < span.end {
-        let n = (span.end - pos).min(BLOCK as u64) as usize;
-        let block = &mut interleaved[..n * channels];
-        render_all(session, pos, block, channels);
+    blocks(session, span, cancel, |block| {
         for frame in block.chunks_exact(channels) {
             sums.iter_mut().zip(frame).for_each(|(s, v)| *s += f64::from(*v));
         }
-        pos += n as u64;
-    }
+    })?;
     let frames = span.len().max(1) as f64;
-    DcRemove { offsets: sums.iter().map(|s| (s / frames) as f32).collect() }
+    Ok(DcRemove { offsets: sums.iter().map(|s| (s / frames) as f32).collect() })
 }
 
 impl Effect for DcRemove {

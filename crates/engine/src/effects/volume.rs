@@ -1,5 +1,8 @@
 use super::{Effect, Planar, target};
+use crate::chain::cancelled;
 use crate::{Session, Span, db_to_gain, gain_to_db, render_all};
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const BLOCK: usize = 4096;
 
@@ -32,31 +35,48 @@ impl Effect for Amplify {
 }
 
 pub fn normalize(session: &Session, span: Span, to: NormalizeTarget) -> Option<Amplify> {
+    normalize_cancellable(session, span, to, &AtomicBool::new(false)).ok().flatten()
+}
+
+pub(crate) fn normalize_cancellable(
+    session: &Session,
+    span: Span,
+    to: NormalizeTarget,
+    cancel: &AtomicBool,
+) -> io::Result<Option<Amplify>> {
     let change = match to {
-        NormalizeTarget::Peak(db) => f64::from(db) - f64::from(peak_db(session, span)),
-        NormalizeTarget::Loudness(lufs) => f64::from(lufs) - super::loudness(session, span),
+        NormalizeTarget::Peak(db) => f64::from(db) - f64::from(peak(session, span, cancel)?),
+        NormalizeTarget::Loudness(lufs) => f64::from(lufs) - super::loudness::measure(session, span, cancel)?,
     };
-    change.is_finite().then_some(Amplify { gain_db: change as f32 })
+    Ok(change.is_finite().then_some(Amplify { gain_db: change as f32 }))
 }
 
 pub fn peak_db(session: &Session, span: Span) -> f32 {
-    let mut peak = 0f32;
-    blocks(session, span, |block| peak = block.iter().fold(peak, |p, v| p.max(v.abs())));
-    gain_to_db(peak)
+    peak(session, span, &AtomicBool::new(false)).unwrap_or(f32::NEG_INFINITY)
 }
 
-pub(super) fn blocks(session: &Session, span: Span, mut f: impl FnMut(&[f32])) {
+fn peak(session: &Session, span: Span, cancel: &AtomicBool) -> io::Result<f32> {
+    let mut peak = 0f32;
+    blocks(session, span, cancel, |block| peak = block.iter().fold(peak, |p, v| p.max(v.abs())))?;
+    Ok(gain_to_db(peak))
+}
+
+pub(super) fn blocks(session: &Session, span: Span, cancel: &AtomicBool, mut f: impl FnMut(&[f32])) -> io::Result<()> {
     let span = target(session, span);
     let channels = session.channels.max(1);
     let mut buf = vec![0.0; BLOCK * channels];
     let mut pos = span.start;
     while pos < span.end {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let n = (span.end - pos).min(BLOCK as u64) as usize;
         let block = &mut buf[..n * channels];
         render_all(session, pos, block, channels);
         f(block);
         pos += n as u64;
     }
+    Ok(())
 }
 
 #[cfg(test)]
