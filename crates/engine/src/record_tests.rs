@@ -27,11 +27,28 @@ fn channels_of(take: &Peaks) -> Vec<Vec<f32>> {
 }
 
 fn await_recorded(recorder: &Recorder, frames: u64) {
+    await_frames(&recorder.shared.recorded, frames, "recorded");
+}
+
+fn await_frames(counter: &AtomicU64, frames: u64, what: &str) -> u64 {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while recorder.recorded() < frames {
-        assert!(Instant::now() < deadline, "recorded {} of {frames} frames", recorder.recorded());
+    loop {
+        let now = counter.load(Ordering::Acquire);
+        if now >= frames {
+            return now;
+        }
+        assert!(Instant::now() < deadline, "{what} {now} of {frames} frames");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+fn sine(rate: u32, frames: usize) -> Vec<f32> {
+    (0..frames)
+        .flat_map(|i| {
+            let t = i as f64 / f64::from(rate);
+            [(TAU * 1_000.0 * t).sin() as f32 * 0.5, (TAU * 440.0 * t).sin() as f32 * 0.25]
+        })
+        .collect()
 }
 
 #[test]
@@ -258,7 +275,7 @@ fn a_disk_write_error_keeps_the_take_up_to_the_last_good_write() {
     let first = noise(31, 2 * 1_000);
     let (mut recorder, mut push) = Recorder::manual(RATE, 2);
     let ring = recorder.ring.take().unwrap();
-    let mut writer = Writer::new(ring, SampleWriter::new(RATE, 2).unwrap(), 2, recorder.shared.clone());
+    let mut writer = Writer::new(ring, SampleWriter::new(RATE, 2).unwrap(), 2, recorder.shared.clone(), None);
     recorder.shared.recording.store(true, Ordering::SeqCst);
     push.push(&first);
     assert!(writer.step());
@@ -286,6 +303,61 @@ fn a_glitch_or_a_rerouted_default_device_keeps_recording() {
 fn a_lost_or_invalidated_device_stops_the_take() {
     assert!(is_fatal(cpal::ErrorKind::DeviceNotAvailable));
     assert!(is_fatal(cpal::ErrorKind::StreamInvalidated));
+}
+
+#[test]
+fn a_take_at_another_rate_than_the_device_is_resampled_on_the_writer_thread() {
+    const FROM: u32 = 48_000;
+    const TO: u32 = 44_100;
+    const BLOCK: usize = 480;
+    const EDGE: usize = 64;
+    let input = sine(FROM, FROM as usize);
+    let (mut recorder, mut push) = Recorder::manual_at(FROM, TO, 2);
+    assert_eq!((recorder.device_rate(), recorder.rate()), (FROM, TO));
+    recorder.start().unwrap();
+    for block in input.chunks(BLOCK * 2) {
+        push.push(block);
+    }
+    let take = recorder.stop().unwrap().unwrap();
+
+    let frames = Resampler::output_frames(FROM, TO, FROM.into());
+    assert_eq!((take.data().rate, take.data().frames() as u64, recorder.recorded()), (TO, frames, frames));
+    assert_eq!(recorder.dropped(), 0);
+    let expected = planar(&sine(TO, frames as usize), 2);
+    let worst = channels_of(&take)
+        .iter()
+        .zip(&expected)
+        .flat_map(|(got, want)| got[EDGE..got.len() - EDGE].iter().zip(&want[EDGE..]).map(|(a, b)| (a - b).abs()))
+        .fold(0.0f32, f32::max);
+    assert!(worst < 1e-4, "worst error {worst}");
+}
+
+#[test]
+fn simulated_input_is_a_48_khz_device_resampled_to_the_asked_rate() {
+    let mut recorder = Recorder::open(Input::Simulated, Some(44_100)).unwrap();
+    assert_eq!((recorder.device_rate(), recorder.rate()), (48_000, 44_100));
+    recorder.start().unwrap();
+    await_recorded(&recorder, 4_410);
+    let take = recorder.stop().unwrap().unwrap();
+
+    assert_eq!(take.data().rate, 44_100);
+    assert!(channels_of(&take).iter().all(|c| c.iter().any(|v| v.abs() > 0.1)));
+}
+
+#[test]
+fn lost_frames_count_at_the_device_rate_when_resampling() {
+    let (recorder, mut push) = Recorder::manual_at(48_000, 44_100, 2);
+    recorder.shared.recording.store(true, Ordering::SeqCst);
+    let capacity = push.ring.buffer().capacity();
+    let block = vec![0.25f32; 2 * 1_000];
+    assert_eq!(capacity, 48_000 * RING_SECONDS * 2);
+
+    for _ in 0..capacity / block.len() + 4 {
+        push.push(&block);
+    }
+
+    assert_eq!(recorder.dropped(), 4_000);
+    assert_eq!(recorder.dropped() * 1_000 / u64::from(recorder.device_rate()), 83);
 }
 
 #[test]
