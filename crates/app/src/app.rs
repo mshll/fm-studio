@@ -317,7 +317,7 @@ impl State {
         Want { wave, multi }
     }
 
-    fn autosave(&mut self) {
+    pub fn autosave(&mut self) {
         let want = self.want();
         let shared = self.shared.clone();
         let Some(r) = &mut self.recovery else { return };
@@ -521,7 +521,6 @@ impl State {
         }
         self.sync_ticking();
         self.sync_live();
-        self.autosave();
         changed
     }
 
