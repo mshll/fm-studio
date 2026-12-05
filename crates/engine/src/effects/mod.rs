@@ -101,19 +101,19 @@ pub fn apply(session: &Session, span: Span, effect: &mut dyn Effect) -> io::Resu
     if span.is_empty() {
         return Ok((session.clone(), span));
     }
-    let peaks = run(session, span, effect)?;
+    let peaks = run(session, span, effect, span.len())?;
     Ok((replace(session, span, peaks), span))
 }
 
 pub fn preview(session: &Session, span: Span, effect: &mut dyn Effect, max_frames: u64) -> io::Result<Session> {
     let span = target(session, span);
-    let span = Span::between(span.start, span.end.min(span.start.saturating_add(max_frames)));
-    if span.is_empty() {
+    let frames = span.len().min(max_frames);
+    if frames == 0 {
         let mut empty = Session::empty(session.rate, session.channels);
         empty.tracks.push(Track::new("Preview"));
         return Ok(empty);
     }
-    let peaks = run(session, span, effect)?;
+    let peaks = run(session, span, effect, frames)?;
     Ok(Session::single(Arc::new(peaks), "Preview"))
 }
 
@@ -154,12 +154,12 @@ fn replace(session: &Session, span: Span, peaks: Peaks) -> Session {
     next
 }
 
-fn run(session: &Session, span: Span, effect: &mut dyn Effect) -> io::Result<Peaks> {
+fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64) -> io::Result<Peaks> {
     let channels = session.channels.max(1);
     let len = span.len();
     effect.prepare(session.rate, channels, len, BLOCK);
     let latency = effect.latency();
-    let total = len + latency;
+    let total = frames + latency;
     let mut sink = Sink::new(session.rate, channels)?;
     let mut block = Planar::new(channels, BLOCK);
     let mut interleaved = vec![0.0; BLOCK * channels];
