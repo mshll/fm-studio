@@ -167,7 +167,7 @@ pub fn press(s: &mut State, id: u64, clicks: u32) {
 }
 
 pub fn drag_by(s: &mut State, dx: f32) {
-    let Some(mut d) = s.markers.drag else { return };
+    let Some(mut d) = s.markers.drag.filter(|_| s.markers.mode == s.mode) else { return };
     if !d.moved && (dx.abs() < DRAG_SLOP || !editable(s)) {
         return;
     }
@@ -181,7 +181,7 @@ pub fn drag_by(s: &mut State, dx: f32) {
 
 pub fn release(s: &mut State, cancelled: bool) {
     let Some(d) = s.markers.drag.take() else { return };
-    if cancelled {
+    if cancelled || s.markers.mode != s.mode {
         return;
     }
     if d.moved {

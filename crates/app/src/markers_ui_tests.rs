@@ -281,6 +281,21 @@ fn a_rename_does_not_carry_over_to_the_other_view() {
 }
 
 #[test]
+fn a_drag_does_not_carry_over_to_the_other_view() {
+    let mut s = both_views();
+    let ids = with_markers(&mut s, &[(1_000, 0)]);
+    press(&mut s, ids[0], 1);
+
+    s.set_mode(Mode::Multitrack);
+    drag_by(&mut s, 50.0);
+    release(&mut s, false);
+
+    assert_eq!(markers(&s), [("Marker 01".to_string(), 2_000, 0)]);
+    assert!(!can_undo(&s));
+    assert_eq!(s.markers.drag, None);
+}
+
+#[test]
 fn delete_from_the_menu_removes_the_marker_in_one_undo_step() {
     let mut s = wave();
     let ids = with_markers(&mut s, &[(1_000, 0), (2_000, 0)]);
