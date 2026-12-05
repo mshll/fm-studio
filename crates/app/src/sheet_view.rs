@@ -270,6 +270,9 @@ fn batch(s: &State) -> El {
         .child(output(&b.output))
         .child(labeled("Folder", folder))
         .child(checkbox("batch-overwrite", "Overwrite existing files", b.overwrite, |s| s.sheets.batch.overwrite = !s.sheets.batch.overwrite));
+    if let Some(e) = &b.error {
+        panel = panel.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).wrap());
+    }
     if let Some(report) = b.report.as_ref().filter(|_| !running) {
         let failures = report.failed.iter().fold(col().gap(2.0), |c, (path, e)| {
             c.child(text(format!("{}: {e}", file_name(path))).font(theme::NUM).color(theme::DANGER).truncate())

@@ -345,3 +345,28 @@ fn tone_peaks(frames: usize) -> Peaks {
     let wave: Vec<f32> = (0..frames).map(|i| 0.25 * (i as f32 * 0.05).sin()).collect();
     Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![wave])))
 }
+
+#[test]
+fn a_folder_without_audio_or_unreadable_says_so_in_the_sheet() {
+    let dir = temp_dir("empty-folder");
+    let mut b = Batch::default();
+    b.add_folder(&dir);
+    assert_eq!(b.error, Some(format!("{} has no audio files", file_name(&dir))));
+    b.add_folder(&dir.join("missing"));
+    assert!(b.error.as_deref().is_some_and(|e| e.starts_with("The folder could not be read: ")), "{:?}", b.error);
+    std::fs::write(dir.join("a.wav"), b"x").expect("write");
+    b.add_folder(&dir);
+    assert_eq!((b.inputs.clone(), b.error.clone()), (vec![dir.join("a.wav")], None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn batch_errors_show_inside_the_batch_sheet() {
+    let mut s = State::new();
+    open_batch(&mut s);
+    s.sheets.batch.error = Some("The file dialog failed: gone".into());
+    let rt = runtime(s);
+    let sheet = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("batch-sheet")).expect("sheet").rect;
+    let line = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("The file dialog failed: gone")).expect("error line");
+    assert!(line.rect[1] >= sheet[1] && line.rect[1] + line.rect[3] <= sheet[1] + sheet[3]);
+}
