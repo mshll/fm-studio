@@ -1167,6 +1167,7 @@ dependencies = [
  "log",
  "memmap2",
  "realfft",
+ "roxmltree 0.21.2",
  "rtrb",
  "serde",
  "serde_json",
