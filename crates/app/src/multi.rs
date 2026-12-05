@@ -737,6 +737,9 @@ pub fn toggle(s: &mut State, track: usize, toggle: Toggle) {
     if editable(s) {
         s.multi.toggle(track, toggle);
         sync_player(s);
+        if toggle == Toggle::Arm && !s.multi.armed().is_empty() && !s.rec.is_open() {
+            s.meter_input();
+        }
     }
 }
 

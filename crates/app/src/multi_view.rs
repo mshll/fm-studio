@@ -2,6 +2,7 @@ use crate::app::{State, file_name};
 use crate::editor::Viewport;
 use crate::multi::{self, MAX_DB, MIN_DB, Param, Part, Toggle};
 use crate::theme;
+use crate::view::button;
 use fm_studio_engine::{Clip, Fade, Peaks, Session, Track, fade_in_gain, fade_out_gain};
 use rune::{
     Color, Cursor, Drag, El, LineCap, Phase, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo, row, text,
@@ -9,11 +10,6 @@ use rune::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
-
-const CLIP: Color = Color { r: 0.015_996_29, g: 0.018_500_22, b: 0.023_153_37, a: 1.0 };
-const CLIP_SELECTED: Color = Color { r: 0.026_241_22, g: 0.042_311_41, b: 0.033_104_77, a: 1.0 };
-const FADE_SHADE: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.35 };
-const ARMED: Color = theme::PLAYHEAD;
 
 pub const HEADER_W: f32 = 216.0;
 pub const LANE_H: f32 = 76.0;
@@ -84,29 +80,6 @@ pub fn volume_frac(db: f32) -> f32 {
 pub fn pan_span(pan: f32) -> [f32; 2] {
     let p = 0.5 + pan.clamp(-100.0, 100.0) / 200.0;
     [p.min(0.5), p.max(0.5)]
-}
-
-fn button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let b = el()
-        .key(key)
-        .role("button")
-        .label(label)
-        .h(28.0)
-        .px(10.0)
-        .items_center()
-        .radius(theme::RADIUS)
-        .fill(theme::CONTROL);
-    if !enabled {
-        return b.disabled(true).child(text(label).font(theme::LABEL).color(theme::INK_DIM));
-    }
-    b.focusable(true)
-        .hover_fill(theme::CONTROL_HOVER)
-        .press_fill(theme::CONTROL_PRESS)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            on(s, tx);
-            s.sync_title(tx);
-        })
-        .child(text(label).font(theme::LABEL).color(theme::INK))
 }
 
 pub fn toolbar(s: &State) -> El {
@@ -255,7 +228,7 @@ fn header(s: &State, t: usize, track: &Track) -> El {
         .gap(2.0)
         .child(toggle(format!("mute-{t}"), "M", "Mute", track.mute, theme::INK, t, Toggle::Mute))
         .child(toggle(format!("solo-{t}"), "S", "Solo", track.solo, theme::INK, t, Toggle::Solo))
-        .child(toggle(format!("arm-{t}"), "R", "Arm for recording", track.armed, ARMED, t, Toggle::Arm));
+        .child(toggle(format!("arm-{t}"), "R", "Arm for recording", track.armed, theme::RECORD, t, Toggle::Arm));
     let db = multi::gain_db(track.gain);
     let pan = (track.pan * 100.0).round();
     col()
@@ -493,7 +466,7 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
     let x0 = v.x_of(c.at as f64) - c.left;
     let x1 = v.x_of((c.at + c.len) as f64) - c.left;
     let step = 1.0 / scale;
-    let mut s = Shape::new().rounded_rect([x0, 0.0, x1 - x0, h], RADIUS, if c.selected { CLIP_SELECTED } else { CLIP });
+    let mut s = Shape::new().rounded_rect([x0, 0.0, x1 - x0, h], RADIUS, if c.selected { theme::CLIP_SELECTED } else { theme::CLIP });
 
     let data = c.source.data();
     let channels = data.channels.len().clamp(1, 2);
@@ -527,7 +500,7 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
             .collect();
         let mut shade = vec![[x0, 0.0]];
         shade.extend(curve.iter().rev().copied());
-        s = s.fill(shade, FADE_SHADE).stroke(curve, step, line);
+        s = s.fill(shade, theme::FADE_SHADE).stroke(curve, step, line);
     }
     if c.fade_out.len > 0 {
         let len = px(c.fade_out);
@@ -540,7 +513,7 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
             .collect();
         let mut shade = curve.clone();
         shade.push([x1, 0.0]);
-        s = s.fill(shade, FADE_SHADE).stroke(curve, step, line);
+        s = s.fill(shade, theme::FADE_SHADE).stroke(curve, step, line);
     }
 
     let handle = if c.selected { theme::INK } else { theme::INK_DIM };
