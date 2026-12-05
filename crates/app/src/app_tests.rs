@@ -1025,6 +1025,40 @@ fn a_failed_marker_write_keeps_the_file_dirty_and_drops_the_pending_quit() {
 }
 
 #[test]
+fn saving_leaves_an_unreadable_marker_file_alone_until_the_markers_change() {
+    let data = temp_data("markers-unread");
+    std::fs::create_dir_all(&data).expect("dir");
+    let path = data.join("Show.wav");
+    fm_studio_engine::save_wav(&Session::single(generated(48_000, 4_800), "Show"), WavFormat::Int16, &path).expect("wav");
+    let sidecar = fm_studio_engine::markers_path(&path);
+    std::fs::write(&sidecar, b"{ not json").expect("damage");
+    let mut s = simulated();
+    let woken = wakes(&s);
+    s.open(path.clone());
+    opened(&mut s, &woken);
+
+    s.commit_markers(vec![marker("Intro", 100, 0)]);
+    s.undo();
+    s.start_save(path.clone(), WavFormat::Int16);
+    let first = saved(&mut s, &woken);
+    s.land_save(first);
+    assert_eq!(std::fs::read(&sidecar).expect("kept"), b"{ not json");
+
+    s.commit_markers(vec![marker("Intro", 100, 0)]);
+    s.start_save(path.clone(), WavFormat::Int16);
+    let second = saved(&mut s, &woken);
+    s.land_save(second);
+    assert_eq!(read_markers(&path, 48_000).expect("rewritten").len(), 1);
+
+    s.commit_markers(Vec::new());
+    s.start_save(path.clone(), WavFormat::Int16);
+    let third = saved(&mut s, &woken);
+    s.land_save(third);
+    assert!(!sidecar.exists());
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
 fn markers_wait_for_a_running_effect() {
     let mut s = simulated();
     s.load_generated("A.wav", generated(48_000, 4_800));

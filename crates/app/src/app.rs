@@ -38,6 +38,7 @@ pub struct Doc {
     pub path: PathBuf,
     pub document: Document,
     pub format: Option<WavFormat>,
+    pub markers_unread: bool,
 }
 
 impl Doc {
@@ -72,6 +73,7 @@ struct Saved {
     format: WavFormat,
     result: Result<(), String>,
     markers: Result<(), String>,
+    kept_markers: bool,
 }
 
 #[derive(Default)]
@@ -336,7 +338,7 @@ impl State {
             self.next_id += 1;
             let format = meta.format.as_deref().and_then(recovery::parse_format);
             let document = Document::unsaved(session);
-            self.doc = Some(Doc { id: self.next_id, name: meta.name, path: meta.path, document, format });
+            self.doc = Some(Doc { id: self.next_id, name: meta.name, path: meta.path, document, format, markers_unread: false });
             self.opening = None;
             self.selection = None;
             self.cursor = 0;
@@ -726,6 +728,7 @@ impl State {
         self.close_dialog();
         let name = file_name(&opened.path);
         let mut session = Session::single(opened.peaks, name.clone());
+        let markers_unread = opened.markers.is_err();
         match opened.markers {
             Ok(markers) => session.markers = markers,
             Err(e) => self.error = Some(format!("The markers of {name} could not be read: {e}")),
@@ -738,7 +741,7 @@ impl State {
             }
         }
         self.next_id += 1;
-        self.doc = Some(Doc { id: self.next_id, name, path: opened.path, document, format: opened.format });
+        self.doc = Some(Doc { id: self.next_id, name, path: opened.path, document, format: opened.format, markers_unread });
         self.selection = None;
         self.cursor = 0;
         self.fit_view();
@@ -948,15 +951,16 @@ impl State {
         self.error = None;
         let id = doc.id;
         let snapshot = doc.session().clone();
+        let kept_markers = doc.markers_unread && path == doc.path && snapshot.markers.is_empty();
         let shared = self.shared.clone();
         std::thread::spawn(move || {
             let result = fm_studio_engine::save_wav(&snapshot, format, &path).map_err(|e| format!("{}: {e}", file_name(&path)));
             let markers = match &result {
-                Ok(()) => write_markers(&path, snapshot.rate, &snapshot.markers).map_err(|e| e.to_string()),
-                Err(_) => Ok(()),
+                Ok(()) if !kept_markers => write_markers(&path, snapshot.rate, &snapshot.markers).map_err(|e| e.to_string()),
+                _ => Ok(()),
             };
             if let Ok(mut saves) = shared.saves.lock() {
-                *saves = Some(Saved { doc: id, snapshot, path, format, result, markers });
+                *saves = Some(Saved { doc: id, snapshot, path, format, result, markers, kept_markers });
             }
             shared.wake();
         });
@@ -986,6 +990,7 @@ impl State {
         if !markers_saved {
             return None;
         }
+        doc.markers_unread &= saved.kept_markers;
         doc.document.mark_saved(&saved.snapshot);
         if let Some(r) = &mut self.recovery {
             r.soon();
@@ -1174,7 +1179,14 @@ impl State {
         session.tracks.push(Track::new(UNTITLED));
         self.next_id += 1;
         let document = Document::new(session);
-        self.doc = Some(Doc { id: self.next_id, name: UNTITLED.into(), path: PathBuf::from(UNTITLED), document, format: None });
+        self.doc = Some(Doc {
+            id: self.next_id,
+            name: UNTITLED.into(),
+            path: PathBuf::from(UNTITLED),
+            document,
+            format: None,
+            markers_unread: false,
+        });
         self.opening = None;
         self.error = None;
         self.selection = None;
