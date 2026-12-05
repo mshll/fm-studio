@@ -80,6 +80,12 @@ fn the_save_name_follows_the_view_and_the_format() {
 }
 
 #[test]
+fn a_range_name_is_made_safe_for_a_file_name() {
+    assert_eq!(export_name(Mode::Waveform, "Show.wav", Some("Verse: 1"), "wav"), "Show Verse_ 1.wav");
+    assert_eq!(export_name(Mode::Waveform, "Show.wav", Some("A/B\\C*?\"<>|\t"), "mp3"), "Show A_B_C_______.mp3");
+}
+
+#[test]
 fn a_folder_adds_its_audio_files_only_and_not_its_subfolders() {
     let dir = temp_dir("folder");
     for name in ["b.mp3", "a.WAV", "notes.txt"] {
