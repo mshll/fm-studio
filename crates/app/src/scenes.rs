@@ -1,10 +1,12 @@
 use crate::app::{Announce, AudioMode, Mode, State};
 use crate::dialog::{Dialog, Kind, Values};
+use crate::favorites;
 use crate::multi::envelope_edit::Line;
 use crate::multi::{PointRef, Stats};
 use crate::recovery;
+use crate::settings::Favorite;
 use fm_studio_engine::{
-    Clip, Duck, Envelope, Fade, FadeShape, PeakBuilder, Peaks, RackTarget, SampleWriter, Session, Span, Track, auto_duck,
+    Chain, Clip, Duck, Envelope, Fade, FadeShape, PeakBuilder, Peaks, RackTarget, SampleWriter, Session, Span, Track, auto_duck,
 };
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -21,8 +23,10 @@ pub const SCENES: &[Scene] = &[
     ("mixing-rack", mixing_rack),
     ("mixing-envelope", mixing_envelope),
     ("markers-wave", markers_wave),
+    ("favorites", favorites_sheet),
     ("crash-edit", crash_edit),
     ("crash-record", crash_record),
+    ("crash-landed", crash_landed),
     ("crash-recover", crash_recover),
 ];
 
@@ -138,6 +142,15 @@ fn crash_record(s: &mut State) {
     s.multi.cursor = u64::from(CD_RATE);
     s.record();
     s.announce = Some(Announce::BackedUp);
+}
+
+fn crash_landed(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let Some(bed) = generate(Voice::Speech { pitch: 122.0, seed: 7 }, 3.0, 2) else { return };
+    s.load_generated("Crash landed.wav", bed);
+    s.cursor = frames(3.0);
+    s.record();
+    s.announce = Some(Announce::Landed);
 }
 
 fn crash_recover(s: &mut State) {
@@ -310,4 +323,16 @@ fn markers_wave(s: &mut State) {
     session.rename_marker(intro, "Intro");
     session.add_marker(frames(9.0), 0);
     s.commit_markers(session.markers);
+}
+
+fn favorites_sheet(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let Some(take) = generate(Voice::Speech { pitch: 125.0, seed: 8 }, 12.0, 2) else { return };
+    s.viewport.width = 1280.0;
+    s.load_generated("Interview.wav", take);
+    let voice = Chain { steps: vec![tuned(Kind::Eq, &[]), tuned(Kind::Compressor, &[(0, -24.0)]), tuned(Kind::Limiter, &[])] };
+    let level = Chain { steps: vec![tuned(Kind::Normalize, &[])] };
+    s.settings.favorites =
+        vec![Favorite { name: "Radio voice".into(), chain: voice }, Favorite { name: "Level out".into(), chain: level }];
+    favorites::open_edit(s);
 }
