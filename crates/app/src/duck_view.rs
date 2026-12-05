@@ -83,7 +83,7 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
                 .child(picker),
         );
     for (i, p) in form.fields.iter().enumerate() {
-        panel = panel.child(dialog_view::param_row(Access { key: "duck-", i, param: field, edit }, p, LABEL_W));
+        panel = panel.child(dialog_view::param_row(Access { key: "duck-", i, param: field, edit, changed: |_| {} }, p, LABEL_W));
     }
     let run = if form.running {
         el().h(28.0).px(12.0).items_center().child(text("Ducking…").font(theme::LABEL).color(theme::INK_DIM))

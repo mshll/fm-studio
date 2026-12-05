@@ -117,7 +117,7 @@ const FIELDS: [Field; 3] = [Field::Vorbis, Field::Ceiling, Field::Extra];
 
 fn access(f: Field) -> Access {
     let i = FIELDS.iter().position(|x| *x == f).unwrap_or(0);
-    Access { key: "sheet-", i, param: sheet_param, edit: sheet_edit }
+    Access { key: "sheet-", i, param: sheet_param, edit: sheet_edit, changed: |_| {} }
 }
 
 fn output(o: &Output) -> El {
