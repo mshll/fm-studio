@@ -1,0 +1,275 @@
+use super::test_plugin::{CLASS_ID, install};
+use super::*;
+use crate::{Planar, RackEffect};
+use std::alloc::{GlobalAlloc, Layout as AllocLayout, System};
+use std::cell::Cell;
+use std::time::Instant;
+
+thread_local! {
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+struct Counting;
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: AllocLayout) -> *mut u8 {
+        ALLOCATIONS.with(|n| n.set(n.get() + 1));
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: AllocLayout) {
+        ALLOCATIONS.with(|n| n.set(n.get() + 1));
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: AllocLayout, new_size: usize) -> *mut u8 {
+        ALLOCATIONS.with(|n| n.set(n.get() + 1));
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+const RATE: u32 = 48_000;
+const MAX_BLOCK: usize = 256;
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let path = std::env::temp_dir().join(format!("fm-studio-plugin-{name}-{}", std::process::id()));
+        if path.exists() {
+            fs::remove_dir_all(&path).expect("stale folder removed");
+        }
+        fs::create_dir_all(&path).expect("folder created");
+        Dir(path)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        if let Err(e) = fs::remove_dir_all(&self.0) {
+            eprintln!("could not remove {}: {e}", self.0.display());
+        }
+    }
+}
+
+fn load(bundle: &Path, channels: usize) -> Plugin {
+    Plugin::load(bundle, CLASS_ID, ProcessMode::Offline, RATE, channels, MAX_BLOCK).expect("the test plugin loads")
+}
+
+fn signal(channels: usize, frames: usize) -> Vec<Vec<f32>> {
+    (0..channels).map(|c| (0..frames).map(|i| (i as f32 * 0.05 + c as f32).sin() * 0.8).collect()).collect()
+}
+
+fn filtered(input: &[f32], amount: f64) -> Vec<f32> {
+    let a = amount as f32;
+    let mut y = 0.0f32;
+    input
+        .iter()
+        .map(|&x| {
+            y += a * (x - y);
+            y
+        })
+        .collect()
+}
+
+fn run(fx: &mut impl RackEffect, input: &[Vec<f32>], block: usize) -> Vec<Vec<f32>> {
+    let frames = input[0].len();
+    let mut planar = Planar::new(input.len(), block);
+    let mut output = vec![Vec::new(); input.len()];
+    for start in (0..frames).step_by(block) {
+        planar.set_frames(block.min(frames - start));
+        for (c, channel) in input.iter().enumerate() {
+            let n = planar.frames();
+            planar.channel_mut(c).copy_from_slice(&channel[start..start + n]);
+        }
+        fx.process(&mut planar);
+        for (c, out) in output.iter_mut().enumerate() {
+            out.extend_from_slice(planar.channel(c));
+        }
+    }
+    output
+}
+
+fn amount_state(amount: f64) -> PluginState {
+    PluginState { component: amount.to_le_bytes().to_vec(), controller: Vec::new() }
+}
+
+#[test]
+fn find_bundles_lists_bundle_folders_without_entering_them() {
+    let dir = Dir::new("find");
+    let nested = dir.0.join("Vendor").join("Effect.vst3");
+    fs::create_dir_all(nested.join("Contents").join("x86_64-win")).unwrap();
+    fs::write(nested.join("Contents").join("x86_64-win").join("Effect.vst3"), b"").unwrap();
+    let top = dir.0.join("Another.VST3");
+    fs::create_dir_all(&top).unwrap();
+    fs::write(dir.0.join("notes.txt"), b"").unwrap();
+    fs::write(dir.0.join("Effect.dll"), b"").unwrap();
+    fs::create_dir_all(dir.0.join("Empty")).unwrap();
+
+    let found = find_bundles(&[dir.0.clone(), dir.0.join("missing"), dir.0.clone()]);
+
+    assert_eq!(found, vec![top, nested]);
+}
+
+#[test]
+fn scan_lists_the_test_filter() {
+    let dir = Dir::new("scan");
+    let bundle = install(&dir.0);
+
+    let infos = scan_bundle(&bundle).expect("scans");
+
+    assert_eq!(
+        infos,
+        vec![PluginInfo {
+            path: bundle,
+            class_id: CLASS_ID.into(),
+            name: "FM Studio Test Filter".into(),
+            vendor: "FM Studio".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        }]
+    );
+}
+
+#[test]
+fn stereo_output_matches_a_one_pole_filter() {
+    let dir = Dir::new("stereo");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, _control) = plugin.split();
+    let input = signal(2, 1000);
+
+    let output = run(&mut fx, &input, 100);
+
+    assert_eq!(output[0], filtered(&input[0], 0.25));
+    assert_eq!(output[1], filtered(&input[1], 0.25));
+}
+
+#[test]
+fn mono_output_matches_a_one_pole_filter() {
+    let dir = Dir::new("mono");
+    let plugin = load(&install(&dir.0), 1);
+    let (mut fx, _control) = plugin.split();
+    let input = signal(1, 1000);
+
+    let output = run(&mut fx, &input, 100);
+
+    assert_eq!(output[0], filtered(&input[0], 0.25));
+}
+
+#[test]
+fn blocks_longer_than_the_maximum_are_processed_in_pieces() {
+    let dir = Dir::new("long");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, _control) = plugin.split();
+    let input = signal(2, 1500);
+
+    let output = run(&mut fx, &input, 700);
+
+    assert_eq!(output[0], filtered(&input[0], 0.25));
+    assert_eq!(output[1], filtered(&input[1], 0.25));
+}
+
+#[test]
+fn state_round_trips_and_moves_to_a_second_instance() {
+    let dir = Dir::new("state");
+    let bundle = install(&dir.0);
+    let mut first = load(&bundle, 2);
+    let mut second = load(&bundle, 2);
+    assert_eq!(first.state().unwrap(), amount_state(0.25));
+
+    first.set_state(&amount_state(0.6)).unwrap();
+    let state = first.state().unwrap();
+    second.set_state(&state).unwrap();
+    let input = signal(2, 600);
+    let (mut a, _a) = first.split();
+    let (mut b, _b) = second.split();
+
+    assert_eq!(state, amount_state(0.6));
+    let from_first = run(&mut a, &input, 128);
+    assert_eq!(from_first[0], filtered(&input[0], 0.6));
+    assert_eq!(run(&mut b, &input, 128), from_first);
+}
+
+#[test]
+fn reset_clears_the_filter_memory() {
+    let dir = Dir::new("reset");
+    let plugin = load(&install(&dir.0), 1);
+    let (mut fx, _control) = plugin.split();
+    let input = signal(1, 400);
+    run(&mut fx, &input, 200);
+
+    fx.reset();
+
+    assert_eq!(run(&mut fx, &input, 200)[0], filtered(&input[0], 0.25));
+}
+
+#[test]
+fn set_parameter_reaches_the_processor() {
+    let dir = Dir::new("parameter");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, mut control) = plugin.split();
+    let input = signal(2, 300);
+
+    control.set_parameter(0, 0.9);
+
+    assert_eq!(run(&mut fx, &input, 100)[1], filtered(&input[1], 0.9));
+    assert_eq!(control.state().unwrap(), amount_state(0.9));
+    assert!(!control.take_edited());
+}
+
+#[test]
+fn a_missing_bundle_or_unknown_class_is_reported() {
+    let dir = Dir::new("errors");
+    let bundle = install(&dir.0);
+    let missing = dir.0.join("Gone.vst3");
+    let unknown = "00000000000000000000000000000000";
+
+    let gone = Plugin::load(&missing, CLASS_ID, ProcessMode::Realtime, RATE, 2, MAX_BLOCK).err();
+    let wrong = Plugin::load(&bundle, unknown, ProcessMode::Realtime, RATE, 2, MAX_BLOCK).err();
+    let garbled = Plugin::load(&bundle, "not a class", ProcessMode::Realtime, RATE, 2, MAX_BLOCK).err();
+
+    assert_eq!(gone, Some(PluginError::Missing(missing)));
+    assert_eq!(wrong, Some(PluginError::NoClass(unknown.into())));
+    assert_eq!(garbled, Some(PluginError::NoClass("not a class".into())));
+}
+
+#[test]
+fn processing_does_not_allocate_on_the_calling_thread() {
+    let dir = Dir::new("alloc");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, mut control) = plugin.split();
+    let mut planar = Planar::new(2, MAX_BLOCK);
+    control.set_parameter(0, 0.5);
+
+    let before = ALLOCATIONS.with(Cell::get);
+    for _ in 0..100 {
+        fx.process(&mut planar);
+    }
+    fx.reset();
+    let after = ALLOCATIONS.with(Cell::get);
+
+    assert_eq!(after, before);
+}
+
+#[test]
+#[ignore = "timing, run in release with --ignored --nocapture"]
+fn process_timing() {
+    let dir = Dir::new("timing");
+    let plugin = Plugin::load(&install(&dir.0), CLASS_ID, ProcessMode::Realtime, RATE, 2, 1024).unwrap();
+    let (mut fx, _control) = plugin.split();
+    let mut planar = Planar::new(2, 1024);
+    let input = signal(2, 1024);
+    let blocks = 5000;
+
+    let started = Instant::now();
+    for _ in 0..blocks {
+        planar.channel_mut(0).copy_from_slice(&input[0]);
+        planar.channel_mut(1).copy_from_slice(&input[1]);
+        fx.process(&mut planar);
+    }
+    let elapsed = started.elapsed();
+
+    println!("{} ns per 1024-frame stereo block", elapsed.as_nanos() / blocks);
+}
