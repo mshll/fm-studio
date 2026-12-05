@@ -1,6 +1,6 @@
 use crate::mix::{self, TrackGains};
 use crate::record::Latency;
-use crate::{Clip, Session};
+use crate::{Clip, Session, Span, Track};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use std::fmt;
@@ -66,16 +66,49 @@ impl Params {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Bounds {
+    span: Span,
+    looping: bool,
+}
+
+impl Bounds {
+    const WHOLE: Bounds = Bounds { span: Span { start: 0, end: u64::MAX }, looping: false };
+
+    fn of(span: Span, looping: bool) -> Bounds {
+        Bounds { span, looping: looping && span.start < span.end }
+    }
+
+    fn within(self, frames: u64) -> Bounds {
+        Bounds::of(Span { start: self.span.start, end: self.span.end.min(frames) }, self.looping)
+    }
+
+    fn run(self, at: u64, frames: usize) -> usize {
+        usize::try_from(self.span.end.saturating_sub(at)).map_or(frames, |left| left.min(frames))
+    }
+
+    fn after(self, at: u64, frames: u64) -> u64 {
+        let end = at.saturating_add(frames);
+        if self.looping && end >= self.span.end {
+            self.span.start + (end - self.span.end) % self.span.len()
+        } else {
+            end.min(self.span.end)
+        }
+    }
+}
+
 struct Feed {
     generation: u64,
     rings: Vec<rtrb::Consumer<f32>>,
     owed: Vec<usize>,
+    bounds: Bounds,
 }
 
 struct Job {
     generation: u64,
     session: Arc<Session>,
     from: u64,
+    bounds: Bounds,
 }
 
 #[derive(Default)]
@@ -226,8 +259,8 @@ impl Callback {
         for (m, p) in self.shared.meter.iter().zip(peak) {
             m.fetch_max(p.to_bits(), Ordering::Relaxed);
         }
-        let position = position_of(state) + (n / self.channels) as u64;
-        let next = self::state(position, feed.generation, position < params.frames);
+        let position = feed.bounds.after(position_of(state), (n / self.channels) as u64);
+        let next = self::state(position, feed.generation, position < params.frames && position < feed.bounds.span.end);
         let _ = self.shared.state.compare_exchange(state, next, Ordering::AcqRel, Ordering::Relaxed);
     }
 }
@@ -254,21 +287,36 @@ struct Source {
     session: Arc<Session>,
     next: u64,
     rings: Vec<rtrb::Producer<f32>>,
+    bounds: Bounds,
 }
 
 impl Source {
     fn render_block(&mut self, buf: &mut [f32], channels: usize) {
         for (track, ring) in self.session.tracks.iter().zip(&mut self.rings) {
-            mix::layer(track, self.next, buf, channels, channels.min(2));
+            layer_within(track, self.next, buf, channels, self.bounds);
             if let Ok(chunk) = ring.write_chunk_uninit(buf.len()) {
                 chunk.fill_from_iter(buf.iter().copied());
             }
         }
-        self.next += (buf.len() / channels) as u64;
+        self.next = self.bounds.after(self.next, (buf.len() / channels) as u64);
     }
 
     fn has_room(&self, slots: usize) -> bool {
         !self.rings.is_empty() && self.rings.iter().all(|r| r.slots() >= slots)
+    }
+}
+
+fn layer_within(track: &Track, mut at: u64, buf: &mut [f32], channels: usize, bounds: Bounds) {
+    let mut rest = buf;
+    while !rest.is_empty() {
+        let (head, tail) = rest.split_at_mut(bounds.run(at, rest.len() / channels) * channels);
+        mix::layer(track, at, head, channels, channels.min(2));
+        if !bounds.looping {
+            tail.fill(0.0);
+            return;
+        }
+        rest = tail;
+        at = bounds.span.start;
     }
 }
 
@@ -322,12 +370,12 @@ impl Streamer {
         let capacity = (2 * prime).max(RING_BLOCKS) * BLOCK * self.channels;
         let (rings, consumers): (Vec<_>, Vec<_>) =
             job.session.tracks.iter().map(|_| rtrb::RingBuffer::new(capacity)).unzip();
-        let mut source = Source { session: job.session, next: job.from, rings };
+        let mut source = Source { session: job.session, next: job.from, rings, bounds: job.bounds };
         for _ in 0..prime {
             source.render_block(buf, self.channels);
         }
         let owed = vec![0; consumers.len()];
-        let feed = Box::new(Feed { generation: job.generation, rings: consumers, owed });
+        let feed = Box::new(Feed { generation: job.generation, rings: consumers, owed, bounds: job.bounds });
         if self.feeds.push(feed).is_ok() {
             self.shared.primed.store(job.generation, Ordering::Release);
         }
@@ -344,6 +392,7 @@ pub struct Player {
     shared: Arc<Shared>,
     session: Option<Arc<Session>>,
     generation: u64,
+    bounds: Bounds,
     pub device: String,
     pub rate: u32,
 }
@@ -412,6 +461,7 @@ impl Player {
             shared,
             session: None,
             generation: 0,
+            bounds: Bounds::WHOLE,
             device,
             rate,
         };
@@ -481,14 +531,31 @@ impl Player {
     }
 
     pub fn play(&mut self, from: u64) {
+        self.bounds = Bounds::WHOLE;
         self.start(from);
+    }
+
+    pub fn play_span(&mut self, from: u64, span: Span, looping: bool) {
+        self.bounds = Bounds::of(span, looping);
+        self.start(from);
+    }
+
+    pub fn set_looping(&mut self, looping: bool) {
+        let bounds = Bounds::of(self.bounds.span, looping);
+        let changed = bounds.looping != self.bounds.looping;
+        self.bounds = bounds;
+        if changed && self.is_playing() {
+            self.start(self.position());
+        }
     }
 
     fn start(&mut self, from: u64) {
         self.generation += 1;
+        let bounds = self.session.as_ref().map_or(self.bounds, |s| self.bounds.within(s.frames()));
+        let from = if bounds.looping && from >= bounds.span.end { bounds.span.start } else { from };
         self.shared.state.store(state(from, self.generation, true), Ordering::Release);
         let (Some(jobs), Some(session)) = (&self.jobs, &self.session) else { return };
-        let job = Job { generation: self.generation, session: session.clone(), from };
+        let job = Job { generation: self.generation, session: session.clone(), from, bounds };
         if jobs.send(job).is_err() {
             log::warn!("player: the streamer thread has stopped");
         }
