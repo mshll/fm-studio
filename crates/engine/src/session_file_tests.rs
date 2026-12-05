@@ -366,6 +366,10 @@ fn clips_that_cannot_render_are_a_parse_error() {
     assert!(matches!(check(faded(r#""len":0,"shape":"linear","skip":1"#)), Err(SessionError::Parse(_))));
     assert!(matches!(check(faded(r#""len":1099511627777,"shape":"linear","skip":0"#)), Err(SessionError::Parse(_))));
     assert_eq!(check(faded(r#""len":4,"shape":"linear","skip":3"#)).unwrap().tracks[0].clips[0].fade_in.skip, 3);
+    let legacy = check(faded(r#""len":8,"shape":"linear""#)).unwrap().tracks[0].clips[0].fade_in;
+    assert_eq!(legacy, Fade { len: 5, shape: FadeShape::Linear, skip: 0 });
+    let longer = check(faded(r#""len":8,"shape":"linear","skip":0"#)).unwrap().tracks[0].clips[0].fade_in;
+    assert_eq!(longer, Fade { len: 8, shape: FadeShape::Linear, skip: 0 });
     assert_eq!(check(faded(r#""len":0,"shape":"linear","skip":0"#)).unwrap().tracks[0].clips[0].fade_in, Fade::NONE);
     assert!(matches!(check(format!("{},{}", clip("0", 0, 5, 0), clip("null", 0, 5, 4))), Err(SessionError::Parse(_))));
     let sorted = check(format!("{},{}", clip("0", 0, 5, 20), clip("null", 0, 5, 0))).unwrap();

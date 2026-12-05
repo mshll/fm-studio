@@ -86,18 +86,21 @@ struct FadeV1 {
     len: u64,
     shape: FadeShape,
     #[serde(default)]
-    skip: u64,
+    skip: Option<u64>,
 }
 
 impl From<Fade> for FadeV1 {
     fn from(f: Fade) -> FadeV1 {
-        FadeV1 { len: f.len, shape: f.shape, skip: f.skip }
+        FadeV1 { len: f.len, shape: f.shape, skip: Some(f.skip) }
     }
 }
 
-impl From<FadeV1> for Fade {
-    fn from(f: FadeV1) -> Fade {
-        Fade { len: f.len, shape: f.shape, skip: f.skip }
+impl FadeV1 {
+    fn on(self, clip_len: u64) -> Fade {
+        match self.skip {
+            Some(skip) => Fade { len: self.len, shape: self.shape, skip },
+            None => Fade { len: self.len.min(clip_len), shape: self.shape, skip: 0 },
+        }
     }
 }
 
@@ -287,7 +290,8 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
             {
                 return Err(SessionError::Parse(format!("a clip on \"{}\" lies outside its source", t.name)));
             }
-            if [&c.fade_in, &c.fade_out].iter().any(|f| f.len > MAX_FRAMES || (f.skip > 0 && f.skip >= f.len)) {
+            let (fade_in, fade_out) = (c.fade_in.on(c.len), c.fade_out.on(c.len));
+            if [&fade_in, &fade_out].iter().any(|f| f.len > MAX_FRAMES || (f.skip > 0 && f.skip >= f.len)) {
                 return Err(SessionError::Parse(format!("a fade on \"{}\" skips its whole curve", t.name)));
             }
             Ok(Clip {
@@ -295,8 +299,8 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
                 offset: c.offset,
                 len: c.len,
                 at: c.at,
-                fade_in: c.fade_in.into(),
-                fade_out: c.fade_out.into(),
+                fade_in,
+                fade_out,
                 gain: from_db(c.gain_db),
             })
         })
