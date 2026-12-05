@@ -4,7 +4,7 @@ use crate::editor::timecode;
 use crate::handles::{self, Edge};
 use crate::record::{self, METER_W, Target};
 use crate::wave::{self, WaveView};
-use crate::{dialog_view, multi, multi_view, theme};
+use crate::{dialog_view, multi, multi_view, sheet, theme};
 use rune::{
     Cx, El, FileDialogOptions, KeyPlatform, Keybind, LineCap, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas,
     canvas_with, col, el, memo, row, text,
@@ -42,6 +42,10 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     }
     .child(hairline())
     .child(status(s));
+    let page = match sheet::view(s) {
+        Some(sheet) => el().w_full().h_full().child(page).child(sheet),
+        None => page,
+    };
     match &s.dialog {
         Some(d) => el().w_full().h_full().child(page).child(dialog_view::view(s, d)),
         None => page,
