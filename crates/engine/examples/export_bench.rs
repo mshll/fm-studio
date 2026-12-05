@@ -34,14 +34,14 @@ fn main() {
         ("WAV 16-bit", ExportFormat::Wav(WavFormat::Int16), None),
         ("WAV 24-bit", ExportFormat::Wav(WavFormat::Int24), None),
         ("WAV 32-bit float", ExportFormat::Wav(WavFormat::Float32), None),
-        ("MP3 CBR 192", ExportFormat::Mp3(Mp3Mode::Cbr(192)), None),
+        ("MP3 VBR V0", ExportFormat::Mp3(Mp3Mode::Vbr(0)), None),
         ("MP3 CBR 320", ExportFormat::Mp3(Mp3Mode::Cbr(320)), None),
         ("MP3 VBR V2", ExportFormat::Mp3(Mp3Mode::Vbr(2)), None),
         ("FLAC 16-bit", ExportFormat::Flac { bits: 16 }, None),
         ("FLAC 24-bit", ExportFormat::Flac { bits: 24 }, None),
         ("Vorbis q6", ExportFormat::Vorbis { quality: 6.0 }, None),
         ("WAV 24-bit, -16 LUFS", ExportFormat::Wav(WavFormat::Int24), Some(LoudnessPreset::Podcast)),
-        ("MP3 CBR 192, -16 LUFS", ExportFormat::Mp3(Mp3Mode::Cbr(192)), Some(LoudnessPreset::Podcast)),
+        ("MP3 VBR V2, -16 LUFS", ExportFormat::Mp3(Mp3Mode::Vbr(2)), Some(LoudnessPreset::Podcast)),
     ];
     println!("{SECONDS} s stereo {RATE} Hz");
     for (name, format, preset) in runs {

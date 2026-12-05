@@ -190,6 +190,9 @@ fn check(format: ExportFormat, rate: u32, channels: usize, frames: u64) -> Resul
         ExportFormat::Mp3(Mp3Mode::Cbr(kbps)) if !(64..=320).contains(&kbps) => {
             unsupported("MP3 bitrate must be 64 to 320 kbps")
         }
+        ExportFormat::Mp3(Mp3Mode::Cbr(kbps)) if buffers_whole_stream(rate, kbps) => {
+            unsupported("MP3 constant bitrate needs 320 kbps; use VBR for smaller files")
+        }
         ExportFormat::Mp3(Mp3Mode::Vbr(q)) if q > 9 => unsupported("MP3 VBR quality must be V0 to V9"),
         ExportFormat::Flac { bits } if bits != 16 && bits != 24 => unsupported("FLAC export is 16-bit or 24-bit"),
         ExportFormat::Flac { .. } if !(1..=FLAC_MAX_CHANNELS).contains(&channels) => {
@@ -418,6 +421,10 @@ fn mp3_rate(rate: u32) -> u32 {
         r if r > 48_000 => 48_000,
         r => MP3_RATES.into_iter().min_by_key(|m| m.abs_diff(r)).unwrap_or(48_000),
     }
+}
+
+fn buffers_whole_stream(rate: u32, kbps: u32) -> bool {
+    mp3_rate(rate) >= 32_000 && rusty_mp3::snap_bitrate(rusty_mp3::header::MpegVersion::V1, kbps) <= 256
 }
 
 struct Mp3<'f> {
