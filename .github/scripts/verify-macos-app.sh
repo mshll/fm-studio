@@ -4,11 +4,16 @@ set -euo pipefail
 releases=$1
 version=$2
 dest=$3
+signer=${4:-adhoc}
 
 verify_bundle() {
   local app=$1
   codesign -dv --verbose=2 "$app" 2>&1 | tee codesign.txt
-  grep -q '^Signature=adhoc$' codesign.txt
+  if [ "$signer" = adhoc ]; then
+    grep -q '^Signature=adhoc$' codesign.txt
+  else
+    grep -qF "Authority=$signer (" codesign.txt
+  fi
   codesign --verify --deep --strict --verbose=2 "$app"
   test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
   test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$version"
