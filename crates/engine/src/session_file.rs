@@ -114,6 +114,14 @@ fn from_db(db: Option<f32>) -> f32 {
     db.map_or(0.0, db_to_gain)
 }
 
+pub fn write_session(
+    _session: &Session,
+    _path: &Path,
+    _source: &mut dyn FnMut(&Arc<Peaks>) -> io::Result<PathBuf>,
+) -> Result<(), SessionError> {
+    unimplemented!()
+}
+
 pub fn save_session(session: &Session, path: &Path) -> Result<(), SessionError> {
     let path = &std::path::absolute(path)?;
     let dir = path.parent().unwrap_or(Path::new(""));

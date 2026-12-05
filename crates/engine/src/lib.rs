@@ -41,7 +41,7 @@ pub use player::{Output, Player, PlayerError, Pull};
 pub use record::{Input, InputInfo, Push, RecordError, Recorder, input_devices};
 pub use resample::{Resampler, resample};
 pub use session::{Clip, Fade, Session, Track};
-pub use session_file::{SessionError, load_session, save_session};
+pub use session_file::{SessionError, load_session, save_session, write_session};
 pub use sesx::{ImportNote, Imported, import_sesx};
 pub use span::Span;
 pub use spectrum::{
