@@ -142,12 +142,9 @@ fn go_to(s: &mut State, at: u64, range: Option<Span>) {
             s.multi.selection = range;
         }
     }
-    if s.playhead.is_some()
-        && !s.rec.is_recording()
-        && let Some(player) = &mut s.player
-    {
-        player.play(at);
-        s.playhead = Some(at);
+    if s.playhead.is_some() && !s.rec.is_recording() {
+        s.stop();
+        s.toggle_play();
     }
 }
 

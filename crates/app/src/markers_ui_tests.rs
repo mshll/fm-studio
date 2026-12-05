@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::AudioMode;
-use fm_studio_engine::{AudioData, Clip, Document, Peaks, Track};
+use fm_studio_engine::{AudioData, Clip, Document, Peaks, Player, Track};
 use rune::Mods;
 
 const FRAMES: u64 = 48_000;
@@ -160,6 +160,27 @@ fn jumping_while_playing_continues_from_the_marker() {
 
     assert_eq!(s.playhead, Some(30_000));
     assert_eq!(s.cursor, 30_000);
+    s.stop();
+}
+
+#[test]
+fn jumping_while_looping_keeps_the_loop() {
+    let mut s = wave();
+    with_markers(&mut s, &[(FRAMES - 100, 0)]);
+    let (player, mut pull) = Player::manual(48_000, 2);
+    s.player = Some(player);
+    s.looping = true;
+    s.toggle_play();
+
+    on_key(&mut s, &jump_key(Key::Right));
+    while !pull.ready() {
+        std::thread::yield_now();
+    }
+    pull.fill(&mut [0.0; 1_024]);
+
+    let player = s.player.as_ref().expect("player");
+    assert!(player.is_playing());
+    assert!(player.position() < FRAMES - 100, "{}", player.position());
     s.stop();
 }
 
