@@ -3,7 +3,9 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig, StreamInstant};
 use std::f64::consts::TAU;
 use std::fmt;
-use std::io;
+use std::fs::File;
+use std::io::{self, BufWriter};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -17,6 +19,7 @@ const SIM_CHANNELS: usize = 2;
 const SIM_BLOCKS_PER_SECOND: u32 = 100;
 const SIMULATED: &str = "Simulated input";
 const DEVICE_LOST: &str = "the input device stopped working";
+const BACKUP_BYTES: u64 = u32::MAX as u64 - (1 << 16);
 
 #[derive(Default)]
 pub(crate) struct Latency(AtomicU64);
@@ -92,6 +95,7 @@ struct Shared {
     ending: AtomicBool,
     recorded: AtomicU64,
     dropped: AtomicU64,
+    backed_up: AtomicU64,
     latency: Latency,
     device_lost: AtomicBool,
     disk_error: Mutex<Option<String>>,
@@ -149,6 +153,66 @@ impl Push {
 
 type Take = io::Result<Option<Arc<Peaks>>>;
 
+struct Backup {
+    wav: hound::WavWriter<BufWriter<File>>,
+    path: PathBuf,
+    channels: usize,
+    every: u64,
+    unflushed: u64,
+}
+
+impl Backup {
+    fn create(path: PathBuf, rate: u32, channels: usize) -> hound::Result<Backup> {
+        let spec = hound::WavSpec {
+            channels: u16::try_from(channels).unwrap_or(u16::MAX),
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let wav = hound::WavWriter::create(&path, spec)?;
+        Ok(Backup { wav, path, channels, every: u64::from(rate / 2).max(1), unflushed: 0 })
+    }
+
+    fn write(&mut self, block: &[f32], backed_up: &AtomicU64) -> hound::Result<()> {
+        let mut rest = block;
+        while !rest.is_empty() {
+            let room = (self.every - self.unflushed) as usize * self.channels;
+            let (now, later) = rest.split_at(room.min(rest.len()));
+            if (u64::from(self.wav.len()) + now.len() as u64) * 4 > BACKUP_BYTES {
+                return Err(hound::Error::IoError(io::Error::other("the backup reached the WAV size limit")));
+            }
+            for &s in now {
+                self.wav.write_sample(s)?;
+            }
+            self.unflushed += (now.len() / self.channels) as u64;
+            if self.unflushed == self.every {
+                self.wav.flush()?;
+                self.unflushed = 0;
+                backed_up.store(u64::from(self.wav.duration()), Ordering::Release);
+            }
+            rest = later;
+        }
+        Ok(())
+    }
+
+    fn finish(self) {
+        let path = self.path;
+        if let Err(e) = self.wav.finalize() {
+            log::warn!("recorder: could not finish the backup {}: {e}", path.display());
+        }
+    }
+}
+
+fn back_up(slot: &mut Option<Backup>, block: &[f32], backed_up: &AtomicU64) {
+    let Some(backup) = slot else { return };
+    if let Err(e) = backup.write(block, backed_up) {
+        log::warn!("recorder: the backup {} stopped: {e}", backup.path.display());
+        if let Some(backup) = slot.take() {
+            backup.finish();
+        }
+    }
+}
+
 struct Writer {
     ring: rtrb::Consumer<f32>,
     out: SampleWriter,
@@ -159,6 +223,7 @@ struct Writer {
     buf: Vec<f32>,
     resampler: Option<Resampler>,
     resampled: Vec<f32>,
+    backup: Option<Backup>,
 }
 
 impl Writer {
@@ -168,6 +233,7 @@ impl Writer {
         channels: usize,
         shared: Arc<Shared>,
         resampler: Option<Resampler>,
+        backup: Option<Backup>,
     ) -> Writer {
         Writer {
             ring,
@@ -179,6 +245,7 @@ impl Writer {
             buf: vec![0.0; READ_FRAMES * channels],
             resampled: Vec::with_capacity(if resampler.is_some() { 2 * READ_FRAMES * channels } else { 0 }),
             resampler,
+            backup,
         }
     }
 
@@ -200,7 +267,10 @@ impl Writer {
         if !self.failed && self.out.frames() > 0 {
             self.publish(true);
         }
-        let Writer { ring, out, peaks, failed, .. } = self;
+        let Writer { ring, out, peaks, failed, backup, .. } = self;
+        if let Some(backup) = backup {
+            backup.finish();
+        }
         let take = if failed { salvage(out) } else { finish(out, peaks) };
         (ring, take)
     }
@@ -242,6 +312,7 @@ impl Writer {
         };
         self.out.write_interleaved(block)?;
         self.peaks.push_interleaved(block);
+        back_up(&mut self.backup, block, &self.shared.backed_up);
         self.publish(false);
         self.shared.recorded.store(self.out.frames(), Ordering::Release);
         Ok(())
@@ -253,6 +324,7 @@ impl Writer {
         resampler.finish(&mut self.resampled);
         self.out.write_interleaved(&self.resampled)?;
         self.peaks.push_interleaved(&self.resampled);
+        back_up(&mut self.backup, &self.resampled, &self.shared.backed_up);
         self.shared.recorded.store(self.out.frames(), Ordering::Release);
         Ok(())
     }
@@ -412,7 +484,7 @@ impl Recorder {
         self.shared.meter.each_ref().map(|m| f32::from_bits(m.swap(0, Ordering::Relaxed)))
     }
 
-    pub fn start(&mut self) -> io::Result<()> {
+    pub fn start(&mut self, backup: Option<PathBuf>) -> io::Result<()> {
         if self.writer.is_some() {
             return Ok(());
         }
@@ -422,6 +494,11 @@ impl Recorder {
         let out = SampleWriter::new(self.rate, self.channels)?;
         let resampler =
             (self.device_rate != self.rate).then(|| Resampler::new(self.device_rate, self.rate, self.channels)).transpose()?;
+        let backup = backup.and_then(|path| {
+            Backup::create(path.clone(), self.rate, self.channels)
+                .inspect_err(|e| log::warn!("recorder: could not create the backup {}: {e}", path.display()))
+                .ok()
+        });
         let mut ring = self.ring.take().ok_or_else(|| io::Error::other("the recording ring was lost"))?;
         if let Ok(stale) = ring.read_chunk(ring.slots()) {
             stale.commit_all();
@@ -429,9 +506,10 @@ impl Recorder {
         *self.shared.fresh.lock().unwrap_or_else(PoisonError::into_inner) = vec![Vec::new(); self.channels];
         self.shared.recorded.store(0, Ordering::Release);
         self.shared.dropped.store(0, Ordering::Relaxed);
+        self.shared.backed_up.store(0, Ordering::Release);
         self.shared.ending.store(false, Ordering::Release);
         *self.shared.disk_error.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        let writer = Writer::new(ring, out, self.channels, self.shared.clone(), resampler);
+        let writer = Writer::new(ring, out, self.channels, self.shared.clone(), resampler, backup);
         let handle = std::thread::Builder::new().name("fm-studio recorder".into()).spawn(move || writer.run())?;
         self.writer = Some(handle);
         self.shared.recording.store(true, Ordering::SeqCst);
