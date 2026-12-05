@@ -158,7 +158,7 @@ impl State {
     }
 
     fn ready(&self) -> Option<&Doc> {
-        self.doc.as_ref().filter(|_| self.opening.is_none() && !self.rec.is_recording())
+        self.doc.as_ref().filter(|_| self.mode == Mode::Waveform && self.opening.is_none() && !self.rec.is_recording())
     }
 
     pub fn can_undo(&self) -> bool {
