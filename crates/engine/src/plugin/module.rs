@@ -19,17 +19,22 @@ fn load_error(e: impl std::fmt::Display) -> PluginError {
 
 fn binary(bundle: &Path) -> PathBuf {
     let name = bundle.file_stem().unwrap_or_default();
+    let file = |extension: &str| {
+        let mut file = name.to_os_string();
+        file.push(extension);
+        file
+    };
     if cfg!(target_os = "windows") {
         if bundle.is_file() {
             return bundle.to_path_buf();
         }
         let arch = if cfg!(target_arch = "aarch64") { "arm64-win" } else { "x86_64-win" };
-        bundle.join("Contents").join(arch).join(name).with_extension("vst3")
+        bundle.join("Contents").join(arch).join(file(".vst3"))
     } else if cfg!(target_os = "macos") {
         bundle.join("Contents").join("MacOS").join(name)
     } else {
         let arch = format!("{}-linux", std::env::consts::ARCH);
-        bundle.join("Contents").join(arch).join(name).with_extension("so")
+        bundle.join("Contents").join(arch).join(file(".so"))
     }
 }
 
