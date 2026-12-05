@@ -23,6 +23,10 @@ fn wave(peaks: &Arc<Peaks>) -> Want {
     Want { wave: Some((Arc::new(Session::single(peaks.clone(), "take")), meta())), multi: None }
 }
 
+fn take_meta() -> TakeMeta {
+    TakeMeta { target: TakeTarget::Waveform, at: 0, tracks: Vec::new(), rate: 48_000, latency_ms: 0.0, file: None }
+}
+
 fn autosave(r: &mut Recovery, want: Want) {
     let (tx, rx) = mpsc::channel();
     r.soon();
@@ -142,6 +146,26 @@ fn a_failed_autosave_is_tried_again() {
 }
 
 #[test]
+fn a_failed_autosave_keeps_the_description_of_a_landed_take() {
+    let data = temp("failed-take");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let take = backed_up(&mut r, 4_800);
+    let want = wave(&take);
+    let same = Want { wave: want.wave.clone(), multi: None };
+    r.adopt_take(&take);
+    r.landing.lock().expect("landing").landed = false;
+    autosave(&mut r, want);
+    r.landing.lock().expect("landing").landed = true;
+    *r.failed.lock().expect("lock") = Some("disk full".into());
+
+    r.tick(same, || {});
+
+    assert!(r.dir.join(TAKE_META).is_file());
+    r.close();
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
 fn closing_removes_the_folder() {
     let data = temp("close");
     let r = Recovery::claim(&data).expect("claim");
@@ -176,7 +200,7 @@ fn an_adopted_take_becomes_a_source_and_its_description_goes() {
     let take = tone(4_800);
     let backup = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.25; 4_800]]))));
     save_wav(&Session::single(backup, ""), WavFormat::Float32, &r.take_path()).expect("backup");
-    r.start_take(&TakeMeta { target: TakeTarget::Waveform, at: 0, tracks: Vec::new(), rate: 48_000, latency_ms: 0.0 })
+    r.start_take(&take_meta())
         .expect("describe");
 
     r.adopt_take(&take);
@@ -207,4 +231,97 @@ fn wav_formats_round_trip_by_name() {
         assert_eq!(parse_format(&format_name(f)), Some(f));
     }
     assert_eq!(parse_format("mp3"), None);
+}
+
+fn backed_up(r: &mut Recovery, frames: usize) -> Arc<Peaks> {
+    let take = tone(frames);
+    save_wav(&Session::single(take.clone(), ""), WavFormat::Float32, &r.take_path()).expect("backup");
+    r.start_take(&take_meta()).expect("describe");
+    take
+}
+
+#[test]
+fn a_take_that_landed_survives_a_crash_before_the_next_autosave() {
+    let data = temp("landed");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let take = backed_up(&mut r, 4_800);
+    let dir = r.dir.clone();
+
+    r.adopt_take(&take);
+    drop(r);
+
+    assert_eq!(found(&data), vec![dir.clone()]);
+    let back = read(&dir);
+    let (peaks, meta) = back.take.expect("the take comes back");
+    assert_eq!(peaks.data().frames(), 4_800);
+    assert_eq!(meta.file.as_deref(), Some("src-0.wav"));
+    assert!(back.problems.is_empty());
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn an_autosave_started_before_the_take_landed_keeps_its_description() {
+    let data = temp("before");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let take = backed_up(&mut r, 4_800);
+    let (tx, rx) = mpsc::channel();
+    r.soon();
+    r.tick(wave(&tone(480)), move || tx.send(()).expect("test is waiting"));
+
+    r.adopt_take(&take);
+    rx.recv().expect("autosave finished");
+
+    assert!(r.dir.join(TAKE_META).is_file());
+    autosave(&mut r, wave(&take));
+    assert!(!r.dir.join(TAKE_META).exists());
+    r.close();
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_take_already_in_the_autosave_is_not_placed_twice() {
+    let data = temp("twice");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let take = backed_up(&mut r, 4_800);
+    r.adopt_take(&take);
+    r.landing.lock().expect("landing").landed = false;
+    autosave(&mut r, wave(&take));
+    let dir = r.dir.clone();
+    drop(r);
+
+    let back = read(&dir);
+
+    assert!(dir.join(TAKE_META).is_file());
+    assert!(back.take.is_none());
+    assert_eq!(back.wave.expect("autosaved waveform").0.frames(), 4_800);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_new_take_keeps_its_description_from_an_older_landing() {
+    let data = temp("epoch");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let first = backed_up(&mut r, 4_800);
+    r.adopt_take(&first);
+    let (tx, rx) = mpsc::channel();
+    r.soon();
+    r.tick(wave(&first), move || tx.send(()).expect("test is waiting"));
+    backed_up(&mut r, 4_800);
+    rx.recv().expect("autosave finished");
+
+    assert!(r.dir.join(TAKE_META).is_file());
+    r.close();
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_folder_names_the_work_it_holds() {
+    let data = temp("names");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let session = Arc::new(Session::single(tone(480), "a"));
+    autosave(&mut r, Want { wave: Some((session.clone(), meta())), multi: Some((session, MultiMeta { path: Some(PathBuf::from("C:/shows/Show.fmsession")) })) });
+
+    assert_eq!(names(&r.dir), vec!["take.wav".to_string(), "Show.fmsession".to_string()]);
+    r.close();
+    std::fs::remove_dir_all(&data).expect("clean up");
 }
