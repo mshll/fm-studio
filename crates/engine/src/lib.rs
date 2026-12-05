@@ -49,12 +49,12 @@ pub use fade::{FadeShape, db_to_gain, fade_in_gain, fade_out_gain, gain_to_db};
 pub use markers::{markers_path, read_markers, write_markers};
 pub use mix::{Renderer, render, render_all};
 pub use peaks::{Peak, PeakBuilder, Peaks};
-pub use player::{CallbackStats, Output, Player, PlayerError, Pull};
+pub use player::{CallbackStats, Output, Player, PlayerError, PluginEvent, Pull};
 pub use plugin::{
     Plugin, PluginControl, PluginError, PluginInfo, PluginProcessor, PluginState, ProcessMode, find_bundles, plugin_dirs,
     scan_bundle,
 };
-pub use rack::{Rack, RackEffect, RackTarget, Slot, build};
+pub use rack::{PluginSlot, Rack, RackEffect, RackTarget, Slot, build};
 pub use record::{Input, InputInfo, Push, RecordError, Recorder, input_devices};
 pub use resample::{Resampler, resample};
 pub use session::{Clip, Fade, Marker, Session, Track};

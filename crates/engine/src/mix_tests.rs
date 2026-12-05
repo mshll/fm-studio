@@ -326,7 +326,7 @@ fn a_renderer_without_racks_matches_render_all_in_consecutive_blocks() {
     render_all(&session, 11, &mut want, 2);
 
     let mut got = vec![0.0; 30_000 * 2];
-    let mut renderer = Renderer::new(&session, 11, 2);
+    let mut renderer = Renderer::new(&session, 11, 2).expect("renders");
     for chunk in got.chunks_mut(997 * 2) {
         renderer.render(chunk);
     }

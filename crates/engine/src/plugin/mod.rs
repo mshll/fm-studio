@@ -487,7 +487,7 @@ impl Plugin {
         instance.start(mode, rate, max_block)?;
         let instance = Arc::new(instance);
         let processor = PluginProcessor::new(instance.clone(), consumer, &layout, mode, rate, channels, max_block);
-        Ok(Plugin { processor, control: PluginControl { editor: None, instance } })
+        Ok(Plugin { processor, control: PluginControl { editor: None, instance, last: None } })
     }
 
     pub fn info(&self) -> &PluginInfo {
@@ -515,6 +515,7 @@ pub struct PluginControl {
     // WARNING: `editor` must drop before `instance` so the view is removed before the controller terminates.
     editor: Option<editor::Editor>,
     instance: Arc<Instance>,
+    last: Option<PluginState>,
 }
 
 impl PluginControl {
@@ -527,11 +528,18 @@ impl PluginControl {
     }
 
     pub fn state(&mut self) -> Result<PluginState, PluginError> {
-        self.instance.state()
+        let state = self.instance.state()?;
+        self.last = Some(state.clone());
+        Ok(state)
     }
 
     pub fn set_state(&mut self, state: &PluginState) -> Result<(), PluginError> {
+        self.last = Some(state.clone());
         self.instance.set_state(state)
+    }
+
+    pub(crate) fn last_state(&self) -> Option<&PluginState> {
+        self.last.as_ref()
     }
 
     pub fn set_parameter(&mut self, id: u32, normalized: f64) {
@@ -574,4 +582,4 @@ impl PluginControl {
 
 #[cfg(test)]
 #[path = "plugin_tests.rs"]
-mod tests;
+pub(crate) mod tests;

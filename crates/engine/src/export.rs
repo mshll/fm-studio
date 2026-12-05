@@ -1,6 +1,8 @@
 use crate::effects::{LoudnessMeter, TruePeakMeter};
 use crate::wav::{Dither, WavSink, quantise, wav_spec};
-use crate::{Effect, Planar, Renderer, Resampler, Session, Span, TruePeakLimiter, WavFormat, db_to_gain};
+use crate::{
+    Effect, Planar, PluginError, Renderer, Resampler, Session, Span, TruePeakLimiter, WavFormat, db_to_gain,
+};
 use flacenc::component::{BitRepr, Stream, StreamInfo};
 use flacenc::error::{Verified, Verify};
 use flacenc::source::{Context, Fill, FrameBuf};
@@ -108,6 +110,7 @@ pub enum ExportError {
     Cancelled,
     Unmeasurable,
     Unsupported(String),
+    Plugin { name: String, error: PluginError },
 }
 
 impl fmt::Display for ExportError {
@@ -117,6 +120,7 @@ impl fmt::Display for ExportError {
             ExportError::Cancelled => write!(f, "cancelled"),
             ExportError::Unmeasurable => write!(f, "too short or too quiet to measure its loudness"),
             ExportError::Unsupported(why) => write!(f, "{why}"),
+            ExportError::Plugin { name, error } => write!(f, "{name} could not load: {error}"),
         }
     }
 }
@@ -248,7 +252,7 @@ fn pass(
     });
     let latency = limiter.as_ref().map_or(0, |(_, l)| l.latency());
     let total = len + latency;
-    let mut renderer = Renderer::new(session, span.start, channels);
+    let mut renderer = Renderer::new(session, span.start, channels)?;
     let mut rendered = vec![0.0; block_frames * channels];
     let mut planar = Planar::new(channels, block_frames);
     let mut out = Vec::with_capacity(block_frames * channels);

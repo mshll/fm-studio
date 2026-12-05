@@ -1,5 +1,5 @@
-use crate::rack::Racks;
-use crate::{Clip, Session, Track, max_envelope_gain};
+use crate::rack::{Fitted, Racks, plugin_width};
+use crate::{Clip, ExportError, Plugin, ProcessMode, RackEffect, Session, Slot, Track, max_envelope_gain};
 use std::ops::Range;
 
 const ENVELOPE_CHUNK: usize = 256;
@@ -232,9 +232,9 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(session: &Session, start: u64, channels: usize) -> Renderer {
+    pub fn new(session: &Session, start: u64, channels: usize) -> Result<Renderer, ExportError> {
         let channels = channels.max(1);
-        let racks = Racks::new(session, channels, RENDER_BLOCK);
+        let racks = offline_racks(session, channels)?;
         let mut renderer = Renderer {
             session: session.clone(),
             gains: track_gains(session).collect(),
@@ -244,7 +244,7 @@ impl Renderer {
         };
         let Renderer { session, gains, positions, mixer, .. } = &mut renderer;
         mixer.warm_up(session.tracks.len(), &mut puller(session, positions, channels), gains);
-        renderer
+        Ok(renderer)
     }
 
     pub fn render(&mut self, out: &mut [f32]) {
@@ -254,6 +254,31 @@ impl Renderer {
             mixer.render(session.tracks.len(), &mut pull, gains, session.master, chunk);
         }
     }
+}
+
+fn offline_racks(session: &Session, channels: usize) -> Result<Racks, ExportError> {
+    let width = plugin_width(session, channels);
+    let mut failed = None;
+    let racks = Racks::new(session, channels, RENDER_BLOCK, &mut |slot| {
+        if failed.is_some() {
+            return None;
+        }
+        let effect = offline_plugin(slot, session.rate, width);
+        effect.unwrap_or_else(|e| {
+            failed = Some(e);
+            None
+        })
+    });
+    failed.map_or(Ok(racks), Err)
+}
+
+fn offline_plugin(slot: &Slot, rate: u32, width: usize) -> Result<Option<Box<dyn RackEffect>>, ExportError> {
+    let Some(plugin) = slot.plugin.as_ref().filter(|_| !slot.bypass) else { return Ok(None) };
+    let info = &plugin.info;
+    let loaded = Plugin::load(&info.path, &info.class_id, ProcessMode::Offline, rate, width, RENDER_BLOCK)
+        .and_then(|mut p| p.set_state(&plugin.state).map(|()| p));
+    let (processor, _control) = loaded.map_err(|error| ExportError::Plugin { name: info.name.clone(), error })?.split();
+    Ok(Some(Box::new(Fitted::new(processor, width, RENDER_BLOCK))))
 }
 
 fn puller<'a>(

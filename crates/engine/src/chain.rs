@@ -28,10 +28,11 @@ pub enum EffectKind {
     Invert,
     Reverse,
     Silence,
+    Plugin,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 14] = [
+    pub const ALL: [EffectKind; 15] = [
         EffectKind::Amplify,
         EffectKind::Normalize,
         EffectKind::FadeIn,
@@ -46,6 +47,7 @@ impl EffectKind {
         EffectKind::Invert,
         EffectKind::Reverse,
         EffectKind::Silence,
+        EffectKind::Plugin,
     ];
 
     pub fn id(self) -> &'static str {
@@ -64,6 +66,7 @@ impl EffectKind {
             EffectKind::Invert => "invert",
             EffectKind::Reverse => "reverse",
             EffectKind::Silence => "silence",
+            EffectKind::Plugin => "plugin",
         }
     }
 
@@ -87,11 +90,20 @@ impl EffectKind {
             EffectKind::Invert => "Invert",
             EffectKind::Reverse => "Reverse",
             EffectKind::Silence => "Silence",
+            EffectKind::Plugin => "Plugin",
         }
     }
 
     pub fn has_settings(self) -> bool {
-        !matches!(self, EffectKind::CapturePrint | EffectKind::Dc | EffectKind::Invert | EffectKind::Reverse | EffectKind::Silence)
+        !matches!(
+            self,
+            EffectKind::CapturePrint
+                | EffectKind::Dc
+                | EffectKind::Invert
+                | EffectKind::Reverse
+                | EffectKind::Silence
+                | EffectKind::Plugin
+        )
     }
 
     pub fn is_live(self) -> bool {
@@ -104,6 +116,7 @@ impl EffectKind {
                 | EffectKind::Hum
                 | EffectKind::Eq
                 | EffectKind::Invert
+                | EffectKind::Plugin
         )
     }
 }

@@ -86,7 +86,8 @@ fn only_effects_that_keep_no_whole_file_state_run_live() {
             EffectKind::NoiseReduction,
             EffectKind::Hum,
             EffectKind::Eq,
-            EffectKind::Invert
+            EffectKind::Invert,
+            EffectKind::Plugin
         ]
     );
 }
@@ -100,4 +101,16 @@ fn measuring_steps_stop_on_cancel_before_their_first_block() {
         let e = step.apply(&session, whole(&session), None, &AtomicBool::new(true)).err().expect("stopped");
         assert_eq!(e.kind(), io::ErrorKind::Interrupted, "{:?}", step.kind);
     }
+}
+
+#[test]
+fn a_plugin_has_no_settings_and_cannot_run_in_a_chain() {
+    let plugin = EffectSettings::of(EffectKind::Plugin);
+    let session = tone(48_000, 4_800);
+
+    let refused = plugin.apply(&session, whole(&session), None, &AtomicBool::new(false)).err().expect("refused");
+
+    assert!(!EffectKind::Plugin.has_settings());
+    assert!(plugin.values.is_empty() && plugin.effect(None).is_none());
+    assert_eq!(refused.to_string(), "Plugin cannot run in an effect chain");
 }

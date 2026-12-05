@@ -1,10 +1,15 @@
 use crate::mix::{self, Mixer, TrackGains};
-use crate::rack::{self, Racks, SlotState};
+use crate::rack::{self, Fitted, Racks, SharedPlugin, SlotState};
 use crate::record::Latency;
-use crate::{AudioHost, Clip, Session, Span, Track};
+use crate::{
+    AudioHost, Clip, EffectKind, Plugin, PluginControl, PluginError, PluginInfo, PluginSlot, ProcessMode, Session, Slot,
+    Span, Track,
+};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
@@ -18,6 +23,7 @@ const PRIME_FRAMES: usize = 8192;
 const RING_SLOTS: usize = 256;
 const IDLE: Duration = Duration::from_millis(5);
 const NULL_CHANNELS: usize = 2;
+const BLOCKED: &str = "it closed FM Studio the last time it loaded";
 
 pub enum Output {
     Device(AudioHost),
@@ -47,6 +53,51 @@ impl From<cpal::Error> for PlayerError {
     fn from(e: cpal::Error) -> Self {
         PlayerError::Device(e)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginEvent {
+    Loaded { slot: u64, latency: u64 },
+    Failed { slot: u64, name: String, error: PluginError },
+}
+
+struct LivePlugin {
+    slot: u64,
+    info: PluginInfo,
+    rate: u32,
+    width: usize,
+    control: PluginControl,
+    shared: Arc<SharedPlugin>,
+}
+
+impl LivePlugin {
+    fn serves(&self, slot: &Slot, plugin: &PluginSlot, rate: u32, width: usize) -> bool {
+        let last = self.control.last_state();
+        let emptied = |want: &[u8], had: Option<&[u8]>| want.is_empty() && had.is_some_and(|h| !h.is_empty());
+        self.slot == slot.id
+            && self.info == plugin.info
+            && self.rate == rate
+            && self.width == width
+            && !emptied(&plugin.state.component, last.map(|l| l.component.as_slice()))
+            && !emptied(&plugin.state.controller, last.map(|l| l.controller.as_slice()))
+    }
+}
+
+fn marked<T>(marker: Option<&Path>, bundle: &Path, load: impl FnOnce() -> T) -> T {
+    let written = marker.filter(|m| match fs::write(m, format!("{}\n", bundle.to_string_lossy())) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("could not write the plugin load marker {}: {e}", m.display());
+            false
+        }
+    });
+    let loaded = load();
+    if let Some(m) = written
+        && let Err(e) = fs::remove_file(m)
+    {
+        log::warn!("could not remove the plugin load marker {}: {e}", m.display());
+    }
+    loaded
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -239,7 +290,12 @@ impl Callback {
             pending: None,
             feed: None,
             shared,
-            mixer: Mixer::new(Racks::new(&Session::empty(rate, channels), channels.min(2), 0), channels, channels.min(2), MAX_BLOCK),
+            mixer: Mixer::new(
+                Racks::new(&Session::empty(rate, channels), channels.min(2), 0, &mut |_| None),
+                channels,
+                channels.min(2),
+                MAX_BLOCK,
+            ),
             warm: false,
             mix: vec![0.0; MAX_BLOCK * channels],
             channels,
@@ -481,6 +537,14 @@ pub struct Player {
     version: u64,
     pub device: String,
     pub rate: u32,
+    // WARNING: declared after `_stream` so the audio thread never drops the last reference to a plugin.
+    plugins: Vec<LivePlugin>,
+    retired: Vec<LivePlugin>,
+    failed: Vec<(u64, PathBuf)>,
+    blocked: Vec<PathBuf>,
+    marker: Option<PathBuf>,
+    events: Vec<PluginEvent>,
+    reloaded: bool,
 }
 
 pub struct Pull {
@@ -553,6 +617,13 @@ impl Player {
             version: 0,
             device,
             rate,
+            plugins: Vec::new(),
+            retired: Vec::new(),
+            failed: Vec::new(),
+            blocked: Vec::new(),
+            marker: None,
+            events: Vec::new(),
+            reloaded: false,
         };
         (player, callback)
     }
@@ -607,27 +678,110 @@ impl Player {
     }
 
     pub fn set_session(&mut self, session: Arc<Session>) {
+        self.reloaded |= self.sync_plugins(&session);
         let old = self.session.as_deref();
-        let rebuild = !old.is_some_and(|old| rack::same_structure(old, &session));
+        let rebuild = self.reloaded || !old.is_some_and(|old| rack::same_structure(old, &session));
         let same = !rebuild
             && old.is_some_and(|old| same_clips(old, &session) && old.rack_latencies() == session.rack_latencies());
         let refill = !same && self.is_playing();
         let generation = self.generation + u64::from(refill);
         let slots = session.slot_states(&self.states, &mut self.version);
+        let plugins = &self.plugins;
+        let mut live = |slot: &Slot| plugins.iter().find(|p| p.slot == slot.id).map(|p| p.shared.claim());
         let params = Params {
             slots: slots.clone(),
-            racks: rebuild.then(|| Racks::new(&session, self.channels.min(2), MAX_BLOCK)),
+            racks: rebuild.then(|| Racks::new(&session, self.channels.min(2), MAX_BLOCK, &mut live)),
             ..Params::of(&session, generation)
         };
         if self.params.push(Box::new(params)).is_err() {
             log::warn!("player: the parameter ring is full");
             return;
         }
+        self.reloaded = false;
         self.states = slots;
         self.session = Some(session);
         if refill {
             self.start(self.position());
         }
+    }
+
+    fn sync_plugins(&mut self, session: &Session) -> bool {
+        self.retired.retain(|p| Arc::strong_count(&p.shared) > 1);
+        let (rate, width) = (session.rate, rack::plugin_width(session, self.channels.min(2)));
+        let wanted: Vec<(&Slot, &PluginSlot)> = session
+            .slots()
+            .filter(|(_, s)| s.settings.kind == EffectKind::Plugin)
+            .filter_map(|(_, s)| Some((s, s.plugin.as_deref()?)))
+            .collect();
+        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.plugins)
+            .into_iter()
+            .partition(|live| wanted.iter().any(|(s, p)| live.serves(s, p, rate, width)));
+        let mut changed = !gone.is_empty();
+        self.retired.extend(gone.into_iter().map(|mut live| {
+            live.control.close_editor();
+            live
+        }));
+        self.plugins = kept;
+        self.failed.retain(|(id, bundle)| wanted.iter().any(|(s, p)| s.id == *id && p.info.path == *bundle));
+        for (slot, plugin) in wanted {
+            if let Some(live) = self.plugins.iter_mut().find(|p| p.slot == slot.id) {
+                if live.control.last_state() != Some(&plugin.state)
+                    && let Err(e) = live.control.set_state(&plugin.state)
+                {
+                    log::warn!("{}: {e}", plugin.info.name);
+                }
+            } else if !self.failed.iter().any(|(id, bundle)| *id == slot.id && *bundle == plugin.info.path) {
+                changed |= self.load(slot.id, plugin, rate, width);
+            }
+        }
+        changed
+    }
+
+    fn load(&mut self, slot: u64, plugin: &PluginSlot, rate: u32, width: usize) -> bool {
+        let info = &plugin.info;
+        let loaded = if self.blocked.contains(&info.path) {
+            Err(PluginError::Load(BLOCKED.into()))
+        } else {
+            marked(self.marker.as_deref(), &info.path, || {
+                let mut loaded = Plugin::load(&info.path, &info.class_id, ProcessMode::Realtime, rate, width, MAX_BLOCK)?;
+                if let Err(e) = loaded.set_state(&plugin.state) {
+                    log::warn!("{}: {e}", info.name);
+                }
+                Ok(loaded)
+            })
+        };
+        let loaded = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.failed.push((slot, info.path.clone()));
+                self.events.push(PluginEvent::Failed { slot, name: info.name.clone(), error });
+                return false;
+            }
+        };
+        let latency = loaded.latency();
+        let (processor, control) = loaded.split();
+        let shared = SharedPlugin::new(Fitted::new(processor, width, MAX_BLOCK));
+        self.plugins.push(LivePlugin { slot, info: info.clone(), rate, width, control, shared });
+        self.events.push(PluginEvent::Loaded { slot, latency });
+        true
+    }
+
+    pub fn plugin(&mut self, slot: u64) -> Option<&mut PluginControl> {
+        self.plugins.iter_mut().find(|p| p.slot == slot).map(|p| &mut p.control)
+    }
+
+    pub fn take_plugin_events(&mut self) -> Vec<PluginEvent> {
+        self.retired.retain(|p| Arc::strong_count(&p.shared) > 1);
+        std::mem::take(&mut self.events)
+    }
+
+    pub fn set_load_marker(&mut self, path: Option<PathBuf>) {
+        self.marker = path;
+    }
+
+    pub fn set_blocked(&mut self, bundles: Vec<PathBuf>) {
+        self.failed.retain(|(_, bundle)| !self.blocked.contains(bundle) || bundles.contains(bundle));
+        self.blocked = bundles;
     }
 
     pub fn play(&mut self, from: u64) {
