@@ -851,6 +851,17 @@ fn a_take_recorded_near_zero_loses_its_start_to_the_shift() {
 }
 
 #[test]
+fn a_take_shorter_than_the_shift_is_reported_and_not_placed() {
+    let mut s = armed_shell(25);
+
+    add_recording(&mut s, peaks(NEW_RATE, 1_000), 100, &[0]);
+
+    assert_eq!(take_on(&s), Vec::new());
+    assert_eq!(s.error.as_deref(), Some(TOO_SHORT));
+    assert_eq!(s.latency_report().last_take_ms, None);
+}
+
+#[test]
 fn a_file_added_at_another_rate_is_resampled_to_the_session() {
     let mut s = shell();
     let (tx, rx) = std::sync::mpsc::channel();
