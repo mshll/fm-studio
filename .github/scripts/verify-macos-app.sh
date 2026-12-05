@@ -30,4 +30,11 @@ pkgutil --expand-full "$releases/FMStudio-osx-Setup.pkg" "$dest/pkg"
 pkg_app=$(find "$dest/pkg" -name '*.app' -type d -prune -print -quit)
 verify_bundle "$pkg_app"
 
+if [ "$signer" != adhoc ]; then
+  xcrun stapler validate "$app"
+  xcrun stapler validate "$pkg_app"
+  pkgutil --check-signature "$releases/FMStudio-osx-Setup.pkg"
+  spctl -a -t install -vv "$releases/FMStudio-osx-Setup.pkg"
+fi
+
 echo "app=$app" >> "$GITHUB_OUTPUT"
