@@ -134,3 +134,37 @@ fn planar_frames_never_exceed_the_capacity() {
     block.set_frames(1_000);
     assert_eq!(block.frames(), 64);
 }
+
+#[derive(Default)]
+struct Greedy {
+    frames: u64,
+}
+
+impl Effect for Greedy {
+    fn name(&self) -> &str {
+        "Greedy"
+    }
+
+    fn prepare(&mut self, _rate: u32, _channels: usize, _len: u64, _max_block: usize) {}
+
+    fn preroll(&self, _rate: u32) -> u64 {
+        u64::MAX
+    }
+
+    fn process(&mut self, _pos: u64, block: &mut Planar) {
+        self.frames += block.frames() as u64;
+    }
+}
+
+#[test]
+fn preroll_is_capped_at_five_seconds() {
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(1_000, vec![vec![0.25; 12_000]]))));
+    let session = Session::single(source, "a");
+
+    for (start, preroll) in [(8_000, 5_000), (3_000, 3_000)] {
+        let mut greedy = Greedy::default();
+        apply(&session, Span::between(start, 12_000), &mut greedy).unwrap();
+
+        assert_eq!(greedy.frames, preroll + 12_000 - start, "span from {start}");
+    }
+}
