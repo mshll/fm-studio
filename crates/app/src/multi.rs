@@ -1458,6 +1458,7 @@ pub fn undo(s: &mut State) {
     if editable(s) {
         s.multi.undo();
         sync_player(s);
+        plugins::discard_edits(s);
     }
 }
 
@@ -1465,6 +1466,7 @@ pub fn redo(s: &mut State) {
     if editable(s) {
         s.multi.redo();
         sync_player(s);
+        plugins::discard_edits(s);
     }
 }
 
