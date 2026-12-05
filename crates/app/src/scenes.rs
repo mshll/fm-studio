@@ -148,12 +148,12 @@ fn crash_recover(s: &mut State) {
     });
     let (at, len, rate) = take.unwrap_or_default();
     println!(
-        "RECOVERED wave_frames={} wave_dirty={} multi_dirty={} take_at={at} take_len={len} rate={rate} left={}",
+        "RECOVERED wave_frames={} wave_dirty={} multi_dirty={} take_at={at} take_len={len} rate={rate}",
         wave.0,
         wave.1,
-        s.multi.is_dirty(),
-        dir.exists()
+        s.multi.is_dirty()
     );
+    s.announce = Some(Announce::Autosaved);
 }
 
 fn effect(s: &mut State) {

@@ -168,6 +168,7 @@ pub struct State {
     pub measured: Measured,
     pub last_take_ms: Option<f64>,
     pub recovery: Option<Recovery>,
+    recovered_from: Option<PathBuf>,
     pub announce: Option<Announce>,
     skip_doc: Option<(Pending, Option<Arc<Session>>)>,
     title: String,
@@ -212,6 +213,7 @@ impl State {
             measured: Measured::default(),
             last_take_ms: None,
             recovery: None,
+            recovered_from: None,
             announce: None,
             skip_doc: None,
             title: title(None),
@@ -290,7 +292,7 @@ impl State {
             }
         }
         if problems.is_empty() {
-            recovery::discard(dir);
+            self.recovered_from = Some(dir.to_path_buf());
         }
         if let Some(r) = &mut self.recovery {
             r.soon();
@@ -320,11 +322,17 @@ impl State {
         let shared = self.shared.clone();
         let Some(r) = &mut self.recovery else { return };
         r.tick(want, move || shared.wake());
-        if let Some(e) = r.problem() {
+        let now = self.want();
+        // WARNING: check settled before taking the problem: a failed job records it before it stops being busy
+        let settled = self.recovery.as_ref().is_some_and(|r| r.settled(&now));
+        let problem = self.recovery.as_mut().and_then(Recovery::problem);
+        if let Some(e) = &problem {
             self.error = Some(format!("Autosave failed: {e}"));
         }
-        let now = self.want();
-        let settled = self.recovery.as_ref().is_some_and(|r| r.settled(&now));
+        let settled = settled && problem.is_none();
+        if settled && let Some(dir) = self.recovered_from.take() {
+            recovery::discard(&dir);
+        }
         let ready = match self.announce {
             Some(Announce::Autosaved) => settled,
             Some(Announce::BackedUp) => {
@@ -345,6 +353,9 @@ impl State {
     pub fn end_recovery(&mut self) {
         if let Some(r) = self.recovery.take() {
             r.close();
+        }
+        if let Some(dir) = self.recovered_from.take() {
+            recovery::discard(&dir);
         }
     }
 
@@ -749,6 +760,9 @@ impl State {
         let file = self.opening.as_deref().or(self.doc.as_ref().map(|d| d.path.as_path())).filter(|p| p.is_file());
         if let Some(r) = self.recovery.take() {
             r.close();
+        }
+        if let Some(dir) = self.recovered_from.take() {
+            recovery::discard(&dir);
         }
         if let Err(e) = update.restart(file) {
             self.error = Some(format!("The update could not start: {e}"));

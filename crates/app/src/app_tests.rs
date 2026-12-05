@@ -379,5 +379,87 @@ fn an_interrupted_take_with_no_snapshot_opens_as_its_own_file() {
 
     let doc = s.doc.as_ref().expect("recovered doc");
     assert_eq!((doc.name.as_str(), doc.frames(), doc.document.is_dirty()), ("Recovered take.wav", 4_800, true));
+    assert!(dir.exists());
+    s.end_recovery();
     assert!(!dir.exists());
+}
+
+fn temp_data(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fm-studio-app-data-{}-{name}", std::process::id()));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("clear old test data");
+    }
+    dir
+}
+
+fn wakes(s: &State) -> std::sync::mpsc::Receiver<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let waker: Waker = Arc::new(move || {
+        if let Ok(tx) = tx.lock() {
+            tx.send(()).expect("test is waiting");
+        }
+    });
+    assert!(s.shared.waker.set(waker).is_ok());
+    rx
+}
+
+fn folder(r: &Recovery) -> PathBuf {
+    r.take_path().parent().map(Path::to_path_buf).expect("recovery folder")
+}
+
+fn crashed(data: &Path, want: Want) -> PathBuf {
+    let mut r = Recovery::claim(data).expect("claim");
+    let (tx, rx) = std::sync::mpsc::channel();
+    r.soon();
+    r.tick(want, move || tx.send(()).expect("test is waiting"));
+    rx.recv().expect("autosaved");
+    folder(&r)
+}
+
+fn wave_want() -> Want {
+    let meta = WaveMeta { name: "A.wav".into(), path: PathBuf::from("A.wav"), format: None, rate: 48_000 };
+    Want { wave: Some((Arc::new(Session::single(generated(48_000, 4_800), "A")), meta)), multi: None }
+}
+
+#[test]
+fn a_session_saved_after_a_partial_recovery_keeps_its_audio_once_the_folder_goes() {
+    let data = temp_data("partial");
+    let mut session = armed_session(48_000);
+    session.place(0, Clip::whole(generated(48_000, 4_800), 0));
+    let old = crashed(&data, Want { wave: None, multi: Some((Arc::new(session), MultiMeta { path: None })) });
+    std::fs::write(old.join("waveform.json"), b"{}").expect("damage the folder");
+    let mut s = simulated();
+    s.recover(&old);
+    assert!(s.error.is_some());
+    let saved = data.join("show.fmsession");
+
+    fm_studio_engine::save_session(s.multi.session().expect("recovered session"), &saved).expect("save");
+    recovery::discard(&old);
+
+    let back = fm_studio_engine::load_session(&saved).expect("the saved session loads");
+    assert_eq!(back.frames(), 4_800);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn the_old_folder_goes_only_once_the_recovered_work_is_autosaved() {
+    let data = temp_data("settle");
+    let old = crashed(&data, wave_want());
+    let mut s = simulated();
+    let woken = wakes(&s);
+    s.recovery = Some(Recovery::claim(&data).expect("claim"));
+    s.recover(&old);
+
+    s.autosave();
+    assert!(old.exists());
+    woken.recv().expect("autosaved");
+    s.autosave();
+
+    assert!(!old.exists());
+    let back = recovery::read(&folder(s.recovery.as_ref().expect("autosave is on")));
+    assert!(back.problems.is_empty(), "{:?}", back.problems);
+    assert_eq!(back.wave.map(|(w, _)| w.frames()), Some(4_800));
+    s.end_recovery();
+    std::fs::remove_dir_all(&data).expect("clean up");
 }

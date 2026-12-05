@@ -342,6 +342,15 @@ pub fn read(dir: &Path) -> Recovered {
     let wave = part(dir, WAVE, WAVE_META, &mut problems);
     let multi = part(dir, MULTI, MULTI_META, &mut problems);
     let take = take(dir, &mut problems);
+    let root = dir.parent().unwrap_or(dir);
+    let sessions = wave.iter().map(|(s, _)| s).chain(multi.iter().map(|(s, _)| s));
+    let sources = sessions.flat_map(|s| &s.tracks).flat_map(|t| &t.clips).filter_map(|c| c.source.as_ref());
+    for peaks in sources.chain(take.iter().map(|(p, _)| p)) {
+        let origin = &peaks.data().origin;
+        if origin.path().is_some_and(|p| p.starts_with(root)) {
+            origin.clear();
+        }
+    }
     Recovered { wave, multi, take, problems }
 }
 
