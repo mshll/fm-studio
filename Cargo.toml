@@ -4,7 +4,7 @@ members = ["crates/engine", "crates/app", "crates/native", "crates/test-plugin"]
 
 [workspace.package]
 edition = "2024"
-version = "0.5.1"
+version = "0.6.0"
 
 [workspace.dependencies]
 fm-studio-engine = { path = "crates/engine" }
