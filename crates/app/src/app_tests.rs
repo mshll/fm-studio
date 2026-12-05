@@ -448,7 +448,7 @@ fn a_crashed_take_too_short_for_the_shift_is_dropped_without_keeping_the_folder(
     let mut r = Recovery::claim(&data).expect("claim");
     fm_studio_engine::save_wav(&Session::single(generated(48_000, 100), ""), fm_studio_engine::WavFormat::Float32, &r.take_path())
         .expect("backup");
-    r.start_take(&TakeMeta { target: TakeTarget::Multitrack, at: 0, tracks: vec![0], rate: 48_000, latency_ms: 25.0 })
+    r.start_take(&TakeMeta { target: TakeTarget::Multitrack, at: 0, tracks: vec![0], rate: 48_000, latency_ms: 25.0, file: None })
         .expect("describe");
     let (tx, rx) = std::sync::mpsc::channel();
     r.soon();
