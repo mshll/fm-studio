@@ -780,6 +780,7 @@ pub fn ground_drag(s: &mut State, d: &Drag, x: f32) {
         return;
     }
     match d.phase {
+        Phase::Down if x < 0.0 => {}
         Phase::Down => {
             let frame = s.multi.frame_at(x);
             s.multi.selected = None;
