@@ -40,7 +40,9 @@ fn assert_invariant(session: &Session) {
         for c in &track.clips {
             assert!(c.at >= end, "clips must be sorted and must not overlap");
             assert!(c.len > 0, "zero-length clip kept");
-            assert!(c.fade_in.len <= c.len && c.fade_out.len <= c.len, "fade longer than its clip");
+            for fade in [c.fade_in, c.fade_out] {
+                assert!(fade.len == 0 || fade.skip < fade.len, "fade skips its whole curve");
+            }
             if let Some(source) = &c.source {
                 assert!(c.offset + c.len <= source.data().frames() as u64, "clip reads past its source");
             }
@@ -199,7 +201,7 @@ fn trim_silence_is_bounded_only_by_neighbours() {
 }
 
 #[test]
-fn trim_drops_the_moved_edge_fade_and_clamps_the_other() {
+fn trim_drops_the_moved_edge_fade_and_keeps_the_other() {
     let a = ramp(1, 20);
     let mut c = clip(&a, 0, 10, 0);
     c.fade_in = Fade { len: 6, shape: FadeShape::SCurve, skip: 0 };
@@ -210,7 +212,7 @@ fn trim_drops_the_moved_edge_fade_and_clamps_the_other() {
 
     let c = &s.tracks[0].clips[0];
     assert_eq!(c.fade_out, Fade::NONE);
-    assert_eq!(c.fade_in, Fade { len: 4, shape: FadeShape::SCurve, skip: 0 });
+    assert_eq!(c.fade_in, Fade { len: 6, shape: FadeShape::SCurve, skip: 0 });
     assert_invariant(&s);
 }
 
@@ -229,7 +231,7 @@ fn trim_that_cannot_move_keeps_both_fades() {
 }
 
 #[test]
-fn split_inside_a_fade_in_keeps_the_fade_only_on_the_left_piece() {
+fn split_inside_a_fade_in_carries_the_rest_of_the_curve_to_the_right_piece() {
     let a = source(std::iter::repeat_n(1.0, 10));
     let mut c = clip(&a, 0, 10, 0);
     c.fade_in = Fade { len: 4, shape: FadeShape::Linear, skip: 0 };
@@ -241,9 +243,43 @@ fn split_inside_a_fade_in_keeps_the_fade_only_on_the_left_piece() {
     assert_invariant(&s);
     assert_eq!(bounds(&s, 0), [(0, 2), (2, 10)]);
     let [left, right] = &s.tracks[0].clips[..] else { panic!("expected two pieces") };
-    assert_eq!((left.fade_in.len, left.fade_out), (2, Fade::NONE));
-    assert_eq!((right.fade_in, right.fade_out.len), (Fade::NONE, 2));
+    assert_eq!((left.fade_in, left.fade_out), (Fade { len: 4, shape: FadeShape::Linear, skip: 0 }, Fade::NONE));
+    assert_eq!(right.fade_in, Fade { len: 4, shape: FadeShape::Linear, skip: 2 });
+    assert_eq!(right.fade_out, Fade { len: 2, shape: FadeShape::Linear, skip: 0 });
     assert_eq!((right.offset, right.len), (2, 8));
+}
+
+fn faded(fade_in: u64, fade_out: u64) -> Session {
+    let a = source((0..20).map(|v| 1.0 + (v as f32 * 0.37).sin()));
+    let mut c = clip(&a, 2, 16, 3);
+    c.fade_in = Fade { len: fade_in, shape: FadeShape::SCurve, skip: 0 };
+    c.fade_out = Fade { len: fade_out, shape: FadeShape::Logarithmic, skip: 0 };
+    session(vec![vec![c]])
+}
+
+fn bits(session: &Session) -> Vec<u32> {
+    layer(session, 0, 22).iter().map(|v| v.to_bits()).collect()
+}
+
+#[test]
+fn splitting_never_changes_the_rendered_audio() {
+    let cases: [(u64, u64, &[u64]); 5] = [
+        (8, 0, &[5]),
+        (0, 9, &[15]),
+        (0, 9, &[17]),
+        (12, 12, &[11]),
+        (12, 12, &[6, 9, 14, 16]),
+    ];
+    for (fade_in, fade_out, frames) in cases {
+        let mut s = faded(fade_in, fade_out);
+        let before = bits(&s);
+        for &frame in frames {
+            s.split_at(frame, None);
+        }
+        assert_eq!(s.tracks[0].clips.len(), frames.len() + 1);
+        assert_invariant(&s);
+        assert_eq!(bits(&s), before, "fades {fade_in}/{fade_out} split at {frames:?}");
+    }
 }
 
 #[test]

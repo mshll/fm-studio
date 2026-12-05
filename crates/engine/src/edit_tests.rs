@@ -220,11 +220,31 @@ fn a_split_piece_keeps_only_the_fades_at_the_original_ends() {
 }
 
 #[test]
-fn copying_the_middle_of_a_faded_clip_drops_both_fades() {
-    let clipboard = faded_clip().copy(Span::between(2, 8));
+fn copying_the_middle_of_a_faded_clip_keeps_the_part_of_each_fade_inside_it() {
+    let session = faded_clip();
+    let clipboard = session.copy(Span::between(2, 9));
 
     let first = &clipboard.tracks[0][0];
-    assert_eq!((first.fade_in, first.fade_out), (Fade::NONE, Fade::NONE));
+    assert_eq!(first.fade_in, Fade { len: 3, shape: FadeShape::Logarithmic, skip: 2 });
+    assert_eq!(first.fade_out, Fade { len: 2, shape: FadeShape::SCurve, skip: 1 });
+    assert_eq!(rendered_clipboard(&clipboard), rendered(&session)[2..9]);
+}
+
+#[test]
+fn cutting_and_pasting_back_inside_fades_renders_the_same_samples() {
+    let mut session = faded_clip();
+    let clip = &mut session.tracks[0].clips[0];
+    clip.fade_in.len = 7;
+    clip.fade_out.len = 6;
+    let before: Vec<u32> = rendered(&session).iter().map(|v| v.to_bits()).collect();
+
+    let clipboard = session.cut(Span::between(3, 6));
+    session.paste(Span::at(3), &clipboard).unwrap();
+
+    let after: Vec<u32> = rendered(&session).iter().map(|v| v.to_bits()).collect();
+    assert_eq!(session.tracks[0].clips.len(), 4);
+    assert_eq!(after, before);
+    assert_invariant(&session);
 }
 
 fn layout(session: &Session) -> Vec<(u64, u64, bool)> {

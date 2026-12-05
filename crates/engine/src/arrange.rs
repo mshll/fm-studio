@@ -55,7 +55,6 @@ impl Session {
                 c.len = end - start;
                 c.at = start;
                 c.fade_in = Fade::NONE;
-                c.fade_out.len = c.fade_out.len.min(c.len);
             }
             Edge::End => {
                 let hi = source_frames.map_or(next_at, |n| next_at.min(c.at + n - c.offset));
@@ -65,7 +64,6 @@ impl Session {
                 }
                 c.len = end - c.at;
                 c.fade_out = Fade::NONE;
-                c.fade_in.len = c.fade_in.len.min(c.len);
             }
         }
     }
@@ -81,25 +79,19 @@ impl Session {
                 continue;
             }
             let whole = std::slice::from_ref(c);
-            let split: Vec<Clip> = pieces(whole, 0, frame).chain(pieces(whole, frame, u64::MAX)).map(fit_fades).collect();
+            let split: Vec<Clip> = pieces(whole, 0, frame).chain(pieces(whole, frame, u64::MAX)).collect();
             self.tracks[track].clips.splice(clip..=clip, split);
         }
     }
 
     pub fn set_fade(&mut self, track: usize, clip: usize, edge: Edge, fade: Fade) {
         let Some(c) = self.tracks.get_mut(track).and_then(|t| t.clips.get_mut(clip)) else { return };
-        let fade = Fade { len: fade.len.min(c.len), ..fade };
+        let fade = Fade { len: fade.len.min(c.len), shape: fade.shape, skip: 0 };
         match edge {
             Edge::Start => c.fade_in = fade,
             Edge::End => c.fade_out = fade,
         }
     }
-}
-
-fn fit_fades(c: Clip) -> Clip {
-    let fade_in = Fade { len: c.fade_in.len.min(c.len), ..c.fade_in };
-    let fade_out = Fade { len: c.fade_out.len.min(c.len), ..c.fade_out };
-    Clip { fade_in, fade_out, ..c }
 }
 
 #[cfg(test)]
