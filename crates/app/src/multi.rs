@@ -312,7 +312,7 @@ impl Multi {
         self.selection = None;
         match hit {
             Some((clip, part)) => {
-                let at = self.session().and_then(|s| s.tracks.get(track)?.clips.get(clip)).map_or(0, |c| c.at);
+                let held = self.session().and_then(|s| s.tracks.get(track)?.clips.get(clip)).map_or(0, |c| held_at(c, part));
                 self.selected = Some((track, clip));
                 if part == Part::Body {
                     self.cursor = frame;
@@ -321,7 +321,7 @@ impl Multi {
                     track,
                     clip,
                     part,
-                    grab: frame as i64 - at as i64,
+                    grab: frame as i64 - held as i64,
                     shaped: false,
                     landed: None,
                 });
@@ -341,9 +341,10 @@ impl Multi {
                 self.selection = (frame != anchor).then(|| Selection::between(anchor, frame));
             }
             Some(Gesture::Clip { track, clip, part, grab, shaped, .. }) => {
-                if part == Part::Body && self.preview.is_none() && dx.abs() < MOVE_SLOP && dy.abs() < MOVE_SLOP {
+                if self.preview.is_none() && dx.abs() < MOVE_SLOP && dy.abs() < MOVE_SLOP {
                     return;
                 }
+                let to = (frame as i64 - grab).max(0) as u64;
                 let Some(base) = self.session() else { return };
                 let Some(original) = base.tracks.get(track).and_then(|t| t.clips.get(clip)) else { return };
                 let mut next = Session::clone(base);
@@ -351,18 +352,17 @@ impl Multi {
                 let mut shaped = shaped;
                 match part {
                     Part::Body => {
-                        let to = target_track(track, dy, lane_h, next.tracks.len());
-                        let at = (frame as i64 - grab).max(0) as u64;
-                        landed = Some((to, next.move_clip(track, clip, to, at)));
+                        let dest = target_track(track, dy, lane_h, next.tracks.len());
+                        landed = Some((dest, next.move_clip(track, clip, dest, to)));
                     }
-                    Part::Start => next.trim_clip(track, clip, Edge::Start, frame),
-                    Part::End => next.trim_clip(track, clip, Edge::End, frame),
+                    Part::Start => next.trim_clip(track, clip, Edge::Start, to),
+                    Part::End => next.trim_clip(track, clip, Edge::End, to),
                     Part::FadeIn | Part::FadeOut => {
                         let edge = if part == Part::FadeIn { Edge::Start } else { Edge::End };
                         let current = if edge == Edge::Start { original.fade_in } else { original.fade_out };
                         let (shape, now) = fade_shape(dy, shaped, current.shape);
                         shaped = now;
-                        next.set_fade(track, clip, edge, Fade { len: fade_len(original, edge, frame), shape });
+                        next.set_fade(track, clip, edge, Fade { len: fade_len(original, edge, to), shape });
                     }
                 }
                 self.preview = Some(Arc::new(next));
@@ -380,6 +380,9 @@ impl Multi {
         }
         if let Some(Gesture::Clip { landed, .. }) = gesture {
             self.selected = landed;
+        }
+        if self.session().is_some_and(|base| same_clips(base, &preview)) {
+            return;
         }
         self.commit(Session::clone(&preview));
     }
@@ -486,6 +489,29 @@ fn clip_count(session: &Session) -> usize {
 fn same_mix(a: &Session, b: &Session) -> bool {
     a.master == b.master
         && a.tracks.iter().zip(&b.tracks).all(|(x, y)| x.gain == y.gain && x.pan == y.pan && x.mute == y.mute && x.solo == y.solo)
+}
+
+fn same_clips(a: &Session, b: &Session) -> bool {
+    a.tracks.len() == b.tracks.len()
+        && a.tracks.iter().zip(&b.tracks).all(|(x, y)| x.clips.len() == y.clips.len() && x.clips.iter().zip(&y.clips).all(|(p, q)| same_clip(p, q)))
+}
+
+fn same_clip(a: &Clip, b: &Clip) -> bool {
+    let source = match (&a.source, &b.source) {
+        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+        (None, None) => true,
+        _ => false,
+    };
+    source && a.at == b.at && a.len == b.len && a.offset == b.offset && a.fade_in == b.fade_in && a.fade_out == b.fade_out
+}
+
+fn held_at(clip: &Clip, part: Part) -> u64 {
+    match part {
+        Part::Body | Part::Start => clip.at,
+        Part::End => clip.end(),
+        Part::FadeIn => clip.at + clip.fade_in.len.min(clip.len),
+        Part::FadeOut => clip.end() - clip.fade_out.len.min(clip.len),
+    }
 }
 
 pub fn target_track(track: usize, dy: f32, lane_h: f32, tracks: usize) -> usize {

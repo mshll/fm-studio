@@ -409,7 +409,7 @@ fn dragging_a_fade_handle_sets_length_and_shape() {
     let mut m = one_clip(2);
 
     m.press_lane(0, Some((0, Part::FadeIn)), 104.0);
-    m.drag_lane(130.0, 26.0, -20.0, 76.0);
+    m.drag_lane(134.0, 30.0, -20.0, 76.0);
     m.release_lane(false);
 
     let fade = m.session().map(|s| s.tracks[0].clips.iter().find(|c| c.source.is_some()).map(|c| c.fade_in));
@@ -482,4 +482,79 @@ fn a_pending_open_or_add_is_busy() {
     m.opening = None;
     m.adding = 1;
     assert!(m.busy());
+}
+
+fn faded() -> Multi {
+    let mut s = session(2);
+    let mut c = clip(peaks(NEW_RATE, 100), 100);
+    c.fade_in = Fade { len: 30, shape: FadeShape::Logarithmic };
+    s.place(0, c);
+    let mut m = multi(s);
+    m.viewport.width = 400.0;
+    m
+}
+
+fn first(m: &Multi) -> Option<(u64, u64, u64, Fade)> {
+    m.session().and_then(|s| s.tracks[0].clips.first().map(|c| (c.at, c.len, c.offset, c.fade_in)))
+}
+
+#[test]
+fn a_click_on_an_edge_changes_nothing() {
+    let mut m = faded();
+    let before = first(&m);
+
+    m.press_lane(0, Some((0, Part::Start)), 103.0);
+    m.drag_lane(103.0, 0.0, 0.0, 76.0);
+    m.release_lane(false);
+
+    assert_eq!(first(&m), before);
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn a_click_on_a_fade_handle_changes_nothing() {
+    let mut m = faded();
+    let before = first(&m);
+
+    m.press_lane(0, Some((0, Part::FadeIn)), 136.0);
+    m.drag_lane(136.0, 0.0, 0.0, 76.0);
+    m.release_lane(false);
+
+    assert_eq!(first(&m), before);
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn an_edge_follows_the_pointer_from_where_it_was_grabbed() {
+    let mut m = one_clip(2);
+
+    m.press_lane(0, Some((0, Part::End)), 197.0);
+    m.drag_lane(157.0, -40.0, 0.0, 76.0);
+    m.release_lane(false);
+
+    assert_eq!(audio(&m, 0), vec![(100, 60)]);
+}
+
+#[test]
+fn a_fade_handle_follows_the_pointer_from_where_it_was_grabbed() {
+    let mut m = faded();
+
+    m.press_lane(0, Some((0, Part::FadeIn)), 136.0);
+    m.drag_lane(146.0, 10.0, 0.0, 76.0);
+    m.release_lane(false);
+
+    assert_eq!(first(&m).map(|c| c.3.len), Some(40));
+}
+
+#[test]
+fn a_drag_that_returns_to_its_start_adds_no_undo_step() {
+    let mut m = one_clip(2);
+
+    m.press_lane(0, Some((0, Part::End)), 197.0);
+    m.drag_lane(157.0, -40.0, 0.0, 76.0);
+    m.drag_lane(197.0, 0.0, 0.0, 76.0);
+    m.release_lane(false);
+
+    assert_eq!(audio(&m, 0), vec![(100, 100)]);
+    assert!(!m.can_undo());
 }
