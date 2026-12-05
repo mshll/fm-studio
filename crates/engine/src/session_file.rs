@@ -219,7 +219,7 @@ fn stored(origin: &Path, dir: &Path) -> String {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{name}.fm-studio-tmp"));
     let result = File::create(&tmp)
