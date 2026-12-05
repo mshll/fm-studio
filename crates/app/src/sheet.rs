@@ -171,6 +171,7 @@ pub struct Batch {
     pub overwrite: bool,
     pub run: Option<Running>,
     pub report: Option<BatchReport>,
+    pub error: Option<String>,
 }
 
 impl Batch {
@@ -185,6 +186,15 @@ impl Batch {
             }
         }
         self.report = None;
+        self.error = None;
+    }
+
+    pub fn add_folder(&mut self, dir: &Path) {
+        match audio_files(dir) {
+            Ok(paths) if paths.is_empty() => self.error = Some(format!("{} has no audio files", file_name(dir))),
+            Ok(paths) => self.add_inputs(paths),
+            Err(e) => self.error = Some(format!("The folder could not be read: {e}")),
+        }
     }
 
     pub fn move_step(&mut self, i: usize, up: bool) {
@@ -509,26 +519,28 @@ pub fn add_files(tx: &mut Tx) {
     tx.open_files(options, |s: &mut State, picked, _| match picked {
         Ok(Some(paths)) => s.sheets.batch.add_inputs(paths),
         Ok(None) => {}
-        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
+        Err(e) => s.sheets.batch.error = Some(format!("The file dialog failed: {e}")),
     });
 }
 
 pub fn add_folder(tx: &mut Tx) {
     let options = FileDialogOptions { title: "Add folder".into(), ..FileDialogOptions::default() };
-    tx.open_folder(options, |s: &mut State, picked, _| match picked.map(|p| p.map(|dir| audio_files(&dir))) {
-        Ok(Some(Ok(paths))) => s.sheets.batch.add_inputs(paths),
-        Ok(Some(Err(e))) => s.error = Some(format!("The folder could not be read: {e}")),
+    tx.open_folder(options, |s: &mut State, picked, _| match picked {
+        Ok(Some(dir)) => s.sheets.batch.add_folder(&dir),
         Ok(None) => {}
-        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
+        Err(e) => s.sheets.batch.error = Some(format!("The file dialog failed: {e}")),
     });
 }
 
 pub fn choose_folder(tx: &mut Tx) {
     let options = FileDialogOptions { title: "Output folder".into(), ..FileDialogOptions::default() };
     tx.open_folder(options, |s: &mut State, picked, _| match picked {
-        Ok(Some(dir)) => s.sheets.batch.folder = Some(dir),
+        Ok(Some(dir)) => {
+            s.sheets.batch.folder = Some(dir);
+            s.sheets.batch.error = None;
+        }
         Ok(None) => {}
-        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
+        Err(e) => s.sheets.batch.error = Some(format!("The file dialog failed: {e}")),
     });
 }
 
@@ -575,6 +587,7 @@ pub fn run_batch_sheet(s: &mut State) {
     let progress = Progress::new();
     let cancel = Arc::new(AtomicBool::new(false));
     s.sheets.batch.report = None;
+    s.sheets.batch.error = None;
     s.sheets.batch.run = Some(Running { progress: progress.clone(), cancel: cancel.clone(), at: None, percent: 0 });
     let shared = s.shared.clone();
     std::thread::spawn(move || {
