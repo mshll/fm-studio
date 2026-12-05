@@ -89,9 +89,8 @@ fn flag(m: &Marker, a: f32, b: f32, next: f32, picked: bool) -> El {
             .fill(Color { a: tint, ..theme::INK })
             .child(text(m.name.clone()).font(theme::SMALL).color(ink)),
     );
-    let hit = if range { el().w(w).h(FLAG_H).clip_soft(0.0).child(name) } else { name };
     let id = m.id;
-    hit.key(format!("marker-{id}"))
+    name.key(format!("marker-{id}"))
         .role("button")
         .label(m.name.clone())
         .absolute(left, 0.0)
