@@ -193,6 +193,21 @@ fn a_press_on_a_clips_volume_line_adds_a_point_through_the_view() {
 }
 
 #[test]
+fn a_noise_reduction_slot_with_a_print_at_another_rate_names_the_fix() {
+    let mut rt = mixing_runtime();
+    let noise = Session::single(Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(44_100, vec![vec![0.5; 44_100]])))), "Noise");
+    let print = fm_studio_engine::NoisePrint::capture(&noise, fm_studio_engine::Span::between(0, 44_100)).map(Arc::new);
+    let settings = crate::dialog::Values::of(crate::dialog::Kind::NoiseReduction);
+    rt.state.multi.insert_effect(RackTarget::Track(0), 0, settings, print);
+    rt.state.multi.rack = Some(RackTarget::Track(0));
+    rt.invalidate();
+    rt.frame(2.0);
+
+    let slot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rack-slot-0"));
+    assert_eq!(slot.and_then(|e| e.help).as_deref(), Some(multi::STALE_PRINT));
+}
+
+#[test]
 fn the_fx_control_opens_and_closes_the_track_rack() {
     let mut rt = mixing_runtime();
     let fx = rect(&rt, "fx-0");

@@ -1254,6 +1254,32 @@ fn a_new_session_closes_an_open_rack_dialog() {
     assert!(s.multi.shown().is_some_and(|x| x.master_rack.slots.is_empty()));
 }
 
+fn print(rate: u32) -> Option<Arc<NoisePrint>> {
+    let source = Session::single(peaks(rate, rate as usize), "Noise");
+    NoisePrint::capture(&source, Span::between(0, u64::from(rate))).map(Arc::new)
+}
+
+fn noise_slot(print: Option<Arc<NoisePrint>>) -> Slot {
+    Slot { id: 1, settings: Values::of(Kind::NoiseReduction), bypass: false, print }
+}
+
+#[test]
+fn a_noise_reduction_slot_runs_only_with_a_print_at_the_session_rate() {
+    assert!(slot_runs(&noise_slot(print(48_000)), 48_000));
+    assert!(!slot_runs(&noise_slot(print(44_100)), 48_000));
+    assert!(!slot_runs(&noise_slot(None), 48_000));
+    assert!(slot_runs(&Slot { id: 2, settings: Values::of(Kind::Eq), bypass: false, print: None }, 48_000));
+}
+
+#[test]
+fn the_insert_menu_names_why_noise_reduction_is_off() {
+    let without = format!("{:?}", rack_menu(false, &[]));
+    let with = format!("{:?}", rack_menu(true, &[]));
+
+    assert!(without.contains("Noise Reduction (needs a noise print at the session rate)"));
+    assert!(with.contains("Noise Reduction…") && !with.contains("needs a noise print"));
+}
+
 #[test]
 fn noise_reduction_is_not_offered_without_a_print() {
     let mut s = rack_shell();
