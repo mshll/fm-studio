@@ -83,3 +83,32 @@ fn a_favorite_that_cannot_be_read_keeps_the_rest_and_survives_a_save() {
     assert_eq!(Settings::load(&dir).favorites, vec![amplify("Louder"), amplify("Quieter")]);
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
+
+#[test]
+fn the_audio_system_survives_a_save() {
+    let dir = temp("audio-host");
+    Settings { audio_host: AudioHost::Asio, ..Settings::default() }.save(&dir).expect("save");
+
+    assert_eq!(Settings::load(&dir).audio_host, AudioHost::Asio);
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn a_file_without_an_audio_system_uses_the_system_host() {
+    let dir = temp("no-audio-host");
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("settings.json"), br#"{"latency_ms": -25}"#).expect("write");
+
+    assert_eq!(Settings::load(&dir), Settings { latency_ms: -25, ..Settings::default() });
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn an_unknown_audio_system_uses_the_system_host_and_keeps_the_rest() {
+    let dir = temp("unknown-audio-host");
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("settings.json"), br#"{"latency_ms": -25, "audio_host": "jack"}"#).expect("write");
+
+    assert_eq!(Settings::load(&dir), Settings { latency_ms: -25, audio_host: AudioHost::System, ..Settings::default() });
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}

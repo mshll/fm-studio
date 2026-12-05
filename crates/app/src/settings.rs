@@ -1,4 +1,4 @@
-use fm_studio_engine::Chain;
+use fm_studio_engine::{AudioHost, Chain};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsString;
@@ -14,6 +14,7 @@ const FILE: &str = "settings.json";
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Settings {
     pub latency_ms: i32,
+    pub audio_host: AudioHost,
     pub favorites: Vec<Favorite>,
     unreadable: Vec<Value>,
 }
@@ -22,6 +23,7 @@ pub struct Settings {
 #[serde(default)]
 struct Stored {
     latency_ms: i32,
+    audio_host: Option<Value>,
     favorites: Vec<Value>,
 }
 
@@ -48,7 +50,13 @@ impl Settings {
                 return Settings::default();
             }
         };
-        let mut settings = Settings { latency_ms: clamp_latency(stored.latency_ms), ..Settings::default() };
+        let audio_host = stored.audio_host.map_or_else(AudioHost::default, |raw| {
+            AudioHost::deserialize(&raw).unwrap_or_else(|e| {
+                log::warn!("settings: the audio system could not be read ({e}); using the default");
+                AudioHost::default()
+            })
+        });
+        let mut settings = Settings { latency_ms: clamp_latency(stored.latency_ms), audio_host, ..Settings::default() };
         for raw in stored.favorites {
             match Favorite::deserialize(&raw) {
                 Ok(favorite) => settings.favorites.push(favorite),
@@ -64,7 +72,11 @@ impl Settings {
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(dir)?;
         let readable = self.favorites.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>().map_err(io::Error::other)?;
-        let stored = Stored { latency_ms: self.latency_ms, favorites: readable.into_iter().chain(self.unreadable.iter().cloned()).collect() };
+        let stored = Stored {
+            latency_ms: self.latency_ms,
+            audio_host: Some(serde_json::to_value(self.audio_host).map_err(io::Error::other)?),
+            favorites: readable.into_iter().chain(self.unreadable.iter().cloned()).collect(),
+        };
         let json = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
         write_atomic(&dir.join(FILE), &json)
     }

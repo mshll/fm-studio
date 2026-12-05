@@ -1,5 +1,5 @@
 use crate::app::AudioMode;
-use fm_studio_engine::{Input, Peak, Peaks, Recorder, input_devices};
+use fm_studio_engine::{AudioHost, Input, Peak, Peaks, Recorder, input_devices};
 use rune::Live;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,6 +9,7 @@ pub const FLOOR_DB: f32 = -60.0;
 pub const WARN_DB: f32 = -6.0;
 pub const HOLD_SECONDS: f64 = 1.5;
 pub const SIMULATED: &str = "Simulated input";
+pub const DEFAULT_INPUT: &str = "Default input";
 pub const BLOCK: u64 = 64;
 pub const METER_W: f32 = 120.0;
 
@@ -52,7 +53,7 @@ impl Rec {
     pub fn new() -> Rec {
         Rec {
             input: Input::Default,
-            input_name: "Default input".into(),
+            input_name: DEFAULT_INPUT.into(),
             target: None,
             live: Vec::new(),
             cover: [Live::new(1.0), Live::new(1.0)],
@@ -70,7 +71,7 @@ impl Rec {
     pub fn shown_name(&self, audio: AudioMode) -> &str {
         match audio {
             AudioMode::Simulated => SIMULATED,
-            AudioMode::Device => &self.input_name,
+            AudioMode::Device(_) => &self.input_name,
         }
     }
 
@@ -110,6 +111,19 @@ impl Rec {
         if !reopen {
             return Ok(());
         }
+        self.reopen(audio)
+    }
+
+    pub fn reset_input(&mut self, audio: AudioMode) -> Result<(), String> {
+        self.input = Input::Default;
+        self.input_name = DEFAULT_INPUT.into();
+        if !self.is_open() {
+            return Ok(());
+        }
+        self.reopen(audio)
+    }
+
+    fn reopen(&mut self, audio: AudioMode) -> Result<(), String> {
         let rate = self.requested;
         self.close();
         self.open(audio, rate)
@@ -121,11 +135,11 @@ impl Rec {
             return Ok(());
         }
         self.close();
-        let input = match audio {
-            AudioMode::Simulated => Input::Simulated,
-            AudioMode::Device => self.input.clone(),
+        let (host, input) = match audio {
+            AudioMode::Simulated => (AudioHost::System, Input::Simulated),
+            AudioMode::Device(host) => (host, self.input.clone()),
         };
-        let recorder = Recorder::open(input, rate).map_err(|e| match rate {
+        let recorder = Recorder::open(host, input, rate).map_err(|e| match rate {
             Some(rate) => format!("{} cannot record at {rate} Hz: {e}", self.input_name),
             None => format!("{}: {e}", self.input_name),
         })?;
@@ -209,7 +223,7 @@ impl Rec {
 pub fn inputs(audio: AudioMode) -> Vec<(Input, String)> {
     match audio {
         AudioMode::Simulated => vec![(Input::Simulated, SIMULATED.into())],
-        AudioMode::Device => input_devices()
+        AudioMode::Device(host) => input_devices(host)
             .into_iter()
             .map(|d| if d.is_default { (Input::Default, d.name) } else { (Input::Named(d.name.clone()), d.name) })
             .collect(),

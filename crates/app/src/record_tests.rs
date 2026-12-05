@@ -112,6 +112,19 @@ fn an_input_opened_at_another_rate_reopens_at_its_own_rate() {
     rec.close();
 }
 
+#[test]
+fn resetting_the_input_picks_the_default_and_reopens_at_the_same_rate() {
+    let mut rec = Rec::new();
+    rec.input = Input::Named("Line in".into());
+    rec.input_name = "Line in".into();
+    rec.open(AudioMode::Simulated, Some(22_050)).expect("open at 22.05 kHz");
+
+    rec.reset_input(AudioMode::Simulated).expect("reopen");
+
+    assert_eq!((&rec.input, rec.input_name.as_str(), rec.rate()), (&Input::Default, DEFAULT_INPUT, Some(22_050)));
+    rec.close();
+}
+
 fn recording_over(selection: Span, doc_rate: u32, device_rate: u32, pushed: usize) -> State {
     let mut s = State::new();
     s.audio = AudioMode::Simulated;

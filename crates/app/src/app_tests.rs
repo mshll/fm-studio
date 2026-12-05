@@ -357,6 +357,38 @@ fn the_latency_setting_is_clamped_and_saved() {
 }
 
 #[test]
+fn choosing_an_audio_system_saves_it_and_reopens_the_open_audio() {
+    let dir = std::env::temp_dir().join(format!("fm-studio-app-audio-host-{}", std::process::id()));
+    let mut s = simulated();
+    s.data_dir = Some(dir.clone());
+    s.load_generated("A.wav", generated(48_000, 48_000 * 60));
+    s.toggle_play();
+    s.rec.input = fm_studio_engine::Input::Named("Line in".into());
+    s.rec.open(s.audio, Some(22_050)).expect("open the input");
+
+    s.set_audio_host(AudioHost::Asio);
+
+    assert_eq!((s.audio_host(), Settings::load(&dir).audio_host), (AudioHost::Asio, AudioHost::Asio));
+    let player = s.player.as_ref().map(|p| (p.rate, p.is_playing()));
+    assert_eq!((s.playhead, player), (None, Some((48_000, false))));
+    assert_eq!((&s.rec.input, s.rec.rate()), (&fm_studio_engine::Input::Default, Some(22_050)));
+    s.rec.close();
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn the_audio_system_is_not_changed_while_recording() {
+    let mut s = simulated();
+    s.record();
+    assert!(s.rec.is_recording(), "{:?}", s.error);
+
+    s.set_audio_host(AudioHost::Asio);
+
+    assert_eq!((s.audio_host(), s.rec.is_recording()), (AudioHost::System, true));
+    s.finish_record();
+}
+
+#[test]
 fn without_a_data_dir_the_latency_setting_is_kept_in_memory() {
     let mut s = simulated();
 
