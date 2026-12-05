@@ -1,16 +1,25 @@
-use crate::{Session, mix};
+use crate::mix::{self, TrackGains};
+use crate::{Clip, Session};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 const MAX_BLOCK: usize = 8192;
+const BLOCK: usize = 1024;
+const RING_BLOCKS: usize = 16;
+const PRIME_BLOCKS: usize = 2;
+const RING_SLOTS: usize = 256;
+const IDLE: Duration = Duration::from_millis(5);
+const NULL_CHANNELS: usize = 2;
 
-enum Cmd {
-    Session(Arc<Session>),
-    Play(u64),
-    Stop,
+pub enum Output {
+    Device,
+    Null,
 }
 
 #[derive(Debug)]
@@ -38,40 +47,97 @@ impl From<cpal::Error> for PlayerError {
     }
 }
 
-pub struct Player {
-    _stream: cpal::Stream,
-    commands: rtrb::Producer<Cmd>,
-    garbage: rtrb::Consumer<Arc<Session>>,
-    position: Arc<AtomicU64>,
-    playing: Arc<AtomicBool>,
-    pub device: String,
-    pub rate: u32,
+struct Params {
+    tracks: Vec<TrackGains>,
+    master: f32,
+    frames: u64,
+}
+
+impl Params {
+    fn of(session: &Session) -> Params {
+        Params { tracks: mix::track_gains(session).collect(), master: session.master, frames: session.frames() }
+    }
+}
+
+struct Feed {
+    generation: u64,
+    from: u64,
+    rings: Vec<rtrb::Consumer<f32>>,
+    owed: Vec<usize>,
+}
+
+struct Job {
+    generation: u64,
+    session: Arc<Session>,
+    from: u64,
+}
+
+#[derive(Default)]
+struct Shared {
+    position: AtomicU64,
+    state: AtomicU64,
+    primed: AtomicU64,
+    underruns: AtomicU64,
+    meter: [AtomicU32; 2],
+}
+
+fn state(generation: u64, playing: bool) -> u64 {
+    generation << 1 | u64::from(playing)
 }
 
 struct Callback {
-    commands: rtrb::Consumer<Cmd>,
-    garbage: rtrb::Producer<Arc<Session>>,
-    session: Option<Arc<Session>>,
-    position: Arc<AtomicU64>,
-    playing: Arc<AtomicBool>,
-    scratch: Vec<f32>,
+    params_rx: rtrb::Consumer<Box<Params>>,
+    feeds: rtrb::Consumer<Box<Feed>>,
+    used_params: rtrb::Producer<Box<Params>>,
+    used_feeds: rtrb::Producer<Box<Feed>>,
+    params: Option<Box<Params>>,
+    feed: Option<Box<Feed>>,
+    pos: u64,
+    shared: Arc<Shared>,
+    layer: Vec<f32>,
+    mix: Vec<f32>,
     channels: usize,
+    used: usize,
 }
 
 impl Callback {
+    fn new(
+        channels: usize,
+        shared: Arc<Shared>,
+        params_rx: rtrb::Consumer<Box<Params>>,
+        feeds: rtrb::Consumer<Box<Feed>>,
+        (used_params, used_feeds): (rtrb::Producer<Box<Params>>, rtrb::Producer<Box<Feed>>),
+    ) -> Callback {
+        Callback {
+            params_rx,
+            feeds,
+            used_params,
+            used_feeds,
+            params: None,
+            feed: None,
+            pos: 0,
+            shared,
+            layer: vec![0.0; MAX_BLOCK * channels],
+            mix: vec![0.0; MAX_BLOCK * channels],
+            channels,
+            used: channels.min(2),
+        }
+    }
+
     fn drain(&mut self) {
-        while let Ok(cmd) = self.commands.pop() {
-            match cmd {
-                Cmd::Session(s) => {
-                    if let Some(old) = self.session.replace(s) {
-                        let _ = self.garbage.push(old);
-                    }
-                }
-                Cmd::Play(at) => {
-                    self.position.store(at, Ordering::Relaxed);
-                    self.playing.store(true, Ordering::Relaxed);
-                }
-                Cmd::Stop => self.playing.store(false, Ordering::Relaxed),
+        while self.used_params.slots() > 0 {
+            let Ok(params) = self.params_rx.pop() else { break };
+            if let Some(old) = self.params.replace(params) {
+                // WARNING: the slot check above keeps this push from failing, so nothing is freed on the audio thread.
+                let _ = self.used_params.push(old);
+            }
+        }
+        while self.used_feeds.slots() > 0 {
+            let Ok(feed) = self.feeds.pop() else { break };
+            self.pos = feed.from;
+            if let Some(old) = self.feed.replace(feed) {
+                // WARNING: the slot check above keeps this push from failing, so nothing is freed on the audio thread.
+                let _ = self.used_feeds.push(old);
             }
         }
     }
@@ -79,28 +145,242 @@ impl Callback {
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T]) {
         self.drain();
         for chunk in out.chunks_mut(MAX_BLOCK * self.channels) {
-            let scratch = &mut self.scratch[..chunk.len()];
-            match (&self.session, self.playing.load(Ordering::Relaxed)) {
-                (Some(session), true) => {
-                    let pos = self.position.load(Ordering::Relaxed);
-                    mix::render(session, pos, scratch, self.channels);
-                    let next = pos + (chunk.len() / self.channels) as u64;
-                    self.position.store(next, Ordering::Relaxed);
-                    if next >= session.frames() {
-                        self.playing.store(false, Ordering::Relaxed);
-                    }
-                }
-                _ => scratch.fill(0.0),
-            }
-            for (o, s) in chunk.iter_mut().zip(scratch.iter()) {
+            let n = chunk.len();
+            self.render(n);
+            for (o, s) in chunk.iter_mut().zip(&self.mix[..n]) {
                 *o = T::from_sample(*s);
             }
+        }
+    }
+
+    fn render(&mut self, n: usize) {
+        let mix = &mut self.mix[..n];
+        mix.fill(0.0);
+        let state = self.shared.state.load(Ordering::Acquire);
+        let (Some(feed), Some(params)) = (&mut self.feed, &self.params) else { return };
+        if state & 1 == 0 || feed.generation != state >> 1 {
+            return;
+        }
+        let layer = &mut self.layer[..n];
+        let mut short = false;
+        for (i, (ring, owed)) in feed.rings.iter_mut().zip(&mut feed.owed).enumerate() {
+            short |= !pop(ring, owed, layer);
+            if let Some(gains) = params.tracks.get(i).filter(|g| g.audible) {
+                mix::add_layer(layer, mix, self.channels, self.used, *gains);
+            }
+        }
+        mix::apply_master(mix, self.channels, self.used, params.master);
+        if short {
+            self.shared.underruns.fetch_add(1, Ordering::Relaxed);
+        }
+        let mut peak = [0.0f32; 2];
+        for frame in mix.chunks_exact(self.channels) {
+            peak[0] = peak[0].max(frame[0].abs());
+            peak[1] = peak[1].max(frame[1.min(self.channels - 1)].abs());
+        }
+        for (m, p) in self.shared.meter.iter().zip(peak) {
+            m.fetch_max(p.to_bits(), Ordering::Relaxed);
+        }
+        self.pos += (n / self.channels) as u64;
+        self.shared.position.store(self.pos, Ordering::Relaxed);
+        if self.pos >= params.frames {
+            let _ = self.shared.state.compare_exchange(state, state & !1, Ordering::AcqRel, Ordering::Relaxed);
+        }
+    }
+}
+
+fn pop(ring: &mut rtrb::Consumer<f32>, owed: &mut usize, layer: &mut [f32]) -> bool {
+    let skip = (*owed).min(ring.slots());
+    if let Ok(chunk) = ring.read_chunk(skip) {
+        chunk.commit_all();
+        *owed -= skip;
+    }
+    let take = if *owed > 0 { 0 } else { ring.slots().min(layer.len()) };
+    layer.fill(0.0);
+    if let Ok(chunk) = ring.read_chunk(take) {
+        let (a, b) = chunk.as_slices();
+        layer[..a.len()].copy_from_slice(a);
+        layer[a.len()..a.len() + b.len()].copy_from_slice(b);
+        chunk.commit_all();
+    }
+    *owed += layer.len() - take;
+    take == layer.len()
+}
+
+struct Source {
+    session: Arc<Session>,
+    next: u64,
+    rings: Vec<rtrb::Producer<f32>>,
+}
+
+impl Source {
+    fn render_block(&mut self, buf: &mut [f32], channels: usize) {
+        for (track, ring) in self.session.tracks.iter().zip(&mut self.rings) {
+            mix::layer(track, self.next, buf, channels, channels.min(2));
+            if let Ok(chunk) = ring.write_chunk_uninit(buf.len()) {
+                chunk.fill_from_iter(buf.iter().copied());
+            }
+        }
+        self.next += (buf.len() / channels) as u64;
+    }
+
+    fn has_room(&self, slots: usize) -> bool {
+        !self.rings.is_empty() && self.rings.iter().all(|r| r.slots() >= slots)
+    }
+}
+
+struct Streamer {
+    jobs: mpsc::Receiver<Job>,
+    feeds: rtrb::Producer<Box<Feed>>,
+    used_params: rtrb::Consumer<Box<Params>>,
+    used_feeds: rtrb::Consumer<Box<Feed>>,
+    shared: Arc<Shared>,
+    channels: usize,
+}
+
+impl Streamer {
+    fn run(mut self) {
+        let mut buf = vec![0.0; BLOCK * self.channels];
+        let mut source: Option<Source> = None;
+        loop {
+            let mut job = match self.jobs.recv_timeout(IDLE) {
+                Ok(job) => Some(job),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            while let Ok(next) = self.jobs.try_recv() {
+                job = Some(next);
+            }
+            while self.used_params.pop().is_ok() {}
+            while self.used_feeds.pop().is_ok() {}
+            if let Some(job) = job {
+                source = Some(self.start(job, &mut buf));
+            }
+            if let Some(source) = &mut source {
+                while source.has_room(buf.len()) {
+                    source.render_block(&mut buf, self.channels);
+                }
+            }
+        }
+    }
+
+    fn start(&mut self, job: Job, buf: &mut [f32]) -> Source {
+        let (rings, consumers): (Vec<_>, Vec<_>) =
+            job.session.tracks.iter().map(|_| rtrb::RingBuffer::new(BLOCK * RING_BLOCKS * self.channels)).unzip();
+        let mut source = Source { session: job.session, next: job.from, rings };
+        for _ in 0..PRIME_BLOCKS {
+            source.render_block(buf, self.channels);
+        }
+        let owed = vec![0; consumers.len()];
+        let feed = Box::new(Feed { generation: job.generation, from: job.from, rings: consumers, owed });
+        if self.feeds.push(feed).is_ok() {
+            self.shared.primed.store(job.generation, Ordering::Release);
+        }
+        source
+    }
+}
+
+pub struct Player {
+    _stream: Option<cpal::Stream>,
+    pacer: Option<(JoinHandle<()>, Arc<AtomicBool>)>,
+    params: rtrb::Producer<Box<Params>>,
+    jobs: Option<mpsc::Sender<Job>>,
+    streamer: Option<JoinHandle<()>>,
+    shared: Arc<Shared>,
+    session: Option<Arc<Session>>,
+    generation: u64,
+    pub device: String,
+    pub rate: u32,
+}
+
+pub struct Pull {
+    callback: Callback,
+}
+
+impl Pull {
+    pub fn fill(&mut self, out: &mut [f32]) {
+        self.callback.fill(out);
+    }
+
+    pub fn ready(&self) -> bool {
+        let cb = &self.callback;
+        let generation = cb.shared.state.load(Ordering::Acquire) >> 1;
+        match &cb.feed {
+            Some(feed) if feed.generation == generation => {
+                feed.rings.iter().zip(&feed.owed).all(|(r, owed)| *owed == 0 && r.slots() >= BLOCK * cb.channels)
+            }
+            _ => cb.shared.primed.load(Ordering::Acquire) == generation,
         }
     }
 }
 
 impl Player {
-    pub fn open(rate: u32) -> Result<Player, PlayerError> {
+    pub fn open(rate: u32, output: Output) -> Result<Player, PlayerError> {
+        match output {
+            Output::Device => Player::open_device(rate),
+            Output::Null => Ok(Player::open_null(rate)),
+        }
+    }
+
+    pub fn manual(rate: u32, channels: usize) -> (Player, Pull) {
+        let (player, callback) = Player::parts(rate, channels.max(1), "Manual".into());
+        (player, Pull { callback })
+    }
+
+    fn parts(rate: u32, channels: usize, device: String) -> (Player, Callback) {
+        let shared = Arc::new(Shared::default());
+        let (params, params_rx) = rtrb::RingBuffer::new(RING_SLOTS);
+        let (feeds_tx, feeds) = rtrb::RingBuffer::new(RING_SLOTS);
+        let (used_params, used_params_rx) = rtrb::RingBuffer::new(RING_SLOTS);
+        let (used_feeds, used_feeds_rx) = rtrb::RingBuffer::new(RING_SLOTS);
+        let (jobs, jobs_rx) = mpsc::channel();
+        let streamer = Streamer {
+            jobs: jobs_rx,
+            feeds: feeds_tx,
+            used_params: used_params_rx,
+            used_feeds: used_feeds_rx,
+            shared: shared.clone(),
+            channels,
+        };
+        let streamer = std::thread::Builder::new().name("fm-studio streamer".into()).spawn(move || streamer.run()).ok();
+        let callback = Callback::new(channels, shared.clone(), params_rx, feeds, (used_params, used_feeds));
+        let player = Player {
+            _stream: None,
+            pacer: None,
+            params,
+            jobs: Some(jobs),
+            streamer,
+            shared,
+            session: None,
+            generation: 0,
+            device,
+            rate,
+        };
+        (player, callback)
+    }
+
+    fn open_null(rate: u32) -> Player {
+        let (mut player, mut callback) = Player::parts(rate, NULL_CHANNELS, "No output".into());
+        let alive = Arc::new(AtomicBool::new(true));
+        let running = alive.clone();
+        let period = Duration::from_secs_f64(BLOCK as f64 / f64::from(rate.max(1)));
+        let pacer = std::thread::Builder::new()
+            .name("fm-studio null output".into())
+            .spawn(move || {
+                let mut buf = vec![0.0f32; BLOCK * NULL_CHANNELS];
+                let mut next = Instant::now();
+                while running.load(Ordering::Relaxed) {
+                    callback.fill(&mut buf);
+                    next += period;
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
+            })
+            .ok();
+        player.pacer = pacer.map(|p| (p, alive));
+        player
+    }
+
+    fn open_device(rate: u32) -> Result<Player, PlayerError> {
         let host = cpal::default_host();
         let device = host.default_output_device().ok_or(PlayerError::NoDevice)?;
         let exact = device
@@ -115,53 +395,99 @@ impl Player {
         let format = supported.sample_format();
         let mut config: StreamConfig = supported.into();
         config.sample_rate = rate;
-        let position = Arc::new(AtomicU64::new(0));
-        let playing = Arc::new(AtomicBool::new(false));
-        let (commands, rx) = rtrb::RingBuffer::new(256);
-        let (gtx, garbage) = rtrb::RingBuffer::new(256);
-        let cb = Callback {
-            commands: rx,
-            garbage: gtx,
-            session: None,
-            position: position.clone(),
-            playing: playing.clone(),
-            scratch: vec![0.0; MAX_BLOCK * usize::from(config.channels)],
-            channels: usize::from(config.channels),
-        };
+        let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Audio output".into());
+        let (mut player, callback) = Player::parts(rate, usize::from(config.channels), name);
         let stream = match format {
-            SampleFormat::F32 => build::<f32>(&device, config, cb)?,
-            SampleFormat::I32 => build::<i32>(&device, config, cb)?,
-            SampleFormat::I16 => build::<i16>(&device, config, cb)?,
+            SampleFormat::F32 => build::<f32>(&device, config, callback)?,
+            SampleFormat::I32 => build::<i32>(&device, config, callback)?,
+            SampleFormat::I16 => build::<i16>(&device, config, callback)?,
             _ => return Err(PlayerError::NoConfig(rate)),
         };
         stream.play()?;
-        let device = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Audio output".into());
-        Ok(Player { _stream: stream, commands, garbage, position, playing, device, rate })
+        player._stream = Some(stream);
+        Ok(player)
     }
 
     pub fn set_session(&mut self, session: Arc<Session>) {
-        while self.garbage.pop().is_ok() {}
-        let _ = self.commands.push(Cmd::Session(session));
+        let same = self.session.as_ref().is_some_and(|old| same_clips(old, &session));
+        if self.params.push(Box::new(Params::of(&session))).is_err() {
+            eprintln!("player: the parameter ring is full");
+        }
+        self.session = Some(session);
+        if !same && self.is_playing() {
+            self.start(self.position());
+        }
     }
 
     pub fn play(&mut self, from: u64) {
-        self.position.store(from, Ordering::Relaxed);
-        self.playing.store(true, Ordering::Relaxed);
-        let _ = self.commands.push(Cmd::Play(from));
+        self.start(from);
+    }
+
+    fn start(&mut self, from: u64) {
+        self.generation += 1;
+        self.shared.position.store(from, Ordering::Relaxed);
+        self.shared.state.store(state(self.generation, true), Ordering::Release);
+        let (Some(jobs), Some(session)) = (&self.jobs, &self.session) else { return };
+        let job = Job { generation: self.generation, session: session.clone(), from };
+        if jobs.send(job).is_err() {
+            eprintln!("player: the streamer thread has stopped");
+        }
     }
 
     pub fn stop(&mut self) {
-        self.playing.store(false, Ordering::Relaxed);
-        let _ = self.commands.push(Cmd::Stop);
+        self.shared.state.store(state(self.generation, false), Ordering::Release);
     }
 
     pub fn position(&self) -> u64 {
-        self.position.load(Ordering::Relaxed)
+        self.shared.position.load(Ordering::Relaxed)
     }
 
     pub fn is_playing(&self) -> bool {
-        self.playing.load(Ordering::Relaxed)
+        self.shared.state.load(Ordering::Acquire) & 1 == 1
     }
+
+    pub fn meter(&self) -> [f32; 2] {
+        self.shared.meter.each_ref().map(|m| f32::from_bits(m.swap(0, Ordering::Relaxed)))
+    }
+
+    pub fn underruns(&self) -> u64 {
+        self.shared.underruns.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        drop(self.jobs.take());
+        if let Some((pacer, alive)) = self.pacer.take() {
+            alive.store(false, Ordering::Relaxed);
+            join(Some(pacer));
+        }
+        join(self.streamer.take());
+    }
+}
+
+fn join(handle: Option<JoinHandle<()>>) {
+    if let Some(handle) = handle
+        && handle.join().is_err()
+    {
+        eprintln!("player: a worker thread panicked");
+    }
+}
+
+fn same_clips(a: &Session, b: &Session) -> bool {
+    a.tracks.len() == b.tracks.len()
+        && a.tracks.iter().zip(&b.tracks).all(|(x, y)| {
+            x.clips.len() == y.clips.len() && x.clips.iter().zip(&y.clips).all(|(c, d)| same_clip(c, d))
+        })
+}
+
+fn same_clip(a: &Clip, b: &Clip) -> bool {
+    let source = match (&a.source, &b.source) {
+        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+        (None, None) => true,
+        _ => false,
+    };
+    source && (a.offset, a.len, a.at, a.fade_in, a.fade_out) == (b.offset, b.len, b.at, b.fade_in, b.fade_out)
 }
 
 fn format_rank(f: SampleFormat) -> u8 {
@@ -176,12 +502,16 @@ fn format_rank(f: SampleFormat) -> u8 {
 fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: StreamConfig,
-    mut cb: Callback,
+    mut callback: Callback,
 ) -> Result<cpal::Stream, cpal::Error> {
     device.build_output_stream(
         config,
-        move |out: &mut [T], _| cb.fill(out),
+        move |out: &mut [T], _| callback.fill(out),
         |e| eprintln!("audio stream: {e}"),
         None,
     )
 }
+
+#[cfg(test)]
+#[path = "player_tests.rs"]
+mod tests;

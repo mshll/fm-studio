@@ -18,7 +18,7 @@ pub use edit::{Clipboard, EditError};
 pub use fade::{FadeShape, db_to_gain, fade_in_gain, fade_out_gain, gain_to_db};
 pub use mix::{render, render_all};
 pub use peaks::{Peak, PeakBuilder, Peaks};
-pub use player::{Player, PlayerError};
+pub use player::{Output, Player, PlayerError, Pull};
 pub use session::{Clip, Fade, Session, Track};
 pub use span::Span;
 pub use store::{SampleWriter, Samples, cache_dir, sweep_cache};
