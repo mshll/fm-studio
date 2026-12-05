@@ -244,6 +244,7 @@ impl State {
     }
 
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
+        self.forget_unfinished_skip();
         let opened = self.shared.inbox.lock().ok().and_then(|mut i| i.take()).and_then(|(path, opened)| self.latest_open(&path).then_some(opened));
         let saved = self.shared.saves.lock().ok().and_then(|mut i| i.take());
         let update = self.shared.update.lock().ok().and_then(|mut i| i.take());
@@ -417,7 +418,8 @@ impl State {
     fn resolve(&mut self, action: Pending, tx: &mut Tx) -> bool {
         self.finish_record();
         let (doc, session) = concerns(&action);
-        if doc && !self.skips_file_prompt(&action) && self.is_dirty() {
+        let skip = self.skips_file_prompt(&action);
+        if doc && !skip && self.is_dirty() {
             let name = self.doc.as_ref().map_or(String::new(), |d| d.name.clone());
             match ask(&name) {
                 Answer::Save if self.refuse_save() => return false,
@@ -453,6 +455,12 @@ impl State {
 
     fn skip_file_prompt(&mut self, action: Pending) {
         self.skip_doc = Some((action, self.doc.as_ref().map(|d| d.session().clone())));
+    }
+
+    fn forget_unfinished_skip(&mut self) {
+        if self.pending.is_none() && !self.saving {
+            self.skip_doc = None;
+        }
     }
 
     fn skips_file_prompt(&mut self, action: &Pending) -> bool {

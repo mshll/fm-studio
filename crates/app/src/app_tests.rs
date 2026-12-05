@@ -276,3 +276,22 @@ fn recording_into_a_session_with_audio_keeps_its_rate() {
     s.finish_record();
     assert_eq!((input, s.multi.session().map(|x| x.rate)), (Some(44_100), Some(44_100)));
 }
+
+#[test]
+fn a_session_save_that_was_cancelled_forgets_dont_save() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.skip_file_prompt(Pending::Quit);
+    s.forget_unfinished_skip();
+    assert!(!s.skips_file_prompt(&Pending::Quit));
+}
+
+#[test]
+fn a_session_save_in_flight_keeps_dont_save() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.skip_file_prompt(Pending::Quit);
+    s.pending = Some(Pending::Quit);
+    s.forget_unfinished_skip();
+    assert!(s.skips_file_prompt(&Pending::Quit));
+}
