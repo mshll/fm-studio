@@ -88,3 +88,19 @@ fn a_fade_leaves_samples_outside_the_selection_untouched() {
 fn bits(v: &[f32]) -> Vec<u32> {
     v.iter().map(|x| x.to_bits()).collect()
 }
+
+#[test]
+fn a_fade_preview_follows_the_applied_fade() {
+    let session = constant(30_000);
+    let span = Span::between(5_000, 25_000);
+    for mut effect in [Box::new(FadeIn::new(FadeShape::Linear)) as Box<dyn Effect>, Box::new(FadeOut::new(FadeShape::Linear))] {
+        let (applied, _) = apply(&session, span, effect.as_mut()).unwrap();
+        let preview = crate::effects::preview(&session, span, effect.as_mut(), 10_000).unwrap();
+
+        let (applied, preview) = (rendered(&applied), rendered(&preview));
+        assert_eq!(preview.len(), 20_000);
+        for i in [0, 5_000, 9_999] {
+            assert_eq!(preview[i * 2], applied[(5_000 + i) * 2], "frame {i}");
+        }
+    }
+}
