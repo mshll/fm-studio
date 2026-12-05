@@ -1348,6 +1348,20 @@ fn a_duck_computed_on_an_older_session_is_dropped() {
     poll(&mut s);
 
     assert!(volume(&s.multi).is_empty());
+    assert_eq!(s.error.as_deref(), Some("The session changed while Auto-Duck ran. Run it again"));
+}
+
+#[test]
+fn a_duck_for_a_replaced_session_is_dropped_without_a_message() {
+    let mut s = duck_shell(peaks(NEW_RATE, 48_000));
+    let done = ducked(&s);
+    new_session(&mut s);
+
+    deliver(&s, done);
+    poll(&mut s);
+
+    assert_eq!(s.error, None);
+    assert!(!s.multi.can_undo());
 }
 
 #[test]

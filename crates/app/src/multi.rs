@@ -967,9 +967,14 @@ pub fn run_duck(s: &mut State) {
 }
 
 fn land_duck(s: &mut State, generation: u64, base: &Arc<Session>, result: Option<Session>) {
+    if generation != s.multi.generation {
+        return;
+    }
     let Some(form) = s.multi.duck.take() else { return };
-    let current = s.multi.session().filter(|x| generation == s.multi.generation && Arc::ptr_eq(x, base));
-    let Some(current) = current else { return };
+    let Some(current) = s.multi.session().filter(|x| Arc::ptr_eq(x, base)) else {
+        s.error = Some("The session changed while Auto-Duck ran. Run it again".into());
+        return;
+    };
     let Some(result) = result else {
         let voice = form.voice.and_then(|v| current.tracks.get(v)).map_or_else(String::new, |t| t.name.clone());
         s.error = Some(format!("Nothing to duck: {voice} never rises above {:.0} dB", form.duck().threshold_db));
