@@ -27,6 +27,7 @@ impl Text {
         &self.bytes[..self.len]
     }
 
+    #[cfg(any(windows, test))]
     fn as_str(&self) -> &str {
         std::str::from_utf8(self.as_bytes()).unwrap_or_default()
     }
