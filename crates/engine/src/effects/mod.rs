@@ -10,11 +10,13 @@ mod volume;
 
 pub use biquad::Biquad;
 pub use dynamics::{Compressor, Limiter};
+pub(crate) use dynamics::{MAX_LOOKAHEAD_MS, lookahead_frames};
 pub use eq::{BandKind, Eq, EqBand};
 pub use fade::{FadeIn, FadeOut};
 pub use loudness::loudness;
 pub(crate) use loudness::LoudnessMeter;
 pub use noise::{NoisePrint, NoiseReduction};
+pub(crate) use noise::NOISE_LATENCY;
 pub use repair::{DcRemove, HumRemoval, Mains, dc_offset};
 pub(crate) use repair::dc_offset_cancellable;
 pub use true_peak::{TruePeakLimiter, true_peak_db};
@@ -23,7 +25,7 @@ pub use volume::{Amplify, NormalizeTarget, normalize, peak_db};
 pub(crate) use volume::normalize_cancellable;
 
 use crate::chain::cancelled;
-use crate::{Clip, PeakBuilder, Peaks, SampleWriter, Session, Span, Track, render_all};
+use crate::{Clip, EffectSettings, PeakBuilder, Peaks, SampleWriter, Session, Span, Track, render_all};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,6 +79,23 @@ impl Planar {
         }
     }
 
+    pub(crate) fn load(&mut self, interleaved: &[f32], stride: usize) {
+        self.set_frames(interleaved.len() / stride);
+        for (c, ch) in self.data.iter_mut().enumerate() {
+            for (v, frame) in ch[..self.frames].iter_mut().zip(interleaved.chunks_exact(stride)) {
+                *v = frame[c];
+            }
+        }
+    }
+
+    pub(crate) fn store(&self, interleaved: &mut [f32], stride: usize) {
+        for (c, ch) in self.data.iter().enumerate() {
+            for (v, frame) in ch[..self.frames].iter().zip(interleaved.chunks_exact_mut(stride)) {
+                frame[c] = *v;
+            }
+        }
+    }
+
     fn slices(&self, from: usize) -> Vec<&[f32]> {
         self.data.iter().map(|c| &c[from..self.frames]).collect()
     }
@@ -92,6 +111,14 @@ pub trait Effect: Send {
         0
     }
     fn process(&mut self, pos: u64, block: &mut Planar);
+}
+
+pub(crate) trait Live: Effect {
+    fn prepare_live(&mut self, rate: u32, channels: usize, max_block: usize) {
+        self.prepare(rate, channels, 0, max_block);
+    }
+    fn retune(&mut self, settings: &EffectSettings, rate: u32);
+    fn clear(&mut self);
 }
 
 #[derive(Debug, Clone, Default)]
@@ -111,6 +138,12 @@ impl Effect for Invert {
             }
         }
     }
+}
+
+impl Live for Invert {
+    fn retune(&mut self, _settings: &EffectSettings, _rate: u32) {}
+
+    fn clear(&mut self) {}
 }
 
 pub fn apply(session: &Session, span: Span, effect: &mut dyn Effect) -> io::Result<(Session, Span)> {
