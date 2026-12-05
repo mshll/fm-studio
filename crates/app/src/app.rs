@@ -23,6 +23,7 @@ use fm_studio_engine::{
 const UPDATE_DELAY: Duration = Duration::from_secs(3);
 pub const NEW_FILE_RATE: u32 = 48_000;
 pub const UNTITLED: &str = "Untitled";
+const RECOVERED_TAKE: &str = "Recovered take.wav";
 const EMPTY_SECONDS: f64 = 30.0;
 
 pub struct Doc {
@@ -248,21 +249,26 @@ impl State {
     }
 
     pub fn recover(&mut self, dir: &Path) {
-        let Recovered { mut wave, mut multi, take, problems } = recovery::read(dir);
-        if !problems.is_empty() {
-            self.error = Some(format!("Some changes could not be recovered: {}", problems.join("; ")));
-        }
+        let Recovered { mut wave, mut multi, take, mut problems } = recovery::read(dir);
         if let Some((peaks, meta)) = take {
             let placed = match (meta.target, &mut wave, &mut multi) {
                 (TakeTarget::Waveform, Some((session, _)), _) => place_wave_take(session, peaks, meta.at).map(|_| ()),
                 (TakeTarget::Multitrack, _, Some((session, _))) => {
                     multi::place_take(session, peaks, meta.at, &meta.tracks, meta.latency_ms).map(|_| ())
                 }
-                _ => Ok(()),
+                (_, None, _) => {
+                    let meta = WaveMeta { name: RECOVERED_TAKE.into(), path: PathBuf::from(RECOVERED_TAKE), format: None, rate: meta.rate };
+                    wave = Some((Session::single(peaks, RECOVERED_TAKE), meta));
+                    Ok(())
+                }
+                (_, Some(_), None) => Err("the interrupted take has nowhere to go".to_string()),
             };
             if let Err(e) = placed {
-                self.error = Some(e);
+                problems.push(e);
             }
+        }
+        if !problems.is_empty() {
+            self.error = Some(format!("Some changes could not be recovered: {}", problems.join("; ")));
         }
         let has_wave = wave.is_some();
         if let Some((session, meta)) = wave {
@@ -283,7 +289,9 @@ impl State {
                 self.set_mode(Mode::Multitrack);
             }
         }
-        recovery::discard(dir);
+        if problems.is_empty() {
+            recovery::discard(dir);
+        }
         if let Some(r) = &mut self.recovery {
             r.soon();
         }
@@ -739,8 +747,12 @@ impl State {
         self.stop();
         let Some(update) = &self.update else { return };
         let file = self.opening.as_deref().or(self.doc.as_ref().map(|d| d.path.as_path())).filter(|p| p.is_file());
+        if let Some(r) = self.recovery.take() {
+            r.close();
+        }
         if let Err(e) = update.restart(file) {
             self.error = Some(format!("The update could not start: {e}"));
+            self.recovery = self.data_dir.as_deref().and_then(|dir| Recovery::claim(dir).ok());
         }
     }
 

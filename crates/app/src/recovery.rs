@@ -247,6 +247,13 @@ impl Job {
             Some((session, meta)) => self.snapshot(&session, MULTI, MULTI_META, &meta)?,
             None => [MULTI, MULTI_META].iter().for_each(|n| remove(&self.dir.join(n))),
         }
+        lock(&self.sources).retain(|(w, path)| {
+            let alive = w.strong_count() > 0;
+            if !alive {
+                remove(path);
+            }
+            alive
+        });
         Ok(())
     }
 
@@ -260,18 +267,8 @@ impl Job {
         if let Some(path) = peaks.data().origin.current() {
             return Ok(path);
         }
-        {
-            let mut list = lock(&self.sources);
-            list.retain(|(w, path)| {
-                let alive = w.strong_count() > 0;
-                if !alive {
-                    remove(path);
-                }
-                alive
-            });
-            if let Some((_, path)) = list.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(peaks))) {
-                return Ok(path.clone());
-            }
+        if let Some((_, path)) = lock(&self.sources).iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(peaks))) {
+            return Ok(path.clone());
         }
         let path = self.dir.join(format!("src-{}.wav", self.next.fetch_add(1, Ordering::Relaxed)));
         save_wav(&Session::single(peaks.clone(), ""), WavFormat::Float32, &path)?;
