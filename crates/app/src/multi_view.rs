@@ -1,12 +1,13 @@
 use crate::app::{Mode, State, file_name};
 use crate::editor::Viewport;
-use crate::multi::{self, MAX_DB, MIN_DB, Param, Part, Toggle};
+use crate::multi::envelope_edit::{self, Line};
+use crate::multi::{self, Gesture, MAX_DB, MIN_DB, Param, Part, Toggle};
 use crate::view::{Shown, button};
 use crate::{marker_view, sheet, theme};
-use fm_studio_engine::{Clip, Fade, Peaks, Session, Track, fade_in_gain, fade_out_gain};
+use fm_studio_engine::{Clip, Envelope, Fade, Peaks, RackTarget, Session, Track, fade_in_gain, fade_out_gain};
 use rune::{
-    Color, Cursor, Drag, El, LineCap, Phase, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo, row, text,
-    text_input,
+    Color, Cursor, Drag, El, LineCap, Phase, PopupItem, PopupMenu, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col,
+    el, memo, row, text, text_input,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,6 +25,9 @@ const FADE_STEPS: u64 = 32;
 const TOGGLE_W: f32 = 22.0;
 const VOLUME_W: f32 = 84.0;
 const PAN_W: f32 = 56.0;
+const FX_W: f32 = 44.0;
+const POINT: f32 = 6.0;
+const POINT_HOVER: f32 = 8.0;
 const CONTROL_H: f32 = 20.0;
 const METER_TICKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
 const TICK_STEPS: [f64; 22] = [
@@ -147,11 +151,30 @@ pub fn body(s: &State) -> El {
     let Some(session) = m.shown() else {
         return area.center().child(text("Drop audio files here to start a session").font(theme::BODY).color(theme::INK_DIM));
     };
-    area.child(ruler(s, session))
+    let main = col()
+        .grow(1.0)
+        .h_full()
+        .min_w(0.0)
+        .child(ruler(s, session))
         .child(hairline())
         .child(tracks(s, session))
         .child(hairline())
-        .child(master(s, session))
+        .child(master(s, session));
+    let content = match s.multi.rack {
+        Some(target) => row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(main)
+            .child(vline())
+            .child(rack_view::panel(s, session, target)),
+        None => row().w_full().grow(1.0).min_h(0.0).child(main),
+    };
+    let area = area.child(content);
+    match &s.multi.duck {
+        Some(form) => area.child(duck_view::form(session, form)),
+        None => area,
+    }
 }
 
 fn hairline() -> El {
@@ -231,21 +254,29 @@ fn tracks(s: &State, session: &Arc<Session>) -> El {
     if session.tracks.is_empty() {
         return list.center().child(text("Drop audio files here, or add a track").font(theme::BODY).color(theme::INK_DIM));
     }
-    session.tracks.iter().enumerate().fold(list, |list, (t, track)| {
+    let stereo = session.channels >= 2;
+    let list = session.tracks.iter().enumerate().fold(list, |list, (t, track)| {
         list.child(
             row()
                 .key(format!("track-{t}"))
                 .w_full()
                 .h(LANE_H)
-                .child(header(s, t, track))
+                .child(header(s, t, track, session.tracks.len()))
                 .child(vline())
-                .child(lane(s, t, track)),
+                .child(lane(s, t, track, stereo)),
         )
         .child(hairline())
-    })
+    });
+    let marks = el()
+        .absolute(HEADER_W + 1.0, 0.0)
+        .w(s.multi.viewport.width.max(1.0))
+        .h_full()
+        .clip_soft(0.0)
+        .child(marker_view::lane_marks(s, Mode::Multitrack));
+    el().w_full().grow(1.0).min_h(0.0).child(list.h_full()).child(marks)
 }
 
-fn header(s: &State, t: usize, track: &Track) -> El {
+fn header(s: &State, t: usize, track: &Track, tracks: usize) -> El {
     let toggles = row()
         .gap(2.0)
         .child(toggle(format!("mute-{t}"), "M", "Mute", track.mute, theme::INK, t, Toggle::Mute))
@@ -260,6 +291,14 @@ fn header(s: &State, t: usize, track: &Track) -> El {
         .py(8.0)
         .gap(8.0)
         .fill(theme::GROUND)
+        .on_secondary_press(move |_: &mut State, p, tx: &mut Tx| {
+            let menu = PopupMenu::new().item(PopupItem::new("auto-duck", "Auto-Duck…").enabled(tracks > 1));
+            tx.popup_menu(menu, p, move |s: &mut State, picked, _| {
+                if picked == Some("auto-duck") {
+                    multi::open_duck(s, t);
+                }
+            });
+        })
         .child(
             row()
                 .w_full()
@@ -273,8 +312,32 @@ fn header(s: &State, t: usize, track: &Track) -> El {
                 .gap(6.0)
                 .items_center()
                 .child(value(s, Param::Volume(t), VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]))
-                .child(value(s, Param::Pan(t), PAN_W, multi::pan_label(pan), pan_span(pan))),
+                .child(value(s, Param::Pan(t), PAN_W, multi::pan_label(pan), pan_span(pan)))
+                .child(fx_button(s, RackTarget::Track(t), track.rack.slots.len())),
         )
+}
+
+fn fx_button(s: &State, target: RackTarget, count: usize) -> El {
+    let key = match target {
+        RackTarget::Track(t) => format!("fx-{t}"),
+        RackTarget::Master => "fx-master".to_string(),
+    };
+    let open = s.multi.rack == Some(target);
+    let label = if count == 0 { "fx".to_string() } else { format!("fx {count}") };
+    el().key(key)
+        .role("button")
+        .label("Effects Rack")
+        .checked(open)
+        .w(FX_W)
+        .h(CONTROL_H)
+        .center()
+        .radius(RADIUS)
+        .focusable(true)
+        .keyboard_focus_only()
+        .fill(if open { theme::CONTROL_PRESS } else { theme::CONTROL })
+        .hover_fill(if open { theme::CONTROL_PRESS } else { theme::CONTROL_HOVER })
+        .on_press(move |s: &mut State| multi::toggle_rack(s, target))
+        .child(text(label).font(theme::NUM).color(if count > 0 || open { theme::INK } else { theme::INK_DIM }))
 }
 
 fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, t: usize, which: Toggle) -> El {
@@ -351,7 +414,12 @@ fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
         .child(text(label).font(theme::NUM).color(theme::INK))
 }
 
-fn lane(s: &State, t: usize, track: &Track) -> El {
+fn envelope_hit(s: &State, t: usize, x: f32, y: f32) -> Option<envelope_edit::Hit> {
+    let session = s.multi.shown()?;
+    envelope_edit::hit(session.tracks.get(t)?, &s.multi.viewport, x, y, LANE_H, session.channels >= 2)
+}
+
+fn lane(s: &State, t: usize, track: &Track, stereo: bool) -> El {
     let m = &s.multi;
     let v = &m.viewport;
     let mut lane = el()
@@ -359,23 +427,41 @@ fn lane(s: &State, t: usize, track: &Track) -> El {
         .grow(1.0)
         .h_full()
         .clip_soft(0.0)
-        .cursor(match m.hover {
-            Some((h, Part::Start | Part::End)) if h == t => Cursor::ResizeEw,
-            Some((h, Part::FadeIn | Part::FadeOut)) if h == t => Cursor::Pointer,
+        .cursor(match (m.hover_line, m.hover) {
+            (Some((h, _)), _) if h == t => Cursor::Pointer,
+            (_, Some((h, Part::Start | Part::End))) if h == t => Cursor::ResizeEw,
+            (_, Some((h, Part::FadeIn | Part::FadeOut))) if h == t => Cursor::Pointer,
             _ => Cursor::Default,
         })
         .on_pointer_move_local(move |s: &mut State, p, tx| {
-            let part = s.multi.shown().and_then(|x| x.tracks.get(t)).and_then(|tr| hit(tr, &s.multi.viewport, p.x, p.y, LANE_H));
+            let line = envelope_hit(s, t, p.x, p.y).map(|h| (t, h));
+            let part = match line {
+                Some(_) => None,
+                None => s.multi.shown().and_then(|x| x.tracks.get(t)).and_then(|tr| hit(tr, &s.multi.viewport, p.x, p.y, LANE_H)),
+            };
             let hover = part.map(|(_, p)| (t, p));
-            if hover == s.multi.hover {
+            if hover == s.multi.hover && line == s.multi.hover_line {
                 tx.live_only();
             } else {
                 s.multi.hover = hover;
+                s.multi.hover_line = line;
             }
         })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
-            let found = s.multi.shown().and_then(|x| x.tracks.get(t)).and_then(|tr| hit(tr, &s.multi.viewport, d.x, d.y, LANE_H));
-            multi::lane_drag(s, t, found, d, LANE_H);
+            let line = match d.phase {
+                Phase::Down => envelope_hit(s, t, d.x, d.y),
+                Phase::Move | Phase::Up => match s.multi.gesture {
+                    Some(Gesture::Point { at, .. }) => Some(envelope_edit::Hit { clip: at.clip, line: at.line, point: None }),
+                    _ => None,
+                },
+            };
+            match line {
+                Some(h) => multi::envelope_drag(s, t, h, d, LANE_H),
+                None => {
+                    let found = s.multi.shown().and_then(|x| x.tracks.get(t)).and_then(|tr| hit(tr, &s.multi.viewport, d.x, d.y, LANE_H));
+                    multi::lane_drag(s, t, found, d, LANE_H);
+                }
+            }
             if d.phase == Phase::Up {
                 s.sync_title(tx);
             }
@@ -383,7 +469,12 @@ fn lane(s: &State, t: usize, track: &Track) -> El {
         .on_wheel(wheel)
         .on_drop_files(move |s: &mut State, paths: &[PathBuf], _: &mut Tx| multi::add_files_to(s, paths.to_vec(), Some(t)));
     for (c, clip) in track.clips.iter().enumerate() {
-        if let Some(view) = clip_el(clip, t, c, track, v, m.highlighted() == Some((t, c))) {
+        let marks = Marks {
+            stereo,
+            selected: m.point.filter(|p| p.track == t && p.clip == c).map(|p| (p.line, p.index)),
+            hover: m.hover_line.filter(|(h, x)| *h == t && x.clip == c).map(|(_, x)| (x.line, x.point)),
+        };
+        if let Some(view) = clip_el(clip, t, c, track, v, m.highlighted() == Some((t, c)), marks) {
             lane = lane.child(view);
         }
     }
@@ -409,7 +500,17 @@ fn wheel(s: &mut State, e: WheelEvent, _: &mut Tx) -> bool {
     true
 }
 
+#[derive(Clone, Copy, PartialEq, Hash)]
+struct Marks {
+    stereo: bool,
+    selected: Option<(Line, usize)>,
+    hover: Option<(Line, Option<usize>)>,
+}
+
 struct ClipView {
+    volume: Envelope,
+    pan: Envelope,
+    marks: Marks,
     source: Arc<Peaks>,
     offset: u64,
     len: u64,
@@ -429,7 +530,11 @@ fn clip_name(clip: &Clip, track: &Track) -> String {
         .unwrap_or_else(|| track.name.clone())
 }
 
-fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selected: bool) -> Option<El> {
+fn envelope_key(env: &Envelope) -> Vec<(u64, u32)> {
+    env.points.iter().map(|p| (p.pos, p.value.to_bits())).collect()
+}
+
+fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selected: bool, marks: Marks) -> Option<El> {
     let source = clip.source.clone()?;
     let x0 = v.x_of(clip.at as f64);
     let x1 = v.x_of(clip.end() as f64);
@@ -450,9 +555,13 @@ fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selecte
         clip.gain.to_bits(),
         selected,
         (v.start.to_bits(), v.frames_per_point.to_bits(), v.width.to_bits()),
+        (envelope_key(&clip.volume), envelope_key(&clip.pan), marks),
     );
     let name = clip_name(clip, track);
     let view = ClipView {
+        volume: clip.volume.clone(),
+        pan: clip.pan.clone(),
+        marks,
         source,
         offset: clip.offset,
         len: clip.len,
@@ -541,11 +650,33 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
         at: c.at,
         fade_in: c.fade_in,
         fade_out: c.fade_out,
+        volume: c.volume.clone(),
+        pan: c.pan.clone(),
         ..Clip::silence(0, 0)
     };
     for x in handles(&clip, v) {
         let x = x - c.left;
         s = s.rect([x - HANDLE / 2.0, 0.0, HANDLE, HANDLE], handle);
+    }
+    envelope_edit::lines(c.marks.stereo).iter().rev().fold(s, |s, &line| envelope_shape(s, &clip, line, c, scale))
+}
+
+fn envelope_shape(mut s: Shape, clip: &Clip, line: Line, c: &ClipView, scale: f32) -> Shape {
+    let v = &c.viewport;
+    let color = match line {
+        Line::Volume => theme::VOLUME_LINE,
+        Line::Pan => theme::PAN_LINE,
+    };
+    let local = |[x, y]: [f32; 2]| [x - c.left, y - PAD];
+    let hovered = c.marks.hover.filter(|(l, _)| *l == line);
+    let width: f32 = if hovered.is_some_and(|(_, p)| p.is_none()) { 2.0 } else { 1.25 };
+    let path: Vec<[f32; 2]> = envelope_edit::polyline(line, clip, v, LANE_H).into_iter().map(local).collect();
+    s = s.stroke(path, width.max(1.0 / scale), color);
+    for (i, p) in envelope_edit::points(line, clip, v, LANE_H) {
+        let [x, y] = local(p);
+        let size = if hovered.is_some_and(|(_, h)| h == Some(i)) { POINT_HOVER } else { POINT };
+        let fill = if c.marks.selected == Some((line, i)) { theme::INK } else { color };
+        s = s.rect([x - size / 2.0, y - size / 2.0, size, size], fill);
     }
     s
 }
@@ -560,6 +691,7 @@ fn master(s: &State, session: &Session) -> El {
         .items_center()
         .fill(theme::GROUND)
         .child(text("Master").font(theme::LABEL).color(theme::INK).grow(1.0))
+        .child(fx_button(s, RackTarget::Master, session.master_rack.slots.len()))
         .child(value(s, Param::Master, VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]));
     row()
         .w_full()
@@ -594,6 +726,11 @@ fn meter(s: &State) -> El {
         .child(bar(1))
         .child(scale)
 }
+
+#[path = "duck_view.rs"]
+mod duck_view;
+#[path = "rack_view.rs"]
+mod rack_view;
 
 #[cfg(test)]
 #[path = "multi_view_tests.rs"]

@@ -1,12 +1,16 @@
 use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name};
-use crate::dialog::{Configure, Values};
+use crate::dialog::{Configure, Dialog, GROUPS, Kind, Param as Field, Values};
 use crate::editor::{Selection, Viewport};
 use crate::keys::Command;
+use crate::settings::Favorite;
+use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
 use fm_studio_engine::{
-    Clip, Document, Edge, Fade, FadeShape, ImportNote, Imported, Marker, Peaks, Session, Span, db_to_gain, gain_to_db,
-    import_sesx, load_session, resample, save_session,
+    CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, ImportNote, Imported, Marker, NoisePrint, Peaks,
+    RackTarget, Session, Span, auto_duck, db_to_gain, gain_to_db, import_sesx, load_session, resample, save_session,
 };
-use rune::{Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, TextEdit, Tx};
+use rune::{
+    Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, PopupItem, PopupMenu, TextEdit, Tx,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -45,11 +49,64 @@ pub enum Toggle {
     Arm,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointRef {
+    pub track: usize,
+    pub clip: usize,
+    pub line: Line,
+    pub index: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gesture {
     Clip { track: usize, clip: usize, part: Part, grab: i64, shaped: bool, landed: Option<(usize, usize)> },
     Select { anchor: u64 },
     Mixer { param: Param, from: f32 },
+    Point { at: PointRef, grab: i64, dy: f32, added: Option<(u64, f32)> },
+}
+
+pub struct DuckForm {
+    pub music: usize,
+    pub voice: Option<usize>,
+    pub fields: Vec<Field>,
+    pub running: bool,
+}
+
+impl DuckForm {
+    fn new(session: &Session, music: usize) -> DuckForm {
+        let d = Duck::default();
+        let others = || (0..session.tracks.len()).filter(move |&t| t != music);
+        let voice = others().find(|&t| session.tracks[t].clips.iter().any(|c| c.source.is_some())).or_else(|| others().next());
+        let fields = vec![
+            Field::new("Threshold", "dB", (-60.0, 0.0, 1.0), 0, d.threshold_db),
+            Field::new("Duck amount", "dB", (-40.0, 0.0, 0.5), 1, d.amount_db),
+            Field::new("Fade down", "ms", (0.0, 5000.0, 10.0), 0, d.fade_down_ms),
+            Field::new("Fade up", "ms", (0.0, 5000.0, 10.0), 0, d.fade_up_ms),
+            Field::new("Hold", "ms", (0.0, 5000.0, 50.0), 0, d.hold_ms),
+        ];
+        DuckForm { music, voice, fields, running: false }
+    }
+
+    pub fn duck(&self) -> Duck {
+        let v = |i: usize| self.fields.get(i).map_or(0.0, Field::current);
+        Duck { threshold_db: v(0), amount_db: v(1), fade_down_ms: v(2), fade_up_ms: v(3), hold_ms: v(4) }
+    }
+}
+
+pub struct Stats(pub Option<CallbackStats>);
+
+impl Drop for Stats {
+    fn drop(&mut self) {
+        if let Some(c) = self.0 {
+            println!(
+                "callbacks {} mean {:.3} ms max {:.3} ms over budget {}",
+                c.callbacks,
+                c.mean.as_secs_f64() * 1000.0,
+                c.max.as_secs_f64() * 1000.0,
+                c.over_budget
+            );
+        }
+    }
 }
 
 enum Done {
@@ -57,6 +114,7 @@ enum Done {
     Imported { generation: u64, path: PathBuf, result: Result<Imported, String> },
     Added { generation: u64, at: u64, track: Option<usize>, files: Vec<(String, Result<Arc<Peaks>, String>)> },
     Saved { generation: u64, snapshot: Arc<Session>, path: PathBuf, result: Result<(), String> },
+    Ducked { generation: u64, base: Arc<Session>, result: Session },
 }
 
 pub struct Multi {
@@ -71,6 +129,11 @@ pub struct Multi {
     pub meter: [Live<f32>; 2],
     pub opening: Option<PathBuf>,
     pub adding: usize,
+    pub rack: Option<RackTarget>,
+    pub point: Option<PointRef>,
+    pub hover_line: Option<(usize, Hit)>,
+    pub duck: Option<DuckForm>,
+    pub stats: Option<Stats>,
     preview: Option<Arc<Session>>,
     document: Option<Document>,
     path: Option<PathBuf>,
@@ -96,6 +159,11 @@ impl Multi {
             meter: [Live::new(0.0), Live::new(0.0)],
             opening: None,
             adding: 0,
+            rack: None,
+            point: None,
+            hover_line: None,
+            duck: None,
+            stats: None,
             preview: None,
             document: None,
             path: None,
@@ -190,6 +258,10 @@ impl Multi {
         self.selection = None;
         self.selected = None;
         self.editing = None;
+        self.rack = None;
+        self.point = None;
+        self.hover_line = None;
+        self.duck = None;
         self.cursor = 0;
         if self.viewport.width > 1.0 {
             self.viewport.fit(frames);
@@ -243,6 +315,7 @@ impl Multi {
     fn back(&mut self, span: Option<Span>, picked: Option<(usize, ClipKey)>) {
         let Some(span) = span else { return };
         self.preview = None;
+        self.point = None;
         self.selection = (!span.is_empty()).then_some(span);
         self.cursor = span.start;
         self.reselect(picked);
@@ -297,6 +370,7 @@ impl Multi {
         }
         next.tracks[t].clips.remove(c);
         self.selected = None;
+        self.point = None;
         self.commit(next);
         true
     }
@@ -354,6 +428,7 @@ impl Multi {
     pub fn clear_selection(&mut self) {
         self.selection = None;
         self.selected = None;
+        self.point = None;
     }
 
     pub fn frame_at(&self, x: f32) -> u64 {
@@ -364,6 +439,7 @@ impl Multi {
         let frame = self.frame_at(x);
         self.preview = None;
         self.selection = None;
+        self.point = None;
         match hit {
             Some((clip, part)) => {
                 let held = self.session().and_then(|s| s.tracks.get(track)?.clips.get(clip)).map_or(0, |c| held_at(c, part));
@@ -496,6 +572,179 @@ impl Multi {
         self.edit.focused = false;
     }
 
+    pub fn press_envelope(&mut self, track: usize, hit: Hit, x: f32, y: f32, lane_h: f32) {
+        let frame = self.frame_at(x) as i64;
+        let Some(clip) = self.session().and_then(|s| s.tracks.get(track)?.clips.get(hit.clip)) else { return };
+        let line = hit.line;
+        let env = line.envelope(clip);
+        let held = pos_at(clip, frame);
+        let (index, added, pos, value) = match hit.point.and_then(|i| Some((i, *env.points.get(i)?))) {
+            Some((i, p)) => (i, None, p.pos, p.value),
+            None => {
+                let value = env.value_at(held, line.default_value());
+                (env.points.partition_point(|p| p.pos < held), Some((held, value)), held, value)
+            }
+        };
+        let at = PointRef { track, clip: hit.clip, line, index };
+        let preview = added.and_then(|_| self.moved_point(at, added, pos, value));
+        self.selection = None;
+        self.selected = Some((track, hit.clip));
+        self.point = Some(at);
+        self.preview = preview.map(Arc::new);
+        self.gesture = Some(Gesture::Point { at, grab: pos as i64 - held as i64, dy: y_of(line, value, lane_h) - y, added });
+    }
+
+    pub fn drag_envelope(&mut self, x: f32, y: f32, dx: f32, dy: f32, lane_h: f32) {
+        let Some(Gesture::Point { at, grab, dy: offset, added }) = self.gesture else { return };
+        if added.is_none() && self.preview.is_none() && dx.abs() < MOVE_SLOP && dy.abs() < MOVE_SLOP {
+            return;
+        }
+        let frame = self.frame_at(x) as i64;
+        let Some(clip) = self.session().and_then(|s| s.tracks.get(at.track)?.clips.get(at.clip)) else { return };
+        let pos = (pos_at(clip, frame) as i64 + grab).max(0) as u64;
+        let value = value_at_y(at.line, y + offset, lane_h);
+        if let Some(next) = self.moved_point(at, added, pos, value) {
+            self.preview = Some(Arc::new(next));
+        }
+    }
+
+    pub fn release_envelope(&mut self, cancelled: bool) {
+        let gesture = self.gesture.take();
+        let Some(preview) = self.preview.take() else { return };
+        if cancelled {
+            if matches!(gesture, Some(Gesture::Point { added: Some(_), .. })) {
+                self.point = None;
+            }
+            return;
+        }
+        self.commit(Session::clone(&preview));
+    }
+
+    fn moved_point(&self, at: PointRef, added: Option<(u64, f32)>, pos: u64, value: f32) -> Option<Session> {
+        let mut next = Session::clone(self.session()?);
+        let clip = next.tracks.get_mut(at.track)?.clips.get_mut(at.clip)?;
+        let (lo, hi) = (clip.offset, clip.offset + clip.len);
+        let env = at.line.envelope_mut(clip);
+        let index = match added {
+            Some((p, v)) => env.insert(p, v),
+            None => at.index,
+        };
+        env.move_point(index, pos.clamp(lo, hi), value);
+        Some(next)
+    }
+
+    pub fn delete_point(&mut self) -> bool {
+        let Some(at) = self.point.take() else { return false };
+        let Some(mut next) = self.edited() else { return false };
+        let Some(env) = next.tracks.get_mut(at.track).and_then(|t| t.clips.get_mut(at.clip)).map(|c| at.line.envelope_mut(c)) else {
+            return false;
+        };
+        if at.index >= env.points.len() {
+            return false;
+        }
+        env.remove(at.index);
+        self.commit(next);
+        true
+    }
+
+    fn rack_edit(&mut self, edit: impl FnOnce(&mut Session) -> bool) -> bool {
+        let Some(mut next) = self.edited() else { return false };
+        if !edit(&mut next) {
+            return false;
+        }
+        self.commit(next);
+        true
+    }
+
+    pub fn insert_effect(&mut self, target: RackTarget, index: usize, settings: Values, print: Option<Arc<NoisePrint>>) -> Option<u64> {
+        let mut id = None;
+        self.rack_edit(|s| {
+            id = s.insert_slot(target, index, settings, print);
+            id.is_some()
+        });
+        id
+    }
+
+    pub fn set_effect(&mut self, target: RackTarget, id: u64, settings: Values) -> bool {
+        self.rack_edit(|s| match s.slot_mut(target, id) {
+            Some(slot) if slot.settings != settings => {
+                slot.settings = settings;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    pub fn toggle_bypass(&mut self, target: RackTarget, id: u64) -> bool {
+        self.rack_edit(|s| {
+            s.slot_mut(target, id).map(|slot| slot.bypass = !slot.bypass).is_some()
+        })
+    }
+
+    pub fn remove_effect(&mut self, target: RackTarget, id: u64) -> bool {
+        self.rack_edit(|s| {
+            let found = s.rack(target).is_some_and(|r| r.slots.iter().any(|x| x.id == id));
+            s.remove_slot(target, id);
+            found
+        })
+    }
+
+    pub fn move_effect(&mut self, target: RackTarget, id: u64, index: usize) -> bool {
+        self.rack_edit(|s| {
+            let Some(rack) = s.rack(target) else { return false };
+            let Some(from) = rack.slots.iter().position(|x| x.id == id) else { return false };
+            if from == index.min(rack.slots.len().saturating_sub(1)) {
+                return false;
+            }
+            s.move_slot(target, id, index);
+            true
+        })
+    }
+
+    pub fn add_chain(&mut self, target: RackTarget, chain: &Chain, print: Option<Arc<NoisePrint>>) -> Vec<Kind> {
+        let (live, left): (Vec<&Values>, Vec<&Values>) = chain.steps.iter().partition(|v| runs_live(v.kind, print.is_some()));
+        if !live.is_empty() {
+            self.rack_edit(|s| {
+                for v in live {
+                    let print = print.clone().filter(|_| v.kind == Kind::NoiseReduction);
+                    s.insert_slot(target, usize::MAX, v.clone(), print);
+                }
+                true
+            });
+        }
+        left.iter().map(|v| v.kind).collect()
+    }
+
+    pub fn audition_slot(&mut self, configure: Configure, values: Values, print: Option<Arc<NoisePrint>>) {
+        let Some(mut next) = self.edited() else { return };
+        match configure {
+            Configure::Slot { target, id } => match next.slot_mut(target, id) {
+                Some(slot) => slot.settings = values,
+                None => return,
+            },
+            Configure::Insert { target, index } => {
+                let print = print.filter(|_| values.kind == Kind::NoiseReduction);
+                if next.insert_slot(target, index, values, print).is_none() {
+                    return;
+                }
+            }
+            Configure::Add | Configure::Step(_) => return,
+        }
+        self.preview = Some(Arc::new(next));
+    }
+
+    pub fn end_audition(&mut self) {
+        self.preview = None;
+    }
+
+    pub fn open_duck(&mut self, music: usize) {
+        let Some(session) = self.session() else { return };
+        if music >= session.tracks.len() || session.tracks.len() < 2 {
+            return;
+        }
+        self.duck = Some(DuckForm::new(session, music));
+    }
+
     fn awaits(&self, generation: u64, path: &Path) -> bool {
         generation == self.generation && self.opening.as_deref() == Some(path)
     }
@@ -538,15 +787,174 @@ impl Multi {
 }
 
 pub fn rack_dialog_changed(s: &mut State) {
-    let _ = s;
+    let Some((configure, values)) = s.dialog.as_ref().and_then(|d| Some((d.configure?, d.values()))) else { return };
+    let print = rack_print(s);
+    s.multi.audition_slot(configure, values, print);
+    sync_player(s);
 }
 
 pub fn rack_dialog_applied(s: &mut State, configure: Configure, values: Values) {
-    let _ = (s, configure, values);
+    s.multi.end_audition();
+    let print = rack_print(s).filter(|_| values.kind == Kind::NoiseReduction);
+    match configure {
+        Configure::Insert { target, index } => {
+            s.multi.insert_effect(target, index, values, print);
+        }
+        Configure::Slot { target, id } => {
+            s.multi.set_effect(target, id, values);
+        }
+        Configure::Add | Configure::Step(_) => {}
+    }
+    sync_player(s);
 }
 
 pub fn rack_dialog_cancelled(s: &mut State) {
-    let _ = s;
+    s.multi.end_audition();
+    sync_player(s);
+}
+
+pub fn runs_live(kind: Kind, has_print: bool) -> bool {
+    kind.is_live() && (kind != Kind::NoiseReduction || has_print)
+}
+
+pub fn rack_print(s: &State) -> Option<Arc<NoisePrint>> {
+    let rate = s.multi.session()?.rate;
+    s.noise_print.clone().filter(|p| p.rate() == rate)
+}
+
+pub fn rack_menu(has_print: bool, favorites: &[Favorite]) -> PopupMenu {
+    let menu = GROUPS.iter().fold(PopupMenu::new(), |menu, (title, kinds)| {
+        let items: Vec<PopupItem> = kinds
+            .iter()
+            .filter(|k| k.is_live())
+            .map(|k| {
+                let title = if k.has_settings() { format!("{}…", k.name()) } else { k.name().to_string() };
+                PopupItem::new(k.id(), title).enabled(runs_live(*k, has_print))
+            })
+            .collect();
+        if items.is_empty() { menu } else { menu.submenu(*title, PopupMenu::new().items(items)) }
+    });
+    if favorites.is_empty() {
+        return menu;
+    }
+    let items = favorites.iter().enumerate().map(|(i, f)| PopupItem::new(format!("{FAVORITE}{i}"), f.name.clone()));
+    menu.separator().submenu("Favorites", PopupMenu::new().items(items))
+}
+
+const FAVORITE: &str = "favorite-";
+
+pub fn left_out(kinds: &[Kind]) -> Option<String> {
+    if kinds.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = kinds
+        .iter()
+        .map(|k| match k {
+            Kind::NoiseReduction => format!("{} (needs a noise print at the session rate)", k.name()),
+            _ => format!("{} (Waveform view only)", k.name()),
+        })
+        .collect();
+    Some(format!("Left out of the rack: {}", names.join(", ")))
+}
+
+pub fn toggle_rack(s: &mut State, target: RackTarget) {
+    s.multi.rack = (s.multi.rack != Some(target)).then_some(target);
+}
+
+pub fn rack_pick(s: &mut State, target: RackTarget, id: &str) {
+    if let Some(i) = id.strip_prefix(FAVORITE).and_then(|i| i.parse::<usize>().ok()) {
+        insert_favorite(s, target, i);
+    } else if let Some(kind) = Kind::from_id(id) {
+        insert_kind(s, target, kind);
+    }
+}
+
+pub fn insert_kind(s: &mut State, target: RackTarget, kind: Kind) {
+    let print = rack_print(s);
+    if !editable(s) || !runs_live(kind, print.is_some()) {
+        return;
+    }
+    let Some(index) = s.multi.session().and_then(|x| x.rack(target)).map(|r| r.slots.len()) else { return };
+    if !kind.has_settings() {
+        s.multi.insert_effect(target, index, Values::of(kind), None);
+        sync_player(s);
+        return;
+    }
+    open_rack_dialog(s, &Values::of(kind), Configure::Insert { target, index });
+}
+
+pub fn edit_effect(s: &mut State, target: RackTarget, id: u64) {
+    let Some(settings) = s.multi.session().and_then(|x| x.rack(target)?.slots.iter().find(|x| x.id == id)).map(|x| x.settings.clone())
+    else {
+        return;
+    };
+    if editable(s) && settings.kind.has_settings() {
+        open_rack_dialog(s, &settings, Configure::Slot { target, id });
+    }
+}
+
+fn open_rack_dialog(s: &mut State, values: &Values, configure: Configure) {
+    let mut dialog = Dialog::configure(values, configure);
+    if values.kind == Kind::NoiseReduction {
+        dialog.note = s.noise_from.clone();
+    }
+    s.dialog = Some(dialog);
+    rack_dialog_changed(s);
+}
+
+pub fn insert_favorite(s: &mut State, target: RackTarget, i: usize) {
+    let Some(favorite) = s.settings.favorites.get(i).cloned() else { return };
+    if !editable(s) {
+        return;
+    }
+    let print = rack_print(s);
+    let left = s.multi.add_chain(target, &favorite.chain, print);
+    s.error = left_out(&left);
+    sync_player(s);
+}
+
+pub fn rack_edit(s: &mut State, edit: impl FnOnce(&mut Multi) -> bool) {
+    if editable(s) && edit(&mut s.multi) {
+        sync_player(s);
+    }
+}
+
+pub fn open_duck(s: &mut State, music: usize) {
+    if editable(s) {
+        s.multi.open_duck(music);
+    }
+}
+
+pub fn run_duck(s: &mut State) {
+    let ready = editable(s);
+    let base = s.multi.session().cloned();
+    let Some(form) = s.multi.duck.as_mut() else { return };
+    form.fields.iter_mut().for_each(Field::commit_text);
+    let (music, duck) = (form.music, form.duck());
+    let (Some(voice), Some(base)) = (form.voice, base) else { return };
+    if form.running || !ready {
+        return;
+    }
+    form.running = true;
+    let generation = s.multi.generation;
+    spawn(s, move || {
+        let result = auto_duck(&base, music, voice, &duck);
+        Done::Ducked { generation, base, result }
+    });
+}
+
+fn land_duck(s: &mut State, generation: u64, base: &Arc<Session>, result: Session) {
+    let Some(form) = s.multi.duck.take() else { return };
+    let current = s.multi.session().filter(|x| generation == s.multi.generation && Arc::ptr_eq(x, base));
+    let Some(current) = current else { return };
+    let ducked = |x: &Session| x.tracks.get(form.music).map(|t| t.clips.iter().map(|c| c.volume.clone()).collect::<Vec<_>>());
+    if ducked(current) == ducked(&result) {
+        let voice = form.voice.and_then(|v| current.tracks.get(v)).map_or_else(String::new, |t| t.name.clone());
+        s.error = Some(format!("Nothing to duck: {voice} never rises above {:.0} dB", form.duck().threshold_db));
+        return;
+    }
+    s.multi.commit(result);
+    sync_player(s);
 }
 
 pub fn extent(session: &Session) -> u64 {
@@ -946,7 +1354,7 @@ pub fn add_recording(s: &mut State, take: Arc<Peaks>, at: u64, tracks: &[usize])
 }
 
 pub fn delete_clip(s: &mut State) {
-    if editable(s) && s.multi.delete_clip() {
+    if editable(s) && (s.multi.delete_point() || s.multi.delete_clip()) {
         sync_player(s);
     }
 }
@@ -998,6 +1406,24 @@ pub fn lane_drag(s: &mut State, track: usize, hit: Option<(usize, Part)>, d: &Dr
         Phase::Up => {
             s.multi.drag_lane(d.x, d.dx, d.dy, lane_h);
             s.multi.release_lane(d.cancelled());
+            sync_player(s);
+        }
+    }
+}
+
+pub fn envelope_drag(s: &mut State, track: usize, hit: Hit, d: &Drag, lane_h: f32) {
+    if !editable(s) {
+        return;
+    }
+    match d.phase {
+        Phase::Down => s.multi.press_envelope(track, hit, d.x, d.y, lane_h),
+        Phase::Move => {
+            s.multi.drag_envelope(d.x, d.y, d.dx, d.dy, lane_h);
+            sync_player(s);
+        }
+        Phase::Up => {
+            s.multi.drag_envelope(d.x, d.y, d.dx, d.dy, lane_h);
+            s.multi.release_envelope(d.cancelled());
             sync_player(s);
         }
     }
@@ -1167,6 +1593,7 @@ pub fn poll(s: &mut State) -> bool {
                     AfterSave::Run(action) | AfterSave::Ask(action) => Some(action),
                 };
             }
+            Done::Ducked { generation, base, result } => land_duck(s, generation, &base, result),
         }
     }
     let peaks = match (&s.player, s.playhead, s.mode) {
@@ -1174,6 +1601,9 @@ pub fn poll(s: &mut State) -> bool {
         _ => None,
     };
     s.multi.meter_tick(peaks);
+    if let (Some(stats), Some(p)) = (&mut s.multi.stats, &s.player) {
+        stats.0 = Some(p.callback_stats());
+    }
     changed
 }
 
@@ -1227,6 +1657,9 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
     }
     true
 }
+
+#[path = "envelope_edit.rs"]
+pub mod envelope_edit;
 
 #[cfg(test)]
 #[path = "multi_tests.rs"]

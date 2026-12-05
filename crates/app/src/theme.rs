@@ -64,3 +64,5 @@ pub const SMALL: TextStyle = TextStyle { features: "'tnum' 1", ..TextStyle::new(
 pub const TIME: TextStyle = TextStyle { features: "'tnum' 1", tracking: -0.2, ..TextStyle::new(22.0, 500.0) };
 pub const BODY_SMALL: TextStyle = TextStyle::new(12.0, 400.0);
 pub const NUM: TextStyle = TextStyle { features: "'tnum' 1", ..TextStyle::new(12.0, 400.0) };
+pub const VOLUME_LINE: Color = rgba(0xe8, 0xc9, 0x4f, 1.0);
+pub const PAN_LINE: Color = rgba(0x6f, 0xa8, 0xf0, 1.0);
