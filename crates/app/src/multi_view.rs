@@ -68,6 +68,23 @@ pub fn hit(track: &Track, v: &Viewport, x: f32, y: f32, lane_h: f32) -> Option<(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Envelope(envelope_edit::Hit),
+    Clip(Option<(usize, Part)>),
+}
+
+pub fn target(track: &Track, v: &Viewport, x: f32, y: f32, lane_h: f32, stereo: bool) -> Target {
+    let line = envelope_edit::hit(track, v, x, y, lane_h, stereo);
+    let clip = hit(track, v, x, y, lane_h);
+    match (line, clip) {
+        (Some(h), _) if h.point.is_some() => Target::Envelope(h),
+        (_, Some((_, part))) if part != Part::Body => Target::Clip(clip),
+        (Some(h), _) => Target::Envelope(h),
+        (None, _) => Target::Clip(clip),
+    }
+}
+
 pub fn handles(clip: &Clip, v: &Viewport) -> [f32; 2] {
     let x0 = v.x_of(clip.at as f64);
     let x1 = v.x_of(clip.end() as f64);
@@ -417,9 +434,10 @@ fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
         .child(text(label).font(theme::NUM).color(theme::INK))
 }
 
-fn envelope_hit(s: &State, t: usize, x: f32, y: f32) -> Option<envelope_edit::Hit> {
-    let session = s.multi.shown()?;
-    envelope_edit::hit(session.tracks.get(t)?, &s.multi.viewport, x, y, LANE_H, session.channels >= 2)
+fn lane_target(s: &State, t: usize, x: f32, y: f32) -> Target {
+    let Some(session) = s.multi.shown() else { return Target::Clip(None) };
+    let Some(track) = session.tracks.get(t) else { return Target::Clip(None) };
+    target(track, &s.multi.viewport, x, y, LANE_H, session.channels >= 2)
 }
 
 fn lane(s: &State, t: usize, track: &Track, stereo: bool) -> El {
@@ -437,10 +455,9 @@ fn lane(s: &State, t: usize, track: &Track, stereo: bool) -> El {
             _ => Cursor::Default,
         })
         .on_pointer_move_local(move |s: &mut State, p, tx| {
-            let line = envelope_hit(s, t, p.x, p.y).map(|h| (t, h));
-            let part = match line {
-                Some(_) => None,
-                None => s.multi.shown().and_then(|x| x.tracks.get(t)).and_then(|tr| hit(tr, &s.multi.viewport, p.x, p.y, LANE_H)),
+            let (line, part) = match lane_target(s, t, p.x, p.y) {
+                Target::Envelope(h) => (Some((t, h)), None),
+                Target::Clip(part) => (None, part),
             };
             let hover = part.map(|(_, p)| (t, p));
             if hover == s.multi.hover && line == s.multi.hover_line {
@@ -451,19 +468,16 @@ fn lane(s: &State, t: usize, track: &Track, stereo: bool) -> El {
             }
         })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
-            let line = match d.phase {
-                Phase::Down => envelope_hit(s, t, d.x, d.y),
+            let pressed = match d.phase {
+                Phase::Down => lane_target(s, t, d.x, d.y),
                 Phase::Move | Phase::Up => match s.multi.gesture {
-                    Some(Gesture::Point { at, .. }) => Some(envelope_edit::Hit { clip: at.clip, line: at.line, point: None }),
-                    _ => None,
+                    Some(Gesture::Point { at, .. }) => Target::Envelope(envelope_edit::Hit { clip: at.clip, line: at.line, point: None }),
+                    _ => Target::Clip(None),
                 },
             };
-            match line {
-                Some(h) => multi::envelope_drag(s, t, h, d, LANE_H),
-                None => {
-                    let found = s.multi.shown().and_then(|x| x.tracks.get(t)).and_then(|tr| hit(tr, &s.multi.viewport, d.x, d.y, LANE_H));
-                    multi::lane_drag(s, t, found, d, LANE_H);
-                }
+            match pressed {
+                Target::Envelope(h) => multi::envelope_drag(s, t, h, d, LANE_H),
+                Target::Clip(found) => multi::lane_drag(s, t, found, d, LANE_H),
             }
             if d.phase == Phase::Up {
                 s.sync_title(tx);
