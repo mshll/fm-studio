@@ -1,0 +1,110 @@
+use crate::app::State;
+use crate::dialog::Param;
+use crate::dialog_view::{self, Access};
+use crate::multi::{self, DuckForm};
+use crate::theme;
+use fm_studio_engine::Session;
+use rune::{El, Key, KeyEvent, PopupMenu, TextEdit, Tx, col, el, row, text};
+
+const WIDTH: f32 = 440.0;
+const LABEL_W: f32 = 128.0;
+
+fn field(s: &mut State, i: usize) -> Option<&mut Param> {
+    s.multi.duck.as_mut().and_then(|d| d.fields.get_mut(i))
+}
+
+fn edit(s: &mut State, i: usize) -> &mut TextEdit {
+    let State { multi, spare_edit, .. } = s;
+    match multi.duck.as_mut().and_then(|d| d.fields.get_mut(i)) {
+        Some(p) => &mut p.edit,
+        None => spare_edit,
+    }
+}
+
+fn keys(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    match e.key {
+        Key::Tab | Key::Escape => false,
+        Key::Enter => {
+            multi::run_duck(s);
+            s.sync_title(tx);
+            true
+        }
+        _ => true,
+    }
+}
+
+pub fn form(session: &Session, form: &DuckForm) -> El {
+    let music = session.tracks.get(form.music).map_or_else(String::new, |t| t.name.clone());
+    let voice = form.voice.and_then(|v| session.tracks.get(v)).map_or_else(String::new, |t| t.name.clone());
+    let others: Vec<(String, String)> = session
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(t, _)| *t != form.music)
+        .map(|(t, track)| (t.to_string(), track.name.clone()))
+        .collect();
+    let selected = form.voice.map_or_else(String::new, |v| v.to_string());
+    let picker = el()
+        .key("duck-voice")
+        .role("button")
+        .label("Duck under")
+        .h(28.0)
+        .px(10.0)
+        .items_center()
+        .radius(theme::RADIUS)
+        .fill(theme::CONTROL)
+        .focusable(true)
+        .hover_fill(theme::CONTROL_HOVER)
+        .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+            tx.popup_menu(PopupMenu::picker(others.clone(), &selected), "duck-voice", |s: &mut State, picked, _| {
+                if let (Some(form), Some(t)) = (s.multi.duck.as_mut(), picked.and_then(|p| p.parse().ok())) {
+                    form.voice = Some(t);
+                }
+            });
+        })
+        .child(text(voice).font(theme::LABEL).color(theme::INK));
+    let mut panel = col()
+        .key("duck-form")
+        .role("dialog")
+        .label("Auto-Duck")
+        .w(WIDTH)
+        .padding(20.0)
+        .gap(16.0)
+        .radius(theme::PANEL_RADIUS)
+        .fill(theme::PANEL)
+        .border(1.0, theme::HAIRLINE)
+        .modal(false, |s: &mut State| s.multi.duck = None)
+        .key_layer(keys)
+        .child(text(format!("Auto-Duck {music}")).font(theme::TITLE).color(theme::INK))
+        .child(
+            row()
+                .items_center()
+                .child(text("Duck under").font(theme::LABEL).color(theme::INK_DIM).w(LABEL_W))
+                .child(picker),
+        );
+    for (i, p) in form.fields.iter().enumerate() {
+        panel = panel.child(dialog_view::param_row(Access { key: "duck-", i, param: field, edit }, p, LABEL_W));
+    }
+    let run = if form.running {
+        el().h(28.0).px(12.0).items_center().child(text("Ducking…").font(theme::LABEL).color(theme::INK_DIM))
+    } else {
+        dialog_view::button("duck-run", "Duck", |s, tx| {
+            multi::run_duck(s);
+            s.sync_title(tx);
+        })
+        .default_button()
+    };
+    let footer = row()
+        .gap(8.0)
+        .items_center()
+        .child(el().grow(1.0))
+        .child(dialog_view::button("duck-cancel", "Cancel", |s, _| s.multi.duck = None))
+        .child(run);
+    el().key("duck-scrim")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(theme::SCRIM)
+        .center()
+        .child(panel.child(footer))
+}

@@ -1,5 +1,6 @@
 use super::*;
 use fm_studio_engine::{AudioData, Track};
+use crate::multi::envelope_edit::{Hit, Line, y_of};
 
 fn peaks(rate: u32, frames: usize) -> Arc<Peaks> {
     Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(rate, vec![vec![0.5; frames]]))))
@@ -913,4 +914,303 @@ fn a_file_added_in_multitrack_is_autosaved_by_the_poll_it_lands_in() {
     assert!(folder.join("multitrack.fmsession").is_file());
     s.end_recovery();
     std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+fn clip_session() -> Multi {
+    let mut s = session(2);
+    s.tracks[0].clips.push(clip(peaks(NEW_RATE, 1000), 100));
+    s.tracks[1].clips.push(clip(peaks(NEW_RATE, 1000), 100));
+    let mut m = multi(s);
+    m.viewport = Viewport { start: 0.0, frames_per_point: 1.0, width: 2000.0 };
+    m
+}
+
+fn volume(m: &Multi) -> Vec<(u64, f32)> {
+    m.session().map_or_else(Vec::new, |s| s.tracks[0].clips[0].volume.points.iter().map(|p| (p.pos, p.value)).collect())
+}
+
+const LANE: f32 = 76.0;
+
+fn on_line(x: f32) -> (Hit, f32, f32) {
+    (Hit { clip: 0, line: Line::Volume, point: None }, x, y_of(Line::Volume, 1.0, LANE))
+}
+
+#[test]
+fn a_click_on_the_volume_line_adds_a_point_on_the_line_in_one_step() {
+    let mut m = clip_session();
+    let (hit, x, y) = on_line(300.0);
+
+    m.press_envelope(0, hit, x, y, LANE);
+    m.release_envelope(false);
+
+    assert_eq!(volume(&m), vec![(200, 1.0)]);
+    assert_eq!(m.point, Some(PointRef { track: 0, clip: 0, line: Line::Volume, index: 0 }));
+    m.undo();
+    assert!(volume(&m).is_empty());
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn dragging_a_point_moves_it_in_time_and_value_in_one_step() {
+    let mut m = clip_session();
+    let (hit, x, y) = on_line(300.0);
+    m.press_envelope(0, hit, x, y, LANE);
+    m.release_envelope(false);
+
+    let point = Hit { point: Some(0), ..hit };
+    let low = y_of(Line::Volume, 0.5, LANE);
+    m.press_envelope(0, point, x, y, LANE);
+    m.drag_envelope(350.0, low, 50.0, low - y, LANE);
+    m.release_envelope(false);
+
+    let moved = volume(&m);
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].0, 250);
+    assert!((moved[0].1 - 0.5).abs() < 1e-3);
+    m.undo();
+    assert_eq!(volume(&m), vec![(200, 1.0)]);
+}
+
+#[test]
+fn a_dragged_point_stays_between_its_neighbours() {
+    let mut s = session(1);
+    let mut c = clip(peaks(NEW_RATE, 1000), 100);
+    c.volume.insert(100, 1.0);
+    c.volume.insert(200, 1.0);
+    c.volume.insert(300, 1.0);
+    s.tracks[0].clips.push(c);
+    let mut m = multi(s);
+    m.viewport = Viewport { start: 0.0, frames_per_point: 1.0, width: 2000.0 };
+    let y = y_of(Line::Volume, 1.0, LANE);
+
+    m.press_envelope(0, Hit { clip: 0, line: Line::Volume, point: Some(1) }, 300.0, y, LANE);
+    m.drag_envelope(900.0, y, 600.0, 0.0, LANE);
+    m.release_envelope(false);
+
+    assert_eq!(volume(&m)[1].0, 299);
+}
+
+#[test]
+fn a_click_on_a_point_selects_it_without_an_undo_step() {
+    let mut s = session(1);
+    let mut c = clip(peaks(NEW_RATE, 1000), 100);
+    c.pan.insert(200, 0.5);
+    s.tracks[0].clips.push(c);
+    let mut m = multi(s);
+    m.viewport = Viewport { start: 0.0, frames_per_point: 1.0, width: 2000.0 };
+    let y = y_of(Line::Pan, 0.5, LANE);
+
+    m.press_envelope(0, Hit { clip: 0, line: Line::Pan, point: Some(0) }, 300.0, y, LANE);
+    m.drag_envelope(301.0, y + 1.0, 1.0, 1.0, LANE);
+    m.release_envelope(false);
+
+    assert!(!m.can_undo());
+    assert_eq!(m.point, Some(PointRef { track: 0, clip: 0, line: Line::Pan, index: 0 }));
+}
+
+#[test]
+fn delete_removes_the_selected_point_before_the_clip() {
+    let mut s = shell();
+    s.multi.set_session(clip_session().session().map(|x| Session::clone(x)).unwrap_or_else(|| session(0)), None);
+    s.multi.viewport = Viewport { start: 0.0, frames_per_point: 1.0, width: 2000.0 };
+    let (hit, x, y) = on_line(300.0);
+    s.multi.press_envelope(0, hit, x, y, LANE);
+    s.multi.release_envelope(false);
+
+    delete_clip(&mut s);
+
+    assert!(volume(&s.multi).is_empty());
+    assert_eq!(s.multi.point, None);
+    assert_eq!(s.multi.session().map(|x| x.tracks[0].clips.len()), Some(1));
+    delete_clip(&mut s);
+    assert_eq!(s.multi.session().map(|x| x.tracks[0].clips.len()), Some(0));
+}
+
+#[test]
+fn a_cancelled_point_drag_adds_nothing() {
+    let mut m = clip_session();
+    let (hit, x, y) = on_line(300.0);
+
+    m.press_envelope(0, hit, x, y, LANE);
+    m.release_envelope(true);
+
+    assert!(volume(&m).is_empty());
+    assert_eq!(m.point, None);
+    assert!(!m.can_undo());
+}
+
+fn kinds(m: &Multi, target: RackTarget) -> Vec<(Kind, bool)> {
+    m.session().and_then(|s| s.rack(target).map(|r| r.slots.iter().map(|x| (x.settings.kind, x.bypass)).collect())).unwrap_or_default()
+}
+
+fn ids(m: &Multi, target: RackTarget) -> Vec<u64> {
+    m.session().and_then(|s| s.rack(target).map(|r| r.slots.iter().map(|x| x.id).collect())).unwrap_or_default()
+}
+
+#[test]
+fn each_rack_change_is_one_undo_step() {
+    let mut m = multi(session(1));
+    let t = RackTarget::Track(0);
+
+    m.insert_effect(t, 0, Values::of(Kind::Eq), None);
+    m.insert_effect(t, 1, Values::of(Kind::Limiter), None);
+    let slots = ids(&m, t);
+    let (eq, limiter) = (slots[0], slots[1]);
+    assert!(m.move_effect(t, limiter, 0));
+    assert_eq!(kinds(&m, t), vec![(Kind::Limiter, false), (Kind::Eq, false)]);
+    assert!(m.toggle_bypass(t, eq));
+    assert_eq!(kinds(&m, t), vec![(Kind::Limiter, false), (Kind::Eq, true)]);
+    assert!(m.remove_effect(t, limiter));
+    assert_eq!(kinds(&m, t), vec![(Kind::Eq, true)]);
+
+    for _ in 0..4 {
+        m.undo();
+    }
+    assert_eq!(kinds(&m, t), vec![(Kind::Eq, false)]);
+    m.undo();
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn moving_a_slot_to_its_own_place_adds_no_undo_step() {
+    let mut m = multi(session(1));
+    let id = m.insert_effect(RackTarget::Master, 0, Values::of(Kind::Amplify), None).unwrap_or_default();
+    m.undo();
+    m.redo();
+
+    assert!(!m.move_effect(RackTarget::Master, id, 5));
+    assert!(!m.remove_effect(RackTarget::Master, id + 1));
+    assert!(m.can_redo() || m.can_undo());
+}
+
+#[test]
+fn a_favorite_adds_its_live_steps_in_one_step_and_names_the_rest() {
+    let mut m = multi(session(1));
+    let steps = vec![Values::of(Kind::Normalize), Values::of(Kind::Eq), Values::of(Kind::NoiseReduction), Values::of(Kind::Compressor)];
+
+    let left = m.add_chain(RackTarget::Track(0), &Chain { steps }, None);
+
+    assert_eq!(kinds(&m, RackTarget::Track(0)), vec![(Kind::Eq, false), (Kind::Compressor, false)]);
+    assert_eq!(left, vec![Kind::Normalize, Kind::NoiseReduction]);
+    assert_eq!(
+        left_out(&left).as_deref(),
+        Some("Left out of the rack: Normalize (Waveform view only), Noise Reduction (needs a noise print at the session rate)")
+    );
+    m.undo();
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn the_insert_menu_offers_live_effects_only() {
+    let text = format!("{:?}", rack_menu(false, &[]));
+
+    assert!(text.contains("\"eq\"") && text.contains("\"limiter\""));
+    assert!(!text.contains("\"normalize\"") && !text.contains("\"reverse\""));
+    assert!(!text.contains("Favorites"));
+}
+
+fn rack_shell() -> State {
+    let mut s = shell();
+    s.multi.add_track();
+    s
+}
+
+#[test]
+fn a_rack_dialog_is_heard_while_open_and_cancel_restores_the_committed_settings() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+    s.multi.insert_effect(t, 0, Values::of(Kind::Amplify), None);
+    let id = ids(&s.multi, t)[0];
+
+    edit_effect(&mut s, t, id);
+    if let Some(d) = s.dialog.as_mut() {
+        d.params[0].set(6.0);
+    }
+    rack_dialog_changed(&mut s);
+    let heard = s.multi.shown().and_then(|x| x.rack(t).map(|r| r.slots[0].settings.value(0)));
+    s.close_dialog();
+
+    assert_eq!(heard, Some(6.0));
+    assert_eq!(s.multi.shown().and_then(|x| x.rack(t).map(|r| r.slots[0].settings.value(0))), Some(0.0));
+}
+
+#[test]
+fn ok_on_an_insert_dialog_adds_the_slot_in_one_step() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+
+    insert_kind(&mut s, t, Kind::Compressor);
+    assert_eq!(s.multi.shown().and_then(|x| x.rack(t).map(|r| r.slots.len())), Some(1));
+    assert!(kinds(&s.multi, t).is_empty());
+    crate::sheet::confirm_configure(&mut s);
+
+    assert_eq!(kinds(&s.multi, t), vec![(Kind::Compressor, false)]);
+    s.multi.undo();
+    assert!(kinds(&s.multi, t).is_empty());
+}
+
+#[test]
+fn noise_reduction_is_not_offered_without_a_print() {
+    let mut s = rack_shell();
+
+    insert_kind(&mut s, RackTarget::Master, Kind::NoiseReduction);
+
+    assert!(s.dialog.is_none());
+    assert!(!runs_live(Kind::NoiseReduction, false));
+    assert!(runs_live(Kind::NoiseReduction, true));
+}
+
+fn duck_shell(voice: Arc<Peaks>) -> State {
+    let mut s = shell();
+    let mut session = session(2);
+    session.tracks[0].clips.push(clip(peaks(NEW_RATE, 48_000), 0));
+    session.tracks[1].clips.push(clip(voice, 0));
+    s.multi.set_session(session, None);
+    open_duck(&mut s, 0);
+    s
+}
+
+fn ducked(s: &State) -> Done {
+    let base = s.multi.session().cloned().unwrap_or_else(|| Arc::new(session(0)));
+    let result = auto_duck(&base, 0, 1, &Duck::default());
+    Done::Ducked { generation: s.multi.generation, base, result }
+}
+
+#[test]
+fn auto_duck_lands_as_one_undo_step() {
+    let mut s = duck_shell(peaks(NEW_RATE, 48_000));
+    assert_eq!(s.multi.duck.as_ref().and_then(|d| d.voice), Some(1));
+
+    deliver(&s, ducked(&s));
+    poll(&mut s);
+
+    assert!(s.multi.duck.is_none());
+    assert!(!volume(&s.multi).is_empty());
+    s.multi.undo();
+    assert!(volume(&s.multi).is_empty());
+    assert!(!s.multi.can_undo());
+}
+
+#[test]
+fn a_duck_computed_on_an_older_session_is_dropped() {
+    let mut s = duck_shell(peaks(NEW_RATE, 48_000));
+    let done = ducked(&s);
+    s.multi.add_track();
+
+    deliver(&s, done);
+    poll(&mut s);
+
+    assert!(volume(&s.multi).is_empty());
+}
+
+#[test]
+fn a_duck_with_nothing_to_duck_says_so_and_adds_no_step() {
+    let silent = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(NEW_RATE, vec![vec![0.0; 48_000]]))));
+    let mut s = duck_shell(silent);
+
+    deliver(&s, ducked(&s));
+    poll(&mut s);
+
+    assert!(!s.multi.can_undo());
+    assert_eq!(s.error.as_deref(), Some("Nothing to duck: Track 2 never rises above -30 dB"));
 }
