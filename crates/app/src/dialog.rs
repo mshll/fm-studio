@@ -309,7 +309,7 @@ impl Dialog {
     pub fn apply_work(&self, print: Option<Arc<NoisePrint>>) -> Option<Work> {
         if let Some(target) = self.target() {
             return Some(fx::edit(move |session, span| {
-                let mut amp = normalize(session, span, target);
+                let mut amp = measured(session, span, target)?;
                 apply(session, span, &mut amp)
             }));
         }
@@ -326,13 +326,19 @@ impl Dialog {
         };
         Some(Box::new(move |session, span| {
             let rendered = match (target, effect.as_mut()) {
-                (Some(target), _) => preview(session, span, &mut normalize(session, span, target), max)?,
+                (Some(target), _) => preview(session, span, &mut measured(session, span, target)?, max)?,
                 (None, Some(effect)) => preview(session, span, effect.as_mut(), max)?,
                 (None, None) => return Err(std::io::Error::other("nothing to preview")),
             };
             Ok(Outcome::Preview(rendered))
         }))
     }
+}
+
+const UNMEASURABLE: &str = "select a longer or louder range";
+
+fn measured(session: &Session, span: Span, target: NormalizeTarget) -> std::io::Result<Amplify> {
+    normalize(session, span, target).ok_or_else(|| std::io::Error::other(UNMEASURABLE))
 }
 
 pub fn parse_value(text: &str, min: f32, max: f32) -> Option<f32> {
