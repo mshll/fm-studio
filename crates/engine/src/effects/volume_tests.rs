@@ -78,7 +78,7 @@ fn peak_db_of_silence_is_minus_infinity() {
 fn normalize_to_peak_hits_the_target() {
     let s = music(48_000, 5.0);
 
-    let mut amp = normalize(&s, Span::at(0), NormalizeTarget::Peak(-1.0));
+    let mut amp = normalize(&s, Span::at(0), NormalizeTarget::Peak(-1.0)).unwrap();
     let (out, _) = apply(&s, Span::at(0), &mut amp).unwrap();
 
     let got = peak_db(&out, Span::at(0));
@@ -91,11 +91,32 @@ fn normalize_to_loudness_hits_the_target() {
     let s = music(48_000, 12.0);
 
     for want in [-16.0, -23.0] {
-        let mut amp = normalize(&s, Span::at(0), NormalizeTarget::Loudness(want));
+        let mut amp = normalize(&s, Span::at(0), NormalizeTarget::Loudness(want)).unwrap();
         let (out, _) = apply(&s, Span::at(0), &mut amp).unwrap();
 
         let got = loudness(&out, Span::at(0));
         println!("normalize loudness {want}: read {got:.4} LUFS (gain {:.3} dB)", amp.gain_db);
         assert!((got - f64::from(want)).abs() < 0.5, "{got}");
     }
+}
+
+#[test]
+fn normalize_cannot_measure_silence_to_a_peak() {
+    let s = session(48_000, vec![vec![0.0; 48_000]]);
+
+    assert!(normalize(&s, Span::at(0), NormalizeTarget::Peak(-1.0)).is_none());
+}
+
+#[test]
+fn normalize_cannot_measure_loudness_on_a_selection_under_400_ms() {
+    let s = music(48_000, 5.0);
+
+    assert!(normalize(&s, Span::between(48_000, 48_000 + 19_000), NormalizeTarget::Loudness(-16.0)).is_none());
+}
+
+#[test]
+fn normalize_cannot_measure_gated_out_loudness() {
+    let s = session(48_000, vec![vec![1e-5; 48_000]]);
+
+    assert!(normalize(&s, Span::at(0), NormalizeTarget::Loudness(-16.0)).is_none());
 }
