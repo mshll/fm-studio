@@ -1,9 +1,7 @@
-use crate::{Session, Span, render_all};
-use std::fs::File;
-use std::io::{self, BufWriter};
-use std::path::{Path, PathBuf};
+use crate::{ExportError, ExportFormat, ExportSettings, Session, Span, export};
+use std::io::{self, Seek, Write};
+use std::path::Path;
 
-const BLOCK: usize = 65_536;
 const MAX_DATA_BYTES: u64 = u32::MAX as u64 - 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,63 +50,65 @@ pub fn save_wav(session: &Session, format: WavFormat, path: &Path) -> io::Result
 }
 
 pub fn save_wav_span(session: &Session, span: Span, format: WavFormat, path: &Path) -> io::Result<()> {
-    let spec = format.spec(session.rate, session.channels)?;
-    let bytes = span.len().checked_mul(u64::from(spec.channels) * u64::from(spec.bits_per_sample / 8));
+    let settings = ExportSettings { format: ExportFormat::Wav(format), loudness: None };
+    export(session, span, &settings, path, &mut |_| true).map_err(|e| match e {
+        ExportError::Io(e) => e,
+        e => io::Error::other(e.to_string()),
+    })
+}
+
+pub(crate) fn wav_spec(format: WavFormat, rate: u32, channels: usize, frames: u64) -> io::Result<hound::WavSpec> {
+    let spec = format.spec(rate, channels)?;
+    let bytes = frames.checked_mul(u64::from(spec.channels) * u64::from(spec.bits_per_sample / 8));
     if bytes.is_none_or(|b| b > MAX_DATA_BYTES) {
         return Err(io::Error::new(io::ErrorKind::FileTooLarge, "too long for a WAV file (4 GB limit)"));
     }
-    let tmp = temp_path(path);
-    match write(session, span, spec, format, &tmp).and_then(|()| std::fs::rename(&tmp, path)) {
-        Ok(()) => Ok(()),
-        Err(e) => match std::fs::remove_file(&tmp) {
-            Err(r) if r.kind() != io::ErrorKind::NotFound => {
-                Err(io::Error::new(e.kind(), format!("{e}; the temporary file {} remains: {r}", tmp.display())))
-            }
-            _ => Err(e),
-        },
+    Ok(spec)
+}
+
+pub(crate) struct WavSink<W: Write + Seek> {
+    writer: hound::WavWriter<W>,
+    format: WavFormat,
+    dither: Dither,
+}
+
+impl<W: Write + Seek> WavSink<W> {
+    pub(crate) fn new(out: W, spec: hound::WavSpec, format: WavFormat) -> io::Result<WavSink<W>> {
+        Ok(WavSink { writer: hound::WavWriter::new(out, spec).map_err(to_io)?, format, dither: Dither::default() })
     }
-}
 
-fn temp_path(path: &Path) -> PathBuf {
-    let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
-    path.with_file_name(format!(".{name}.fm-studio-tmp"))
-}
-
-fn write(session: &Session, span: Span, spec: hound::WavSpec, format: WavFormat, path: &Path) -> io::Result<()> {
-    let channels = session.channels;
-    let file = File::create(path)?;
-    let mut writer = hound::WavWriter::new(BufWriter::new(&file), spec).map_err(to_io)?;
-    let mut dither = Dither(0x9E37_79B9_7F4A_7C15);
-    let block = (BLOCK / channels).max(1);
-    let mut buf = vec![0.0; block * channels];
-    let mut pos = span.start;
-    while pos < span.end {
-        let n = (span.end - pos).min(block as u64) as usize;
-        let out = &mut buf[..n * channels];
-        render_all(session, pos, out, channels);
-        for &v in out.iter() {
-            match format {
-                WavFormat::Int16 => writer.write_sample(dither.quantise16(v)),
-                WavFormat::Int24 => writer.write_sample(quantise(v, 8_388_608.0)),
-                WavFormat::Int32 => writer.write_sample(quantise(v, 2_147_483_648.0)),
-                WavFormat::Float32 => writer.write_sample(v),
+    pub(crate) fn write(&mut self, interleaved: &[f32]) -> io::Result<()> {
+        for &v in interleaved {
+            match self.format {
+                WavFormat::Int16 => self.writer.write_sample(self.dither.quantise16(v)),
+                WavFormat::Int24 => self.writer.write_sample(quantise(v, 8_388_608.0)),
+                WavFormat::Int32 => self.writer.write_sample(quantise(v, 2_147_483_648.0)),
+                WavFormat::Float32 => self.writer.write_sample(v),
             }
             .map_err(to_io)?;
         }
-        pos += n as u64;
+        Ok(())
     }
-    writer.finalize().map_err(to_io)?;
-    file.sync_all()
+
+    pub(crate) fn finish(self) -> io::Result<()> {
+        self.writer.finalize().map_err(to_io)
+    }
 }
 
-fn quantise(v: f32, scale: f64) -> i32 {
+pub(crate) fn quantise(v: f32, scale: f64) -> i32 {
     (f64::from(v.clamp(-1.0, 1.0)) * scale).round().clamp(-scale, scale - 1.0) as i32
 }
 
-struct Dither(u64);
+pub(crate) struct Dither(u64);
+
+impl Default for Dither {
+    fn default() -> Dither {
+        Dither(0x9E37_79B9_7F4A_7C15)
+    }
+}
 
 impl Dither {
-    fn quantise16(&mut self, v: f32) -> i16 {
+    pub(crate) fn quantise16(&mut self, v: f32) -> i16 {
         let x = f64::from(v.clamp(-1.0, 1.0)) * 32_768.0;
         let x = if x.fract() == 0.0 { x } else { (x + self.uniform() + self.uniform()).round() };
         x.clamp(-32_768.0, 32_767.0) as i16

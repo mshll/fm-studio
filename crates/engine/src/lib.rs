@@ -49,7 +49,3 @@ pub use spectrum::{
 };
 pub use store::{SampleWriter, Samples, cache_dir, sweep_cache};
 pub use wav::{WavFormat, save_wav, save_wav_span, wav_format};
-
-#[cfg(test)]
-#[path = "encoder_spike_tests.rs"]
-mod encoder_spike_tests;
