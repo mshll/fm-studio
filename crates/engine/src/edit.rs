@@ -1,5 +1,10 @@
-use crate::{Clip, Fade, Session, Span};
+use crate::mix::layer;
+use crate::{Clip, Fade, PeakBuilder, Peaks, Resampler, SampleWriter, Session, Span, Track};
 use std::fmt;
+use std::io;
+use std::sync::Arc;
+
+const BLOCK: usize = 16_384;
 
 #[derive(Clone)]
 pub struct Clipboard {
@@ -7,6 +12,51 @@ pub struct Clipboard {
     pub channels: usize,
     pub len: u64,
     pub tracks: Vec<Vec<Clip>>,
+}
+
+impl Clipboard {
+    pub fn resample(&self, rate: u32) -> io::Result<Clipboard> {
+        if rate == self.rate {
+            return Ok(self.clone());
+        }
+        let len = Resampler::output_frames(self.rate, rate, self.len);
+        let tracks = self
+            .tracks
+            .iter()
+            .map(|clips| {
+                if clips.is_empty() || len == 0 {
+                    return Ok(Vec::new());
+                }
+                let source = render_resampled(clips, self.rate, rate, self.channels, self.len)?;
+                Ok(vec![Clip::whole(Arc::new(source), 0)])
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(Clipboard { rate, channels: self.channels, len, tracks })
+    }
+}
+
+fn render_resampled(clips: &[Clip], from: u32, to: u32, channels: usize, len: u64) -> io::Result<Peaks> {
+    let track = Track { clips: clips.to_vec(), ..Track::new("") };
+    let mut resampler = Resampler::new(from, to, channels)?;
+    let mut writer = SampleWriter::new(to, channels)?;
+    let mut builder = PeakBuilder::new(channels);
+    let mut block = vec![0.0; BLOCK * channels];
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < len {
+        let n = (len - pos).min(BLOCK as u64) as usize * channels;
+        layer(&track, pos, &mut block[..n], channels, channels);
+        out.clear();
+        resampler.process(&block[..n], &mut out);
+        writer.write_interleaved(&out)?;
+        builder.push_interleaved(&out);
+        pos += (n / channels) as u64;
+    }
+    out.clear();
+    resampler.finish(&mut out);
+    writer.write_interleaved(&out)?;
+    builder.push_interleaved(&out);
+    Ok(builder.finish(Arc::new(writer.finish()?)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
