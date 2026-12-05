@@ -9,11 +9,16 @@ tooling = ["rune/tooling"]
 
 [dependencies]
 fm-studio-engine.workspace = true
+fm-studio-native = { path = "../native" }
 rune.workspace = true
 log = "0.4.35"
+percent-encoding = "2.3.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 velopack = { version = "=1.2.161", features = ["file-logging", "public-utils"] }
+
+[dev-dependencies]
+url = "2.5.9"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "=0.56.0"

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use velopack::sources::{AutoSource, GithubSource, UpdateSource};
 use velopack::locator::{LocationContext, auto_locate_app_manifest};
 use velopack::logging::{default_logfile_path, init_logging};
@@ -31,10 +31,14 @@ pub fn startup() {
 }
 
 fn start_logging() {
-    match auto_locate_app_manifest(LocationContext::FromCurrentExe) {
-        Ok(locator) => init_logging("fm-studio", Some(&default_logfile_path(locator)), false, false, None),
-        Err(_) => init_logging("fm-studio", None, cfg!(debug_assertions), false, None),
+    match log_path() {
+        Some(path) => init_logging("fm-studio", Some(&path), false, false, None),
+        None => init_logging("fm-studio", None, cfg!(debug_assertions), false, None),
     }
+}
+
+pub fn log_path() -> Option<PathBuf> {
+    auto_locate_app_manifest(LocationContext::FromCurrentExe).ok().map(default_logfile_path)
 }
 
 #[cfg(windows)]
