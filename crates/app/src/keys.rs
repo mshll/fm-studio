@@ -1,5 +1,5 @@
 use crate::app::{Mode, State};
-use crate::{multi, sheet};
+use crate::{markers_ui, multi, sheet};
 use rune::{Key, KeyEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub fn is_delete(e: &KeyEvent, typing: bool) -> bool {
 }
 
 pub fn typing(s: &State) -> bool {
-    s.multi.editing.is_some() || s.dialog.is_some() || sheet::is_open(s) || s.spare_edit.focused
+    s.multi.editing.is_some() || s.dialog.is_some() || sheet::is_open(s) || s.spare_edit.focused || markers_ui::is_renaming(s)
 }
 
 pub fn delete_key(s: &mut State, e: &KeyEvent) -> bool {

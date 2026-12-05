@@ -220,6 +220,7 @@ impl Batch {
                     *step = values;
                 }
             }
+            Configure::Insert { .. } | Configure::Slot { .. } => {}
         }
     }
 
@@ -413,6 +414,10 @@ pub fn cancel(s: &mut State) {
     }
 }
 
+pub fn open_export_range(s: &mut State, span: Span, name: String) {
+    let _ = (s, span, name);
+}
+
 pub fn open_export(s: &mut State) {
     if can_export(s) {
         s.sheets.open = Some(Open::Export);
@@ -586,7 +591,10 @@ pub fn confirm_configure(s: &mut State) {
     let Some(mut dialog) = s.dialog.take() else { return };
     let Some(configure) = dialog.configure else { return };
     dialog.params.iter_mut().for_each(Param::commit_text);
-    s.sheets.batch.configured(configure, dialog.values());
+    match configure {
+        Configure::Insert { .. } | Configure::Slot { .. } => multi::rack_dialog_applied(s, configure, dialog.values()),
+        Configure::Add | Configure::Step(_) => s.sheets.batch.configured(configure, dialog.values()),
+    }
 }
 
 pub fn run_batch_sheet(s: &mut State) {

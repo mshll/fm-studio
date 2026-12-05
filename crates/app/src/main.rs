@@ -11,6 +11,8 @@ mod fx;
 mod handles;
 mod icons;
 mod keys;
+mod marker_view;
+mod markers_ui;
 mod multi;
 mod multi_view;
 mod record;
@@ -88,7 +90,7 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if keys::ignores_repeat(e, tx.key_repeat()) {
         return true;
     }
-    if keys::delete_key(s, e) {
+    if keys::delete_key(s, e) || markers_ui::on_key(s, e) {
         return true;
     }
     let Some(command) = keys::command(e) else {

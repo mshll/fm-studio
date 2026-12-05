@@ -5,7 +5,7 @@ use crate::handles::{self, Edge};
 use crate::icons::{self, Glyph};
 use crate::record::{self, METER_W, Target};
 use crate::wave::{self, WaveView};
-use crate::{dialog_view, multi, multi_view, sheet, theme};
+use crate::{dialog_view, marker_view, multi, multi_view, sheet, theme};
 use fm_studio_engine::WavFormat;
 use rune::{
     Color, Cursor, Cx, El, FileDialogOptions, KeyPlatform, Keybind, LineCap, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent,
@@ -619,6 +619,7 @@ fn ruler(s: &State, doc: &Doc) -> El {
         );
     }
     r.child(canvas(ticks.view_box(v.width, theme::RULER_H)).absolute(0.0, 0.0).w_full().h(theme::RULER_H))
+        .child(marker_view::ruler_marks(s, Mode::Waveform))
 }
 
 fn ruler_label(seconds: f64, step: f64) -> String {
@@ -831,6 +832,7 @@ fn wave_overlays(s: &State, doc: &Doc, mut area: El) -> El {
             canvas_with(move |size, _| wave::fade_shape(&drag, frames, &viewport, size)).w_full().h_full().absolute(0.0, 0.0),
         );
     }
+    area = area.child(marker_view::lane_marks(s, Mode::Waveform));
     area
 }
 

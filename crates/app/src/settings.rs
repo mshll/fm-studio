@@ -1,3 +1,4 @@
+use fm_studio_engine::Chain;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fs::File;
@@ -9,10 +10,17 @@ pub const MIN_LATENCY_MS: i32 = -1000;
 pub const MAX_LATENCY_MS: i32 = 1000;
 const FILE: &str = "settings.json";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub latency_ms: i32,
+    pub favorites: Vec<Favorite>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Favorite {
+    pub name: String,
+    pub chain: Chain,
 }
 
 impl Settings {
@@ -26,7 +34,7 @@ impl Settings {
             }
         };
         match serde_json::from_slice::<Settings>(&bytes) {
-            Ok(settings) => Settings { latency_ms: clamp_latency(settings.latency_ms) },
+            Ok(settings) => Settings { latency_ms: clamp_latency(settings.latency_ms), ..settings },
             Err(e) => {
                 log::warn!("settings: {} is damaged ({e}); using defaults", path.display());
                 Settings::default()

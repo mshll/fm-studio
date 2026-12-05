@@ -1,8 +1,8 @@
-use crate::app::{State, file_name};
+use crate::app::{Mode, State, file_name};
 use crate::editor::Viewport;
 use crate::multi::{self, MAX_DB, MIN_DB, Param, Part, Toggle};
 use crate::view::{Shown, button};
-use crate::{sheet, theme};
+use crate::{marker_view, sheet, theme};
 use fm_studio_engine::{Clip, Fade, Peaks, Session, Track, fade_in_gain, fade_out_gain};
 use rune::{
     Color, Cursor, Drag, El, LineCap, Phase, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo, row, text,
@@ -195,6 +195,7 @@ fn ruler(s: &State, session: &Session) -> El {
     }
     let lane = lane
         .child(canvas(ticks.view_box(v.width.max(1.0), theme::RULER_H)).absolute(0.0, 0.0).w_full().h(theme::RULER_H))
+        .child(marker_view::ruler_marks(s, Mode::Multitrack))
         .child(marker(s));
     row()
         .w_full()
