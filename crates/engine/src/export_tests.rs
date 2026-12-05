@@ -206,6 +206,25 @@ fn mp3_refuses_more_than_two_channels_before_writing() {
 }
 
 #[test]
+fn an_empty_span_is_refused_before_writing() {
+    let dir = dir("empty");
+    let input = tone(48_000, 1_000, 2);
+    for format in [
+        ExportFormat::Wav(WavFormat::Int16),
+        ExportFormat::Mp3(Mp3Mode::Cbr(320)),
+        ExportFormat::Flac { bits: 16 },
+        ExportFormat::Vorbis { quality: 6.0 },
+    ] {
+        let path = dir.join(format!("out.{}", format.extension()));
+
+        let err = export(&input, Span::at(500), &settings(format), &path, &mut |_| true);
+
+        assert!(matches!(err, Err(ExportError::Unsupported(_))), "{format:?}: {err:?}");
+    }
+    assert!(files(&dir).is_empty());
+}
+
+#[test]
 fn a_span_exports_only_that_range() {
     let input = tone(48_000, 20_000, 2);
     let path = dir("span").join("part.flac");

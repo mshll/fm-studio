@@ -184,6 +184,7 @@ fn temp_path(path: &Path) -> PathBuf {
 fn check(format: ExportFormat, rate: u32, channels: usize, frames: u64) -> Result<(), ExportError> {
     let unsupported = |why: &str| Err(ExportError::Unsupported(why.to_string()));
     match format {
+        _ if frames == 0 => unsupported("there is no audio to export"),
         ExportFormat::Wav(format) => wav_spec(format, rate, channels, frames).map(drop).map_err(ExportError::Io),
         ExportFormat::Mp3(_) if !(1..=2).contains(&channels) => unsupported("MP3 holds mono or stereo only"),
         ExportFormat::Mp3(Mp3Mode::Cbr(kbps)) if !(64..=320).contains(&kbps) => {
