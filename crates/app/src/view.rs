@@ -419,6 +419,8 @@ fn body(s: &State) -> El {
     }
 }
 
+const WAVE_SHARE: f32 = 0.4;
+
 fn waveform(s: &State, doc: &Doc) -> El {
     let v = &s.viewport;
     let session = doc.session();
@@ -428,32 +430,20 @@ fn waveform(s: &State, doc: &Doc) -> El {
         v.frames_per_point.to_bits(),
         v.width.to_bits(),
         s.selection.map(|x| (x.start, x.end)),
+        s.spectral.shown,
     );
     let wave = WaveView { session: session.clone(), viewport: v.clone(), selection: s.selection };
     let lanes = memo("wave-lanes", version, move || {
         canvas_with(move |size, scale| wave::shape(&wave, size, scale)).w_full().h_full()
     });
     let marker = el().key("marker").w(1.0).h_full().fill(theme::PLAYHEAD).absolute(0.0, 0.0).live_offset(&s.live_marker);
-    let mut area = el().key("wave-canvas").w_full().h_full().child(lanes);
-    if let Some(Target::Wave { at, .. }) = &s.rec.target {
-        let columns = wave::live_columns(&s.rec.live, *at, v, v.width.ceil().max(1.0) as usize);
-        let (at, viewport, channels) = (*at, v.clone(), session.channels);
-        area = area.child(
-            canvas_with(move |size, _| wave::live_shape(&columns, at, &viewport, channels, size))
-                .w_full()
-                .h_full()
-                .absolute(0.0, 0.0),
-        );
-    }
-    if let Some(drag) = s.fade_drag {
-        let (frames, viewport) = (doc.frames(), v.clone());
-        area = area.child(
-            canvas_with(move |size, _| wave::fade_shape(&drag, frames, &viewport, size)).w_full().h_full().absolute(0.0, 0.0),
-        );
-    }
-    if s.can_apply_effect() {
-        area = area.child(fade_handle(s, Edge::In)).child(fade_handle(s, Edge::Out));
-    }
+    let area = el().key("wave-canvas").w_full().h_full();
+    let area = if s.spectral.shown {
+        let top = wave_overlays(s, doc, el().key("wave-pane").w_full().h_frac(WAVE_SHARE).child(lanes));
+        area.child(col().w_full().h_full().child(top).child(hairline()).child(crate::spectral::pane(s, doc)))
+    } else {
+        wave_overlays(s, doc, area.child(lanes))
+    };
     area.child(marker)
         .on_drag(|s: &mut State, d: &mut rune::Drag, _| match d.phase {
             Phase::Down => s.press_at(d.x),
@@ -476,6 +466,30 @@ fn waveform(s: &State, doc: &Doc) -> El {
             }
             true
         })
+}
+
+fn wave_overlays(s: &State, doc: &Doc, mut area: El) -> El {
+    let v = &s.viewport;
+    if let Some(Target::Wave { at, .. }) = &s.rec.target {
+        let columns = wave::live_columns(&s.rec.live, *at, v, v.width.ceil().max(1.0) as usize);
+        let (at, viewport, channels) = (*at, v.clone(), doc.session().channels);
+        area = area.child(
+            canvas_with(move |size, _| wave::live_shape(&columns, at, &viewport, channels, size))
+                .w_full()
+                .h_full()
+                .absolute(0.0, 0.0),
+        );
+    }
+    if let Some(drag) = s.fade_drag {
+        let (frames, viewport) = (doc.frames(), v.clone());
+        area = area.child(
+            canvas_with(move |size, _| wave::fade_shape(&drag, frames, &viewport, size)).w_full().h_full().absolute(0.0, 0.0),
+        );
+    }
+    if s.can_apply_effect() {
+        area = area.child(fade_handle(s, Edge::In)).child(fade_handle(s, Edge::Out));
+    }
+    area
 }
 
 fn fade_handle(s: &State, edge: Edge) -> El {

@@ -1,0 +1,288 @@
+use crate::app::{Doc, Shared, State};
+use crate::editor::{Selection, Viewport};
+use crate::{theme, wave};
+use fm_studio_engine::{Columns, SPECTRUM_ROWS, Session, Spectrogram, byte_db, row_of_hz};
+use rune::{El, LineCap, Pixels, PopupItem, PopupMenu, Shape, Tx, canvas_with, el, text};
+use std::cell::RefCell;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+const CACHE_BYTES: usize = 64 << 20;
+const RANGES: [u8; 3] = [60, 90, 120];
+const DEFAULT_RANGE: u8 = 90;
+const MAX_SIDE: usize = 8192;
+const LABELS: [(f64, &str); 8] = [
+    (100.0, "100"),
+    (200.0, "200"),
+    (500.0, "500"),
+    (1000.0, "1k"),
+    (2000.0, "2k"),
+    (5000.0, "5k"),
+    (10000.0, "10k"),
+    (20000.0, "20k"),
+];
+const LABEL_GAP: f32 = 14.0;
+const LABEL_HALF_H: f32 = 7.0;
+const LABEL_X: f32 = 4.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cover {
+    doc: u64,
+    start: f64,
+    frames_per_px: f64,
+    width_px: usize,
+    height_px: usize,
+}
+
+struct Request {
+    session: Arc<Session>,
+    cover: Cover,
+    range: u8,
+}
+
+struct Image {
+    cover: Cover,
+    rgba: Vec<u8>,
+}
+
+struct Worker {
+    requests: Sender<Request>,
+    done: Arc<Mutex<Option<Image>>>,
+    sent: RefCell<Option<(Weak<Session>, Cover, u8)>>,
+}
+
+pub struct Spectral {
+    pub shown: bool,
+    shared: Arc<Shared>,
+    range: u8,
+    size: [f32; 2],
+    scale: f32,
+    pixels: Pixels,
+    cover: Option<Cover>,
+    worker: Option<Worker>,
+}
+
+impl Spectral {
+    pub fn new(shared: Arc<Shared>) -> Spectral {
+        Spectral {
+            shown: false,
+            shared,
+            range: DEFAULT_RANGE,
+            size: [0.0, 0.0],
+            scale: 1.0,
+            pixels: Pixels::new(),
+            cover: None,
+            worker: None,
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        self.shown = !self.shown;
+        if self.shown && self.worker.is_none() {
+            self.worker = Some(spawn(self.shared.clone()));
+        }
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let Some(worker) = &self.worker else { return false };
+        let Some(image) = worker.done.lock().unwrap_or_else(PoisonError::into_inner).take() else { return false };
+        // WARNING: set the pixels here, not on the worker, so the image and its cover reach the same frame.
+        self.pixels.set(image.cover.width_px as u32, image.cover.height_px as u32, image.rgba);
+        self.cover = Some(image.cover);
+        true
+    }
+
+    fn image_for(&self, doc: u64) -> Option<Cover> {
+        self.cover.filter(|c| c.doc == doc)
+    }
+
+    fn request(&self, doc: u64, session: &Arc<Session>, v: &Viewport) {
+        let Some(worker) = &self.worker else { return };
+        let width_px = ((v.width * self.scale).ceil() as usize).min(MAX_SIDE);
+        let height_px = ((self.size[1] * self.scale).round() as usize).min(MAX_SIDE);
+        if width_px == 0 || height_px == 0 {
+            return;
+        }
+        let cover = Cover { doc, start: v.start, frames_per_px: v.frames_per_point / f64::from(self.scale), width_px, height_px };
+        let same = |(was, c, r): &(Weak<Session>, Cover, u8)| was.ptr_eq(&Arc::downgrade(session)) && *c == cover && *r == self.range;
+        if worker.sent.borrow().as_ref().is_some_and(same) {
+            return;
+        }
+        worker.sent.replace(Some((Arc::downgrade(session), cover, self.range)));
+        if worker.requests.send(Request { session: session.clone(), cover, range: self.range }).is_err() {
+            log::error!("The spectral worker stopped");
+        }
+    }
+}
+
+fn spawn(shared: Arc<Shared>) -> Worker {
+    let (requests, inbox) = mpsc::channel();
+    let done = Arc::new(Mutex::new(None));
+    let out = done.clone();
+    std::thread::spawn(move || run(&inbox, &out, &shared));
+    Worker { requests, done, sent: RefCell::new(None) }
+}
+
+fn run(inbox: &Receiver<Request>, out: &Mutex<Option<Image>>, shared: &Shared) {
+    let mut spectrogram = Spectrogram::new(CACHE_BYTES);
+    while let Ok(mut request) = inbox.recv() {
+        while let Ok(next) = inbox.try_recv() {
+            request = next;
+        }
+        let c = request.cover;
+        let columns = spectrogram.columns(&request.session, c.start, c.frames_per_px, c.width_px);
+        let rgba = compose(&columns, c.height_px, request.range);
+        *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(Image { cover: c, rgba });
+        shared.wake();
+    }
+}
+
+fn heat() -> [[u8; 4]; 256] {
+    let last = theme::HEAT.len() - 1;
+    std::array::from_fn(|i| {
+        let t = i as f32 / 255.0 * last as f32;
+        let k = (t as usize).min(last - 1);
+        let f = t - k as f32;
+        let (a, b) = (theme::HEAT[k], theme::HEAT[k + 1]);
+        let mix = |j: usize| (f32::from(a[j]) + (f32::from(b[j]) - f32::from(a[j])) * f).round() as u8;
+        [mix(0), mix(1), mix(2), 255]
+    })
+}
+
+fn palette(range: u8) -> [[u8; 4]; 256] {
+    let heat = heat();
+    let floor = -f32::from(range);
+    std::array::from_fn(|b| {
+        let t = ((byte_db(b as u8) - floor) / -floor).clamp(0.0, 1.0);
+        heat[(t * 255.0).round() as usize]
+    })
+}
+
+fn y_of_row(row: f64, lane_h: f64) -> f64 {
+    lane_h * (1.0 - (row + 0.5) / SPECTRUM_ROWS as f64)
+}
+
+fn rows_of_pixel(y: usize, lane_h: usize) -> (usize, usize) {
+    let rows = SPECTRUM_ROWS as f64;
+    let low = rows * (lane_h - y - 1) as f64 / lane_h as f64;
+    let high = rows * (lane_h - y) as f64 / lane_h as f64;
+    let (a, b) = ((low - 0.5).ceil().max(0.0) as usize, ((high - 0.5).ceil().max(0.0) as usize).min(SPECTRUM_ROWS));
+    if a < b {
+        (a, b)
+    } else {
+        let nearest = (((low + high) / 2.0) as usize).min(SPECTRUM_ROWS - 1);
+        (nearest, nearest + 1)
+    }
+}
+
+pub fn compose(columns: &Columns, height_px: usize, range: u8) -> Vec<u8> {
+    let palette = palette(range);
+    let width = columns.n;
+    let channels = columns.channels.max(1);
+    let mut rgba = vec![0; width * height_px * 4];
+    for c in 0..columns.channels {
+        let top = c * height_px / channels;
+        let lane_h = (c + 1) * height_px / channels - top;
+        for y in 0..lane_h {
+            let (lo, hi) = rows_of_pixel(y, lane_h);
+            let line = &mut rgba[(top + y) * width * 4..(top + y + 1) * width * 4];
+            for (i, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let base = (c * width + i) * SPECTRUM_ROWS;
+                let level = columns.data[base + lo..base + hi].iter().copied().max().unwrap_or(0);
+                *px = palette[usize::from(level)];
+            }
+        }
+    }
+    rgba
+}
+
+pub fn labels(lane_h: f32, rate: u32) -> Vec<(f32, String)> {
+    let nyquist = f64::from(rate) / 2.0;
+    let mut out: Vec<(f32, String)> = Vec::new();
+    for (hz, label) in LABELS.into_iter().filter(|(hz, _)| *hz < nyquist) {
+        let y = y_of_row(row_of_hz(hz, rate), f64::from(lane_h)) as f32;
+        let clear = out.last().is_none_or(|(prev, _)| prev - y >= LABEL_GAP);
+        if clear && y >= LABEL_HALF_H && y + LABEL_HALF_H <= lane_h {
+            out.push((y, if out.is_empty() { format!("{label} Hz") } else { label.to_string() }));
+        }
+    }
+    out
+}
+
+fn overlay(selection: Option<Selection>, v: &Viewport, channels: usize, [w, h]: [f32; 2], scale: f32) -> Shape {
+    let step = 1.0 / scale;
+    let lane_h = h / channels as f32;
+    (1..channels).fold(wave::band(selection, v, [w, h], step), |s, c| {
+        let y = c as f32 * lane_h;
+        s.line([0.0, y], [w, y], step, LineCap::Butt, theme::HAIRLINE)
+    })
+}
+
+pub fn pane(s: &State, doc: &Doc) -> El {
+    let sp = &s.spectral;
+    let v = &s.viewport;
+    let session = doc.session();
+    sp.request(doc.id, session, v);
+    let mut pane = el()
+        .key("spectral")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .clip_soft(0.0)
+        .on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| {
+            s.spectral.size = [rect[2], rect[3]];
+            s.spectral.scale = tx.scale();
+        });
+    if let Some(c) = sp.image_for(doc.id) {
+        let w = (c.width_px as f64 * c.frames_per_px / v.frames_per_point) as f32;
+        pane = pane.child(el().key("spectral-image").w(w).h(sp.size[1]).absolute(v.x_of(c.start), 0.0).pixels(&sp.pixels));
+    }
+    let (selection, viewport, channels) = (s.selection, v.clone(), session.channels.max(1));
+    pane = pane.child(
+        canvas_with(move |size, scale| overlay(selection, &viewport, channels, size, scale)).w_full().h_full().absolute(0.0, 0.0),
+    );
+    let lane_h = sp.size[1] / channels as f32;
+    for c in 0..channels {
+        for (y, label) in labels(lane_h, session.rate) {
+            pane = pane.child(
+                text(label)
+                    .font(theme::SMALL)
+                    .color(theme::INK)
+                    .text_shadow(0.0, 1.0, 2.0, theme::LABEL_SHADOW)
+                    .absolute(LABEL_X, c as f32 * lane_h + y - LABEL_HALF_H),
+            );
+        }
+    }
+    pane.child(range_control(sp.range))
+}
+
+fn range_control(range: u8) -> El {
+    let value = format!("Range {range} dB");
+    el().key("spectral-range")
+        .role("button")
+        .label("Range")
+        .a11y_value(format!("{range} dB"))
+        .h(16.0)
+        .px(4.0)
+        .gap(4.0)
+        .items_center()
+        .radius(4.0)
+        .hover_fill(theme::CONTROL_HOVER)
+        .focusable(true)
+        .keyboard_focus_only()
+        .pin(None, Some(4.0), Some(4.0), None)
+        .child(text(value).font(theme::SMALL).color(theme::INK).text_shadow(0.0, 1.0, 2.0, theme::LABEL_SHADOW))
+        .child(text("▾").font(theme::SMALL).color(theme::INK).text_shadow(0.0, 1.0, 2.0, theme::LABEL_SHADOW))
+        .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+            let items = RANGES.map(|db| PopupItem::new(db.to_string(), format!("{db} dB")).checked(db == range));
+            tx.popup_menu(PopupMenu::new().items(items), "spectral-range", |s: &mut State, picked, _| {
+                if let Some(db) = picked.and_then(|p| p.parse().ok()) {
+                    s.spectral.range = db;
+                }
+            });
+        })
+}
+
+#[cfg(test)]
+#[path = "spectral_tests.rs"]
+mod tests;
