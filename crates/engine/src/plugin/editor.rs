@@ -97,7 +97,7 @@ mod win32 {
                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             }
             match msg {
-                WM_SIZE => {
+                WM_SIZE if wparam != SIZE_MINIMIZED as WPARAM => {
                     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                     if unsafe { GetClientRect(hwnd, &mut client) } != 0 {
                         let mut size = ViewRect { left: 0, top: 0, right: client.right, bottom: client.bottom };
@@ -187,19 +187,20 @@ mod win32 {
             }
             let frame = ComWrapper::new(Frame { hwnd: Cell::new(hwnd) });
             logged("setFrame", unsafe { view.setFrame(raw::<_, IPlugFrame>(&frame)) });
-            if unsafe { view.attached(hwnd, kPlatformTypeHWND) } != kResultOk {
-                logged("setFrame", unsafe { view.setFrame(ptr::null_mut()) });
+            let open = Rc::new(Cell::new(true));
+            let window = Box::into_raw(Box::new(Window { view, frame, open: open.clone() }));
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, window as isize) };
+            if unsafe { (*window).view.attached(hwnd, kPlatformTypeHWND) } != kResultOk {
+                unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+                // SAFETY: the pointer came from Box::into_raw above and the window no longer holds it.
+                let window = unsafe { Box::from_raw(window) };
+                logged("setFrame", unsafe { window.view.setFrame(ptr::null_mut()) });
                 if unsafe { DestroyWindow(hwnd) } == 0 {
                     log::warn!("could not close the plugin window");
                 }
                 return Err(editor_error("the plugin refused the window"));
             }
-            let open = Rc::new(Cell::new(true));
-            let window = Box::new(Window { view, frame, open: open.clone() });
-            unsafe {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(window) as isize);
-                ShowWindow(hwnd, SW_SHOW);
-            }
+            unsafe { ShowWindow(hwnd, SW_SHOW) };
             Ok(Editor { hwnd, open })
         }
 
