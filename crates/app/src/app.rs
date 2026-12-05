@@ -416,6 +416,7 @@ impl State {
         if doc && !self.skips_file_prompt(&action) && self.is_dirty() {
             let name = self.doc.as_ref().map_or(String::new(), |d| d.name.clone());
             match ask(&name) {
+                Answer::Save if self.refuse_save() => return false,
                 Answer::Save => {
                     self.pending = Some(action);
                     self.save(tx);
@@ -437,6 +438,12 @@ impl State {
                 Answer::Cancel => return false,
             }
         }
+        true
+    }
+
+    fn refuse_save(&mut self) -> bool {
+        let Some(name) = &self.fx.running else { return false };
+        self.error = Some(format!("Wait for {name} to finish, then save"));
         true
     }
 
