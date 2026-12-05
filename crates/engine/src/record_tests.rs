@@ -67,7 +67,7 @@ fn wav_frames(path: &std::path::Path) -> (hound::WavSpec, Vec<Vec<f32>>) {
 
 #[test]
 fn input_listing_marks_at_most_one_default_device() {
-    assert!(input_devices().iter().filter(|d| d.is_default).count() <= 1);
+    assert!(input_devices(AudioHost::System).iter().filter(|d| d.is_default).count() <= 1);
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn stopping_an_empty_take_returns_nothing() {
 
 #[test]
 fn simulated_input_records_a_metered_signal() {
-    let mut recorder = Recorder::open(Input::Simulated, None).unwrap();
+    let mut recorder = Recorder::open(AudioHost::System, Input::Simulated, None).unwrap();
     assert_eq!((recorder.name(), recorder.rate(), recorder.channels()), ("Simulated input", 48_000, 2));
     recorder.start(None).unwrap();
     await_recorded(&recorder, 4_800);
@@ -348,7 +348,7 @@ fn a_take_at_another_rate_than_the_device_is_resampled_on_the_writer_thread() {
 
 #[test]
 fn simulated_input_is_a_48_khz_device_resampled_to_the_asked_rate() {
-    let mut recorder = Recorder::open(Input::Simulated, Some(44_100)).unwrap();
+    let mut recorder = Recorder::open(AudioHost::System, Input::Simulated, Some(44_100)).unwrap();
     assert_eq!((recorder.device_rate(), recorder.rate()), (48_000, 44_100));
     recorder.start(None).unwrap();
     await_recorded(&recorder, 4_410);
