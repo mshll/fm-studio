@@ -1,7 +1,11 @@
 use crate::app::{Announce, AudioMode, Mode, State};
-use crate::dialog::{Dialog, Kind};
+use crate::dialog::{Dialog, Kind, Values};
+use crate::multi::envelope_edit::Line;
+use crate::multi::{PointRef, Stats};
 use crate::recovery;
-use fm_studio_engine::{Clip, Fade, FadeShape, PeakBuilder, Peaks, SampleWriter, Session, Span, Track};
+use fm_studio_engine::{
+    Clip, Duck, Envelope, Fade, FadeShape, PeakBuilder, Peaks, RackTarget, SampleWriter, Session, Span, Track, auto_duck,
+};
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
@@ -13,6 +17,10 @@ pub const SCENES: &[Scene] = &[
     ("record-resample", record_resample),
     ("effect", effect),
     ("multitrack", multitrack),
+    ("mixing", mixing),
+    ("mixing-rack", mixing_rack),
+    ("mixing-envelope", mixing_envelope),
+    ("markers-wave", markers_wave),
     ("crash-edit", crash_edit),
     ("crash-record", crash_record),
     ("crash-recover", crash_recover),
@@ -176,26 +184,32 @@ fn clip(source: &Arc<Peaks>, at: f32, fade_in: f32, fade_out: f32) -> Clip {
     c
 }
 
-fn multitrack(s: &mut State) {
-    s.audio = AudioMode::Simulated;
+const SHOW: [Lane; 8] = [
+    ("Host", Voice::Speech { pitch: 120.0, seed: 1 }, 14.0, &[(2.0, 0.0, 0.0), (34.0, 0.0, 0.5)]),
+    ("Guest", Voice::Speech { pitch: 190.0, seed: 4 }, 16.0, &[(16.5, 0.0, 0.0), (49.0, 0.2, 1.0)]),
+    ("Music bed", Voice::Music { root: 220.0 }, 20.0, &[(0.0, 2.5, 4.0), (46.0, 3.0, 6.0)]),
+    ("Room tone", Voice::Tone { level: 0.01 }, 60.0, &[(0.0, 1.0, 1.0)]),
+    ("Stinger", Voice::Music { root: 330.0 }, 3.0, &[(14.5, 0.0, 1.5), (31.5, 0.0, 1.5)]),
+    ("Ad read", Voice::Speech { pitch: 140.0, seed: 7 }, 12.0, &[(21.0, 0.3, 0.3)]),
+    ("Intro VO", Voice::Speech { pitch: 105.0, seed: 9 }, 5.0, &[(0.5, 0.0, 0.8)]),
+    ("SFX", Voice::Tone { level: 0.3 }, 0.6, &[(9.0, 0.0, 0.3), (27.0, 0.0, 0.3), (44.0, 0.0, 0.3)]),
+];
+
+fn show() -> Session {
     let mut session = Session::empty(RATE, 2);
-    let lanes: [Lane; 8] = [
-        ("Host", Voice::Speech { pitch: 120.0, seed: 1 }, 14.0, &[(2.0, 0.0, 0.0), (34.0, 0.0, 0.5)]),
-        ("Guest", Voice::Speech { pitch: 190.0, seed: 4 }, 16.0, &[(16.5, 0.0, 0.0), (49.0, 0.2, 1.0)]),
-        ("Music bed", Voice::Music { root: 220.0 }, 20.0, &[(0.0, 2.5, 4.0), (46.0, 3.0, 6.0)]),
-        ("Room tone", Voice::Tone { level: 0.01 }, 60.0, &[(0.0, 1.0, 1.0)]),
-        ("Stinger", Voice::Music { root: 330.0 }, 3.0, &[(14.5, 0.0, 1.5), (31.5, 0.0, 1.5)]),
-        ("Ad read", Voice::Speech { pitch: 140.0, seed: 7 }, 12.0, &[(21.0, 0.3, 0.3)]),
-        ("Intro VO", Voice::Speech { pitch: 105.0, seed: 9 }, 5.0, &[(0.5, 0.0, 0.8)]),
-        ("SFX", Voice::Tone { level: 0.3 }, 0.6, &[(9.0, 0.0, 0.3), (27.0, 0.0, 0.3), (44.0, 0.0, 0.3)]),
-    ];
-    for (name, voice, seconds, placements) in lanes {
+    for (name, voice, seconds, placements) in SHOW {
         let mut track = Track::new(name);
         if let Some(source) = generate(voice, seconds, 2) {
             track.clips = placements.iter().map(|(at, i, o)| clip(&source, *at, *i, *o)).collect();
         }
         session.tracks.push(track);
     }
+    session
+}
+
+fn multitrack(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let mut session = show();
     session.tracks[2].gain = 0.5;
     session.tracks[2].pan = -0.2;
     session.tracks[3].mute = true;
@@ -206,4 +220,94 @@ fn multitrack(s: &mut State) {
     s.set_mode(Mode::Multitrack);
     s.multi.cursor = 4 * u64::from(RATE);
     s.toggle_play();
+}
+
+fn frames(seconds: f32) -> u64 {
+    (seconds * RATE as f32) as u64
+}
+
+fn envelope(points: &[(f32, f32)]) -> Envelope {
+    let mut env = Envelope::default();
+    for &(at, value) in points {
+        env.insert(frames(at), value);
+    }
+    env
+}
+
+fn tuned(kind: Kind, changes: &[(usize, f32)]) -> Values {
+    let mut values = Values::of(kind);
+    for &(i, v) in changes {
+        if let Some(x) = values.values.get_mut(i) {
+            *x = v;
+        }
+    }
+    values
+}
+
+fn mixed() -> Session {
+    let mut session = show();
+    for t in 0..session.tracks.len() {
+        let target = RackTarget::Track(t);
+        session.insert_slot(target, 0, tuned(Kind::Eq, &[(1, 2.0), (4, -3.0), (13, 1.5)]), None);
+        session.insert_slot(target, 1, tuned(Kind::Compressor, &[(0, -20.0), (1, 3.0)]), None);
+        session.insert_slot(target, 2, tuned(Kind::Limiter, &[(0, -1.0)]), None);
+    }
+    session.insert_slot(RackTarget::Master, 0, tuned(Kind::Limiter, &[(0, -0.5)]), None);
+    session.tracks[0].clips[0].volume = envelope(&[(1.0, 1.0), (1.5, 0.4), (4.5, 0.4), (5.0, 1.0)]);
+    session.tracks[0].clips[0].pan = envelope(&[(6.0, 0.0), (8.0, -0.6), (10.0, 0.5)]);
+    session.tracks[5].clips[0].volume = envelope(&[(0.0, 0.7), (6.0, 1.2)]);
+    session.add_marker(frames(2.0), 0);
+    session.add_marker(frames(16.5), 0);
+    let ad = session.add_marker(frames(21.0), frames(12.0));
+    session.rename_marker(ad, "Ad break");
+    auto_duck(&session, 2, 0, &Duck::default())
+}
+
+fn mixing(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    s.multi.set_session(mixed(), None);
+    s.set_mode(Mode::Multitrack);
+    s.multi.cursor = frames(4.0);
+    s.multi.stats = Some(Stats(None));
+    s.toggle_play();
+}
+
+fn mixing_rack(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let mut session = mixed();
+    if let Some(slot) = session.tracks[0].rack.slots.get_mut(1) {
+        slot.bypass = true;
+    }
+    s.multi.set_session(session, None);
+    s.set_mode(Mode::Multitrack);
+    s.multi.rack = Some(RackTarget::Track(0));
+    s.multi.viewport.width = 798.0;
+    s.multi.fit();
+    s.multi.selected = Some((0, 0));
+    s.multi.cursor = frames(4.0);
+}
+
+fn mixing_envelope(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    s.multi.set_session(mixed(), None);
+    s.set_mode(Mode::Multitrack);
+    s.multi.viewport.width = 1063.0;
+    s.multi.viewport.start = frames(1.5) as f64;
+    s.multi.viewport.frames_per_point = frames(12.0) as f64 / 1063.0;
+    s.multi.selected = Some((0, 0));
+    s.multi.point = Some(PointRef { track: 0, clip: 0, line: Line::Volume, index: 1 });
+    s.multi.cursor = frames(6.0);
+}
+
+fn markers_wave(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let Some(take) = generate(Voice::Speech { pitch: 125.0, seed: 6 }, 12.0, 2) else { return };
+    s.viewport.width = 1280.0;
+    s.load_generated("Interview.wav", take);
+    let Some(mut session) = s.doc.as_ref().map(|d| Session::clone(d.session())) else { return };
+    session.add_marker(frames(1.5), 0);
+    let intro = session.add_marker(frames(3.0), frames(3.5));
+    session.rename_marker(intro, "Intro");
+    session.add_marker(frames(9.0), 0);
+    s.commit_markers(session.markers);
 }
