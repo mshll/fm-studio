@@ -121,6 +121,7 @@ fn move_with_a_bad_index_changes_nothing() {
     assert_eq!(s.move_clip(0, 0, 7, 0), 0);
     assert_eq!(s.move_clip(4, 0, 1, 0), 0);
     assert_eq!(bounds(&s, 0), [(0, 4)]);
+    assert_invariant(&s);
 }
 
 #[test]
@@ -224,6 +225,7 @@ fn trim_that_cannot_move_keeps_both_fades() {
     s.trim_clip(0, 0, Edge::End, 50);
     let c = &s.tracks[0].clips[0];
     assert_eq!((c.fade_in.len, c.fade_out.len), (3, 3));
+    assert_invariant(&s);
 }
 
 #[test]
@@ -269,6 +271,7 @@ fn split_on_a_clip_edge_does_nothing() {
     s.split_at(8, Some((0, 1)));
     s.split_at(2, Some((0, 1)));
     assert_eq!(bounds(&s, 0), [(0, 4), (4, 8)]);
+    assert_invariant(&s);
 }
 
 #[test]

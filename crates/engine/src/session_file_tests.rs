@@ -202,6 +202,27 @@ fn unsaved_audio_is_written_to_the_recorded_folder() {
 }
 
 #[test]
+fn saving_again_reuses_the_written_take() {
+    let dir = Dir::new("save-twice");
+    let take = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![wave(16, 0.3)]))));
+    let mut s = Session::empty(48_000, 1);
+    s.add_track("Vox");
+    s.tracks[0].clips = vec![clip(&take, 0, 16, 0)];
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+    s.tracks[0].gain = 0.25;
+    save_session(&s, &path).unwrap();
+
+    let recorded: Vec<_> =
+        std::fs::read_dir(dir.0.join("s Recorded")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(recorded, ["Vox_1.wav"]);
+    let files: Vec<_> = std::fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(files.len(), 2, "temporary file left behind: {files:?}");
+    assert!((load_session(&path).unwrap().tracks[0].gain - 0.25).abs() < 1e-6);
+}
+
+#[test]
 fn second_unsaved_take_gets_the_next_number() {
     let dir = Dir::new("numbering");
     let take = |v: f32| Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![v; 8]]))));
