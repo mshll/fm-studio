@@ -267,7 +267,9 @@ impl State {
                 }
                 (_, Some(_), None) => Err("the interrupted take has nowhere to go".to_string()),
             };
-            if let Err(e) = placed {
+            if let Err(e) = placed
+                && e != multi::TOO_SHORT
+            {
                 problems.push(e);
             }
         }
