@@ -133,7 +133,7 @@ fn a_take_past_the_end_fills_the_gap_with_silence() {
     let mut s = simulated();
     s.load_generated("A.wav", generated(48_000, 4_800));
     let id = s.doc.as_ref().map_or(0, |d| d.id);
-    s.place_take(id, generated(48_000, 100), 9_600);
+    s.place_take(id, generated(48_000, 100), 9_600, None);
     let session = s.doc.as_ref().map(|d| d.session().clone()).expect("doc");
     let covered: u64 = session.tracks[0].clips.iter().map(|c| c.len).sum();
     assert_eq!((session.frames(), covered), (9_700, 9_700));
@@ -519,4 +519,344 @@ fn stopping_work_to_leave_names_the_leave() {
     assert_eq!(stop_label(&Pending::Quit), "Stop and Quit");
     assert_eq!(stop_label(&Pending::Close), "Stop and Quit");
     assert_eq!(stop_label(&Pending::Update), "Stop and Restart");
+}
+
+#[test]
+fn selection_only_play_plans_the_selection_span_and_does_not_loop() {
+    let plan = play_plan(48_000, Some(Span::between(12_000, 24_000)), 30_000, false);
+
+    assert_eq!(plan, Some(Plan { from: 12_000, span: Span::between(12_000, 24_000), looping: false, selected: true }));
+}
+
+#[test]
+fn loop_plans_the_selection_or_the_whole_file() {
+    let selected = play_plan(48_000, Some(Span::between(12_000, 24_000)), 0, true);
+    let whole = play_plan(48_000, None, 30_000, true);
+
+    assert_eq!(selected.map(|p| (p.from, p.span, p.looping)), Some((12_000, Span::between(12_000, 24_000), true)));
+    assert_eq!(whole.map(|p| (p.from, p.span, p.looping)), Some((30_000, Span::between(0, 48_000), true)));
+}
+
+#[test]
+fn play_from_the_end_starts_over_and_an_empty_file_plays_nothing() {
+    assert_eq!(play_plan(48_000, None, 48_000, false).map(|p| p.from), Some(0));
+    assert_eq!(play_plan(48_000, Some(Span::between(48_000, 50_000)), 100, false).map(|p| (p.from, p.selected)), Some((100, false)));
+    assert_eq!(play_plan(0, None, 0, true), None);
+}
+
+fn wide(frames: usize) -> State {
+    let mut s = simulated();
+    s.set_view_width(1_000.0);
+    s.load_generated("A.wav", generated(48_000, frames));
+    s
+}
+
+#[test]
+fn playing_a_selection_puts_the_cursor_at_its_start() {
+    let mut s = wide(48_000);
+    s.selection = Some(Span::between(12_000, 24_000));
+
+    s.toggle_play();
+    let (playhead, cursor) = (s.playhead, s.cursor);
+    s.stop();
+
+    assert_eq!((playhead, cursor), (Some(12_000), 12_000));
+}
+
+#[test]
+fn a_take_stops_once_it_covers_the_limit_in_document_frames() {
+    assert!(!reached_limit(9_999, 44_100, 44_100, 10_000));
+    assert!(reached_limit(10_000, 44_100, 44_100, 10_000));
+    assert!(!reached_limit(10_884, 48_000, 44_100, 10_000));
+    assert!(reached_limit(10_885, 48_000, 44_100, 10_000));
+}
+
+#[test]
+fn a_take_at_another_rate_is_cut_to_the_limit_after_resampling() {
+    let mut session = Session::single(generated(44_100, 44_100), "A");
+
+    let placed = place_wave_take(&mut session, generated(48_000, 48_000), 30_000, Some(10_000));
+
+    assert_eq!(placed, Ok(Span::between(30_000, 40_000)));
+    assert_eq!(session.frames(), 44_100);
+}
+
+#[test]
+fn shift_click_extends_from_the_far_edge() {
+    let mut s = wide(48_000);
+    s.selection = Some(Span::between(10_000, 20_000));
+
+    s.press_at(500.0, 1, true);
+    assert_eq!(s.selection, Some(Span::between(10_000, 24_000)));
+
+    s.press_at(100.0, 1, true);
+    assert_eq!(s.selection, Some(Span::between(4_800, 24_000)));
+}
+
+#[test]
+fn shift_click_with_nothing_selected_extends_from_the_cursor() {
+    let mut s = wide(48_000);
+    s.cursor = 9_600;
+
+    s.press_at(400.0, 1, true);
+    assert_eq!(s.selection, Some(Span::between(9_600, 19_200)));
+
+    s.drag_to(500.0);
+    assert_eq!(s.selection, Some(Span::between(9_600, 24_000)));
+}
+
+#[test]
+fn double_click_selects_the_visible_range() {
+    let mut s = wide(48_000);
+    s.zoom_at(0.0, 0.5);
+    s.scroll_by(250.0);
+
+    s.press_at(300.0, 2, false);
+    s.drag_to(900.0);
+
+    assert_eq!(s.selection, Some(Span::between(6_000, 30_000)));
+}
+
+#[test]
+fn triple_click_selects_the_whole_file() {
+    let mut s = wide(48_000);
+    s.zoom_at(0.0, 0.5);
+
+    s.press_at(300.0, 3, false);
+
+    assert_eq!(s.selection, Some(Span::between(0, 48_000)));
+}
+
+#[test]
+fn dragging_the_end_edge_moves_only_that_edge() {
+    let mut s = wide(48_000);
+    s.selection = Some(Span::between(10_000, 20_000));
+
+    s.grab_edge(Side::End);
+    s.drag_to(300.0);
+    assert_eq!(s.selection, Some(Span::between(10_000, 14_400)));
+
+    s.drag_to(100.0);
+    s.release_drag();
+    assert_eq!(s.selection, Some(Span::between(4_800, 10_000)));
+}
+
+#[test]
+fn dragging_the_start_edge_moves_only_that_edge() {
+    let mut s = wide(48_000);
+    s.selection = Some(Span::between(10_000, 20_000));
+
+    s.grab_edge(Side::Start);
+    s.drag_to(250.0);
+    assert_eq!(s.selection, Some(Span::between(12_000, 20_000)));
+
+    s.drag_to(500.0);
+    assert_eq!(s.selection, Some(Span::between(20_000, 24_000)));
+}
+
+#[test]
+fn dragging_past_the_right_edge_scrolls_the_view_at_most_48_points_a_move() {
+    let mut s = wide(48_000);
+    s.zoom_at(0.0, 0.5);
+    s.press_at(900.0, 1, false);
+
+    s.drag_to(2_000.0);
+
+    assert_eq!(s.viewport.start, 48.0 * 24.0);
+    assert_eq!(s.selection, Some(Span::between(21_600, 1_152 + 24_000)));
+}
+
+#[test]
+fn dragging_past_the_left_edge_scrolls_back() {
+    let mut s = wide(48_000);
+    s.zoom_at(0.0, 0.5);
+    s.scroll_by(500.0);
+    s.press_at(100.0, 1, false);
+
+    s.drag_to(-20.0);
+
+    assert_eq!(s.viewport.start, 12_000.0 - 20.0 * 24.0);
+    assert_eq!(s.selection, Some(Span::between(11_520, 14_400)));
+}
+
+#[test]
+fn crop_keeps_only_the_selection_and_one_undo_restores_the_file() {
+    let mut s = wide(48_000);
+    s.zoom_at(0.0, 0.5);
+    s.selection = Some(Span::between(12_000, 36_000));
+
+    s.crop();
+
+    assert_eq!((s.frames(), s.selection, s.cursor), (24_000, None, 0));
+    assert_eq!((s.viewport.start, s.viewport.frames_per_point, s.fit), (0.0, 24.0, true));
+    s.undo();
+    assert_eq!(s.frames(), 48_000);
+    assert!(!s.can_undo());
+}
+
+#[test]
+fn left_and_right_nudge_by_a_twentieth_of_the_view() {
+    let mut s = wide(48_000);
+    s.selection = Some(Span::between(10_000, 20_000));
+    s.cursor = 10_000;
+
+    s.nudge(true);
+    assert_eq!((s.cursor, s.selection), (12_400, None));
+
+    s.nudge(false);
+    s.nudge(false);
+    assert_eq!(s.cursor, 7_600);
+}
+
+#[test]
+fn nudging_stops_at_the_start_and_the_end() {
+    let mut s = wide(48_000);
+    s.cursor = 1_000;
+    s.nudge(false);
+    assert_eq!(s.cursor, 0);
+
+    s.cursor = 47_000;
+    s.nudge(true);
+    assert_eq!(s.cursor, 48_000);
+}
+
+#[test]
+fn escape_clears_the_selection_when_stopped() {
+    let mut s = wide(48_000);
+    s.selection = Some(Span::between(10_000, 20_000));
+
+    s.escape();
+
+    assert_eq!(s.selection, None);
+}
+
+#[test]
+fn escape_while_playing_stops_and_keeps_the_selection() {
+    let mut s = wide(48_000);
+    s.selection = Some(Span::between(10_000, 20_000));
+    s.toggle_play();
+
+    s.escape();
+
+    assert_eq!((s.playhead, s.selection), (None, Some(Span::between(10_000, 20_000))));
+}
+
+#[test]
+fn going_to_start_clears_the_selection_and_reveals_frame_zero() {
+    let mut s = wide(48_000);
+    s.zoom_at(0.0, 0.1);
+    s.scroll_by(800.0);
+    s.selection = Some(Span::between(30_000, 32_000));
+
+    s.go_to_start();
+
+    assert_eq!((s.cursor, s.selection, s.viewport.start), (0, None, 0.0));
+}
+
+#[test]
+fn scrubbing_moves_the_cursor_and_clears_the_selection() {
+    let mut s = wide(48_000);
+    s.selection = Some(Span::between(10_000, 20_000));
+
+    s.scrub(100.0, Phase::Down);
+    s.scrub(250.0, Phase::Move);
+    s.scrub(250.0, Phase::Up);
+
+    assert_eq!((s.cursor, s.selection, s.playhead), (12_000, None, None));
+}
+
+#[test]
+fn scrubbing_during_playback_resumes_from_the_new_point() {
+    let mut s = wide(48_000);
+    s.toggle_play();
+
+    s.scrub(100.0, Phase::Down);
+    let held = s.playhead;
+    s.scrub(250.0, Phase::Up);
+    let resumed = s.playhead;
+    s.stop();
+
+    assert_eq!((held, resumed), (None, Some(12_000)));
+}
+
+#[test]
+fn looping_turns_on_and_off() {
+    let mut s = wide(48_000);
+
+    s.toggle_loop();
+    assert!(s.looping);
+    s.toggle_loop();
+    assert!(!s.looping);
+}
+
+#[test]
+fn paste_into_a_blank_untitled_file_keeps_the_clipboards_rate_and_channels() {
+    let mut s = simulated();
+    let source = Session::single(Arc::new(Peaks::build(Arc::new(fm_studio_engine::AudioData::from_vecs(44_100, vec![vec![0.1; 44_100]])))), "B");
+    s.clipboard = Some(source.copy(Span::between(0, 44_100)));
+    s.new_file();
+
+    s.paste();
+
+    assert_eq!(s.fx.running, None);
+    let doc = s.doc.as_ref().expect("doc");
+    assert_eq!((doc.rate(), doc.session().channels, doc.frames()), (44_100, 1, 44_100));
+}
+
+#[test]
+fn paste_into_a_file_with_audio_still_resamples() {
+    let mut s = wide(4_800);
+    let source = Session::single(generated(44_100, 44_100), "B");
+    s.clipboard = Some(source.copy(Span::between(0, 44_100)));
+
+    s.paste();
+
+    assert_eq!(s.fx.running.as_deref(), Some("Paste"));
+}
+
+#[test]
+fn fit_stays_on_across_a_width_change_and_turns_off_after_a_zoom() {
+    let mut s = wide(48_000);
+
+    s.set_view_width(500.0);
+    assert_eq!((s.fit, s.viewport.frames_per_point), (true, 96.0));
+
+    s.zoom(0.5);
+    s.set_view_width(800.0);
+    assert!(!s.fit);
+    assert_eq!(s.viewport.frames_per_point, 48.0);
+}
+
+#[test]
+fn an_edit_refits_the_view_while_fit_is_on() {
+    let mut s = wide(48_000);
+    s.selection = Some(Span::between(0, 24_000));
+
+    s.delete();
+
+    assert_eq!(s.viewport.frames_per_point, 24.0);
+}
+
+#[test]
+fn scrolling_or_centering_turns_fit_off_and_fit_view_turns_it_back_on() {
+    let mut s = wide(48_000);
+    s.zoom_at(0.0, 0.5);
+    s.fit_view();
+    assert!(s.fit);
+
+    s.center_on(24_000.0);
+    assert!(!s.fit);
+    s.fit_view();
+    s.scroll_by(10.0);
+    assert!(!s.fit);
+}
+
+#[test]
+fn the_overview_marker_tracks_the_cursor_across_the_whole_file() {
+    let mut s = wide(48_000);
+    s.cursor = 12_000;
+
+    s.sync_live();
+
+    assert_eq!(s.live_overview.get(), [250.0, 0.0]);
 }

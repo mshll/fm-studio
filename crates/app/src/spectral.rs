@@ -53,6 +53,7 @@ struct Worker {
 
 pub struct Spectral {
     pub shown: bool,
+    pub wave_h: f32,
     shared: Arc<Shared>,
     range: u8,
     size: [f32; 2],
@@ -66,6 +67,7 @@ impl Spectral {
     pub fn new(shared: Arc<Shared>) -> Spectral {
         Spectral {
             shown: false,
+            wave_h: 0.0,
             shared,
             range: DEFAULT_RANGE,
             size: [0.0, 0.0],

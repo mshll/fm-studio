@@ -32,6 +32,10 @@ pub const METER_TRACK: Color = rgba(0x0f, 0x10, 0x12, 1.0);
 pub const SCRIM: Color = rgba(0x00, 0x00, 0x00, 0.45);
 pub const PANEL: Color = rgba(0x1d, 0x1f, 0x23, 1.0);
 pub const HANDLE: Color = rgba(0xe6, 0xe7, 0xea, 0.75);
+pub const SELECTION_EDGE: Color = rgba(0xff, 0xff, 0xff, 0.6);
+pub const OVERVIEW_BG: Color = rgba(0x13, 0x14, 0x16, 1.0);
+pub const WAVE_DIM: Color = rgba(0x2a, 0x9d, 0x66, 1.0);
+pub const GUIDE: Color = rgba(0xff, 0xff, 0xff, 0.06);
 pub const LABEL_SHADOW: Color = rgba(0x00, 0x00, 0x00, 0.85);
 
 pub const HEAT: [[u8; 3]; 8] = [
@@ -50,10 +54,13 @@ pub const PANEL_RADIUS: f32 = 10.0;
 pub const BAR_H: f32 = 44.0;
 pub const RULER_H: f32 = 24.0;
 pub const STATUS_H: f32 = 26.0;
+pub const OVERVIEW_H: f32 = 32.0;
+pub const GUTTER_W: f32 = 32.0;
 
 pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
 pub const LABEL: TextStyle = TextStyle::new(12.0, 500.0);
 pub const TITLE: TextStyle = TextStyle::new(14.0, 600.0);
 pub const SMALL: TextStyle = TextStyle { features: "'tnum' 1", ..TextStyle::new(11.0, 400.0) };
 pub const TIME: TextStyle = TextStyle { features: "'tnum' 1", tracking: -0.2, ..TextStyle::new(22.0, 500.0) };
+pub const BODY_SMALL: TextStyle = TextStyle::new(12.0, 400.0);
 pub const NUM: TextStyle = TextStyle { features: "'tnum' 1", ..TextStyle::new(12.0, 400.0) };

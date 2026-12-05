@@ -170,3 +170,32 @@ fn backspace_in_a_focused_field_keeps_the_audio() {
 
     assert_eq!(s.frames(), 1_000);
 }
+
+#[test]
+fn t_crops_and_l_loops_and_neither_saves() {
+    assert_eq!(command(&chord('t', false)), Some(Command::Crop));
+    assert_eq!(command(&chord('l', false)), Some(Command::Loop));
+    assert_eq!(command(&chord('t', true)), None);
+    assert_eq!(command(&chord('l', true)), None);
+}
+
+fn text(t: &str) -> KeyEvent {
+    plain(Key::Text(t.into()))
+}
+
+#[test]
+fn key_repeat_never_toggles_play_record_or_loop() {
+    let shift_space = KeyEvent { key: Key::Text(" ".into()), mods: Mods { shift: true, ..Mods::default() } };
+    for e in [text(" "), shift_space, text("l"), text("L"), chord('l', false)] {
+        assert!(ignores_repeat(&e, true), "{e:?}");
+        assert!(!ignores_repeat(&e, false), "{e:?}");
+    }
+}
+
+#[test]
+fn key_repeat_still_nudges() {
+    for key in [Key::Left, Key::Right] {
+        assert!(!ignores_repeat(&plain(key), true));
+    }
+    assert!(!ignores_repeat(&text("="), true));
+}

@@ -1,13 +1,15 @@
 use crate::app::{Doc, Mode, Pending, State, file_name};
 use crate::dialog::{self, Kind};
-use crate::editor::timecode;
+use crate::editor::{Side, timecode};
 use crate::handles::{self, Edge};
+use crate::icons::{self, Glyph};
 use crate::record::{self, METER_W, Target};
 use crate::wave::{self, WaveView};
 use crate::{dialog_view, multi, multi_view, sheet, theme};
+use fm_studio_engine::WavFormat;
 use rune::{
-    Cx, El, FileDialogOptions, KeyPlatform, Keybind, LineCap, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas,
-    canvas_with, col, el, memo, row, text,
+    Color, Cursor, Cx, El, FileDialogOptions, KeyPlatform, Keybind, LineCap, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent,
+    canvas, canvas_with, col, el, memo, row, text,
 };
 use std::sync::Arc;
 
@@ -16,11 +18,21 @@ const TICK_STEPS: [f64; 22] = [
     600.0, 900.0, 1800.0, 3600.0,
 ];
 const MIN_TICK_GAP: f64 = 90.0;
-const TOOLBAR_CLIPBOARD_MIN_W: f32 = 780.0;
-const TOOLBAR_DELETE_MIN_W: f32 = 840.0;
-const TOOLBAR_TIME_MIN_W: f32 = 1000.0;
+const ICON_BUTTON: f32 = 28.0;
+const EDGE_HIT: f32 = 8.0;
+const SCALE_H: f32 = 12.0;
+const SCALE_LABEL_W: f32 = 24.0;
+const INPUT_TICKS: [f32; 4] = [-48.0, -24.0, -12.0, 0.0];
+const PLAY_TICKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
+const PLAY_METER_H: f32 = 36.0;
+const DB_LABEL_HALF_H: f32 = 7.0;
+const TOOLBAR_UNDO_MIN_W: f32 = 660.0;
+const TOOLBAR_TIME_MIN_W: f32 = 820.0;
+const TOOLBAR_INPUT_MIN_W: f32 = 960.0;
 const TOOLBAR_ZOOM_MIN_W: f32 = 1120.0;
-const TOOLBAR_INPUT_MIN_W: f32 = 1260.0;
+const TOOLBAR_SPECTRAL_MIN_W: f32 = 1020.0;
+const TOOLBAR_CLIPBOARD_MIN_W: f32 = 1280.0;
+const TOOLBAR_DELETE_MIN_W: f32 = 1340.0;
 const TOOLBAR_MULTI_UNDO_MIN_W: f32 = 720.0;
 const TOOLBAR_MULTI_MIXDOWN_MIN_W: f32 = 780.0;
 const TOOLBAR_MULTI_SAVE_SESSION_MIN_W: f32 = 880.0;
@@ -41,9 +53,10 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         .on_layout(|s: &mut State, rect: [f32; 4]| s.window_w = rect[2])
         .child(toolbar(s))
         .child(hairline());
-    let page = match s.mode {
-        Mode::Waveform => page.child(ruler(s)).child(body(s)),
-        Mode::Multitrack => page.child(multi_view::body(s)),
+    let page = match (s.mode, &s.doc) {
+        (Mode::Waveform, Some(doc)) if s.opening.is_none() => page.child(body(s)).child(hairline()).child(play_meter(s, doc)),
+        (Mode::Waveform, _) => page.child(body(s)),
+        (Mode::Multitrack, _) => page.child(multi_view::body(s)),
     }
     .child(hairline())
     .child(status(s));
@@ -79,6 +92,52 @@ pub fn open_dialog(tx: &mut Tx) {
 
 fn hairline() -> El {
     el().w_full().h(1.0).fill(theme::HAIRLINE)
+}
+
+pub fn keycaps(spec: &str) -> Vec<String> {
+    let platform = KeyPlatform::current();
+    Keybind::new(spec).chords_on(platform).first().map(|c| c.keycaps_on(platform)).unwrap_or_default()
+}
+
+fn tip(e: El, name: &str, keys: Option<&str>) -> El {
+    let e = e.help(name);
+    match keys {
+        Some(spec) => e.help_keys(keycaps(spec)),
+        None => e,
+    }
+}
+
+fn shortcut_tip(e: El, spec: &str) -> El {
+    e.help(Keybind::new(spec).label())
+}
+
+fn icon_button(key: &str, label: &str, glyph: Glyph, color: Color, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let b = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .w(ICON_BUTTON)
+        .h(ICON_BUTTON)
+        .center()
+        .radius(theme::RADIUS)
+        .fill(theme::CONTROL)
+        .child(canvas(icons::glyph(glyph, if enabled { color } else { theme::INK_DIM })).w(icons::SIZE).h(icons::SIZE));
+    if !enabled {
+        return b.disabled(true);
+    }
+    b.focusable(true)
+        .keyboard_focus_only()
+        .hover_fill(theme::CONTROL_HOVER)
+        .press_fill(theme::CONTROL_PRESS)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            on(s, tx);
+            s.sync_title(tx);
+        })
+}
+
+fn toggle(b: El, on: bool) -> El {
+    let b = b.checked(on);
+    if on { b.fill(theme::CONTROL_PRESS) } else { b }
 }
 
 pub(crate) fn button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
@@ -119,6 +178,7 @@ pub struct Shown {
     pub time: bool,
     pub zoom: bool,
     pub input: bool,
+    pub spectral: bool,
 }
 
 pub fn shown(mode: Mode, width: f32) -> Shown {
@@ -126,12 +186,13 @@ pub fn shown(mode: Mode, width: f32) -> Shown {
     Shown {
         clipboard: wave && width >= TOOLBAR_CLIPBOARD_MIN_W,
         delete: wave && width >= TOOLBAR_DELETE_MIN_W,
-        undo: wave || width >= TOOLBAR_MULTI_UNDO_MIN_W,
+        undo: width >= if wave { TOOLBAR_UNDO_MIN_W } else { TOOLBAR_MULTI_UNDO_MIN_W },
         mixdown: !wave && width >= TOOLBAR_MULTI_MIXDOWN_MIN_W,
         save_session: !wave && width >= TOOLBAR_MULTI_SAVE_SESSION_MIN_W,
         time: width >= if wave { TOOLBAR_TIME_MIN_W } else { TOOLBAR_MULTI_TIME_MIN_W },
         zoom: width >= if wave { TOOLBAR_ZOOM_MIN_W } else { TOOLBAR_MULTI_ZOOM_MIN_W },
         input: width >= if wave { TOOLBAR_INPUT_MIN_W } else { TOOLBAR_MULTI_INPUT_MIN_W },
+        spectral: wave && width >= TOOLBAR_SPECTRAL_MIN_W,
     }
 }
 
@@ -141,7 +202,7 @@ fn toolbar(s: &State) -> El {
     let mut bar = row().key("toolbar").w_full().h(theme::BAR_H).px(12.0).gap(12.0).items_center();
     let file = file_button();
     bar = match s.mode {
-        Mode::Waveform => bar.child(group([file, button("save", "Save", s.can_save(), |s, tx| s.save(tx))]).key("file-group")),
+        Mode::Waveform => bar.child(group([file, edit_button(), save_button(s)]).key("file-group")),
         Mode::Multitrack => bar.child(file),
     };
     bar = bar.child(views(s)).child(transport(s, shown.time));
@@ -155,8 +216,8 @@ fn toolbar(s: &State) -> El {
             if shown.undo {
                 bar = bar.child(
                     group([
-                        button("undo", "Undo", s.multi.can_undo() && !recording, |s, _| multi::undo(s)),
-                        button("redo", "Redo", s.multi.can_redo() && !recording, |s, _| multi::redo(s)),
+                        shortcut_tip(button("undo", "Undo", s.multi.can_undo() && !recording, |s, _| multi::undo(s)), "mod+z"),
+                        shortcut_tip(button("redo", "Redo", s.multi.can_redo() && !recording, |s, _| multi::redo(s)), "mod+shift+z"),
                     ])
                     .key("history"),
                 );
@@ -164,21 +225,45 @@ fn toolbar(s: &State) -> El {
             bar.child(multi_view::toolbar(s, shown).key("multi-tools"))
         }
     };
-    if !shown.zoom || (s.mode == Mode::Waveform && s.doc.is_none()) {
+    if s.mode == Mode::Waveform && s.doc.is_none() {
         return bar;
     }
-    bar.child(el().key("spacer").grow(1.0)).child(group([
-        button("zoom-out", "−", true, |s, _| zoom(s, 2.0)),
-        button("zoom-in", "+", true, |s, _| zoom(s, 0.5)),
-        button("zoom-fit", "Fit", true, |s, _| match s.mode {
-            Mode::Waveform => {
-                let frames = s.frames();
-                s.viewport.fit(frames);
-            }
-            Mode::Multitrack => s.multi.fit(),
-        }),
+    match (shown.zoom, s.mode) {
+        (true, _) => bar.child(el().key("spacer").grow(1.0)).child(view_tools(s)),
+        (false, Mode::Waveform) if shown.spectral => bar.child(el().key("spacer").grow(1.0)).child(spectral_toggle(s)),
+        (false, _) => bar,
+    }
+}
+
+fn spectral_toggle(s: &State) -> El {
+    let color = if s.spectral.shown { theme::WAVE } else { theme::INK };
+    let spectral = icon_button("spectral-toggle", "Spectral display", Glyph::Spectral, color, true, |s, _| s.spectral.toggle());
+    tip(toggle(spectral, s.spectral.shown), "Spectral display", Some("shift+d"))
+}
+
+fn view_tools(s: &State) -> El {
+    let wave = s.mode == Mode::Waveform;
+    let zoom = group([
+        tip(icon_button("zoom-out", "Zoom out", Glyph::ZoomOut, theme::INK, true, |s, _| zoom(s, 2.0)), "Zoom out", Some("-")),
+        tip(icon_button("zoom-in", "Zoom in", Glyph::ZoomIn, theme::INK, true, |s, _| zoom(s, 0.5)), "Zoom in", Some("=")),
+        tip(
+            icon_button("zoom-fit", "Zoom to fit", Glyph::Fit, theme::INK, true, |s, _| match s.mode {
+                Mode::Waveform => s.fit_view(),
+                Mode::Multitrack => s.multi.fit(),
+            }),
+            "Zoom to fit",
+            wave.then_some("backslash"),
+        ),
     ])
-    .key("zoom"))
+    .key("zoom");
+    if !wave {
+        return zoom;
+    }
+    row().key("view-tools").gap(12.0).items_center().child(spectral_toggle(s)).child(zoom)
+}
+
+fn save_button(s: &State) -> El {
+    shortcut_tip(button("save", "Save", s.can_save(), |s, tx| s.save(tx)), "mod+s")
 }
 
 fn file_button() -> El {
@@ -186,6 +271,17 @@ fn file_button() -> El {
         tx.popup_menu(file_menu(s), "file", |s: &mut State, picked, tx| {
             if let Some(id) = picked {
                 file_command(s, id, tx);
+                s.sync_title(tx);
+            }
+        });
+    })
+}
+
+fn edit_button() -> El {
+    button("edit", "Edit", true, |s, tx| {
+        tx.popup_menu(edit_menu(s), "edit", |s: &mut State, picked, tx| {
+            if let Some(id) = picked {
+                edit_command(s, id);
                 s.sync_title(tx);
             }
         });
@@ -241,6 +337,41 @@ fn file_command(s: &mut State, id: &str, tx: &mut Tx) {
     }
 }
 
+pub fn edit_menu(s: &State) -> PopupMenu {
+    let selected = s.can_edit_selection();
+    let item = |id: &str, label: &str, enabled: bool, keys: &str| shortcut(PopupItem::new(id, label).enabled(enabled), keys);
+    PopupMenu::new()
+        .item(item("undo", "Undo", s.can_undo(), "mod+z"))
+        .item(item("redo", "Redo", s.can_redo(), "mod+shift+z"))
+        .separator()
+        .item(item("cut", "Cut", selected, "mod+x"))
+        .item(item("copy", "Copy", selected, "mod+c"))
+        .item(item("paste", "Paste", s.can_paste(), "mod+v"))
+        .item(item("delete", "Delete", selected, "delete"))
+        .separator()
+        .item(item("crop", "Crop", s.can_crop(), "mod+t"))
+        .item(item("select-all", "Select All", can_select_all(s), "mod+a"))
+}
+
+fn can_select_all(s: &State) -> bool {
+    s.doc.is_some() && !s.rec.is_recording()
+}
+
+fn edit_command(s: &mut State, id: &str) {
+    let selected = s.can_edit_selection();
+    match id {
+        "undo" if s.can_undo() => s.undo(),
+        "redo" if s.can_redo() => s.redo(),
+        "cut" if selected => s.cut(),
+        "copy" if selected => s.copy(),
+        "paste" if s.can_paste() => s.paste(),
+        "delete" if selected => s.delete(),
+        "crop" if s.can_crop() => s.crop(),
+        "select-all" if can_select_all(s) => s.select_all(),
+        _ => {}
+    }
+}
+
 fn zoom(s: &mut State, factor: f64) {
     match s.mode {
         Mode::Waveform => s.zoom(factor),
@@ -253,7 +384,7 @@ fn zoom(s: &mut State, factor: f64) {
 
 fn views(s: &State) -> El {
     let recording = s.rec.is_recording();
-    let segment = |key: &str, label: &str, mode: Mode| {
+    let segment = |key: &str, label: &str, mode: Mode, keys: &str| {
         let on = s.mode == mode;
         let b = el()
             .key(key)
@@ -265,6 +396,7 @@ fn views(s: &State) -> El {
             .items_center()
             .radius(theme::RADIUS - 2.0)
             .child(text(label.to_string()).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }));
+        let b = shortcut_tip(b, keys);
         match (on, recording) {
             (true, _) => b.fill(theme::CONTROL_PRESS),
             (false, true) => b.disabled(true),
@@ -288,8 +420,8 @@ fn views(s: &State) -> El {
         .items_center()
         .radius(theme::RADIUS)
         .fill(theme::CONTROL)
-        .child(segment("view-wave", "Waveform", Mode::Waveform))
-        .child(segment("view-multi", "Multitrack", Mode::Multitrack))
+        .child(segment("view-wave", "Waveform", Mode::Waveform, "8"))
+        .child(segment("view-multi", "Multitrack", Mode::Multitrack, "9"))
 }
 
 fn transport(s: &State, time: bool) -> El {
@@ -303,9 +435,20 @@ fn transport(s: &State, time: bool) -> El {
         Mode::Waveform => s.doc.as_ref().map(Doc::rate),
         Mode::Multitrack => s.multi.session().map(|x| x.rate),
     };
+    let to_start = icon_button("to-start", "Go to start", Glyph::ToStart, theme::INK, can_play && !recording, |s, _| match s.mode {
+        Mode::Waveform => s.go_to_start(),
+        Mode::Multitrack => s.multi.move_cursor(0),
+    });
+    let (glyph, label) = if running { (Glyph::Stop, "Stop") } else { (Glyph::Play, "Play") };
+    let play = icon_button("play", label, glyph, theme::INK, can_play || recording, |s, _| s.toggle_play());
+    let loop_on = icon_button("loop", "Loop", Glyph::Loop, if s.looping { theme::WAVE } else { theme::INK }, can_play, |s, _| {
+        s.toggle_loop();
+    });
     let mut items = vec![
-        button("play", if running { "Stop" } else { "Play" }, can_play || recording, |s, _| s.toggle_play()),
-        record_button(s),
+        tip(to_start, "Go to start", Some("home")),
+        tip(play, label, Some("space")),
+        tip(record_button(s), "Record", Some("shift+space")),
+        tip(toggle(loop_on, s.looping), "Loop", Some("mod+l")),
     ];
     if let Some(rate) = rate.filter(|_| time) {
         items.push(
@@ -323,29 +466,8 @@ fn transport(s: &State, time: bool) -> El {
 fn record_button(s: &State) -> El {
     let recording = s.rec.is_recording();
     let enabled = recording || s.can_record();
-    let dot = el().w(8.0).h(8.0).radius(4.0).fill(if enabled { theme::RECORD } else { theme::INK_DIM });
-    let label = text("Record").font(theme::LABEL).color(if enabled { theme::INK } else { theme::INK_DIM });
-    let b = el()
-        .key("record")
-        .role("button")
-        .label("Record")
-        .checked(recording)
-        .h(28.0)
-        .px(10.0)
-        .gap(6.0)
-        .items_center()
-        .radius(theme::RADIUS)
-        .fill(if recording { theme::RECORD_ACTIVE } else { theme::CONTROL })
-        .child(dot)
-        .child(label);
-    if !enabled {
-        return b.disabled(true);
-    }
-    b.focusable(true)
-        .keyboard_focus_only()
-        .hover_fill(if recording { theme::RECORD_ACTIVE } else { theme::CONTROL_HOVER })
-        .press_fill(theme::CONTROL_PRESS)
-        .on_press_tx(|s: &mut State, tx: &mut Tx| s.toggle_record(tx))
+    let b = icon_button("record", "Record", Glyph::Record, theme::RECORD, enabled, |s, tx| s.toggle_record(tx)).checked(recording);
+    if recording { b.fill(theme::RECORD_ACTIVE).hover_fill(theme::RECORD_ACTIVE) } else { b }
 }
 
 fn input_meter(s: &State) -> El {
@@ -362,6 +484,7 @@ fn input_meter(s: &State) -> El {
         .hover_fill(theme::CONTROL_HOVER)
         .focusable(true)
         .keyboard_focus_only()
+        .help("Input")
         .child(text(s.rec.shown_name(s.audio).to_string()).font(theme::SMALL).color(theme::INK_DIM).truncate())
         .child(text("▾").font(theme::SMALL).color(theme::INK_DIM))
         .on_press_tx(|s: &mut State, tx: &mut Tx| {
@@ -385,9 +508,24 @@ fn input_meter(s: &State) -> El {
         .key("input-meter")
         .label("Input level")
         .range_value(f64::from(s.rec.meter()[0]), 0.0, 1.0)
-        .gap(3.0)
+        .gap(2.0)
         .child(picker)
         .child(row().gap(4.0).items_center().child(bars).child(clip))
+        .child(meter_scale(&INPUT_TICKS, METER_W))
+}
+
+fn meter_scale(ticks: &[f32], width: f32) -> El {
+    ticks.iter().fold(el().w(width).h(SCALE_H), |scale, &db| {
+        let x = record::meter_frac(10f32.powf(db / 20.0)) * width;
+        let label = text(format!("{db}").replace('-', "−")).font(theme::SMALL).color(theme::INK_DIM);
+        let slot = row().w(SCALE_LABEL_W).h(SCALE_H).items_center();
+        let slot = if x + SCALE_LABEL_W / 2.0 > width {
+            slot.justify_end().absolute(width - SCALE_LABEL_W, 0.0)
+        } else {
+            slot.justify_center().absolute((x - SCALE_LABEL_W / 2.0).max(0.0), 0.0)
+        };
+        scale.child(slot.child(label))
+    })
 }
 
 fn input_menu(s: &State) -> PopupMenu {
@@ -418,17 +556,20 @@ fn edit_groups(s: &State, shown: Shown) -> El {
     let selected = s.can_edit_selection();
     let mut clipboard = Vec::new();
     if shown.clipboard {
-        clipboard.push(button("cut", "Cut", selected, |s, _| s.cut()));
-        clipboard.push(button("copy", "Copy", selected, |s, _| s.copy()));
-        clipboard.push(button("paste", "Paste", s.can_paste(), |s, _| s.paste()));
+        clipboard.push(shortcut_tip(button("cut", "Cut", selected, |s, _| s.cut()), "mod+x"));
+        clipboard.push(shortcut_tip(button("copy", "Copy", selected, |s, _| s.copy()), "mod+c"));
+        clipboard.push(shortcut_tip(button("paste", "Paste", s.can_paste(), |s, _| s.paste()), "mod+v"));
     }
     if shown.delete {
-        clipboard.push(button("delete", "Delete", selected, |s, _| s.delete()));
+        clipboard.push(shortcut_tip(button("delete", "Delete", selected, |s, _| s.delete()), "delete"));
     }
-    let mut edit = row().key("edit").gap(12.0).items_center().child(group([
-        button("undo", "Undo", s.can_undo(), |s, _| s.undo()),
-        button("redo", "Redo", s.can_redo(), |s, _| s.redo()),
-    ]));
+    let mut edit = row().key("edit-tools").gap(12.0).items_center();
+    if shown.undo {
+        edit = edit.child(group([
+            shortcut_tip(button("undo", "Undo", s.can_undo(), |s, _| s.undo()), "mod+z"),
+            shortcut_tip(button("redo", "Redo", s.can_redo(), |s, _| s.redo()), "mod+shift+z"),
+        ]));
+    }
     if !clipboard.is_empty() {
         edit = edit.child(group(clipboard));
     }
@@ -446,9 +587,15 @@ fn effects_button(s: &State) -> El {
     })
 }
 
-fn ruler(s: &State) -> El {
-    let mut r = el().key("ruler").w_full().h(theme::RULER_H).clip_soft(0.0);
-    let Some(doc) = &s.doc else { return r };
+// Adapted from Howl (MIT, Copyright (c) 2026 Ryan Vogel): apps/howl/src/view.rs
+fn ruler(s: &State, doc: &Doc) -> El {
+    let mut r = el()
+        .key("ruler")
+        .w_full()
+        .h(theme::RULER_H)
+        .clip_soft(0.0)
+        .cursor(Cursor::Pointer)
+        .on_drag(|s: &mut State, d: &mut rune::Drag, _| s.scrub(d.x, d.phase));
     let rate = f64::from(doc.rate());
     let v = &s.viewport;
     let step = TICK_STEPS
@@ -488,14 +635,7 @@ fn body(s: &State) -> El {
         .grow(1.0)
         .min_h(0.0)
         .fill(theme::LANE)
-        .on_layout(|s: &mut State, rect: [f32; 4]| {
-            let first = s.viewport.width <= 1.0;
-            s.viewport.width = rect[2];
-            if first {
-                let frames = s.frames();
-                s.viewport.fit(frames);
-            }
-        })
+        .on_layout(|s: &mut State, rect: [f32; 4]| s.set_view_width(rect[2]))
         .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], tx: &mut Tx| {
             if let Some(p) = paths.first() {
                 s.request(Pending::Open(p.clone()), tx);
@@ -507,8 +647,79 @@ fn body(s: &State) -> El {
         (None, None, None) => area
             .center()
             .child(text(empty_hint(KeyPlatform::current())).font(theme::BODY).color(theme::INK_DIM)),
-        (Some(doc), None, _) => area.child(waveform(s, doc)),
+        (Some(doc), None, _) => {
+            let column = col()
+                .key("wave-column")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .child(overview(s, doc))
+                .child(ruler(s, doc))
+                .child(area.child(waveform(s, doc)));
+            row().key("wave-body").w_full().grow(1.0).min_h(0.0).child(column).child(gutter(s, doc))
+        }
     }
+}
+
+// Adapted from Howl (MIT, Copyright (c) 2026 Ryan Vogel): apps/howl/src/view.rs
+fn overview(s: &State, doc: &Doc) -> El {
+    let v = &s.viewport;
+    let session = doc.session().clone();
+    let version = (Arc::as_ptr(&session) as usize, v.width.to_bits());
+    let shape = memo("overview-shape", version, move || {
+        canvas_with(move |size, scale| wave::overview(&session, size, scale)).w_full().h_full()
+    });
+    let mut strip = el()
+        .key("overview")
+        .w_full()
+        .h(theme::OVERVIEW_H)
+        .fill(theme::OVERVIEW_BG)
+        .clip_soft(0.0)
+        .cursor(Cursor::Pointer)
+        .on_drag(|s: &mut State, d: &mut rune::Drag, _| {
+            let frame = f64::from(d.x.clamp(0.0, d.w) / d.w.max(1.0)) * s.frames() as f64;
+            s.center_on(frame);
+        })
+        .child(shape);
+    let frames = doc.frames();
+    if !s.fit && frames > 0 {
+        let x = |frame: f64| (frame / frames as f64) as f32 * v.width;
+        let w = (x(v.start + v.visible()) - x(v.start)).max(3.0);
+        let a = x(v.start).min(v.width - w);
+        strip = strip.child(el().key("overview-window").absolute(a, 0.0).w(w).h(theme::OVERVIEW_H).fill(theme::SELECTION));
+    }
+    strip.child(
+        el().key("overview-head").w(1.0).h(theme::OVERVIEW_H).fill(theme::PLAYHEAD).absolute(0.0, 0.0).live_offset(&s.live_overview),
+    )
+}
+
+// Adapted from Howl (MIT, Copyright (c) 2026 Ryan Vogel): apps/howl/src/view.rs
+fn gutter(s: &State, doc: &Doc) -> El {
+    let channels = doc.session().channels.max(1);
+    let wave_h = s.spectral.wave_h;
+    let lane_h = wave_h / channels as f32;
+    let mut scale = el().key("db-scale").w(theme::GUTTER_W).h(wave_h);
+    for c in (0..channels).filter(|_| lane_h > 0.0) {
+        for (y, label) in wave::db_marks(lane_h) {
+            scale = scale.child(
+                row()
+                    .w(theme::GUTTER_W)
+                    .h(DB_LABEL_HALF_H * 2.0)
+                    .pr(4.0)
+                    .items_center()
+                    .justify_end()
+                    .absolute(0.0, c as f32 * lane_h + y - DB_LABEL_HALF_H)
+                    .child(text(label).font(theme::SMALL).color(theme::INK_DIM)),
+            );
+        }
+    }
+    col()
+        .key("gutter")
+        .w(theme::GUTTER_W)
+        .h_full()
+        .clip_soft(0.0)
+        .child(el().h(theme::OVERVIEW_H + theme::RULER_H))
+        .child(scale)
 }
 
 const WAVE_SHARE: f32 = 0.4;
@@ -521,43 +732,85 @@ fn waveform(s: &State, doc: &Doc) -> El {
         v.start.to_bits(),
         v.frames_per_point.to_bits(),
         v.width.to_bits(),
-        s.selection.map(|x| (x.start, x.end)),
         s.spectral.shown,
     );
-    let wave = WaveView { session: session.clone(), viewport: v.clone(), selection: s.selection };
+    let wave = WaveView { session: session.clone(), viewport: v.clone() };
     let lanes = memo("wave-lanes", version, move || {
         canvas_with(move |size, scale| wave::shape(&wave, size, scale)).w_full().h_full()
     });
+    let measure = |s: &mut State, rect: [f32; 4]| s.spectral.wave_h = rect[3];
     let marker = el().key("marker").w(1.0).h_full().fill(theme::PLAYHEAD).absolute(0.0, 0.0).live_offset(&s.live_marker);
-    let area = el().key("wave-canvas").w_full().h_full();
-    let area = if s.spectral.shown {
-        let top = wave_overlays(s, doc, el().key("wave-pane").w_full().h_frac(WAVE_SHARE).child(lanes));
-        area.child(col().w_full().h_full().child(top).child(hairline()).child(crate::spectral::pane(s, doc)))
-    } else {
-        wave_overlays(s, doc, area.child(lanes))
-    };
+    let pane = el().key("wave-pane").w_full().on_layout(measure).child(lanes);
+    let pane = if s.spectral.shown { pane.h_frac(WAVE_SHARE) } else { pane.h_full() };
+    let panes = col().w_full().h_full().child(wave_overlays(s, doc, selection_band(s, pane)));
+    let panes = if s.spectral.shown { panes.child(hairline()).child(crate::spectral::pane(s, doc)) } else { panes };
+    let area = selection_edges(s, el().key("wave-canvas").w_full().h_full().child(panes));
+    let area = if s.can_apply_effect() { area.child(fade_handle(s, Edge::In)).child(fade_handle(s, Edge::Out)) } else { area };
     area.child(marker)
-        .on_drag(|s: &mut State, d: &mut rune::Drag, _| match d.phase {
-            Phase::Down => s.press_at(d.x),
+        .on_drag(|s: &mut State, d: &mut rune::Drag, tx: &mut Tx| match d.phase {
+            Phase::Down => s.press_at(d.x, d.clicks, tx.mods().shift),
             Phase::Move => s.drag_to(d.x),
             Phase::Up => {
                 s.drag_to(d.x);
-                s.drag_anchor = None;
+                s.release_drag();
             }
         })
         .on_wheel(|s: &mut State, e: WheelEvent, _| {
-            let frames = s.frames();
             if e.mods.shift || e.dx.abs() > e.dy.abs() {
-                let d = if e.dx != 0.0 { e.dx } else { e.dy };
-                s.viewport.scroll_by(-d, frames);
+                s.scroll_by(-if e.dx != 0.0 { e.dx } else { e.dy });
             } else if e.precise && !e.mods.cmd {
-                s.viewport.scroll_by(-e.dy, frames);
+                s.scroll_by(-e.dy);
             } else {
-                let factor = if e.dy > 0.0 { 0.8 } else { 1.25 };
-                s.viewport.zoom_at(e.x, factor, frames);
+                s.zoom_at(e.x, if e.dy > 0.0 { 0.8 } else { 1.25 });
             }
             true
         })
+}
+
+fn selection_band(s: &State, area: El) -> El {
+    let Some(selection) = s.selection else { return area };
+    let viewport = s.viewport.clone();
+    area.child(
+        canvas_with(move |size, scale| wave::band(Some(selection), &viewport, size, 1.0 / scale))
+            .key("selection")
+            .w_full()
+            .h_full()
+            .absolute(0.0, 0.0),
+    )
+}
+
+// Adapted from Howl (MIT, Copyright (c) 2026 Ryan Vogel): apps/howl/src/view.rs
+fn selection_edges(s: &State, mut area: El) -> El {
+    let Some(sel) = s.selection else { return area };
+    let v = &s.viewport;
+    let edges = [("selection-start", "Selection start", Side::Start, sel.start), ("selection-end", "Selection end", Side::End, sel.end)];
+    for (key, label, side, frame) in edges {
+        let x = v.x_of(frame as f64);
+        if x < -EDGE_HIT / 2.0 || x > v.width + EDGE_HIT / 2.0 {
+            continue;
+        }
+        area = area.child(
+            el().key(key)
+                .role("slider")
+                .label(label)
+                .pin(Some(x - EDGE_HIT / 2.0), Some(0.0), None, Some(0.0))
+                .w(EDGE_HIT)
+                .cursor(Cursor::ResizeEw)
+                .on_drag(move |s: &mut State, d: &mut rune::Drag, _| match d.phase {
+                    Phase::Down => {
+                        d.data = x;
+                        s.grab_edge(side);
+                    }
+                    Phase::Move => s.drag_to(d.data + d.dx),
+                    Phase::Up => {
+                        s.drag_to(d.data + d.dx);
+                        s.release_drag();
+                    }
+                })
+                .child(el().pin(Some(EDGE_HIT / 2.0 - 0.5), Some(0.0), None, Some(0.0)).w(1.0).fill(theme::SELECTION_EDGE)),
+        );
+    }
+    area
 }
 
 fn wave_overlays(s: &State, doc: &Doc, mut area: El) -> El {
@@ -578,10 +831,24 @@ fn wave_overlays(s: &State, doc: &Doc, mut area: El) -> El {
             canvas_with(move |size, _| wave::fade_shape(&drag, frames, &viewport, size)).w_full().h_full().absolute(0.0, 0.0),
         );
     }
-    if s.can_apply_effect() {
-        area = area.child(fade_handle(s, Edge::In)).child(fade_handle(s, Edge::Out));
-    }
     area
+}
+
+fn play_meter(s: &State, doc: &Doc) -> El {
+    let width = (s.viewport.width - 24.0).max(0.0);
+    let bar = |c: usize| {
+        el().w(width).h(5.0).radius(1.0).fill(theme::CONTROL).child(
+            el().w_full().h_full().radius(1.0).fill(theme::WAVE).origin(0.0, 0.5).live_w_frac(&s.play_meter[c]),
+        )
+    };
+    let bars = (0..doc.session().channels.clamp(1, 2)).fold(col().gap(3.0), |bars, c| bars.child(bar(c)));
+    row()
+        .key("play-meter")
+        .label("Playback level")
+        .w_full()
+        .h(PLAY_METER_H)
+        .items_center()
+        .child(col().px(12.0).gap(3.0).child(bars).child(meter_scale(&PLAY_TICKS, width)))
 }
 
 fn fade_handle(s: &State, edge: Edge) -> El {
@@ -639,8 +906,11 @@ fn status(s: &State) -> El {
         };
         bar = bar
             .child(text(format!("{} Hz", rate)).font(theme::NUM).color(theme::INK_DIM))
-            .child(text(channels).font(theme::NUM).color(theme::INK_DIM))
-            .child(text(timecode(session.frames(), rate)).font(theme::NUM).color(theme::INK_DIM));
+            .child(text(channels).font(theme::NUM).color(theme::INK_DIM));
+        if let Some(format) = s.doc.as_ref().and_then(|d| d.format).filter(|_| s.mode == Mode::Waveform) {
+            bar = bar.child(text(bit_depth(format)).font(theme::BODY_SMALL).color(theme::INK_DIM));
+        }
+        bar = bar.child(text(timecode(session.frames(), rate)).font(theme::NUM).color(theme::INK_DIM));
         if let Some(p) = &s.player {
             bar = bar.child(text(p.device.clone()).font(theme::NUM).color(theme::INK_DIM).truncate());
         }
@@ -699,6 +969,15 @@ fn status_button(key: &str, label: &str, on: fn(&mut State, &mut Tx)) -> El {
         .press_fill(theme::CONTROL_PRESS)
         .on_press_tx(on)
         .child(text(label.to_string()).font(theme::SMALL).color(theme::INK))
+}
+
+pub fn bit_depth(format: WavFormat) -> &'static str {
+    match format {
+        WavFormat::Int16 => "16-bit",
+        WavFormat::Int24 => "24-bit",
+        WavFormat::Int32 => "32-bit",
+        WavFormat::Float32 => "32-bit float",
+    }
 }
 
 pub fn empty_hint(platform: KeyPlatform) -> String {

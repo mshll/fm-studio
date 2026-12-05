@@ -15,10 +15,12 @@ pub enum Command {
     SaveAs,
     NewFile,
     Split,
+    Crop,
+    Loop,
 }
 
 pub fn command(e: &KeyEvent) -> Option<Command> {
-    let c = ['o', 'a', 'x', 'c', 'v', 'z', 's', 'n', 'k'].into_iter().find(|c| e.is_command(*c))?;
+    let c = ['o', 'a', 'x', 'c', 'v', 'z', 's', 'n', 'k', 't', 'l'].into_iter().find(|c| e.is_command(*c))?;
     match (c, e.mods.shift) {
         ('z', true) => Some(Command::Redo),
         ('s', true) => Some(Command::SaveAs),
@@ -31,8 +33,22 @@ pub fn command(e: &KeyEvent) -> Option<Command> {
         ('v', false) => Some(Command::Paste),
         ('z', false) => Some(Command::Undo),
         ('k', false) => Some(Command::Split),
+        ('t', false) => Some(Command::Crop),
+        ('l', false) => Some(Command::Loop),
         (_, false) => Some(Command::Save),
     }
+}
+
+pub fn is_toggle(e: &KeyEvent) -> bool {
+    match &e.key {
+        Key::Text(t) => t == " " || (t.eq_ignore_ascii_case("l") && !e.mods.shift),
+        Key::Command(_) => e.is_command('l') && !e.mods.shift,
+        _ => false,
+    }
+}
+
+pub fn ignores_repeat(e: &KeyEvent, repeat: bool) -> bool {
+    repeat && is_toggle(e)
 }
 
 pub fn is_delete(e: &KeyEvent, typing: bool) -> bool {

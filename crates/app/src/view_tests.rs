@@ -76,11 +76,13 @@ fn toolbar_items(name: &str, width: f32) -> Vec<(String, [f32; 4], bool)> {
 
 fn breakpoints() -> Vec<f32> {
     let edges = [
+        TOOLBAR_UNDO_MIN_W,
         TOOLBAR_CLIPBOARD_MIN_W,
         TOOLBAR_DELETE_MIN_W,
         TOOLBAR_TIME_MIN_W,
         TOOLBAR_ZOOM_MIN_W,
         TOOLBAR_INPUT_MIN_W,
+        TOOLBAR_SPECTRAL_MIN_W,
         TOOLBAR_MULTI_UNDO_MIN_W,
         TOOLBAR_MULTI_MIXDOWN_MIN_W,
         TOOLBAR_MULTI_SAVE_SESSION_MIN_W,
@@ -88,7 +90,7 @@ fn breakpoints() -> Vec<f32> {
         TOOLBAR_MULTI_ZOOM_MIN_W,
         TOOLBAR_MULTI_INPUT_MIN_W,
     ];
-    [640.0, 700.0, 820.0, 960.0, 1060.0, 1180.0, 1400.0].into_iter().chain(edges.into_iter().map(|w| w - 1.0)).collect()
+    [640.0, 700.0, 820.0, 960.0, 1060.0, 1180.0, 1280.0, 1400.0].into_iter().chain(edges.into_iter().map(|w| w - 1.0)).collect()
 }
 
 #[test]
@@ -98,7 +100,8 @@ fn the_toolbar_fits_every_width_and_keeps_the_view_switch() {
             toolbar_items(name, 3000.0).into_iter().filter(|(_, _, b)| *b).map(|(k, r, _)| (k, r[2])).collect();
         for width in breakpoints() {
             let items = toolbar_items(name, width);
-            for key in ["file", "views", "view-wave", "view-multi", "play", "record"] {
+            let edit = if name == "record" { &["edit"][..] } else { &[] };
+            for key in ["file", "views", "view-wave", "view-multi", "to-start", "play", "record", "loop"].iter().chain(edit) {
                 assert!(items.iter().any(|(k, _, _)| k == key), "{name} at {width} pt lacks {key}");
             }
             for (key, rect, _) in &items {
@@ -118,8 +121,9 @@ fn narrow_windows_drop_controls_that_the_file_menu_or_a_shortcut_still_reach() {
     let wide = shown(Mode::Multitrack, 1400.0);
     assert!(wide.undo && wide.mixdown && wide.save_session && wide.time && wide.zoom && wide.input);
     let wave = shown(Mode::Waveform, 640.0);
-    assert!(wave.undo && !wave.clipboard && !wave.delete);
-    assert!(shown(Mode::Waveform, 1260.0).input);
+    assert!(!wave.undo && !wave.clipboard && !wave.delete && !wave.time && !wave.zoom && !wave.input);
+    let default = shown(Mode::Waveform, 1280.0);
+    assert!(default.undo && default.time && default.input && default.zoom && default.clipboard && !default.delete);
 }
 
 #[test]
@@ -139,10 +143,175 @@ fn the_status_bar_names_the_version_with_nothing_open() {
 }
 
 #[test]
-fn every_file_menu_shortcut_parses() {
-    for keys in ["mod+shift+n", "mod+o", "mod+s", "mod+shift+s"] {
+fn every_menu_and_tooltip_shortcut_parses() {
+    let menus = ["mod+shift+n", "mod+o", "mod+s", "mod+shift+s", "mod+z", "mod+shift+z", "mod+x", "mod+c", "mod+v", "delete", "mod+t", "mod+a"];
+    let tips = ["home", "space", "shift+space", "mod+l", "-", "=", "backslash", "shift+d", "8", "9"];
+    for keys in menus.into_iter().chain(tips) {
         assert!(keys.parse::<rune::Shortcut>().is_ok(), "{keys}");
+        assert!(!keycaps(keys).is_empty(), "{keys}");
     }
+}
+
+fn loaded(seconds: usize) -> State {
+    let mut s = State::new();
+    s.audio = crate::app::AudioMode::Simulated;
+    let data = fm_studio_engine::AudioData::from_vecs(48_000, vec![vec![0.0; 48_000 * seconds]; 2]);
+    s.load_generated("A.wav", Arc::new(fm_studio_engine::Peaks::build(Arc::new(data))));
+    s
+}
+
+fn enabled(menu: &PopupMenu) -> Vec<&str> {
+    ["undo", "redo", "cut", "copy", "paste", "delete", "crop", "select-all"]
+        .into_iter()
+        .filter(|id| menu.find(id).expect("item").is_enabled())
+        .collect()
+}
+
+#[test]
+fn the_edit_menu_offers_select_all_on_a_file_and_selection_edits_once_a_range_is_selected() {
+    let mut s = loaded(1);
+    assert_eq!(enabled(&edit_menu(&s)), ["select-all"]);
+    s.selection = Some(crate::editor::Selection::between(0, 4_800));
+    assert_eq!(enabled(&edit_menu(&s)), ["cut", "copy", "delete", "crop", "select-all"]);
+}
+
+#[test]
+fn the_edit_menu_has_nothing_to_select_without_a_file_or_while_recording() {
+    assert!(!edit_menu(&State::new()).find("select-all").expect("item").is_enabled());
+    let mut s = scene("record");
+    assert!(!edit_menu(&s).find("select-all").expect("item").is_enabled());
+    s.stop();
+}
+
+#[test]
+fn bit_depth_names_each_wav_format() {
+    assert_eq!(
+        [WavFormat::Int16, WavFormat::Int24, WavFormat::Int32, WavFormat::Float32].map(bit_depth),
+        ["16-bit", "24-bit", "32-bit", "32-bit float"]
+    );
+}
+
+fn rect(els: &[rune::ElementInfo], key: &str) -> [f32; 4] {
+    els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect
+}
+
+fn laid_out(s: State, size: (f32, f32)) -> rune::Runtime<State> {
+    let mut rt = rune::Runtime::new(s, view, size, rune::Env::new(true, 1.0));
+    for t in [0.0, 1.0, 2.0] {
+        rt.frame(t);
+    }
+    rt
+}
+
+#[test]
+fn overview_ruler_and_wave_area_share_the_view_width_with_the_gutter_to_their_right() {
+    let mut rt = laid_out(loaded(2), (1280.0, 760.0));
+    let els = rt.elements();
+    let wave = rect(&els, "wave");
+    assert_eq!(wave[2], rt.state.viewport.width);
+    for key in ["overview", "ruler"] {
+        let r = rect(&els, key);
+        assert_eq!((r[0], r[2]), (wave[0], wave[2]), "{key}");
+    }
+    let gutter = rect(&els, "gutter");
+    assert_eq!((gutter[0], gutter[2]), (wave[0] + wave[2], theme::GUTTER_W));
+    assert_eq!(gutter[0] + gutter[2], 1280.0);
+    assert_eq!(rect(&els, "db-scale")[1], wave[1]);
+    rt.state.stop();
+}
+
+fn settle(rt: &mut rune::Runtime<State>) -> Vec<rune::ElementInfo> {
+    for t in [3.0, 4.0, 5.0] {
+        rt.frame(t);
+    }
+    rt.elements()
+}
+
+#[test]
+fn the_gutter_follows_the_spectral_toggle_and_scales_only_the_waveform_pane() {
+    let mut rt = laid_out(loaded(2), (1280.0, 760.0));
+    let full = rect(&rt.elements(), "wave");
+    click(&mut rt, "spectral-toggle");
+    let els = settle(&mut rt);
+    assert!(rt.state.spectral.shown);
+    let (pane, scale) = (rect(&els, "wave-pane"), rect(&els, "db-scale"));
+    assert_eq!((scale[1], scale[3]), (pane[1], pane[3]));
+    assert!(pane[3] < full[3] * 0.5);
+    click(&mut rt, "spectral-toggle");
+    let els = settle(&mut rt);
+    let scale = rect(&els, "db-scale");
+    assert_eq!((scale[1], scale[3]), (full[1], full[3]));
+    rt.state.stop();
+}
+
+#[test]
+fn the_overview_marks_the_visible_window_unless_the_view_fits() {
+    let mut s = loaded(10);
+    s.fit = true;
+    let mut rt = laid_out(s, (1280.0, 760.0));
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("overview-window")));
+    rt.state.stop();
+    let mut s = loaded(10);
+    s.fit = false;
+    s.viewport.width = 1280.0 - theme::GUTTER_W;
+    s.viewport.frames_per_point = 48_000.0 * 10.0 / f64::from(s.viewport.width) / 4.0;
+    s.viewport.start = 48_000.0 * 5.0;
+    let mut rt = laid_out(s, (1280.0, 760.0));
+    let els = rt.elements();
+    let (strip, window) = (rect(&els, "overview"), rect(&els, "overview-window"));
+    assert!((window[0] - strip[0] - strip[2] * 0.5).abs() < 0.5);
+    assert!((window[2] - strip[2] * 0.25).abs() < 0.5);
+    rt.state.stop();
+}
+
+#[test]
+fn pressing_a_selection_edge_keeps_the_selection() {
+    let mut s = loaded(2);
+    s.selection = Some(crate::editor::Selection::between(24_000, 72_000));
+    let mut rt = laid_out(s, (1280.0, 760.0));
+    click(&mut rt, "selection-start");
+    assert!(rt.state.selection.is_some());
+    rt.state.stop();
+}
+
+#[test]
+fn a_selection_gets_a_drag_handle_on_each_edge() {
+    let mut rt = laid_out(loaded(2), (1280.0, 760.0));
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("selection-start")));
+    rt.state.stop();
+    let mut s = loaded(2);
+    s.selection = Some(crate::editor::Selection::between(24_000, 72_000));
+    let mut rt = laid_out(s, (1280.0, 760.0));
+    let els = rt.elements();
+    let v = rt.state.viewport.clone();
+    let wave = rect(&els, "wave");
+    for (key, frame) in [("selection-start", 24_000.0), ("selection-end", 72_000.0)] {
+        let r = rect(&els, key);
+        assert_eq!(r[2], EDGE_HIT);
+        assert!((r[0] + r[2] / 2.0 - wave[0] - v.x_of(frame)).abs() < 0.5, "{key}");
+        assert_eq!((r[1], r[3]), (wave[1], wave[3]));
+    }
+    rt.state.stop();
+}
+
+#[test]
+fn transport_tooltips_name_the_shortcut() {
+    let mut rt = laid_out(loaded(1), (1280.0, 760.0));
+    let els = rt.elements();
+    let help = |key: &str| els.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.help.clone()).unwrap_or_default();
+    for (key, spec) in [("to-start", "home"), ("play", "space"), ("record", "shift+space"), ("loop", "mod+l"), ("zoom-fit", "backslash")] {
+        for cap in keycaps(spec) {
+            assert!(help(key).contains(&cap), "{key}: {:?} lacks {cap}", help(key));
+        }
+    }
+    rt.state.stop();
+}
+
+#[test]
+fn the_input_meter_labels_fit_inside_the_toolbar() {
+    let items = toolbar_items("record", 1280.0);
+    let meter = items.iter().find(|(k, _, _)| k == "input-meter").expect("input meter inside the toolbar").1;
+    assert!(meter[3] <= theme::BAR_H);
 }
 
 #[test]
