@@ -90,7 +90,7 @@ fn breakpoints() -> Vec<f32> {
         TOOLBAR_MULTI_ZOOM_MIN_W,
         TOOLBAR_MULTI_INPUT_MIN_W,
     ];
-    [640.0, 700.0, 820.0, 960.0, 1060.0, 1180.0, 1280.0, 1400.0].into_iter().chain(edges.into_iter().map(|w| w - 1.0)).collect()
+    [640.0, 700.0, 820.0, 960.0, 1060.0, 1180.0, 1280.0, 1400.0].into_iter().chain(edges.into_iter().flat_map(|w| [w - 1.0, w])).collect()
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn the_toolbar_fits_every_width_and_keeps_the_view_switch() {
             toolbar_items(name, 3000.0).into_iter().filter(|(_, _, b)| *b).map(|(k, r, _)| (k, r[2])).collect();
         for width in breakpoints() {
             let items = toolbar_items(name, width);
-            let edit = if name == "record" { &["edit", "favorites"][..] } else { &[] };
+            let edit = if name == "record" { &["edit"][..] } else { &[] };
             for key in ["file", "views", "view-wave", "view-multi", "to-start", "play", "record", "loop"].iter().chain(edit) {
                 assert!(items.iter().any(|(k, _, _)| k == key), "{name} at {width} pt lacks {key}");
             }
@@ -123,7 +123,7 @@ fn narrow_windows_drop_controls_that_the_file_menu_or_a_shortcut_still_reach() {
     let wave = shown(Mode::Waveform, 640.0);
     assert!(!wave.undo && !wave.clipboard && !wave.delete && !wave.time && !wave.zoom && !wave.input);
     let default = shown(Mode::Waveform, 1280.0);
-    assert!(default.undo && default.time && default.input && default.zoom && !default.clipboard && !default.delete);
+    assert!(default.undo && default.time && default.input && default.zoom && default.clipboard && !default.delete);
 }
 
 #[test]
@@ -363,10 +363,52 @@ fn auto_duck_buttons_name_enter_and_escape() {
 }
 
 #[test]
-fn the_favorites_tooltip_names_alt_and_the_digit_range() {
-    let helps = helps(loaded(1), 1280.0);
-    for cap in crate::favorites::shortcut_keys() {
-        assert!(helps["favorites"].contains(&cap), "{:?} lacks {cap}", helps["favorites"]);
+fn the_default_window_shows_the_clipboard_and_no_favorites_button() {
+    let items = toolbar_items("record", 1280.0);
+    for key in ["cut", "copy", "paste"] {
+        assert!(items.iter().any(|(k, _, _)| k == key), "record at 1280 pt lacks {key}");
     }
-    assert_eq!(crate::favorites::shortcut_keys().last().map(String::as_str), Some("1–9"));
+    assert!(items.iter().all(|(k, _, _)| k != "favorites"));
+}
+
+fn with_favorites(mut s: State, names: &[&str]) -> State {
+    s.settings.favorites = names
+        .iter()
+        .map(|name| crate::settings::Favorite { name: (*name).into(), chain: fm_studio_engine::Chain { steps: vec![crate::dialog::Values::of(Kind::Amplify)] } })
+        .collect();
+    s
+}
+
+#[test]
+fn the_effects_menu_ends_with_a_favorites_submenu() {
+    let s = with_favorites(loaded(1), &["Voice", "Music"]);
+    let menu = effects_menu(&s);
+    for id in ["favorite-0", "favorite-1", "new-favorite", "edit-favorites", Kind::Amplify.id()] {
+        assert!(menu.find(id).is_some_and(PopupItem::is_enabled), "{id}");
+    }
+    let alt_1: rune::Shortcut = "alt+1".parse().expect("alt+1");
+    assert_eq!(menu.find("favorite-0").and_then(PopupItem::key_equivalent_shortcut), Some(&alt_1));
+    let Some(rune::PopupEntry::Submenu { title, .. }) = menu.entries().last() else { panic!("last entry is not a submenu") };
+    assert_eq!(title, "Favorites");
+}
+
+#[test]
+fn edit_favorites_is_off_in_the_effects_menu_with_no_favorites() {
+    let s = loaded(1);
+    assert!(!effects_menu(&s).find("edit-favorites").expect("item").is_enabled());
+    assert!(effects_menu(&s).find("new-favorite").expect("item").is_enabled());
+}
+
+#[test]
+fn an_effects_command_routes_favorites_and_effects() {
+    let mut s = with_favorites(loaded(1), &["Voice"]);
+    effects_command(&mut s, "edit-favorites");
+    assert_eq!(s.sheets.open, Some(sheet::Open::Favorites));
+    sheet::close(&mut s);
+    effects_command(&mut s, Kind::Amplify.id());
+    assert!(s.dialog.is_some());
+    s.dialog = None;
+    effects_command(&mut s, "favorite-0");
+    assert!(s.fx.busy());
+    s.stop();
 }
