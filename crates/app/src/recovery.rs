@@ -88,7 +88,7 @@ type Sources = Arc<Mutex<Vec<(Weak<Peaks>, PathBuf)>>>;
 #[derive(Default)]
 struct Landing {
     epoch: u64,
-    landed: bool,
+    landed: Option<Arc<Peaks>>,
 }
 
 pub struct Recovery {
@@ -157,7 +157,7 @@ impl Recovery {
     pub fn start_take(&mut self, meta: &TakeMeta) -> io::Result<()> {
         let mut landing = self.landing.lock().unwrap_or_else(PoisonError::into_inner);
         landing.epoch += 1;
-        landing.landed = false;
+        landing.landed = None;
         self.take = Some(meta.clone());
         self.force = true;
         describe_take(&self.dir, meta)
@@ -183,7 +183,7 @@ impl Recovery {
             log::warn!("recovery: could not describe the landed take: {e}");
         }
         self.keep_backup(take, path);
-        self.landing.lock().unwrap_or_else(PoisonError::into_inner).landed = true;
+        self.landing.lock().unwrap_or_else(PoisonError::into_inner).landed = Some(take.clone());
         self.force = true;
     }
 
@@ -250,7 +250,7 @@ impl Recovery {
         let landing = self.landing.clone();
         let landed = {
             let landing = landing.lock().unwrap_or_else(PoisonError::into_inner);
-            landing.landed.then_some(landing.epoch)
+            landing.landed.is_some().then_some(landing.epoch)
         };
         let (busy, writing, failed) = (self.busy.clone(), self.writing.clone(), self.failed.clone());
         std::thread::spawn(move || {
@@ -335,8 +335,8 @@ fn describe_take(dir: &Path, meta: &TakeMeta) -> io::Result<()> {
 
 fn forget_landed(dir: &Path, landing: &Mutex<Landing>, written: Option<u64>) {
     let mut landing = landing.lock().unwrap_or_else(PoisonError::into_inner);
-    if landing.landed && written.is_none_or(|epoch| epoch == landing.epoch) {
-        landing.landed = false;
+    if landing.landed.is_some() && written.is_none_or(|epoch| epoch == landing.epoch) {
+        landing.landed = None;
         remove(&dir.join(TAKE_META));
     }
 }
