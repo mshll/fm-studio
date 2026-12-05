@@ -55,32 +55,56 @@ fn mean(powers: &[f64]) -> f64 {
 }
 
 pub fn loudness(session: &Session, span: Span) -> f64 {
-    let channels = session.channels.max(1);
-    let step = (f64::from(session.rate) / 10.0).round().max(1.0) as usize;
-    let mut filters = vec![(shelf(session.rate), high_pass(session.rate)); channels];
-    let mut segments = Vec::new();
-    let (mut sum, mut filled) = (0.0, 0);
-    blocks(session, span, |block| {
-        for frame in block.chunks_exact(channels) {
-            for (x, (s, h)) in frame.iter().zip(&mut filters) {
+    let mut meter = LoudnessMeter::new(session.rate, session.channels);
+    blocks(session, span, |block| meter.push(block));
+    meter.lufs()
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LoudnessMeter {
+    step: usize,
+    filters: Vec<(Stage, Stage)>,
+    segments: Vec<f64>,
+    sum: f64,
+    filled: usize,
+}
+
+impl LoudnessMeter {
+    pub(crate) fn new(rate: u32, channels: usize) -> LoudnessMeter {
+        LoudnessMeter {
+            step: (f64::from(rate) / 10.0).round().max(1.0) as usize,
+            filters: vec![(shelf(rate), high_pass(rate)); channels.max(1)],
+            segments: Vec::new(),
+            sum: 0.0,
+            filled: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, interleaved: &[f32]) {
+        for frame in interleaved.chunks_exact(self.filters.len()) {
+            for (x, (s, h)) in frame.iter().zip(&mut self.filters) {
                 let y = h.process(s.process(f64::from(*x)));
-                sum += y * y;
+                self.sum += y * y;
             }
-            filled += 1;
-            if filled == step {
-                segments.push(sum);
-                (sum, filled) = (0.0, 0);
+            self.filled += 1;
+            if self.filled == self.step {
+                self.segments.push(self.sum);
+                (self.sum, self.filled) = (0.0, 0);
             }
         }
-    });
-    let powers: Vec<f64> = segments.windows(4).map(|w| w.iter().sum::<f64>() / (4 * step) as f64).collect();
-    let loud: Vec<f64> = powers.iter().copied().filter(|&p| to_lufs(p) > ABSOLUTE_GATE).collect();
-    if loud.is_empty() {
-        return f64::NEG_INFINITY;
     }
-    let gate = to_lufs(mean(&loud)) + RELATIVE_GATE;
-    let gated: Vec<f64> = loud.into_iter().filter(|&p| to_lufs(p) > gate).collect();
-    if gated.is_empty() { f64::NEG_INFINITY } else { to_lufs(mean(&gated)) }
+
+    pub(crate) fn lufs(&self) -> f64 {
+        let step = self.step;
+        let powers: Vec<f64> = self.segments.windows(4).map(|w| w.iter().sum::<f64>() / (4 * step) as f64).collect();
+        let loud: Vec<f64> = powers.iter().copied().filter(|&p| to_lufs(p) > ABSOLUTE_GATE).collect();
+        if loud.is_empty() {
+            return f64::NEG_INFINITY;
+        }
+        let gate = to_lufs(mean(&loud)) + RELATIVE_GATE;
+        let gated: Vec<f64> = loud.into_iter().filter(|&p| to_lufs(p) > gate).collect();
+        if gated.is_empty() { f64::NEG_INFINITY } else { to_lufs(mean(&gated)) }
+    }
 }
 
 #[cfg(test)]

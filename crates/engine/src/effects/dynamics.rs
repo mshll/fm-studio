@@ -111,7 +111,7 @@ impl Effect for Compressor {
 }
 
 #[derive(Debug, Clone, Default)]
-struct Lookahead {
+pub(super) struct Lookahead {
     input: f32,
     ceiling: f32,
     release: f32,
@@ -128,7 +128,7 @@ struct Lookahead {
 }
 
 impl Lookahead {
-    fn new(limiter: &Limiter, rate: u32, channels: usize) -> Lookahead {
+    pub(super) fn new(limiter: &Limiter, rate: u32, channels: usize) -> Lookahead {
         let len = ((limiter.lookahead_ms.max(0.0) * 0.001 * rate as f32).round() as usize).max(1);
         Lookahead {
             input: db_to_gain(limiter.input_gain_db),
@@ -147,7 +147,7 @@ impl Lookahead {
         }
     }
 
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.needs.len()
     }
 
@@ -180,6 +180,15 @@ impl Lookahead {
         self.frame += 1;
         self.gain.min(delayed)
     }
+
+    pub(super) fn limit(&mut self, need: f32, block: &mut Planar, i: usize) {
+        let gain = self.step(need);
+        for (c, line) in self.lines.iter_mut().enumerate().take(block.channels()) {
+            let v = &mut block.channel_mut(c)[i];
+            *v = std::mem::replace(&mut line[self.at], *v * self.input) * gain;
+        }
+        self.at = (self.at + 1) % self.needs.len();
+    }
 }
 
 impl Effect for Limiter {
@@ -206,12 +215,7 @@ impl Effect for Limiter {
             } else {
                 1.0
             };
-            let gain = state.step(need);
-            for (c, line) in state.lines.iter_mut().enumerate().take(block.channels()) {
-                let v = &mut block.channel_mut(c)[i];
-                *v = std::mem::replace(&mut line[state.at], *v * state.input) * gain;
-            }
-            state.at = (state.at + 1) % state.needs.len();
+            state.limit(need, block, i);
         }
     }
 }
