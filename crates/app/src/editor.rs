@@ -1,5 +1,11 @@
 pub use fm_studio_engine::Span as Selection;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Start,
+    End,
+}
+
 pub const MIN_FRAMES_PER_POINT: f64 = 1.0 / 32.0;
 
 #[derive(Debug, Clone, PartialEq)]

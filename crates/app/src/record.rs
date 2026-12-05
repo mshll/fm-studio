@@ -14,7 +14,7 @@ pub const METER_W: f32 = 120.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
-    Wave { doc: u64, at: u64 },
+    Wave { doc: u64, at: u64, limit: Option<u64> },
     Multi { at: u64, tracks: Vec<usize> },
 }
 

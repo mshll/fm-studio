@@ -9,6 +9,7 @@ mod dialog_view;
 mod editor;
 mod fx;
 mod handles;
+mod icons;
 mod keys;
 mod multi;
 mod multi_view;
@@ -84,6 +85,9 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.dialog.is_some() {
         return false;
     }
+    if keys::ignores_repeat(e, tx.key_repeat()) {
+        return true;
+    }
     if keys::delete_key(s, e) {
         return true;
     }
@@ -99,8 +103,11 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Command::NewFile => s.request(Pending::NewFile, tx),
         Command::Split => return false,
         _ if s.rec.is_recording() => return false,
+        Command::Loop => s.toggle_loop(),
         Command::SelectAll => s.select_all(),
         _ if s.doc.is_none() => return false,
+        Command::Crop if s.mode == Mode::Waveform => s.crop(),
+        Command::Crop => return false,
         Command::Cut => s.cut(),
         Command::Copy => s.copy(),
         Command::Paste => s.paste(),
@@ -126,13 +133,18 @@ fn handle_plain_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if t.eq_ignore_ascii_case("d") && e.mods.shift && s.mode == Mode::Waveform => s.spectral.toggle(),
         _ if s.doc.is_none() && s.mode == Mode::Waveform => return false,
         _ if space => s.toggle_play(),
+        Key::Text(t) if t.eq_ignore_ascii_case("l") && !e.mods.shift && !keys::typing(s) => s.toggle_loop(),
         Key::Text(t) if t.eq_ignore_ascii_case("p") && e.mods.shift && s.mode == Mode::Waveform => s.capture_noise_print(),
         _ if s.mode == Mode::Multitrack => return false,
         Key::Text(t) if t == "=" => s.zoom(0.5),
         Key::Text(t) if t == "-" => s.zoom(2.0),
-        Key::Home => s.move_cursor(0),
+        Key::Text(t) if t == "\\" => s.fit_view(),
+        Key::Left | Key::Right if keys::typing(s) => return false,
+        Key::Left => s.nudge(false),
+        Key::Right => s.nudge(true),
+        Key::Home => s.go_to_start(),
         Key::End => s.move_cursor(s.frames()),
-        Key::Escape => s.selection = None,
+        Key::Escape => s.escape(),
         _ => return false,
     }
     true

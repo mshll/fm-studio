@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::State;
+use fm_studio_engine::{AudioData, Span};
 
 fn peak(min: f32, max: f32) -> Peak {
     Peak { min, max }
@@ -59,7 +61,7 @@ fn audio_the_ring_dropped_is_reported_in_milliseconds() {
     let mut rec = Rec::new();
     let (recorder, mut push) = Recorder::manual(1_000, 1);
     rec.recorder = Some(recorder);
-    rec.start(Target::Wave { doc: 1, at: 0 }, None).expect("start");
+    rec.start(Target::Wave { doc: 1, at: 0, limit: None }, None).expect("start");
     push.push(&[0.1; 5_000]);
     let stopped = rec.stop();
     assert_eq!(stopped.problem.as_deref(), Some("5000 ms of audio was lost"));
@@ -70,7 +72,7 @@ fn a_clean_take_reports_no_problem() {
     let mut rec = Rec::new();
     let (recorder, mut push) = Recorder::manual(1_000, 1);
     rec.recorder = Some(recorder);
-    rec.start(Target::Wave { doc: 1, at: 0 }, None).expect("start");
+    rec.start(Target::Wave { doc: 1, at: 0, limit: None }, None).expect("start");
     push.push(&[0.1; 500]);
     let stopped = rec.stop();
     assert_eq!(stopped.problem, None);
@@ -82,7 +84,7 @@ fn a_drop_shorter_than_a_millisecond_is_still_reported() {
     let mut rec = Rec::new();
     let (recorder, mut push) = Recorder::manual(48_000, 1);
     rec.recorder = Some(recorder);
-    rec.start(Target::Wave { doc: 1, at: 0 }, None).expect("start");
+    rec.start(Target::Wave { doc: 1, at: 0, limit: None }, None).expect("start");
     push.push(&vec![0.1; 48_000 * 4 + 10]);
     let stopped = rec.stop();
     assert_eq!(stopped.problem.as_deref(), Some("4001 ms of audio was lost"));
@@ -93,7 +95,7 @@ fn lost_audio_is_counted_at_the_device_rate() {
     let mut rec = Rec::new();
     let (recorder, mut push) = Recorder::manual_at(1_000, 2_000, 1);
     rec.recorder = Some(recorder);
-    rec.start(Target::Wave { doc: 1, at: 0 }, None).expect("start");
+    rec.start(Target::Wave { doc: 1, at: 0, limit: None }, None).expect("start");
     push.push(&[0.1; 5_000]);
     let stopped = rec.stop();
     assert_eq!(stopped.problem.as_deref(), Some("5000 ms of audio was lost"));
@@ -108,4 +110,36 @@ fn an_input_opened_at_another_rate_reopens_at_its_own_rate() {
 
     assert_eq!(rec.rate(), Some(48_000));
     rec.close();
+}
+
+fn recording_over(selection: Span, doc_rate: u32, device_rate: u32, pushed: usize) -> State {
+    let mut s = State::new();
+    s.audio = AudioMode::Simulated;
+    let audio = AudioData::from_vecs(doc_rate, vec![vec![0.25; doc_rate as usize]]);
+    s.load_generated("A.wav", Arc::new(Peaks::build(Arc::new(audio))));
+    s.selection = Some(selection);
+    let (recorder, mut push) = Recorder::manual_at(device_rate, doc_rate, 1);
+    s.rec.recorder = Some(recorder);
+    s.rec.requested = Some(doc_rate);
+    s.record();
+    assert_eq!(s.rec.target, Some(Target::Wave { doc: 1, at: selection.start, limit: Some(selection.len()) }));
+    push.push(&vec![0.5; pushed]);
+    s.finish_record();
+    s
+}
+
+#[test]
+fn record_over_a_selection_stops_at_the_selection_end_and_keeps_it_selected() {
+    let s = recording_over(Span::between(40_000, 46_000), 48_000, 48_000, 20_000);
+
+    assert_eq!(s.selection, Some(Span::between(40_000, 46_000)));
+    assert_eq!(s.frames(), 48_000);
+}
+
+#[test]
+fn record_over_a_selection_through_a_rate_conversion_is_cut_in_document_frames() {
+    let s = recording_over(Span::between(30_000, 40_000), 44_100, 48_000, 48_000);
+
+    assert_eq!(s.selection, Some(Span::between(30_000, 40_000)));
+    assert_eq!(s.frames(), 44_100);
 }

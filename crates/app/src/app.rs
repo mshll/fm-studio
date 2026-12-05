@@ -1,15 +1,18 @@
 use crate::dialog::{Dialog, Kind};
-use crate::editor::{Selection, Viewport, timecode};
+use crate::editor::{Selection, Side, Viewport, timecode};
 use crate::fx::{self, Done, Fx, Job, Outcome, Work};
 use crate::handles::{self, Edge, FadeDrag};
 use crate::multi::{self, Multi};
-use crate::record::{Rec, Target};
+use crate::record::{Rec, Target, meter_frac};
 use crate::spectral::Spectral;
 use crate::recovery::{self, MultiMeta, Recovered, Recovery, TakeMeta, TakeTarget, WaveMeta, Want};
 use crate::settings::{self, Settings};
 use crate::sheet::{self, Sheets};
 use crate::update::{self, Update};
-use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, QuitResponse, TextEdit, Tx, Waker};
+use rune::{
+    CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, Phase, QuitResponse, TextEdit, Tx,
+    Waker,
+};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -25,6 +28,7 @@ pub const NEW_FILE_RATE: u32 = 48_000;
 pub const UNTITLED: &str = "Untitled";
 const RECOVERED_TAKE: &str = "Recovered take.wav";
 const EMPTY_SECONDS: f64 = 30.0;
+const AUTO_SCROLL: f32 = 48.0;
 
 pub struct Doc {
     pub id: u64,
@@ -150,6 +154,10 @@ pub struct State {
     pub shared: Arc<Shared>,
     pub live_marker: Live<[f32; 2]>,
     pub live_time: LiveText,
+    pub live_overview: Live<[f32; 2]>,
+    pub play_meter: [Live<f32>; 2],
+    pub looping: bool,
+    pub fit: bool,
     pub mode: Mode,
     pub audio: AudioMode,
     pub multi: Multi,
@@ -171,6 +179,7 @@ pub struct State {
     recovered_from: Option<PathBuf>,
     launch: Option<PathBuf>,
     pub announce: Option<Announce>,
+    resume_scrub: Option<bool>,
     skip_doc: Option<(Pending, Option<Arc<Session>>)>,
     title: String,
     next_id: u64,
@@ -197,6 +206,10 @@ impl State {
             shared,
             live_marker: Live::new([0.0, 0.0]),
             live_time: LiveText::new(timecode(0, 1)),
+            live_overview: Live::new([-10.0, 0.0]),
+            play_meter: [Live::new(0.0), Live::new(0.0)],
+            looping: false,
+            fit: true,
             mode: Mode::Waveform,
             audio: if rune::is_headless() { AudioMode::Simulated } else { AudioMode::Device },
             multi: Multi::new(),
@@ -217,6 +230,7 @@ impl State {
             recovered_from: None,
             launch: None,
             announce: None,
+            resume_scrub: None,
             skip_doc: None,
             title: title(None),
             next_id: 0,
@@ -256,7 +270,7 @@ impl State {
         let Recovered { mut wave, mut multi, take, mut problems } = recovery::read(dir);
         if let Some((peaks, meta)) = take {
             let placed = match (meta.target, &mut wave, &mut multi) {
-                (TakeTarget::Waveform, Some((session, _)), _) => place_wave_take(session, peaks, meta.at).map(|_| ()),
+                (TakeTarget::Waveform, Some((session, _)), _) => place_wave_take(session, peaks, meta.at, None).map(|_| ()),
                 (TakeTarget::Multitrack, _, Some((session, _))) => {
                     multi::place_take(session, peaks, meta.at, &meta.tracks, meta.latency_ms).map(|_| ())
                 }
@@ -287,7 +301,7 @@ impl State {
             self.opening = None;
             self.selection = None;
             self.cursor = 0;
-            self.viewport.fit(self.frames());
+            self.fit_view();
         }
         if let Some((session, meta)) = multi {
             self.multi.restore(session, meta.path);
@@ -519,12 +533,22 @@ impl State {
             self.end_preview();
             changed = true;
         }
+        if self.take_full() {
+            self.finish_record();
+            changed = true;
+        }
         if self.rec.is_recording() {
             changed |= self.follow_recording();
         } else if let (Some(player), Some(_)) = (&self.player, self.playhead) {
             let frames = self.view_frames();
             if player.is_playing() {
                 let at = player.position().min(frames);
+                if self.mode == Mode::Waveform {
+                    let peaks = player.meter();
+                    for (live, peak) in self.play_meter.iter().zip(peaks) {
+                        live.set(meter_frac(peak));
+                    }
+                }
                 self.playhead = Some(at);
                 let viewport = self.view_mut();
                 let before = viewport.start;
@@ -538,6 +562,12 @@ impl State {
         self.sync_ticking();
         self.sync_live();
         changed
+    }
+
+    fn take_full(&self) -> bool {
+        let Some(Target::Wave { limit: Some(limit), .. }) = self.rec.target else { return false };
+        let (Some(input), Some(doc)) = (self.rec.rate(), self.doc.as_ref()) else { return false };
+        reached_limit(self.rec.recorded(), input, doc.rate(), limit)
     }
 
     fn follow_recording(&mut self) -> bool {
@@ -592,6 +622,12 @@ impl State {
         let x = viewport.x_of(self.marker() as f64);
         self.live_marker.set([if (0.0..=viewport.width).contains(&x) { x } else { -10.0 }, 0.0]);
         self.live_time.set(timecode(self.marker(), rate));
+        let frames = self.frames();
+        let overview = match self.mode {
+            Mode::Waveform if frames > 0 => ((self.marker() as f64 / frames as f64) as f32 * self.viewport.width).min(self.viewport.width - 1.0),
+            _ => -10.0,
+        };
+        self.live_overview.set([overview, 0.0]);
     }
 
     fn view_frames(&self) -> u64 {
@@ -651,7 +687,7 @@ impl State {
         self.doc = Some(Doc { id: self.next_id, name, path: opened.path, document, format: opened.format });
         self.selection = None;
         self.cursor = 0;
-        self.viewport.fit(self.frames());
+        self.fit_view();
     }
 
     pub fn request(&mut self, action: Pending, tx: &mut Tx) {
@@ -912,6 +948,14 @@ impl State {
     }
 
     pub fn paste(&mut self) {
+        if let (Some(doc), Some(clipboard)) = (self.ready(), &self.clipboard)
+            && doc.is_blank()
+            && (clipboard.rate, clipboard.channels) != (doc.rate(), doc.session().channels)
+        {
+            let (rate, channels) = (clipboard.rate, clipboard.channels);
+            self.new_doc(rate, channels);
+            self.fit = true;
+        }
         let target = self.span();
         let (Some(doc), Some(clipboard)) = (self.ready(), &self.clipboard) else { return };
         if clipboard.rate != doc.rate() {
@@ -982,8 +1026,12 @@ impl State {
         let span = Span::between(span.start.min(frames), span.end.min(frames));
         self.selection = (!span.is_empty()).then_some(span);
         self.cursor = span.start;
-        self.viewport.clamp(frames);
-        self.viewport.reveal(self.cursor, frames);
+        if self.fit && frames > 0 {
+            self.viewport.fit(frames);
+        } else {
+            self.viewport.clamp(frames);
+            self.viewport.reveal(self.cursor, frames);
+        }
     }
 
     pub fn toggle_play(&mut self) {
@@ -995,23 +1043,33 @@ impl State {
             self.stop();
             return;
         }
-        let (session, from) = match self.mode {
+        let (session, selection, cursor) = match self.mode {
             Mode::Waveform => match &self.doc {
-                Some(doc) => (doc.session().clone(), self.selection.map_or(self.cursor, |s| s.start)),
+                Some(doc) => (doc.session().clone(), self.selection, self.cursor),
                 None => return,
             },
             Mode::Multitrack => match self.multi.session() {
-                Some(session) => (session.clone(), self.multi.selection.map_or(self.multi.cursor, |s| s.start)),
+                Some(session) => (session.clone(), self.multi.selection, self.multi.cursor),
                 None => return,
             },
         };
-        let from = if from >= session.frames() { 0 } else { from };
+        let Some(plan) = play_plan(session.frames(), selection, cursor, self.looping) else { return };
+        if plan.selected {
+            match self.mode {
+                Mode::Waveform => self.cursor = plan.span.start,
+                Mode::Multitrack => self.multi.cursor = plan.span.start,
+            }
+        }
         self.ensure_player(session.rate);
         let Some(player) = &mut self.player else { return };
         player.set_session(session);
-        player.play(from);
-        self.playhead = Some(from);
+        player.play_span(plan.from, plan.span, plan.looping);
+        self.playhead = Some(plan.from);
         self.sync_ticking();
+    }
+
+    fn is_playing(&self) -> bool {
+        self.playhead.is_some() && !self.rec.is_recording()
     }
 
     pub fn new_file(&mut self) {
@@ -1038,6 +1096,7 @@ impl State {
         self.cursor = 0;
         self.viewport.start = 0.0;
         self.viewport.frames_per_point = f64::from(rate) * EMPTY_SECONDS / f64::from(self.viewport.width.max(1.0));
+        self.fit = false;
     }
 
     pub fn toggle_record(&mut self, tx: &mut Tx) {
@@ -1076,8 +1135,10 @@ impl State {
         self.stop();
         let backup = self.backup();
         let Some(doc) = &self.doc else { return Ok(()) };
-        let at = self.selection.map_or(self.cursor, |s| s.start).min(doc.frames());
-        self.rec.start(Target::Wave { doc: doc.id, at }, backup)?;
+        let selection = self.selection.filter(|s| !s.is_empty() && s.start < doc.frames());
+        let at = selection.map_or(self.cursor, |s| s.start).min(doc.frames());
+        let limit = selection.map(|s| s.end.min(doc.frames()) - s.start);
+        self.rec.start(Target::Wave { doc: doc.id, at, limit }, backup)?;
         self.note_take(TakeTarget::Waveform, at, Vec::new());
         self.playhead = Some(at);
         Ok(())
@@ -1121,7 +1182,7 @@ impl State {
             None
         });
         match (stopped.target, &take) {
-            (Some(Target::Wave { doc, at }), Some(take)) => self.place_take(doc, take.clone(), at),
+            (Some(Target::Wave { doc, at, limit }), Some(take)) => self.place_take(doc, take.clone(), at, limit),
             (Some(Target::Multi { at, tracks }), Some(take)) => multi::add_recording(self, take.clone(), at, &tracks),
             _ => {}
         }
@@ -1144,10 +1205,10 @@ impl State {
         self.sync_ticking();
     }
 
-    fn place_take(&mut self, id: u64, take: Arc<Peaks>, at: u64) {
+    fn place_take(&mut self, id: u64, take: Arc<Peaks>, at: u64, limit: Option<u64>) {
         let Some(doc) = self.doc.as_ref().filter(|d| d.id == id) else { return };
         let mut next = Session::clone(doc.session());
-        match place_wave_take(&mut next, take, at) {
+        match place_wave_take(&mut next, take, at, limit) {
             Ok(span) => self.commit(next, span),
             Err(e) => self.error = Some(e),
         }
@@ -1370,19 +1431,165 @@ impl State {
 
     fn finish_playback(&mut self) {
         self.playhead = None;
+        self.play_meter.iter().for_each(|m| {
+            m.set(0.0);
+        });
         self.sync_ticking();
     }
 
-    pub fn press_at(&mut self, x: f32) {
+    pub fn press_at(&mut self, x: f32, clicks: u32, shift: bool) {
         let frame = self.frame_at(x);
-        self.drag_anchor = Some(frame);
-        self.cursor = frame;
-        self.selection = None;
+        self.drag_anchor = None;
+        match clicks {
+            0 | 1 if shift => {
+                let anchor = match self.selection.filter(|s| !s.is_empty()) {
+                    Some(s) if frame.abs_diff(s.start) < frame.abs_diff(s.end) => s.end,
+                    Some(s) => s.start,
+                    None => self.cursor,
+                };
+                self.drag_anchor = Some(anchor);
+                self.select_between(anchor, frame);
+            }
+            0 | 1 => {
+                self.drag_anchor = Some(frame);
+                self.cursor = frame;
+                self.selection = None;
+            }
+            2 => {
+                let frames = self.frames();
+                let start = (self.viewport.start.max(0.0).round() as u64).min(frames);
+                let end = ((self.viewport.start + self.viewport.visible()).round() as u64).min(frames);
+                self.select_between(start, end);
+            }
+            _ => self.select_all(),
+        }
+    }
+
+    pub fn grab_edge(&mut self, side: Side) {
+        let Some(s) = self.selection.filter(|s| !s.is_empty()) else { return };
+        self.drag_anchor = Some(match side {
+            Side::Start => s.end,
+            Side::End => s.start,
+        });
+    }
+
+    pub fn release_drag(&mut self) {
+        self.drag_anchor = None;
+    }
+
+    pub fn scrub(&mut self, x: f32, phase: Phase) {
+        if self.mode != Mode::Waveform || self.doc.is_none() || self.rec.is_recording() {
+            return;
+        }
+        if phase == Phase::Down {
+            self.resume_scrub = Some(self.playhead.is_some());
+            self.stop();
+        }
+        self.move_cursor(self.frame_at(x));
+        if phase == Phase::Up && self.resume_scrub.take() == Some(true) {
+            self.toggle_play();
+        }
+    }
+
+    pub fn nudge(&mut self, right: bool) {
+        let step = ((self.viewport.visible() / 20.0).round() as u64).max(1);
+        let to = if right { self.cursor.saturating_add(step) } else { self.cursor.saturating_sub(step) };
+        self.move_cursor(to);
+    }
+
+    pub fn escape(&mut self) {
+        if self.is_playing() {
+            self.stop();
+        } else {
+            self.selection = None;
+        }
+    }
+
+    pub fn toggle_loop(&mut self) {
+        self.looping = !self.looping;
+        if self.is_playing()
+            && let Some(p) = &mut self.player
+        {
+            p.set_looping(self.looping);
+        }
+    }
+
+    pub fn go_to_start(&mut self) {
+        if self.rec.is_recording() {
+            return;
+        }
+        let playing = self.is_playing();
+        self.move_cursor(0);
+        if playing {
+            self.stop();
+            self.toggle_play();
+        }
+    }
+
+    pub fn can_crop(&self) -> bool {
+        self.can_edit_selection()
+    }
+
+    pub fn crop(&mut self) {
+        let Some(sel) = self.selection.filter(|s| !s.is_empty()) else { return };
+        let Some(mut next) = self.edited() else { return };
+        let frames = next.frames();
+        next.delete(Span::between(sel.end, frames));
+        next.delete(Span::between(0, sel.start));
+        self.commit(next, Span::at(0));
+        self.fit_view();
+    }
+
+    pub fn fit_view(&mut self) {
+        let frames = self.frames();
+        self.viewport.fit(frames);
+        self.fit = true;
+    }
+
+    pub fn center_on(&mut self, frame: f64) {
+        let frames = self.frames();
+        self.viewport.start = frame - self.viewport.visible() / 2.0;
+        self.viewport.clamp(frames);
+        self.fit = false;
+    }
+
+    pub fn set_view_width(&mut self, width: f32) {
+        let first = self.viewport.width <= 1.0;
+        self.viewport.width = width;
+        if first || (self.fit && self.frames() > 0) {
+            self.fit_view();
+        } else {
+            let frames = self.frames();
+            self.viewport.clamp(frames);
+        }
+    }
+
+    pub fn zoom_at(&mut self, x: f32, factor: f64) {
+        let frames = self.frames();
+        self.viewport.zoom_at(x, factor, frames);
+        self.fit = false;
+    }
+
+    pub fn scroll_by(&mut self, points: f32) {
+        let frames = self.frames();
+        self.viewport.scroll_by(points, frames);
+        self.fit = false;
     }
 
     pub fn drag_to(&mut self, x: f32) {
         let Some(anchor) = self.drag_anchor else { return };
-        let frame = self.frame_at(x);
+        let width = self.viewport.width;
+        let past = if x < 0.0 { x.max(-AUTO_SCROLL) } else { (x - width).clamp(0.0, AUTO_SCROLL) };
+        if past != 0.0 {
+            let (before, frames) = (self.viewport.start, self.frames());
+            self.viewport.scroll_by(past, frames);
+            self.fit &= self.viewport.start == before;
+        }
+        let frame = self.frame_at(x.clamp(0.0, width));
+        self.select_between(anchor, frame);
+    }
+
+    fn select_between(&mut self, anchor: u64, frame: u64) {
         self.selection = (frame != anchor).then(|| Selection::between(anchor, frame));
         if let Some(s) = self.selection {
             self.cursor = s.start;
@@ -1397,8 +1604,7 @@ impl State {
     pub fn zoom(&mut self, factor: f64) {
         let x = self.viewport.x_of(self.playhead.unwrap_or(self.cursor) as f64);
         let x = x.clamp(0.0, self.viewport.width);
-        let frames = self.frames();
-        self.viewport.zoom_at(x, factor, frames);
+        self.zoom_at(x, factor);
     }
 
     pub fn move_cursor(&mut self, frame: u64) {
@@ -1413,10 +1619,35 @@ impl State {
     }
 }
 
-pub fn place_wave_take(session: &mut Session, take: Arc<Peaks>, at: u64) -> Result<Span, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plan {
+    pub from: u64,
+    pub span: Span,
+    pub looping: bool,
+    pub selected: bool,
+}
+
+pub fn play_plan(frames: u64, selection: Option<Selection>, cursor: u64, looping: bool) -> Option<Plan> {
+    if frames == 0 {
+        return None;
+    }
+    let selection = selection.map(|s| Span::between(s.start.min(frames), s.end.min(frames))).filter(|s| !s.is_empty());
+    Some(match selection {
+        Some(span) => Plan { from: span.start, span, looping, selected: true },
+        None => Plan { from: if cursor >= frames { 0 } else { cursor }, span: Span::between(0, frames), looping, selected: false },
+    })
+}
+
+pub fn reached_limit(recorded: u64, input_rate: u32, doc_rate: u32, limit: u64) -> bool {
+    multi::rescale(recorded, input_rate, doc_rate) >= limit
+}
+
+pub fn place_wave_take(session: &mut Session, take: Arc<Peaks>, at: u64, limit: Option<u64>) -> Result<Span, String> {
     let take = fm_studio_engine::resample(&take, session.rate).map_err(|e| format!("The take could not be placed: {e}"))?;
-    let len = take.data().frames() as u64;
-    session.overwrite(0, Clip::whole(take, at));
+    let mut clip = Clip::whole(take, at);
+    clip.len = limit.map_or(clip.len, |limit| clip.len.min(limit));
+    let len = clip.len;
+    session.overwrite(0, clip);
     Ok(Span::between(at, at + len))
 }
 
