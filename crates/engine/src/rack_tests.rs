@@ -232,3 +232,13 @@ fn a_plugin_slot_cannot_be_built_without_a_loaded_instance() {
 
     assert!(build(&session.master_rack.slots[0], RATE, 2, 512).is_none());
 }
+
+#[test]
+fn insert_slot_refuses_a_plugin_kind_without_plugin_data() {
+    let mut session = stereo();
+
+    let id = session.insert_slot(RackTarget::Master, 0, EffectSettings::of(EffectKind::Plugin), None);
+
+    assert_eq!(id, None);
+    assert!(session.master_rack.slots.is_empty());
+}

@@ -389,18 +389,24 @@ impl Session {
         settings: EffectSettings,
         print: Option<Arc<NoisePrint>>,
     ) -> Option<u64> {
+        if settings.kind == EffectKind::Plugin {
+            return None;
+        }
+        self.insert(target, index, Slot { id: 0, settings, bypass: false, print, plugin: None })
+    }
+
+    pub fn insert_plugin(&mut self, target: RackTarget, index: usize, plugin: PluginSlot) -> Option<u64> {
+        let settings = EffectSettings::of(EffectKind::Plugin);
+        self.insert(target, index, Slot { id: 0, settings, bypass: false, print: None, plugin: Some(Arc::new(plugin)) })
+    }
+
+    fn insert(&mut self, target: RackTarget, index: usize, slot: Slot) -> Option<u64> {
         let last = self.racks().flat_map(|r| r.slots.iter().map(|s| s.id)).fold(self.last_slot_id, u64::max);
         let id = last.checked_add(1).filter(|&id| id <= MAX_ID)?;
         let rack = self.rack_mut(target)?;
         let index = index.min(rack.slots.len());
-        rack.slots.insert(index, Slot { id, settings, bypass: false, print, plugin: None });
+        rack.slots.insert(index, Slot { id, ..slot });
         self.last_slot_id = id;
-        Some(id)
-    }
-
-    pub fn insert_plugin(&mut self, target: RackTarget, index: usize, plugin: PluginSlot) -> Option<u64> {
-        let id = self.insert_slot(target, index, EffectSettings::of(EffectKind::Plugin), None)?;
-        self.slot_mut(target, id)?.plugin = Some(Arc::new(plugin));
         Some(id)
     }
 
