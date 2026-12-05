@@ -1149,6 +1149,34 @@ fn ok_on_an_insert_dialog_adds_the_slot_in_one_step() {
 }
 
 #[test]
+fn an_opened_session_closes_an_open_rack_dialog() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+    s.multi.insert_effect(t, 0, Values::of(Kind::Amplify), None);
+    let id = ids(&s.multi, t)[0];
+    edit_effect(&mut s, t, id);
+    let path = PathBuf::from("other.fmsession");
+    s.multi.opening = Some(path.clone());
+
+    deliver(&s, Done::Opened { generation: s.multi.generation, path, result: Ok(session(1)) });
+    poll(&mut s);
+
+    assert!(s.dialog.is_none());
+    assert!(s.multi.shown().is_some_and(|x| x.tracks[0].rack.slots.is_empty()));
+}
+
+#[test]
+fn a_new_session_closes_an_open_rack_dialog() {
+    let mut s = rack_shell();
+
+    insert_kind(&mut s, RackTarget::Master, Kind::Compressor);
+    new_session(&mut s);
+
+    assert!(s.dialog.is_none());
+    assert!(s.multi.shown().is_some_and(|x| x.master_rack.slots.is_empty()));
+}
+
+#[test]
 fn noise_reduction_is_not_offered_without_a_print() {
     let mut s = rack_shell();
 

@@ -1261,9 +1261,16 @@ fn editable(s: &State) -> bool {
     s.multi.session().is_some() && !s.rec.is_recording()
 }
 
+fn close_rack_dialog(s: &mut State) {
+    if s.dialog.as_ref().is_some_and(|d| matches!(d.configure, Some(Configure::Insert { .. } | Configure::Slot { .. }))) {
+        s.close_dialog();
+    }
+}
+
 pub fn new_session(s: &mut State) {
     s.stop();
     s.set_mode(Mode::Multitrack);
+    close_rack_dialog(s);
     s.multi.set_session(Session::empty(NEW_RATE, NEW_CHANNELS), None);
     s.error = None;
 }
@@ -1529,7 +1536,10 @@ pub fn poll(s: &mut State) -> bool {
                 }
                 s.multi.opening = None;
                 match result {
-                    Ok(session) => s.multi.set_session(session, Some(path)),
+                    Ok(session) => {
+                        close_rack_dialog(s);
+                        s.multi.set_session(session, Some(path));
+                    }
                     Err(e) => s.error = Some(e),
                 }
             }
@@ -1540,6 +1550,7 @@ pub fn poll(s: &mut State) -> bool {
                 s.multi.opening = None;
                 match result {
                     Ok(imported) => {
+                        close_rack_dialog(s);
                         s.multi.set_session(imported.session, None);
                         s.multi.imported = Some(path);
                         s.multi.notes = imported.notes;
