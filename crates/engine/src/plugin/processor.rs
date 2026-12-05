@@ -1,17 +1,93 @@
-use super::host::{Changes, raw};
-use super::{Instance, Layout, ProcessMode, process_mode};
+use super::host::{Change, Changes, raw};
+use super::{Instance, Layout};
 use crate::{EffectSettings, Planar, RackEffect};
 use rtrb::Consumer;
+use std::cell::UnsafeCell;
+use std::ops::{Deref, DerefMut};
 use std::ptr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use vst3::ComWrapper;
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::int32;
 
-pub struct PluginProcessor {
+pub(super) struct Inbox {
+    consumer: Consumer<Change>,
     changes: ComWrapper<Changes>,
     outgoing: ComWrapper<Changes>,
-    consumer: Consumer<(ParamID, f64)>,
+}
+
+pub(super) struct Feed {
+    busy: AtomicBool,
+    inbox: UnsafeCell<Inbox>,
+}
+
+impl Feed {
+    pub(super) fn new(consumer: Consumer<Change>) -> Feed {
+        let inbox = Inbox { consumer, changes: Changes::new(), outgoing: Changes::new() };
+        Feed { busy: AtomicBool::new(false), inbox: UnsafeCell::new(inbox) }
+    }
+
+    fn claim(&self) -> Option<Claimed<'_>> {
+        self.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok().then_some(Claimed(self))
+    }
+}
+
+struct Claimed<'a>(&'a Feed);
+
+impl Deref for Claimed<'_> {
+    type Target = Inbox;
+
+    fn deref(&self) -> &Inbox {
+        // SAFETY: the claim gives this thread sole access to the inbox until it drops.
+        unsafe { &*self.0.inbox.get() }
+    }
+}
+
+impl DerefMut for Claimed<'_> {
+    fn deref_mut(&mut self) -> &mut Inbox {
+        // SAFETY: as above.
+        unsafe { &mut *self.0.inbox.get() }
+    }
+}
+
+impl Drop for Claimed<'_> {
+    fn drop(&mut self) {
+        self.0.busy.store(false, Ordering::Release);
+    }
+}
+
+impl Instance {
+    pub(super) fn flush(&self) {
+        self.handler.resend();
+        let Some(mut inbox) = self.feed.claim() else { return };
+        let Inbox { consumer, changes, outgoing } = &mut *inbox;
+        while !consumer.is_empty() {
+            changes.drain(consumer, self.handler.epoch());
+            let mut data = ProcessData {
+                processMode: self.mode,
+                symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
+                numSamples: 0,
+                numInputs: 0,
+                numOutputs: 0,
+                inputs: ptr::null_mut(),
+                outputs: ptr::null_mut(),
+                inputParameterChanges: raw(changes),
+                outputParameterChanges: raw(outgoing),
+                inputEvents: ptr::null_mut(),
+                outputEvents: ptr::null_mut(),
+                processContext: ptr::null_mut(),
+            };
+            // SAFETY: a zero-sample call with no buses only delivers parameter changes; the claim keeps it off the audio thread's calls.
+            unsafe { self.processor.process(&mut data) };
+            changes.clear();
+            outgoing.clear();
+            self.handler.resend();
+        }
+    }
+}
+
+pub struct PluginProcessor {
     inputs: Vec<Vec<f32>>,
     mixdown: Vec<Vec<f32>>,
     input_channels: [*mut f32; 2],
@@ -19,7 +95,6 @@ pub struct PluginProcessor {
     input_buses: Vec<AudioBusBuffers>,
     output_buses: Vec<AudioBusBuffers>,
     context: ProcessContext,
-    mode: i32,
     channels: usize,
     plugin_channels: usize,
     max_block: usize,
@@ -41,9 +116,7 @@ fn buses(count: usize) -> Vec<AudioBusBuffers> {
 impl PluginProcessor {
     pub(super) fn new(
         instance: Arc<Instance>,
-        consumer: Consumer<(ParamID, f64)>,
         layout: &Layout,
-        mode: ProcessMode,
         rate: u32,
         channels: usize,
         max_block: usize,
@@ -53,9 +126,6 @@ impl PluginProcessor {
         context.sampleRate = f64::from(rate);
         let mixdown = if layout.channels > channels { vec![vec![0.0; max_block]; layout.channels] } else { Vec::new() };
         PluginProcessor {
-            changes: Changes::new(),
-            outgoing: Changes::new(),
-            consumer,
             inputs: vec![vec![0.0; max_block]; if layout.inputs > 0 { layout.channels } else { 0 }],
             mixdown,
             input_channels: [ptr::null_mut(); 2],
@@ -63,7 +133,6 @@ impl PluginProcessor {
             input_buses: buses(layout.inputs),
             output_buses: buses(layout.outputs),
             context,
-            mode: process_mode(mode),
             channels,
             plugin_channels: layout.channels,
             max_block,
@@ -72,7 +141,10 @@ impl PluginProcessor {
     }
 
     fn run(&mut self, block: &mut Planar, start: usize, frames: usize) {
-        self.changes.drain(&mut self.consumer);
+        // WARNING: the UI thread may hold the claim while it flushes parameters; that block then passes through dry.
+        let Some(mut inbox) = self.instance.feed.claim() else { return };
+        let Inbox { consumer, changes, outgoing } = &mut *inbox;
+        changes.drain(consumer, self.instance.handler.epoch());
         let last = self.channels - 1;
         for (c, input) in self.inputs.iter_mut().enumerate() {
             input[..frames].copy_from_slice(&block.channel(c.min(last))[start..start + frames]);
@@ -97,23 +169,24 @@ impl PluginProcessor {
             bus.__field0.channelBuffers32 = self.output_channels.as_mut_ptr();
         }
         let mut data = ProcessData {
-            processMode: self.mode,
+            processMode: self.instance.mode,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
             numSamples: frames as i32,
             numInputs: self.input_buses.len() as i32,
             numOutputs: self.output_buses.len() as i32,
             inputs: self.input_buses.as_mut_ptr(),
             outputs: self.output_buses.as_mut_ptr(),
-            inputParameterChanges: raw(&self.changes),
-            outputParameterChanges: raw(&self.outgoing),
+            inputParameterChanges: raw(changes),
+            outputParameterChanges: raw(outgoing),
             inputEvents: ptr::null_mut(),
             outputEvents: ptr::null_mut(),
             processContext: &mut self.context,
         };
         // SAFETY: every pointer in `data` stays valid for the call; the plugin may not keep them.
         unsafe { self.instance.processor.process(&mut data) };
-        self.changes.clear();
-        self.outgoing.clear();
+        changes.clear();
+        outgoing.clear();
+        drop(inbox);
         self.context.projectTimeSamples += frames as i64;
         self.context.continousTimeSamples += frames as i64;
         if let [left, right] = &self.mixdown[..] {
@@ -134,6 +207,7 @@ impl RackEffect for PluginProcessor {
     fn set(&mut self, _settings: &EffectSettings) {}
 
     fn reset(&mut self) {
+        let Some(_claim) = self.instance.feed.claim() else { return };
         unsafe {
             self.instance.processor.setProcessing(0);
             self.instance.processor.setProcessing(1);

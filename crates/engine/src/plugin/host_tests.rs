@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicUsize;
 use std::ffi::c_char;
 use vst3::{ComPtr, ComRef};
 
-fn handler() -> (ComWrapper<Handler>, Consumer<(ParamID, f64)>, Arc<AtomicUsize>) {
+fn handler() -> (ComWrapper<Handler>, Consumer<Change>, Arc<AtomicUsize>) {
     let (producer, consumer) = RingBuffer::new(8);
     let handler = ComWrapper::new(Handler::new(producer));
     let wakes = Arc::new(AtomicUsize::new(0));
@@ -22,7 +22,7 @@ fn perform_edit_queues_the_value_without_marking_an_edit() {
 
     assert_eq!(unsafe { com.performEdit(7, 0.5) }, kResultOk);
 
-    assert_eq!(consumer.pop(), Ok((7, 0.5)));
+    assert_eq!(consumer.pop(), Ok((7, 0.5, 0)));
     assert!(!handler.take_edited());
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
 }
@@ -50,13 +50,14 @@ fn changes_past_the_queue_count_wait_for_the_next_block() {
     let (mut producer, mut consumer) = RingBuffer::new(QUEUES + 1);
     let changes = Changes::new();
     for id in 0..=QUEUES as ParamID {
-        producer.push((id, 0.5)).unwrap();
+        producer.push((id, 0.5, 0)).unwrap();
     }
+    let epoch = AtomicU32::new(0);
 
-    changes.drain(&mut consumer);
+    changes.drain(&mut consumer, &epoch);
     let first = unsafe { changes.getParameterCount() };
     changes.clear();
-    changes.drain(&mut consumer);
+    changes.drain(&mut consumer, &epoch);
 
     assert_eq!(first, QUEUES as int32);
     assert_eq!(unsafe { changes.getParameterCount() }, 1);

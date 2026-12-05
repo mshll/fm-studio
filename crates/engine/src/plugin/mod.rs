@@ -7,7 +7,8 @@ pub(crate) mod test_plugin;
 
 use host::{Handler, HostApp, Stream, Waker, raw};
 use module::Module;
-use rtrb::{Consumer, RingBuffer};
+use processor::Feed;
+use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
 use std::ffi::c_char;
 use std::fmt;
@@ -245,6 +246,8 @@ struct Instance {
     active: bool,
     processing: bool,
     separate: bool,
+    mode: int32,
+    feed: Feed,
     // WARNING: fields drop in this order; every COM pointer must be released before `_module` unloads the plugin code.
     processor: ComPtr<IAudioProcessor>,
     controller: Option<ComPtr<IEditController>>,
@@ -262,7 +265,7 @@ unsafe impl Send for Instance {}
 unsafe impl Sync for Instance {}
 
 impl Instance {
-    fn open(bundle: &Path, class_id: &str) -> Result<(Instance, Consumer<(ParamID, f64)>), PluginError> {
+    fn open(bundle: &Path, class_id: &str) -> Result<Instance, PluginError> {
         let cid = parse_class_id(class_id).ok_or_else(|| PluginError::NoClass(class_id.into()))?;
         let module = Module::open(bundle)?;
         let factory = module.factory()?;
@@ -287,6 +290,8 @@ impl Instance {
             active: false,
             processing: false,
             separate: false,
+            mode: process_mode(ProcessMode::Realtime),
+            feed: Feed::new(consumer),
             processor,
             controller: None,
             points: None,
@@ -297,7 +302,7 @@ impl Instance {
             _module: module,
         };
         instance.attach_controller();
-        Ok((instance, consumer))
+        Ok(instance)
     }
 
     fn attach_controller(&mut self) {
@@ -382,8 +387,9 @@ impl Instance {
         if unsafe { self.processor.canProcessSampleSize(SymbolicSampleSizes_::kSample32 as int32) } != kResultTrue {
             return Err(setup("the effect does not support 32-bit audio"));
         }
+        self.mode = process_mode(mode);
         let mut process_setup = ProcessSetup {
-            processMode: process_mode(mode),
+            processMode: self.mode,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
             maxSamplesPerBlock: i32::try_from(max_block).map_err(|_| setup("the block size is too large"))?,
             sampleRate: f64::from(rate),
@@ -422,6 +428,7 @@ impl Instance {
     }
 
     fn set_state(&self, state: &PluginState) -> Result<(), PluginError> {
+        self.handler.discard();
         if !state.component.is_empty() {
             let stream = Stream::new(state.component.clone());
             if unsafe { self.component.setState(raw::<_, IBStream>(&stream)) } != kResultOk {
@@ -492,11 +499,11 @@ impl Plugin {
         if !(1..=2).contains(&channels) || max_block == 0 || rate == 0 {
             return Err(setup("unsupported channel count, block size or sample rate"));
         }
-        let (mut instance, consumer) = Instance::open(bundle, class_id)?;
+        let mut instance = Instance::open(bundle, class_id)?;
         let layout = instance.arrange(channels)?;
         instance.start(mode, rate, max_block)?;
         let instance = Arc::new(instance);
-        let processor = PluginProcessor::new(instance.clone(), consumer, &layout, mode, rate, channels, max_block);
+        let processor = PluginProcessor::new(instance.clone(), &layout, rate, channels, max_block);
         Ok(Plugin { processor, control: PluginControl { editor: None, instance, last: None } })
     }
 
@@ -538,6 +545,7 @@ impl PluginControl {
     }
 
     pub fn state(&mut self) -> Result<PluginState, PluginError> {
+        self.instance.flush();
         let state = self.instance.state()?;
         self.last = Some(state.clone());
         Ok(state)

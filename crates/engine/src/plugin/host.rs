@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
@@ -14,6 +14,7 @@ const QUEUES: usize = 128;
 const POINTS: usize = 16;
 
 pub(super) type Waker = Arc<dyn Fn() + Send + Sync>;
+pub(super) type Change = (ParamID, f64, u32);
 
 pub(super) fn guard<T>(fallback: T, call: impl FnOnce() -> T) -> T {
     panic::catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(|_| {
@@ -232,8 +233,21 @@ impl IAttributeListTrait for Attributes {
     }
 }
 
+struct Outbox {
+    producer: Producer<Change>,
+    overflow: Vec<(ParamID, f64)>,
+}
+
+impl Outbox {
+    fn resend(&mut self, epoch: u32) {
+        let sent = self.overflow.iter().take_while(|&&(id, value)| self.producer.push((id, value, epoch)).is_ok()).count();
+        self.overflow.drain(..sent);
+    }
+}
+
 pub(super) struct Handler {
-    producer: Mutex<Producer<(ParamID, f64)>>,
+    outbox: Mutex<Outbox>,
+    epoch: AtomicU32,
     edited: AtomicBool,
     waker: Mutex<Option<Waker>>,
 }
@@ -243,19 +257,51 @@ impl Class for Handler {
 }
 
 impl Handler {
-    pub(super) fn new(producer: Producer<(ParamID, f64)>) -> Handler {
-        Handler { producer: Mutex::new(producer), edited: AtomicBool::new(false), waker: Mutex::new(None) }
+    pub(super) fn new(producer: Producer<Change>) -> Handler {
+        Handler {
+            outbox: Mutex::new(Outbox { producer, overflow: Vec::new() }),
+            epoch: AtomicU32::new(0),
+            edited: AtomicBool::new(false),
+            waker: Mutex::new(None),
+        }
+    }
+
+    fn outbox(&self) -> std::sync::MutexGuard<'_, Outbox> {
+        self.outbox.lock().unwrap_or_else(|e| {
+            log::error!("the plugin parameter queue was left mid-change: {e}");
+            e.into_inner()
+        })
     }
 
     pub(super) fn push(&self, id: ParamID, value: f64) {
-        match self.producer.lock() {
-            Ok(mut producer) => {
-                if producer.push((id, value)).is_err() {
-                    log::warn!("plugin parameter queue full, dropped a change to parameter {id}");
-                }
-            }
-            Err(e) => log::error!("plugin parameter queue unusable: {e}"),
+        let mut outbox = self.outbox();
+        let epoch = self.epoch.load(Ordering::Relaxed);
+        outbox.resend(epoch);
+        if outbox.overflow.is_empty() && outbox.producer.push((id, value, epoch)).is_ok() {
+            return;
         }
+        match outbox.overflow.iter_mut().find(|(held, _)| *held == id) {
+            Some(held) => held.1 = value,
+            None => {
+                log::debug!("plugin parameter queue full, holding parameter {id} until it drains");
+                outbox.overflow.push((id, value));
+            }
+        }
+    }
+
+    pub(super) fn resend(&self) {
+        let epoch = self.epoch.load(Ordering::Relaxed);
+        self.outbox().resend(epoch);
+    }
+
+    pub(super) fn discard(&self) {
+        let mut outbox = self.outbox();
+        outbox.overflow.clear();
+        self.epoch.fetch_add(1, Ordering::Release);
+    }
+
+    pub(super) fn epoch(&self) -> &AtomicU32 {
+        &self.epoch
     }
 
     pub(super) fn take_edited(&self) -> bool {
@@ -491,12 +537,14 @@ impl Changes {
         self.used.set(0);
     }
 
-    pub(super) fn drain(&self, consumer: &mut Consumer<(ParamID, f64)>) {
-        while let Ok(&(id, value)) = consumer.peek() {
-            let Some(slot) = self.slot(id) else { return };
-            let queue = &self.queues[slot];
-            queue.points[0].set((0, value));
-            queue.count.set(1);
+    pub(super) fn drain(&self, consumer: &mut Consumer<Change>, epoch: &AtomicU32) {
+        while let Ok(&(id, value, stamp)) = consumer.peek() {
+            if stamp == epoch.load(Ordering::Acquire) {
+                let Some(slot) = self.slot(id) else { return };
+                let queue = &self.queues[slot];
+                queue.points[0].set((0, value));
+                queue.count.set(1);
+            }
             if consumer.pop().is_err() {
                 return;
             }
