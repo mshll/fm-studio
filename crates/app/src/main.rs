@@ -4,6 +4,7 @@
 mod app;
 #[cfg(windows)]
 mod assoc;
+mod crash;
 mod dialog;
 mod dialog_view;
 mod editor;
@@ -64,6 +65,7 @@ fn setup(s: &mut State, waker: Waker) {
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
+    crash::offer::<State>(tx);
     let changed = s.poll(tx);
     let multi = multi::poll(s);
     let sheets = sheet::poll(s);
@@ -179,6 +181,7 @@ fn main() {
     if !rune::is_headless() && !rune::single_instance(INSTANCE_ID) {
         return;
     }
+    crash::start();
     std::thread::spawn(fm_studio_engine::sweep_cache);
     #[cfg(windows)]
     rune::set_app_icon_resource(1);
