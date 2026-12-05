@@ -452,6 +452,29 @@ fn each_view_shows_and_selects_its_own_markers() {
 }
 
 #[test]
+fn opening_another_file_forgets_the_selected_marker() {
+    let mut s = wave();
+    let ids = with_markers(&mut s, &[(1_000, 0)]);
+    select(&mut s, ids[0]);
+
+    s.load_generated("Other.wav", peaks());
+    with_markers(&mut s, &[(3_000, 0)]);
+
+    assert_eq!(selected(&s), None);
+}
+
+#[test]
+fn a_new_file_forgets_the_selected_marker() {
+    let mut s = wave();
+    let ids = with_markers(&mut s, &[(1_000, 0)]);
+    select(&mut s, ids[0]);
+
+    s.new_file();
+
+    assert_eq!(selected(&s), None);
+}
+
+#[test]
 fn a_marker_change_keeps_the_view_where_it_is() {
     let mut s = wave();
     let ids = with_markers(&mut s, &[(30_000, 0)]);
