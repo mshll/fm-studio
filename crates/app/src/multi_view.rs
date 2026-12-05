@@ -68,9 +68,38 @@ pub fn handles(clip: &Clip, v: &Viewport) -> [f32; 2] {
     let x0 = v.x_of(clip.at as f64);
     let x1 = v.x_of(clip.end() as f64);
     let half = HANDLE / 2.0;
-    let px = |f: Fade| (f.len.min(clip.len) as f64 / v.frames_per_point) as f32;
+    let px = |frames: u64| (frames as f64 / v.frames_per_point) as f32;
     let clamp = |x: f32| if x1 - x0 < HANDLE { (x0 + x1) / 2.0 } else { x.clamp(x0 + half, x1 - half) };
-    [clamp(x0 + px(clip.fade_in)), clamp(x1 - px(clip.fade_out))]
+    [clamp(x0 + px(visible(clip.fade_in, clip.len))), clamp(x1 - px(visible(clip.fade_out, clip.len)))]
+}
+
+pub fn visible(fade: Fade, clip_len: u64) -> u64 {
+    fade.len.saturating_sub(fade.skip).min(clip_len)
+}
+
+pub fn fade_in_curve(fade: Fade, clip_len: u64, steps: u64) -> Vec<[f64; 2]> {
+    let shown = visible(fade, clip_len) as f64;
+    (0..=steps)
+        .map(|k| {
+            let i = shown * k as f64 / steps as f64;
+            let j = ((i + fade.skip as f64).round() as u64).min(fade.len.saturating_sub(1));
+            [i, f64::from(fade_in_gain(fade.shape, j, fade.len))]
+        })
+        .collect()
+}
+
+pub fn fade_out_curve(fade: Fade, clip_len: u64, steps: u64) -> Vec<[f64; 2]> {
+    let tail = fade.len.saturating_sub(fade.skip);
+    let shown = visible(fade, clip_len) as f64;
+    let first = (tail as f64 - shown).max(0.0);
+    let start = clip_len as f64 - shown;
+    (0..=steps)
+        .map(|k| {
+            let d = shown * k as f64 / steps as f64;
+            let m = ((first + d).round() as u64).min(fade.len.saturating_sub(1));
+            [start + d, f64::from(fade_out_gain(fade.shape, m, fade.len))]
+        })
+        .collect()
 }
 
 pub fn volume_frac(db: f32) -> f32 {
@@ -423,7 +452,8 @@ fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selecte
         clip.offset,
         clip.len,
         clip.at,
-        (clip.fade_in.len, clip.fade_in.shape as u8, clip.fade_out.len, clip.fade_out.shape as u8),
+        (clip.fade_in.len, clip.fade_in.skip, clip.fade_in.shape as u8),
+        (clip.fade_out.len, clip.fade_out.skip, clip.fade_out.shape as u8),
         clip.gain.to_bits(),
         selected,
         (v.start.to_bits(), v.frames_per_point.to_bits(), v.width.to_bits()),
@@ -492,31 +522,21 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
         }
     }
 
-    let px = |f: Fade| (f.len.min(c.len) as f64 / v.frames_per_point) as f32;
     let line = theme::INK.alpha(0.7);
-    if c.fade_in.len > 0 {
-        let len = px(c.fade_in);
-        let curve: Vec<[f32; 2]> = (0..=FADE_STEPS)
-            .map(|k| {
-                let g = fade_in_gain(c.fade_in.shape, k, FADE_STEPS + 1);
-                [x0 + len * k as f32 / FADE_STEPS as f32, h - g * h]
-            })
-            .collect();
-        let mut shade = vec![[x0, 0.0]];
+    let point = |[i, g]: [f64; 2]| [x0 + (i / v.frames_per_point) as f32, h - g as f32 * h];
+    if visible(c.fade_in, c.len) > 0 {
+        let curve: Vec<[f32; 2]> = fade_in_curve(c.fade_in, c.len, FADE_STEPS).into_iter().map(point).collect();
+        let end = curve.last().map_or(x0, |p| p[0]);
+        let mut shade = vec![[x0, 0.0], [end, 0.0]];
         shade.extend(curve.iter().rev().copied());
         s = s.fill(shade, theme::FADE_SHADE).stroke(curve, step, line);
     }
-    if c.fade_out.len > 0 {
-        let len = px(c.fade_out);
-        let a = x1 - len;
-        let curve: Vec<[f32; 2]> = (0..=FADE_STEPS)
-            .map(|k| {
-                let g = fade_out_gain(c.fade_out.shape, k, FADE_STEPS + 1);
-                [a + len * k as f32 / FADE_STEPS as f32, h - g * h]
-            })
-            .collect();
+    if visible(c.fade_out, c.len) > 0 {
+        let curve: Vec<[f32; 2]> = fade_out_curve(c.fade_out, c.len, FADE_STEPS).into_iter().map(point).collect();
+        let start = curve.first().map_or(x1, |p| p[0]);
         let mut shade = curve.clone();
         shade.push([x1, 0.0]);
+        shade.push([start, 0.0]);
         s = s.fill(shade, theme::FADE_SHADE).stroke(curve, step, line);
     }
 
