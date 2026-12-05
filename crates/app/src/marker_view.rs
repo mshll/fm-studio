@@ -99,6 +99,7 @@ fn flag(m: &Marker, a: f32, b: f32, next: f32, picked: bool) -> El {
             Phase::Down => markers_ui::press(s, id, d.clicks),
             Phase::Move => markers_ui::drag_by(s, d.dx),
             Phase::Up => {
+                markers_ui::drag_by(s, d.dx);
                 markers_ui::release(s, d.cancelled());
                 s.sync_title(tx);
             }
@@ -148,3 +149,7 @@ fn rename_field(s: &State, x: f32, width: f32) -> El {
         .absolute(x.min(width - RENAME_W).max(0.0), 2.0)
         .child(field)
 }
+
+#[cfg(test)]
+#[path = "marker_view_tests.rs"]
+mod tests;

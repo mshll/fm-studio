@@ -382,3 +382,20 @@ fn each_view_shows_and_selects_its_own_markers() {
     assert_eq!(shown(&s).iter().map(|m| m.at).collect::<Vec<_>>(), [2_000]);
     assert_eq!(selected(&s), None);
 }
+
+#[test]
+fn a_marker_change_keeps_the_view_where_it_is() {
+    let mut s = wave();
+    let ids = with_markers(&mut s, &[(30_000, 0)]);
+    s.viewport = Viewport { start: 28_000.0, frames_per_point: 10.0, width: 480.0 };
+    s.cursor = 0;
+
+    press(&mut s, ids[0], 1);
+    drag_by(&mut s, 40.0);
+    release(&mut s, false);
+    s.playhead = Some(31_000);
+    on_key(&mut s, &plain("m"));
+
+    assert_eq!(markers(&s).iter().map(|m| m.1).collect::<Vec<_>>(), [30_400, 31_000]);
+    assert_eq!(s.viewport.start, 28_000.0);
+}

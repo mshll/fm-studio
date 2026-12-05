@@ -99,7 +99,11 @@ fn edit<R>(s: &mut State, change: impl FnOnce(&mut Session) -> R) -> Option<R> {
     let result = change(&mut next);
     if session(s).is_some_and(|x| x.markers != next.markers) {
         match s.mode {
-            Mode::Waveform => s.commit_markers(next.markers),
+            Mode::Waveform => {
+                let view = s.viewport.clone();
+                s.commit_markers(next.markers);
+                s.viewport = view;
+            }
             Mode::Multitrack => s.multi.commit_markers(next.markers),
         }
     }
