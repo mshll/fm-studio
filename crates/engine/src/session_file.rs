@@ -88,17 +88,19 @@ struct ClipV1 {
 struct FadeV1 {
     len: u64,
     shape: FadeShape,
+    #[serde(default)]
+    skip: u64,
 }
 
 impl From<Fade> for FadeV1 {
     fn from(f: Fade) -> FadeV1 {
-        FadeV1 { len: f.len, shape: f.shape }
+        FadeV1 { len: f.len, shape: f.shape, skip: f.skip }
     }
 }
 
 impl From<FadeV1> for Fade {
     fn from(f: FadeV1) -> Fade {
-        Fade { len: f.len, shape: f.shape, skip: 0 }
+        Fade { len: f.len, shape: f.shape, skip: f.skip }
     }
 }
 
@@ -115,17 +117,12 @@ fn from_db(db: Option<f32>) -> f32 {
 }
 
 pub fn write_session(
-    _session: &Session,
-    _path: &Path,
-    _source: &mut dyn FnMut(&Arc<Peaks>) -> io::Result<PathBuf>,
+    session: &Session,
+    path: &Path,
+    source: &mut dyn FnMut(&Arc<Peaks>) -> io::Result<PathBuf>,
 ) -> Result<(), SessionError> {
-    unimplemented!()
-}
-
-pub fn save_session(session: &Session, path: &Path) -> Result<(), SessionError> {
     let path = &std::path::absolute(path)?;
     let dir = path.parent().unwrap_or(Path::new(""));
-    let stem = path.file_stem().map_or_else(Default::default, |s| s.to_string_lossy().into_owned());
     let mut seen: Vec<(Arc<Peaks>, usize)> = Vec::new();
     let mut paths: Vec<String> = Vec::new();
     let mut tracks = Vec::with_capacity(session.tracks.len());
@@ -137,7 +134,7 @@ pub fn save_session(session: &Session, path: &Path) -> Result<(), SessionError> 
                 Some(peaks) => Some(match seen.iter().find(|(s, _)| Arc::ptr_eq(s, peaks)) {
                     Some(&(_, i)) => i,
                     None => {
-                        let path = stored(&origin(peaks, dir, &stem, &track.name)?, dir);
+                        let path = stored(&source(peaks)?, dir);
                         let i = paths.iter().position(|p| *p == path).unwrap_or_else(|| {
                             paths.push(path);
                             paths.len() - 1
@@ -179,6 +176,20 @@ pub fn save_session(session: &Session, path: &Path) -> Result<(), SessionError> 
     let json = serde_json::to_vec_pretty(&file).map_err(|e| SessionError::Io(io::Error::other(e)))?;
     write_atomic(path, &json)?;
     Ok(())
+}
+
+pub fn save_session(session: &Session, path: &Path) -> Result<(), SessionError> {
+    let path = &std::path::absolute(path)?;
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let stem = path.file_stem().map_or_else(Default::default, |s| s.to_string_lossy().into_owned());
+    let track_of = |peaks: &Arc<Peaks>| {
+        session
+            .tracks
+            .iter()
+            .find(|t| t.clips.iter().any(|c| c.source.as_ref().is_some_and(|s| Arc::ptr_eq(s, peaks))))
+            .map_or("", |t| t.name.as_str())
+    };
+    write_session(session, path, &mut |peaks| origin(peaks, dir, &stem, track_of(peaks)))
 }
 
 fn origin(peaks: &Arc<Peaks>, dir: &Path, stem: &str, track: &str) -> io::Result<PathBuf> {
@@ -281,6 +292,9 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
                 || c.at.checked_add(c.len).is_none_or(|end| end > MAX_FRAMES)
             {
                 return Err(SessionError::Parse(format!("a clip on \"{}\" lies outside its source", t.name)));
+            }
+            if [&c.fade_in, &c.fade_out].iter().any(|f| f.len > 0 && f.skip >= f.len) {
+                return Err(SessionError::Parse(format!("a fade on \"{}\" skips its whole curve", t.name)));
             }
             Ok(Clip {
                 source,

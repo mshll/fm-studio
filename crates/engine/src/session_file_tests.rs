@@ -181,8 +181,8 @@ fn json_follows_the_version_1_shape() {
     assert_eq!(v["master_db"], 0.0);
     assert_eq!(v["tracks"][0]["gain_db"], 0.0);
     assert_eq!(v["tracks"][0]["clips"][0]["source"], 0);
-    assert_eq!(v["tracks"][0]["clips"][0]["fade_in"], serde_json::json!({"len": 0, "shape": "linear"}));
-    assert_eq!(v["tracks"][0]["clips"][0]["fade_out"], serde_json::json!({"len": 4, "shape": "s_curve"}));
+    assert_eq!(v["tracks"][0]["clips"][0]["fade_in"], serde_json::json!({"len": 0, "shape": "linear", "skip": 0}));
+    assert_eq!(v["tracks"][0]["clips"][0]["fade_out"], serde_json::json!({"len": 4, "shape": "s_curve", "skip": 0}));
 }
 
 #[test]
@@ -282,6 +282,26 @@ fn source_at_another_rate_is_rejected() {
 }
 
 #[test]
+fn fade_skip_round_trips_and_defaults_to_zero() {
+    let dir = Dir::new("fade-skip");
+    let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(40, 0.2)]);
+    let mut s = Session::empty(48_000, 1);
+    s.add_track("a");
+    let mut c = clip(&a, 0, 40, 0);
+    c.fade_in = Fade { len: 30, shape: FadeShape::SCurve, skip: 12 };
+    c.fade_out = Fade { len: 20, shape: FadeShape::Linear, skip: 19 };
+    s.tracks[0].clips = vec![c];
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    let c = &loaded.tracks[0].clips[0];
+    assert_eq!((c.fade_in, c.fade_out), (s.tracks[0].clips[0].fade_in, s.tracks[0].clips[0].fade_out));
+    assert_close(&rendered(&loaded), &rendered(&s));
+}
+
+#[test]
 fn missing_source_names_the_file() {
     let dir = Dir::new("missing");
     let path = dir.0.join("s.fmsession");
@@ -343,6 +363,10 @@ fn clips_that_cannot_render_are_a_parse_error() {
     assert!(matches!(check(clip("0", 5, 6, 0)), Err(SessionError::Parse(_))));
     assert!(matches!(check(clip("3", 0, 2, 0)), Err(SessionError::Parse(_))));
     assert!(matches!(check(clip("null", 0, 0, 0)), Err(SessionError::Parse(_))));
+    let faded = |fade: &str| clip("0", 0, 5, 0).replacen(r#""len":0,"shape":"linear""#, fade, 1);
+    assert!(matches!(check(faded(r#""len":4,"shape":"linear","skip":4"#)), Err(SessionError::Parse(_))));
+    assert_eq!(check(faded(r#""len":4,"shape":"linear","skip":3"#)).unwrap().tracks[0].clips[0].fade_in.skip, 3);
+    assert_eq!(check(faded(r#""len":0,"shape":"linear","skip":0"#)).unwrap().tracks[0].clips[0].fade_in, Fade::NONE);
     assert!(matches!(check(format!("{},{}", clip("0", 0, 5, 0), clip("null", 0, 5, 4))), Err(SessionError::Parse(_))));
     let sorted = check(format!("{},{}", clip("0", 0, 5, 20), clip("null", 0, 5, 0))).unwrap();
     assert_eq!(sorted.tracks[0].clips.iter().map(|c| c.at).collect::<Vec<_>>(), [0, 20]);
@@ -391,7 +415,7 @@ fn missing_gain_keys_load_as_unity_and_null_as_silence() {
 }
 
 #[test]
-fn a_source_whose_file_is_gone_is_written_to_the_recorded_folder() {
+fn a_source_whose_file_is_gone_is_written_to_the_recorded_folder_once() {
     let dir = Dir::new("gone-origin");
     let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(40, 0.2)]);
     std::fs::remove_file(dir.0.join("a.wav")).unwrap();
@@ -400,10 +424,44 @@ fn a_source_whose_file_is_gone_is_written_to_the_recorded_folder() {
     s.tracks[0].clips = vec![clip(&a, 0, 40, 0)];
     let path = dir.0.join("s.fmsession");
 
-    save_session(&s, &path).unwrap();
+    for _ in 0..3 {
+        save_session(&s, &path).unwrap();
+    }
 
+    let recorded: Vec<_> =
+        std::fs::read_dir(dir.0.join("s Recorded")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(recorded, ["Vox_1.wav"]);
     assert_eq!(json(&path)["sources"], serde_json::json!([{"path": "s Recorded/Vox_1.wav"}]));
     assert_close(&rendered(&load_session(&path).unwrap()), &rendered(&s));
+}
+
+#[test]
+fn write_session_takes_source_paths_from_the_callback() {
+    let dir = Dir::new("write-session");
+    let other = Dir::new("write-session-elsewhere");
+    let take = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![wave(16, 0.3)]))));
+    let kept = write_wav(&dir.0.join("kept.wav"), 48_000, &[wave(16, 0.1)]);
+    let mut s = Session::empty(48_000, 1);
+    s.add_track("Vox");
+    s.tracks[0].clips = vec![clip(&take, 0, 8, 0), clip(&kept, 0, 16, 8), clip(&take, 8, 8, 24)];
+    let path = dir.0.join("snap.fmsession");
+    let mut asked = Vec::new();
+
+    write_session(&s, &path, &mut |peaks| {
+        asked.push(peaks.clone());
+        Ok(if Arc::ptr_eq(peaks, &take) { dir.0.join("src").join("0.wav") } else { other.0.join("1.wav") })
+    })
+    .unwrap();
+
+    assert_eq!(asked.len(), 2);
+    assert!(Arc::ptr_eq(&asked[0], &take) && Arc::ptr_eq(&asked[1], &kept));
+    let v = json(&path);
+    let outside = other.0.join("1.wav").to_string_lossy().into_owned();
+    assert_eq!(v["sources"], serde_json::json!([{"path": "src/0.wav"}, {"path": outside}]));
+    assert_eq!(v["tracks"][0]["clips"][2]["source"], 0);
+    assert_eq!(take.data().origin.path(), None);
+    assert_eq!(kept.data().origin.current(), Some(dir.0.join("kept.wav")));
+    assert!(!dir.0.join("snap Recorded").exists());
 }
 
 fn relative_to_cwd(path: &Path) -> PathBuf {
