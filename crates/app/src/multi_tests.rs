@@ -640,3 +640,83 @@ fn a_clip_on_a_one_track_session_trims_into_the_gap_before_it() {
 
     assert_eq!(audio(&m, 0), vec![(0, 50), (170, 80)]);
 }
+
+fn shell() -> State {
+    let mut s = State::new();
+    s.audio = crate::app::AudioMode::Simulated;
+    new_session(&mut s);
+    s
+}
+
+fn deliver(s: &State, done: Done) {
+    if let Ok(mut inbox) = s.multi.inbox.lock() {
+        inbox.push(done);
+    }
+}
+
+fn track_count(s: &State) -> usize {
+    s.multi.session().map_or(0, |x| x.tracks.len())
+}
+
+#[test]
+fn a_save_that_finishes_after_a_new_session_does_not_name_it() {
+    let mut s = shell();
+    s.multi.add_track();
+    let snapshot = s.multi.session().cloned().unwrap_or_else(|| Arc::new(session(0)));
+    let generation = s.multi.generation;
+    s.saving = true;
+    new_session(&mut s);
+    s.multi.add_track();
+
+    deliver(&s, Done::Saved { generation, snapshot, path: PathBuf::from("old.fmsession"), result: Ok(()) });
+    poll(&mut s);
+
+    assert!(!s.saving);
+    assert_eq!(s.multi.path(), None);
+    assert!(s.multi.is_dirty());
+}
+
+#[test]
+fn files_decoded_for_a_replaced_session_are_dropped() {
+    let mut s = shell();
+    let generation = s.multi.generation;
+    s.multi.adding = 1;
+    new_session(&mut s);
+
+    deliver(&s, Done::Added { generation, at: 0, track: None, files: vec![("a.wav".into(), Ok(peaks(NEW_RATE, 10)))] });
+    poll(&mut s);
+
+    assert_eq!(s.multi.adding, 0);
+    assert_eq!(track_count(&s), 0);
+}
+
+#[test]
+fn two_adds_into_an_empty_view_both_land() {
+    let mut s = State::new();
+    let generation = s.multi.generation;
+    s.multi.adding = 2;
+
+    for name in ["a.wav", "b.wav"] {
+        deliver(&s, Done::Added { generation, at: 0, track: None, files: vec![(name.into(), Ok(peaks(NEW_RATE, 10)))] });
+    }
+    poll(&mut s);
+
+    assert_eq!(track_count(&s), 2);
+    assert!(!s.multi.busy());
+}
+
+#[test]
+fn a_new_session_cancels_a_pending_open() {
+    let mut s = State::new();
+    let path = PathBuf::from("show.fmsession");
+    let generation = s.multi.generation;
+    s.multi.opening = Some(path.clone());
+
+    new_session(&mut s);
+    deliver(&s, Done::Opened { generation, path, result: Ok(session(3)) });
+    poll(&mut s);
+
+    assert_eq!(s.multi.opening, None);
+    assert_eq!(track_count(&s), 0);
+    assert_eq!(s.multi.path(), None);
+}
