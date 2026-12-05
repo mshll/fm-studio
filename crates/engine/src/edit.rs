@@ -94,19 +94,23 @@ impl Session {
     }
 
     pub fn place(&mut self, track: usize, clip: Clip) {
-        let pads = self.tracks.len() == 1;
         let Some(t) = self.tracks.get_mut(track) else { return };
         if clip.len == 0 {
             return;
         }
         let end = clip.end();
         let mut clips: Vec<Clip> = pieces(&t.clips, 0, clip.at).collect();
-        if pads {
-            pad(&mut clips, clip.at);
-        }
         clips.push(clip);
         clips.extend(pieces(&t.clips, end, u64::MAX));
         t.clips = clips;
+    }
+
+    pub fn overwrite(&mut self, track: usize, clip: Clip) {
+        let Some(t) = self.tracks.get_mut(track) else { return };
+        if clip.len > 0 {
+            pad(&mut t.clips, clip.at);
+        }
+        self.place(track, clip);
     }
 
     fn clamp(&self, span: Span) -> Span {

@@ -226,3 +226,36 @@ fn copying_the_middle_of_a_faded_clip_drops_both_fades() {
     let first = &clipboard.tracks[0][0];
     assert_eq!((first.fade_in, first.fade_out), (Fade::NONE, Fade::NONE));
 }
+
+fn layout(session: &Session) -> Vec<(u64, u64, bool)> {
+    session.tracks[0].clips.iter().map(|c| (c.at, c.len, c.source.is_some())).collect()
+}
+
+#[test]
+fn overwrite_past_the_end_pads_the_gap_with_silence() {
+    let mut session = two_clips();
+
+    session.overwrite(0, Clip::whole(source([7.0; 4].into_iter()), 25));
+
+    assert_eq!(layout(&session), vec![(0, 10, true), (10, 10, true), (20, 5, false), (25, 4, true)]);
+    assert_invariant(&session);
+}
+
+#[test]
+fn overwrite_inside_the_file_replaces_like_place() {
+    let mut session = two_clips();
+
+    session.overwrite(0, Clip::whole(source([7.0; 4].into_iter()), 8));
+
+    assert_eq!(layout(&session), vec![(0, 8, true), (8, 4, true), (12, 8, true)]);
+    assert_eq!(rendered(&session)[6..14], [7.0, 8.0, 7.0, 7.0, 7.0, 7.0, 103.0, 104.0]);
+}
+
+#[test]
+fn overwrite_of_an_empty_clip_changes_nothing() {
+    let mut session = two_clips();
+
+    session.overwrite(0, Clip::silence(0, 40));
+
+    assert_eq!(layout(&session), vec![(0, 10, true), (10, 10, true)]);
+}
