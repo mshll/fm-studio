@@ -67,6 +67,139 @@ fn playback_equals_the_offline_render_sample_for_sample() {
     assert_eq!(player.underruns(), 0);
 }
 
+fn spanned(session: &Session, span: Span, mut at: u64, looping: bool) -> Vec<f32> {
+    let mut out = vec![0.0; STEP * CHANNELS];
+    let mut done = 0;
+    while done < STEP {
+        let n = usize::try_from(span.end - at).unwrap().min(STEP - done);
+        render(session, at, &mut out[done * CHANNELS..(done + n) * CHANNELS], CHANNELS);
+        done += n;
+        if !looping {
+            break;
+        }
+        at = span.start;
+    }
+    out
+}
+
+const SPAN: Span = Span { start: 1_000, end: 1_700 };
+
+#[test]
+fn a_span_plays_up_to_its_end_then_silence_and_stops() {
+    let session = Arc::new(session());
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play_span(1_100, SPAN, false);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&offline(&session, 1_100)));
+    assert_eq!(bits(&pulled(&mut pull)), bits(&spanned(&session, SPAN, 1_612, false)));
+    assert!(!player.is_playing());
+    assert_eq!(player.position(), 1_700);
+    assert_eq!(pulled(&mut pull), vec![0.0; STEP * CHANNELS]);
+}
+
+#[test]
+fn a_span_that_runs_past_the_session_end_stops_at_the_session_end() {
+    let session = Arc::new(session());
+    let frames = session.frames();
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play_span(frames - 100, Span { start: 0, end: frames + 5_000 }, false);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&offline(&session, frames - 100)));
+    assert!(!player.is_playing());
+}
+
+#[test]
+fn a_looping_span_wraps_sample_contiguously_and_the_position_wraps_too() {
+    let session = Arc::new(session());
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play_span(1_000, SPAN, true);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&offline(&session, 1_000)));
+    assert_eq!(bits(&pulled(&mut pull)), bits(&spanned(&session, SPAN, 1_512, true)));
+    assert_eq!(player.position(), 1_324);
+    assert_eq!(bits(&pulled(&mut pull)), bits(&spanned(&session, SPAN, 1_324, true)));
+    assert_eq!(player.position(), 1_136);
+    assert!(player.is_playing());
+    assert_eq!(player.underruns(), 0);
+}
+
+#[test]
+fn a_span_shorter_than_a_block_wraps_several_times_within_the_block() {
+    let session = Arc::new(session());
+    let short = Span { start: 1_000, end: 1_200 };
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play_span(1_150, short, true);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&spanned(&session, short, 1_150, true)));
+    assert_eq!(player.position(), 1_062);
+}
+
+#[test]
+fn the_span_and_loop_survive_a_clip_edit_while_playing() {
+    let session = Arc::new(session());
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play_span(1_000, SPAN, true);
+    pulled(&mut pull);
+    let mut moved = Session::clone(&session);
+    moved.tracks[1].clips[0].at = 1_200;
+    let moved = Arc::new(moved);
+
+    player.set_session(moved.clone());
+
+    assert_eq!(player.generation, 2);
+    assert_eq!(bits(&pulled(&mut pull)), bits(&spanned(&moved, SPAN, 1_512, true)));
+    assert_eq!(player.position(), 1_324);
+    assert!(player.is_playing());
+}
+
+#[test]
+fn a_loop_past_the_session_end_wraps_at_the_session_end() {
+    let session = Arc::new(session());
+    let frames = session.frames();
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play_span(frames - 200, Span { start: 1_000, end: frames + 5_000 }, true);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&spanned(&session, Span { start: 1_000, end: frames }, frames - 200, true)));
+    assert_eq!(player.position(), 1_312);
+    assert!(player.is_playing());
+}
+
+#[test]
+fn turning_the_loop_on_after_a_plain_play_wraps_at_the_session_end() {
+    let session = Arc::new(session());
+    let frames = session.frames();
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play(frames - 200);
+    player.set_looping(true);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&spanned(&session, Span { start: 0, end: frames }, frames - 200, true)));
+    assert_eq!(player.position(), 312);
+    assert!(player.is_playing());
+}
+
+#[test]
+fn turning_the_loop_off_while_playing_stops_at_the_span_end() {
+    let session = Arc::new(session());
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play_span(1_000, SPAN, true);
+    pulled(&mut pull);
+    pulled(&mut pull);
+
+    player.set_looping(false);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&spanned(&session, SPAN, 1_324, false)));
+    assert!(!player.is_playing());
+    assert_eq!(player.position(), 1_700);
+}
+
 #[test]
 fn a_gain_change_applies_to_the_next_block_without_a_refill() {
     let session = Arc::new(session());
@@ -148,7 +281,7 @@ fn hand_fed(frames: &[f32]) -> (Callback, rtrb::Producer<f32>) {
     track.clips.push(Clip::silence(1_000, 0));
     let session = Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 };
     params_tx.push(Box::new(Params::of(&session, 1))).map_err(|_| "params").unwrap();
-    let feed = Feed { generation: 1, rings: vec![consumer], owed: vec![0] };
+    let feed = Feed { generation: 1, rings: vec![consumer], owed: vec![0], bounds: Bounds::WHOLE };
     feeds_tx.push(Box::new(feed)).map_err(|_| "feed").unwrap();
     shared.state.store(state(0, 1, true), Ordering::Release);
     (Callback::new(1, shared, params_rx, feeds, (used_params, used_feeds)), ring)
@@ -235,7 +368,7 @@ fn streamer(channels: usize) -> (Streamer, rtrb::Consumer<Box<Feed>>) {
 }
 
 fn primed_frames(streamer: &mut Streamer, feeds: &mut rtrb::Consumer<Box<Feed>>) -> usize {
-    let job = Job { generation: 1, session: Arc::new(session()), from: 0 };
+    let job = Job { generation: 1, session: Arc::new(session()), from: 0, bounds: Bounds::WHOLE };
     let mut buf = vec![0.0; BLOCK * streamer.channels];
     let _source = streamer.start(job, &mut buf);
     let feed = feeds.pop().map_err(|_| "feed").unwrap();
