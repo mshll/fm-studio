@@ -20,14 +20,26 @@ pub const SELECTION: Color = rgba(0xff, 0xff, 0xff, 0.13);
 pub const CENTER_LINE: Color = rgba(0x3f, 0xd6, 0x8a, 0.25);
 pub const PLAYHEAD: Color = rgba(0xff, 0x5d, 0x52, 1.0);
 pub const DANGER: Color = rgba(0xff, 0x8a, 0x80, 1.0);
+pub const CLIP: Color = rgba(0x22, 0x25, 0x2a, 1.0);
+pub const CLIP_SELECTED: Color = rgba(0x2d, 0x3a, 0x33, 1.0);
+pub const FADE_SHADE: Color = rgba(0x00, 0x00, 0x00, 0.35);
+pub const RECORD: Color = rgba(0xff, 0x5d, 0x52, 1.0);
+pub const RECORD_ACTIVE: Color = rgba(0x5a, 0x26, 0x24, 1.0);
+pub const METER_WARN: Color = rgba(0xf2, 0xb8, 0x4b, 1.0);
+pub const METER_TRACK: Color = rgba(0x0f, 0x10, 0x12, 1.0);
+pub const SCRIM: Color = rgba(0x00, 0x00, 0x00, 0.45);
+pub const PANEL: Color = rgba(0x1d, 0x1f, 0x23, 1.0);
+pub const HANDLE: Color = rgba(0xe6, 0xe7, 0xea, 0.75);
 
 pub const RADIUS: f32 = 6.0;
+pub const PANEL_RADIUS: f32 = 10.0;
 pub const BAR_H: f32 = 44.0;
 pub const RULER_H: f32 = 24.0;
 pub const STATUS_H: f32 = 26.0;
 
 pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
 pub const LABEL: TextStyle = TextStyle::new(12.0, 500.0);
+pub const TITLE: TextStyle = TextStyle::new(14.0, 600.0);
 pub const SMALL: TextStyle = TextStyle { features: "'tnum' 1", ..TextStyle::new(11.0, 400.0) };
 pub const TIME: TextStyle = TextStyle { features: "'tnum' 1", tracking: -0.2, ..TextStyle::new(22.0, 500.0) };
 pub const NUM: TextStyle = TextStyle { features: "'tnum' 1", ..TextStyle::new(12.0, 400.0) };

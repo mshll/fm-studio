@@ -1,17 +1,24 @@
-use crate::dialog::Dialog;
+use crate::dialog::{Dialog, Kind};
 use crate::editor::{Selection, Viewport, timecode};
+use crate::fx::{self, Done, Fx, Job, Outcome, Work};
+use crate::handles::{self, Edge, FadeDrag};
 use crate::multi::{self, Multi};
-use crate::record::Rec;
+use crate::record::{Rec, Target};
 use crate::update::{self, Update};
-use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, QuitResponse, Tx, Waker};
+use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, QuitResponse, TextEdit, Tx, Waker};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use fm_studio_engine::{Clipboard, Document, NoisePrint, Output, Peaks, Player, Session, Span, WavFormat};
+use fm_studio_engine::{
+    Clip, Clipboard, Document, FadeIn, FadeOut, NoisePrint, Output, Peaks, Player, Session, Span, Track, WavFormat, apply,
+};
 
 const UPDATE_DELAY: Duration = Duration::from_secs(3);
+pub const NEW_FILE_RATE: u32 = 48_000;
+pub const UNTITLED: &str = "Untitled";
+const EMPTY_SECONDS: f64 = 30.0;
 
 pub struct Doc {
     pub id: u64,
@@ -55,11 +62,12 @@ pub struct Shared {
     inbox: Mutex<Option<(PathBuf, Result<Opened, String>)>>,
     saves: Mutex<Option<Saved>>,
     update: Mutex<Option<Update>>,
+    fx: Mutex<Option<Done>>,
     pub ticking: AtomicBool,
 }
 
 impl Shared {
-    fn wake(&self) {
+    pub fn wake(&self) {
         if let Some(wake) = self.waker.get() {
             wake();
         }
@@ -71,6 +79,8 @@ pub enum Pending {
     Close,
     Quit,
     Open(PathBuf),
+    NewFile,
+    NewSession,
     Update,
 }
 
@@ -115,6 +125,12 @@ pub struct State {
     pub rec: Rec,
     pub dialog: Option<Dialog>,
     pub noise_print: Option<Arc<NoisePrint>>,
+    pub noise_from: Option<String>,
+    pub fx: Fx,
+    pub fade_drag: Option<FadeDrag>,
+    pub window_w: f32,
+    pub spare_edit: TextEdit,
+    skip_doc: Option<Pending>,
     title: String,
     next_id: u64,
 }
@@ -144,6 +160,12 @@ impl State {
             rec: Rec::new(),
             dialog: None,
             noise_print: None,
+            noise_from: None,
+            fx: Fx::default(),
+            fade_drag: None,
+            window_w: 0.0,
+            spare_edit: TextEdit::new(""),
+            skip_doc: None,
             title: title(None),
             next_id: 0,
         }
@@ -158,7 +180,7 @@ impl State {
     }
 
     fn ready(&self) -> Option<&Doc> {
-        self.doc.as_ref().filter(|_| self.mode == Mode::Waveform && self.opening.is_none() && !self.rec.is_recording())
+        self.doc.as_ref().filter(|_| self.mode == Mode::Waveform && self.opening.is_none() && !self.rec.is_recording() && !self.fx.busy())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -190,8 +212,9 @@ impl State {
     }
 
     pub fn open(&mut self, path: PathBuf) {
+        self.finish_record();
         self.stop();
-        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fmsession")) {
+        if is_session(&path) {
             self.set_mode(Mode::Multitrack);
             multi::open_session(self, path);
             return;
@@ -232,10 +255,21 @@ impl State {
         if let Some(saved) = saved {
             self.finish_save(saved, tx);
         }
+        if let Some(done) = self.shared.fx.lock().ok().and_then(|mut i| i.take()) {
+            self.finish_fx(done);
+            changed = true;
+        }
         if changed {
             self.sync_title(tx);
         }
-        if let (Some(player), Some(_)) = (&self.player, self.playhead) {
+        changed |= self.rec.poll();
+        if self.fx.previewing && !self.player.as_ref().is_some_and(Player::is_playing) {
+            self.end_preview();
+            changed = true;
+        }
+        if self.rec.is_recording() {
+            changed |= self.follow_recording();
+        } else if let (Some(player), Some(_)) = (&self.player, self.playhead) {
             let frames = self.view_frames();
             if player.is_playing() {
                 let at = player.position().min(frames);
@@ -249,8 +283,25 @@ impl State {
                 changed = true;
             }
         }
+        self.sync_ticking();
         self.sync_live();
         changed
+    }
+
+    fn follow_recording(&mut self) -> bool {
+        let Some(at) = self.rec.target.as_ref().map(Target::at) else { return false };
+        let marker = at + self.rec.recorded();
+        self.playhead = Some(marker);
+        let frames = self.view_frames().max(marker);
+        let viewport = self.view_mut();
+        let before = viewport.start;
+        viewport.reveal(marker, frames);
+        viewport.start != before
+    }
+
+    pub fn sync_ticking(&self) {
+        let ticking = self.playhead.is_some() || self.rec.is_open() || self.fx.previewing;
+        self.shared.ticking.store(ticking, Ordering::Relaxed);
     }
 
     fn latest_open(&self, path: &Path) -> bool {
@@ -289,7 +340,7 @@ impl State {
     fn view_frames(&self) -> u64 {
         match self.mode {
             Mode::Waveform => self.frames(),
-            Mode::Multitrack => self.multi.session().map_or(0, |s| s.frames()),
+            Mode::Multitrack => self.multi.session().map_or(0, |s| multi::extent(s)),
         }
     }
 
@@ -301,6 +352,11 @@ impl State {
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
+        if mode == self.mode {
+            return;
+        }
+        self.finish_record();
+        self.stop();
         self.mode = mode;
     }
 
@@ -319,14 +375,14 @@ impl State {
         }
     }
 
+    pub fn load_generated(&mut self, name: &str, peaks: Arc<Peaks>) {
+        self.set_doc(Opened { path: PathBuf::from(name), peaks, format: None });
+    }
+
     fn set_doc(&mut self, opened: Opened) {
         let name = file_name(&opened.path);
         let session = Session::single(opened.peaks, name.clone());
-        let rate = session.rate;
-        self.ensure_player(rate);
-        if self.noise_print.as_ref().is_some_and(|p| p.rate() != rate) {
-            self.noise_print = None;
-        }
+        self.ensure_player(session.rate);
         let document = Document::new(session);
         if let Some(p) = &mut self.player {
             p.set_session(document.session().clone());
@@ -339,18 +395,39 @@ impl State {
     }
 
     pub fn request(&mut self, action: Pending, tx: &mut Tx) {
-        if !self.is_dirty() {
+        if self.resolve(action.clone(), tx) {
             self.run(action, tx);
-            return;
         }
-        match self.ask() {
-            Answer::Save => {
-                self.pending = Some(action);
-                self.save(tx);
+    }
+
+    fn resolve(&mut self, action: Pending, tx: &mut Tx) -> bool {
+        let (doc, session) = concerns(&action);
+        let skip_doc = self.skip_doc.take().is_some_and(|a| a == action);
+        if doc && !skip_doc && self.is_dirty() {
+            let name = self.doc.as_ref().map_or(String::new(), |d| d.name.clone());
+            match ask(&name) {
+                Answer::Save => {
+                    self.pending = Some(action);
+                    self.save(tx);
+                    return false;
+                }
+                Answer::Discard => {}
+                Answer::Cancel => return false,
             }
-            Answer::Discard => self.run(action, tx),
-            Answer::Cancel => {}
         }
+        if session && self.multi.is_dirty() {
+            match ask(&self.multi.name().unwrap_or_default()) {
+                Answer::Save => {
+                    self.skip_doc = Some(action.clone());
+                    self.pending = Some(action);
+                    multi::save(self, tx);
+                    return false;
+                }
+                Answer::Discard => {}
+                Answer::Cancel => return false,
+            }
+        }
+        true
     }
 
     pub fn close_request(&mut self, tx: &mut Tx) -> CloseResponse {
@@ -362,44 +439,35 @@ impl State {
     }
 
     fn may_leave(&mut self, action: Pending, tx: &mut Tx) -> bool {
-        match close_step(self.saving, self.is_dirty()) {
-            CloseStep::Close => return true,
+        let dirty = self.is_dirty() || self.multi.is_dirty();
+        match close_step(self.saving, dirty) {
+            CloseStep::Close => true,
             CloseStep::AfterSave => {
                 self.pending = Some(action);
-                return false;
-            }
-            CloseStep::Ask => {}
-        }
-        match self.ask() {
-            Answer::Save => {
-                self.pending = Some(action);
-                self.save(tx);
                 false
             }
-            Answer::Discard => true,
-            Answer::Cancel => false,
-        }
-    }
-
-    fn ask(&self) -> Answer {
-        let name = self.doc.as_ref().map_or("", |d| d.name.as_str());
-        let answer = MessageDialog::warning(format!("Save changes to {name}?"))
-            .button(MessageButton::default_action("Save"))
-            .button(MessageButton::destructive("Don't Save"))
-            .button(MessageButton::cancel("Cancel"))
-            .try_show();
-        match answer {
-            MessageResult::Clicked(0) => Answer::Save,
-            MessageResult::Clicked(1) => Answer::Discard,
-            _ => Answer::Cancel,
+            CloseStep::Ask if self.resolve(action, tx) => {
+                self.finish_record();
+                true
+            }
+            CloseStep::Ask => false,
         }
     }
 
     fn run(&mut self, action: Pending, tx: &mut Tx) {
+        self.skip_doc = None;
         match action {
-            Pending::Close => tx.close_window(),
-            Pending::Quit => tx.quit(),
+            Pending::Close => {
+                self.finish_record();
+                tx.close_window();
+            }
+            Pending::Quit => {
+                self.finish_record();
+                tx.quit();
+            }
             Pending::Open(path) => self.open(path),
+            Pending::NewFile => self.new_file(),
+            Pending::NewSession => multi::new_session(self),
             Pending::Update => self.restart_to_update(),
         }
     }
@@ -413,7 +481,7 @@ impl State {
     fn restart_to_update(&mut self) {
         self.stop();
         let Some(update) = &self.update else { return };
-        let file = self.opening.as_deref().or(self.doc.as_ref().map(|d| d.path.as_path()));
+        let file = self.opening.as_deref().or(self.doc.as_ref().map(|d| d.path.as_path())).filter(|p| p.is_file());
         if let Err(e) = update.restart(file) {
             self.error = Some(format!("The update could not start: {e}"));
         }
@@ -453,7 +521,7 @@ impl State {
         let options = FileDialogOptions {
             title: "Save as".into(),
             file_name: Some(save_name(&doc.path)),
-            directory: doc.path.parent().map(Path::to_path_buf),
+            directory: doc.path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf),
             filters: vec![("WAV".into(), vec!["wav".into()])],
             ..FileDialogOptions::default()
         };
@@ -499,8 +567,7 @@ impl State {
         doc.path = saved.path;
         doc.format = Some(saved.format);
         match after_save(pending, doc.document.is_dirty()) {
-            AfterSave::Run(action) => self.run(action, tx),
-            AfterSave::Ask(action) => self.request(action, tx),
+            AfterSave::Run(action) | AfterSave::Ask(action) => self.request(action, tx),
             AfterSave::Nothing => {}
         }
     }
@@ -542,13 +609,6 @@ impl State {
         let Some(mut next) = self.edited() else { return };
         next.delete(sel);
         self.commit(next, Span::at(sel.start));
-    }
-
-    pub fn silence(&mut self) {
-        let Some(sel) = self.selection.filter(|s| !s.is_empty()) else { return };
-        let Some(mut next) = self.edited() else { return };
-        next.silence(sel);
-        self.commit(next, sel);
     }
 
     pub fn undo(&mut self) {
@@ -617,10 +677,319 @@ impl State {
         player.set_session(session);
         player.play(from);
         self.playhead = Some(from);
-        self.shared.ticking.store(true, Ordering::Relaxed);
+        self.sync_ticking();
     }
 
-    pub fn toggle_record(&mut self, _tx: &mut Tx) {}
+    pub fn new_file(&mut self) {
+        if self.rec.is_recording() {
+            return;
+        }
+        self.stop();
+        let rate = self.rec.rate().unwrap_or(NEW_FILE_RATE);
+        let channels = if self.rec.is_open() { self.rec.channels() } else { 2 };
+        self.new_doc(rate, channels);
+        self.set_mode(Mode::Waveform);
+    }
+
+    fn new_doc(&mut self, rate: u32, channels: usize) {
+        let mut session = Session::empty(rate, channels);
+        session.tracks.push(Track::new(UNTITLED));
+        self.next_id += 1;
+        let document = Document::new(session);
+        self.doc = Some(Doc { id: self.next_id, name: UNTITLED.into(), path: PathBuf::from(UNTITLED), document, format: None });
+        self.opening = None;
+        self.error = None;
+        self.selection = None;
+        self.cursor = 0;
+        self.viewport.start = 0.0;
+        self.viewport.frames_per_point = f64::from(rate) * EMPTY_SECONDS / f64::from(self.viewport.width.max(1.0));
+    }
+
+    pub fn toggle_record(&mut self, tx: &mut Tx) {
+        self.record();
+        self.sync_title(tx);
+    }
+
+    pub fn record(&mut self) {
+        if self.rec.is_recording() {
+            self.finish_record();
+        } else if !self.fx.busy() && self.dialog.is_none() {
+            self.error = None;
+            if let Err(e) = match self.mode {
+                Mode::Waveform => self.record_wave(),
+                Mode::Multitrack => self.record_multi(),
+            } {
+                self.error = Some(e);
+            }
+        }
+        self.sync_ticking();
+    }
+
+    fn record_wave(&mut self) -> Result<(), String> {
+        let fresh = self.doc.as_ref().is_none_or(|d| d.frames() == 0);
+        let rate = if fresh { None } else { self.doc.as_ref().map(Doc::rate) };
+        self.rec.open(self.audio, rate)?;
+        if fresh {
+            self.new_doc(self.rec.rate().unwrap_or(NEW_FILE_RATE), self.rec.channels());
+        }
+        self.stop();
+        let Some(doc) = &self.doc else { return Ok(()) };
+        let at = self.selection.map_or(self.cursor, |s| s.start).min(doc.frames());
+        self.rec.start(Target::Wave { doc: doc.id, at })?;
+        self.playhead = Some(at);
+        Ok(())
+    }
+
+    fn record_multi(&mut self) -> Result<(), String> {
+        let Some(session) = self.multi.session().cloned() else { return Ok(()) };
+        let armed = self.multi.armed();
+        if armed.is_empty() {
+            return Err("Arm a track to record".into());
+        }
+        self.rec.open(self.audio, Some(session.rate))?;
+        self.stop();
+        let at = self.multi.selection.map_or(self.multi.cursor, |s| s.start);
+        self.rec.start(Target::Multi { at, tracks: armed })?;
+        self.ensure_player(session.rate);
+        if let Some(player) = &mut self.player {
+            player.set_session(session);
+            player.play(at);
+        }
+        self.playhead = Some(at);
+        Ok(())
+    }
+
+    pub fn finish_record(&mut self) {
+        if !self.rec.is_recording() {
+            return;
+        }
+        let (target, take) = self.rec.stop();
+        if let Some(p) = &mut self.player {
+            p.stop();
+        }
+        self.playhead = None;
+        match (target, take) {
+            (_, Err(e)) => self.error = Some(e),
+            (Some(Target::Wave { doc, at }), Ok(Some(take))) => self.place_take(doc, take, at),
+            (Some(Target::Multi { at, tracks }), Ok(Some(take))) => multi::add_recording(self, take, at, &tracks),
+            _ => {}
+        }
+        if let Some(doc) = &self.doc
+            && let Some(p) = &mut self.player
+            && self.mode == Mode::Waveform
+            && p.rate == doc.rate()
+        {
+            p.set_session(doc.session().clone());
+        }
+        self.sync_ticking();
+    }
+
+    fn place_take(&mut self, id: u64, take: Arc<Peaks>, at: u64) {
+        let Some(doc) = self.doc.as_ref().filter(|d| d.id == id) else { return };
+        let len = take.data().frames() as u64;
+        let mut next = Session::clone(doc.session());
+        next.place(0, Clip::whole(take, at));
+        self.commit(next, Span::between(at, at + len));
+    }
+
+    pub fn meter_input(&mut self) {
+        if self.rec.is_recording() {
+            return;
+        }
+        if self.rec.is_open() {
+            self.rec.close();
+        } else if let Err(e) = self.rec.open(self.audio, None) {
+            self.error = Some(e);
+        }
+        self.sync_ticking();
+    }
+
+    pub fn can_apply_effect(&self) -> bool {
+        self.ready().is_some_and(|d| d.frames() > 0)
+    }
+
+    fn effect_span(&self) -> Span {
+        let frames = self.frames();
+        self.selection.filter(|s| !s.is_empty()).unwrap_or(Span::between(0, frames))
+    }
+
+    pub fn run_effect(&mut self, kind: Kind) {
+        if !self.can_apply_effect() {
+            return;
+        }
+        if kind.has_dialog() {
+            self.open_effect(kind);
+            return;
+        }
+        if kind == Kind::Silence {
+            let span = self.effect_span();
+            let Some(mut next) = self.edited() else { return };
+            next.silence(span);
+            self.commit(next, span);
+            return;
+        }
+        if let Some(work) = kind.work() {
+            self.start_job(kind.name(), self.effect_span(), work, false);
+        }
+    }
+
+    fn open_effect(&mut self, kind: Kind) {
+        let mut dialog = Dialog::new(kind);
+        if kind == Kind::NoiseReduction {
+            let Some(print) = &self.noise_print else {
+                self.error = Some("Capture a noise print first (Shift+P)".into());
+                return;
+            };
+            let rate = self.doc.as_ref().map_or(0, Doc::rate);
+            if print.rate() != rate {
+                self.error = Some(format!("The noise print is {} Hz and this file is {rate} Hz", print.rate()));
+                return;
+            }
+            dialog.note = self.noise_from.clone();
+        }
+        self.stop();
+        self.error = None;
+        self.dialog = Some(dialog);
+    }
+
+    fn start_job(&mut self, name: &str, span: Span, work: Work, preview: bool) {
+        let Some((id, base)) = self.ready().map(|d| (d.id, d.session().clone())) else { return };
+        let job = Job {
+            generation: self.fx.next(),
+            doc: id,
+            base,
+            span,
+            name: name.to_string(),
+            work,
+        };
+        if preview {
+            self.fx.rendering_preview = true;
+        } else {
+            self.fx.running = Some(name.to_string());
+            self.error = None;
+        }
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let done = job.run();
+            if let Ok(mut slot) = shared.fx.lock() {
+                *slot = Some(done);
+            }
+            shared.wake();
+        });
+    }
+
+    fn finish_fx(&mut self, done: Done) {
+        if done.generation != self.fx.generation {
+            return;
+        }
+        self.fx.running = None;
+        self.fx.rendering_preview = false;
+        let current = self.doc.as_ref().filter(|d| d.id == done.doc && Arc::ptr_eq(d.session(), &done.base));
+        match done.result {
+            Err(e) => self.error = Some(e),
+            Ok(_) if current.is_none() => {}
+            Ok(Outcome::Edit(next, span)) => self.commit(next, span),
+            Ok(Outcome::Print(print)) => {
+                let name = current.map_or(String::new(), |d| d.name.clone());
+                let rate = done.base.rate;
+                self.noise_from = Some(format!("{name} {}–{}", timecode(done.span.start, rate), timecode(done.span.end, rate)));
+                self.noise_print = Some(Arc::new(print));
+            }
+            Ok(Outcome::Preview(session)) if self.dialog.is_some() => self.play_preview(session),
+            Ok(Outcome::Preview(_)) => {}
+        }
+    }
+
+    pub fn capture_noise_print(&mut self) {
+        self.run_effect(Kind::CapturePrint);
+    }
+
+    fn play_preview(&mut self, session: Session) {
+        self.ensure_player(session.rate);
+        let Some(player) = &mut self.player else { return };
+        player.set_session(Arc::new(session));
+        player.play(0);
+        self.fx.previewing = true;
+        self.sync_ticking();
+    }
+
+    fn end_preview(&mut self) {
+        self.fx.previewing = false;
+        if let Some(player) = &mut self.player {
+            player.stop();
+            if let Some(doc) = &self.doc {
+                player.set_session(doc.session().clone());
+            }
+        }
+        self.sync_ticking();
+    }
+
+    pub fn toggle_preview(&mut self) {
+        if self.fx.previewing || self.fx.rendering_preview {
+            self.fx.next();
+            self.fx.rendering_preview = false;
+            self.end_preview();
+            return;
+        }
+        let rate = self.doc.as_ref().map_or(1, Doc::rate);
+        let print = self.noise_print.clone();
+        let Some(work) = self.dialog.as_mut().and_then(|d| {
+            d.params.iter_mut().for_each(crate::dialog::Param::commit_text);
+            d.preview_work(print, rate)
+        }) else {
+            return;
+        };
+        self.start_job("Preview", self.effect_span(), work, true);
+    }
+
+    pub fn apply_dialog(&mut self) {
+        let print = self.noise_print.clone();
+        let Some(mut dialog) = self.dialog.take() else { return };
+        dialog.params.iter_mut().for_each(crate::dialog::Param::commit_text);
+        self.close_preview();
+        if let Some(work) = dialog.apply_work(print) {
+            self.start_job(dialog.kind.name(), self.effect_span(), work, false);
+        }
+    }
+
+    pub fn close_dialog(&mut self) {
+        self.dialog = None;
+        self.close_preview();
+    }
+
+    fn close_preview(&mut self) {
+        if self.fx.rendering_preview {
+            self.fx.next();
+            self.fx.rendering_preview = false;
+        }
+        if self.fx.previewing {
+            self.end_preview();
+        }
+    }
+
+    pub fn fade_handle(&mut self, edge: Edge, x: f32, dy: f32) {
+        let frames = self.frames();
+        let frame = self.frame_at(x);
+        self.fade_drag = Some(handles::drag(edge, frames, frame, dy));
+    }
+
+    pub fn release_fade_handle(&mut self, cancelled: bool) {
+        let Some(drag) = self.fade_drag.take() else { return };
+        if cancelled || drag.len < 2 || !self.can_apply_effect() {
+            return;
+        }
+        let span = drag.span(self.frames());
+        let shape = drag.shape;
+        let work = match drag.edge {
+            Edge::In => fx::edit(move |s, span| apply(s, span, &mut FadeIn::new(shape))),
+            Edge::Out => fx::edit(move |s, span| apply(s, span, &mut FadeOut::new(shape))),
+        };
+        let name = match drag.edge {
+            Edge::In => Kind::FadeIn.name(),
+            Edge::Out => Kind::FadeOut.name(),
+        };
+        self.start_job(name, span, work, false);
+    }
 
     pub fn stop(&mut self) {
         if let Some(p) = &mut self.player {
@@ -631,7 +1000,7 @@ impl State {
 
     fn finish_playback(&mut self) {
         self.playhead = None;
-        self.shared.ticking.store(false, Ordering::Relaxed);
+        self.sync_ticking();
     }
 
     pub fn press_at(&mut self, x: f32) {
@@ -671,6 +1040,32 @@ impl State {
 
     fn frame_at(&self, x: f32) -> u64 {
         self.viewport.frame_at(x).clamp(0.0, self.frames() as f64).round() as u64
+    }
+}
+
+fn ask(name: &str) -> Answer {
+    let answer = MessageDialog::warning(format!("Save changes to {name}?"))
+        .button(MessageButton::default_action("Save"))
+        .button(MessageButton::destructive("Don't Save"))
+        .button(MessageButton::cancel("Cancel"))
+        .try_show();
+    match answer {
+        MessageResult::Clicked(0) => Answer::Save,
+        MessageResult::Clicked(1) => Answer::Discard,
+        _ => Answer::Cancel,
+    }
+}
+
+pub fn is_session(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fmsession"))
+}
+
+pub fn concerns(action: &Pending) -> (bool, bool) {
+    match action {
+        Pending::Close | Pending::Quit | Pending::Update => (true, true),
+        Pending::Open(path) if is_session(path) => (false, true),
+        Pending::NewSession => (false, true),
+        Pending::Open(_) | Pending::NewFile => (true, false),
     }
 }
 

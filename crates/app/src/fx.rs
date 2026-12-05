@@ -1,0 +1,66 @@
+use fm_studio_engine::{NoisePrint, Session, Span};
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+
+pub const PREVIEW_SECONDS: u64 = 10;
+
+pub enum Outcome {
+    Edit(Session, Span),
+    Print(NoisePrint),
+    Preview(Session),
+}
+
+pub type Work = Box<dyn FnOnce(&Session, Span) -> io::Result<Outcome> + Send>;
+
+pub struct Done {
+    pub generation: u64,
+    pub doc: u64,
+    pub base: Arc<Session>,
+    pub span: Span,
+    pub result: Result<Outcome, String>,
+}
+
+pub struct Job {
+    pub generation: u64,
+    pub doc: u64,
+    pub base: Arc<Session>,
+    pub span: Span,
+    pub name: String,
+    pub work: Work,
+}
+
+impl Job {
+    pub fn run(self) -> Done {
+        let Job { generation, doc, base, span, name, work } = self;
+        let result = match catch_unwind(AssertUnwindSafe(|| work(&base, span))) {
+            Ok(Ok(outcome)) => Ok(outcome),
+            Ok(Err(e)) => Err(format!("{name} failed: {e}")),
+            Err(_) => Err(format!("{name} failed")),
+        };
+        Done { generation, doc, base, span, result }
+    }
+}
+
+#[derive(Default)]
+pub struct Fx {
+    pub running: Option<String>,
+    pub previewing: bool,
+    pub rendering_preview: bool,
+    pub generation: u64,
+}
+
+impl Fx {
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
+    }
+
+    pub fn next(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+}
+
+pub fn edit(f: impl FnOnce(&Session, Span) -> io::Result<(Session, Span)> + Send + 'static) -> Work {
+    Box::new(move |session, span| f(session, span).map(|(next, span)| Outcome::Edit(next, span)))
+}

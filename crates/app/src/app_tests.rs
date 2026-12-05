@@ -71,3 +71,21 @@ fn a_later_launch_keeps_an_absolute_path_and_ignores_an_empty_one() {
     assert_eq!(launch_path(&args, Some(Path::new("C:/audio"))), Some(absolute));
     assert_eq!(launch_path(&[], Some(Path::new("C:/audio"))), None);
 }
+
+#[test]
+fn closing_asks_about_both_the_file_and_the_session() {
+    assert_eq!(concerns(&Pending::Close), (true, true));
+    assert_eq!(concerns(&Pending::Update), (true, true));
+}
+
+#[test]
+fn opening_a_session_asks_only_about_the_session() {
+    assert_eq!(concerns(&Pending::Open(PathBuf::from("C:/a/show.FMSESSION"))), (false, true));
+    assert_eq!(concerns(&Pending::NewSession), (false, true));
+}
+
+#[test]
+fn opening_audio_or_a_new_file_asks_only_about_the_file() {
+    assert_eq!(concerns(&Pending::Open(PathBuf::from("C:/a/take.wav"))), (true, false));
+    assert_eq!(concerns(&Pending::NewFile), (true, false));
+}

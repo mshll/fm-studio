@@ -1,0 +1,55 @@
+use super::*;
+
+fn peak(min: f32, max: f32) -> Peak {
+    Peak { min, max }
+}
+
+#[test]
+fn full_scale_fills_the_meter_and_the_floor_empties_it() {
+    assert_eq!(meter_frac(1.0), 1.0);
+    assert_eq!(meter_frac(2.0), 1.0);
+    assert_eq!(meter_frac(0.001), 0.0);
+    assert_eq!(meter_frac(0.0), 0.0);
+}
+
+#[test]
+fn minus_six_db_sits_at_nine_tenths() {
+    assert!((meter_frac(10f32.powf(-6.0 / 20.0)) - 0.9).abs() < 1e-5);
+    assert!((meter_frac(10f32.powf(-30.0 / 20.0)) - 0.5).abs() < 1e-5);
+}
+
+#[test]
+fn a_held_peak_waits_then_falls_to_the_level() {
+    assert_eq!(hold_step((0.8, 1.0), 0.5, 2.0), (0.8, 1.0));
+    assert_eq!(hold_step((0.8, 1.0), 0.5, 2.6), (0.5, 2.6));
+}
+
+#[test]
+fn a_higher_level_takes_the_hold_at_once() {
+    assert_eq!(hold_step((0.5, 1.0), 0.7, 1.1), (0.7, 1.1));
+}
+
+#[test]
+fn a_live_column_merges_the_blocks_it_covers() {
+    let base = [peak(-0.1, 0.1), peak(-0.5, 0.2), peak(-0.2, 0.9)];
+    assert_eq!(live_column(&base, 1000, 1000.0, 1128.0), Some(peak(-0.5, 0.2)));
+    assert_eq!(live_column(&base, 1000, 1064.0, 1192.0), Some(peak(-0.5, 0.9)));
+}
+
+#[test]
+fn a_live_column_before_the_take_or_past_its_end_is_empty() {
+    let base = [peak(-0.1, 0.1)];
+    assert_eq!(live_column(&base, 1000, 0.0, 900.0), None);
+    assert_eq!(live_column(&base, 1000, 1100.0, 1200.0), None);
+}
+
+#[test]
+fn simulated_mode_offers_only_the_simulated_input() {
+    assert_eq!(inputs(AudioMode::Simulated), vec![(Input::Simulated, SIMULATED.to_string())]);
+}
+
+#[test]
+fn an_empty_hold_sits_outside_the_bar() {
+    assert!(hold_x(0.0) <= -METER_W);
+    assert_eq!(hold_x(1.0), METER_W - 1.0);
+}

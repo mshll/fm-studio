@@ -1,0 +1,95 @@
+use super::*;
+
+#[test]
+fn every_menu_id_maps_back_to_its_effect() {
+    for (_, kinds) in GROUPS {
+        for k in kinds {
+            assert_eq!(Kind::from_id(k.id()), Some(*k));
+        }
+    }
+    assert_eq!(Kind::from_id("in:Simulated input"), None);
+}
+
+#[test]
+fn effects_with_settings_open_a_dialog_and_the_rest_run_at_once() {
+    assert!(Kind::Eq.has_dialog());
+    assert!(Kind::FadeIn.has_dialog());
+    assert!(!Kind::Reverse.has_dialog());
+    assert!(!Kind::CapturePrint.has_dialog());
+    assert!(Kind::Reverse.work().is_some());
+    assert!(Kind::Amplify.work().is_none());
+}
+
+#[test]
+fn a_typed_value_drops_its_unit_and_accepts_a_comma() {
+    assert_eq!(parse_value("-3.5 dB", -48.0, 48.0), Some(-3.5));
+    assert_eq!(parse_value(" 2,5", 0.0, 10.0), Some(2.5));
+    assert_eq!(parse_value("−6", -48.0, 48.0), Some(-6.0));
+}
+
+#[test]
+fn a_typed_value_is_clamped_to_the_range() {
+    assert_eq!(parse_value("90", -48.0, 48.0), Some(48.0));
+    assert_eq!(parse_value("-200", -60.0, 0.0), Some(-60.0));
+}
+
+#[test]
+fn text_without_a_number_is_refused() {
+    assert_eq!(parse_value("loud", 0.0, 1.0), None);
+    assert_eq!(parse_value("", 0.0, 1.0), None);
+}
+
+#[test]
+fn a_param_keeps_its_last_value_when_the_text_is_not_a_number() {
+    let mut d = Dialog::new(Kind::Amplify);
+    d.params[0].edit.replace_text("abc");
+    d.params[0].commit_text();
+    assert_eq!(d.params[0].value, 0.0);
+    assert_eq!(d.params[0].edit.text, "0.0");
+}
+
+#[test]
+fn normalize_shows_only_the_field_of_the_chosen_target() {
+    let mut d = Dialog::new(Kind::Normalize);
+    assert_eq!(d.shown(), vec![0]);
+    assert_eq!(d.target(), Some(NormalizeTarget::Peak(-1.0)));
+    if let Some(c) = &mut d.choice {
+        c.index = 1;
+    }
+    assert_eq!(d.shown(), vec![1]);
+    assert_eq!(d.target(), Some(NormalizeTarget::Loudness(-23.0)));
+}
+
+#[test]
+fn the_eq_dialog_reads_each_band_from_its_three_fields() {
+    let mut d = Dialog::new(Kind::Eq);
+    d.params[4].set(-6.0);
+    d.bands_on[2] = false;
+    let eq = d.eq();
+    assert_eq!(eq.bands[1].gain_db, -6.0);
+    assert_eq!(eq.bands[1].freq, 250.0);
+    assert!(!eq.bands[2].enabled);
+}
+
+#[test]
+fn noise_reduction_needs_a_print() {
+    assert!(Dialog::new(Kind::NoiseReduction).effect(None).is_none());
+}
+
+#[test]
+fn a_slider_position_snaps_to_the_step() {
+    let mut d = Dialog::new(Kind::Amplify);
+    d.params[0].set_frac(0.75);
+    assert_eq!(d.params[0].value, 24.0);
+    d.params[0].set_frac(0.5104);
+    assert!((d.params[0].value - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn stepping_moves_by_whole_steps_and_stops_at_the_ends() {
+    let mut d = Dialog::new(Kind::Hum);
+    d.params[0].step_by(2);
+    assert_eq!(d.params[0].value, 7.0);
+    d.params[0].step_by(50);
+    assert_eq!(d.params[0].value, 10.0);
+}
