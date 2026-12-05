@@ -2,10 +2,10 @@ use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name, with_wa
 use crate::editor::{Selection, Viewport};
 use crate::keys::Command;
 use fm_studio_engine::{
-    Clip, Document, Edge, Fade, FadeShape, Peaks, Session, Span, WavFormat, db_to_gain, gain_to_db, load_session,
-    save_session, save_wav_span,
+    Clip, Document, Edge, Fade, FadeShape, ImportNote, Imported, Peaks, Session, Span, WavFormat, db_to_gain, gain_to_db,
+    import_sesx, load_session, save_session, save_wav_span,
 };
-use rune::{Drag, FileDialogOptions, Key, KeyEvent, Live, Phase, TextEdit, Tx};
+use rune::{Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, TextEdit, Tx};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -52,6 +52,7 @@ pub enum Gesture {
 
 enum Done {
     Opened { generation: u64, path: PathBuf, result: Result<Session, String> },
+    Imported { generation: u64, path: PathBuf, result: Result<Imported, String> },
     Added { generation: u64, at: u64, track: Option<usize>, files: Vec<(String, Result<Arc<Peaks>, String>)> },
     Saved { generation: u64, snapshot: Arc<Session>, path: PathBuf, result: Result<(), String> },
     Mixed(Result<(), String>),
@@ -73,6 +74,8 @@ pub struct Multi {
     preview: Option<Arc<Session>>,
     document: Option<Document>,
     path: Option<PathBuf>,
+    imported: Option<PathBuf>,
+    notes: Vec<ImportNote>,
     generation: u64,
     levels: [f32; 2],
     after: Option<Pending>,
@@ -97,6 +100,8 @@ impl Multi {
             preview: None,
             document: None,
             path: None,
+            imported: None,
+            notes: Vec::new(),
             generation: 0,
             levels: [0.0; 2],
             after: None,
@@ -113,11 +118,33 @@ impl Multi {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.document.as_ref().is_some_and(Document::is_dirty)
+        self.document.as_ref().is_some_and(|d| d.is_dirty() || self.imported.is_some())
     }
 
     pub fn name(&self) -> Option<String> {
-        self.document.as_ref().map(|_| self.path.as_deref().map_or_else(|| "Untitled Session".to_string(), file_name))
+        self.document.as_ref().map(|_| match (&self.path, &self.imported) {
+            (Some(path), _) => file_name(path),
+            (None, Some(sesx)) => sesx.file_stem().map_or_else(|| file_name(sesx), |s| s.to_string_lossy().into_owned()),
+            (None, None) => "Untitled Session".to_string(),
+        })
+    }
+
+    fn base_name(&self) -> String {
+        let name = self.name().unwrap_or_default();
+        if self.path.is_none() { name } else { stem(&name) }
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        self.path.as_deref().or(self.imported.as_deref()).and_then(Path::parent).map(Path::to_path_buf)
+    }
+
+    pub fn take_notice(&mut self) -> Option<MessageDialog> {
+        if self.notes.is_empty() {
+            return None;
+        }
+        let lines: Vec<String> = std::mem::take(&mut self.notes).iter().map(ToString::to_string).collect();
+        let name = self.name().unwrap_or_default();
+        Some(MessageDialog::info(format!("{name} was imported with these differences")).detail(lines.join("\n")))
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -163,6 +190,8 @@ impl Multi {
         let frames = extent(&session);
         self.document = Some(Document::new(session));
         self.path = path;
+        self.imported = None;
+        self.notes.clear();
         self.preview = None;
         self.gesture = None;
         self.selection = None;
@@ -465,6 +494,10 @@ impl Multi {
         self.edit.focused = false;
     }
 
+    fn awaits(&self, generation: u64, path: &Path) -> bool {
+        generation == self.generation && self.opening.as_deref() == Some(path)
+    }
+
     fn take_done(&self) -> Vec<Done> {
         self.inbox.lock().map(|mut i| std::mem::take(&mut *i)).unwrap_or_default()
     }
@@ -537,7 +570,7 @@ fn same_clip(a: &Clip, b: &Clip) -> bool {
         (None, None) => true,
         _ => false,
     };
-    source && a.at == b.at && a.len == b.len && a.offset == b.offset && a.fade_in == b.fade_in && a.fade_out == b.fade_out
+    source && a.at == b.at && a.len == b.len && a.offset == b.offset && a.fade_in == b.fade_in && a.fade_out == b.fade_out && a.gain == b.gain
 }
 
 fn held_at(clip: &Clip, part: Part) -> u64 {
@@ -752,10 +785,16 @@ pub fn open_session(s: &mut State, path: PathBuf) {
     s.multi.opening = Some(path.clone());
     s.error = None;
     let generation = s.multi.generation;
-    spawn(s, move || {
-        let result = load_session(&path).map_err(|e| format!("{}: {e}", file_name(&path)));
-        Done::Opened { generation, path, result }
-    });
+    spawn(s, move || open_job(generation, path));
+}
+
+fn open_job(generation: u64, path: PathBuf) -> Done {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sesx")) {
+        let result = import_sesx(&path).map_err(|e| format!("{}: {e}", file_name(&path)));
+        return Done::Imported { generation, path, result };
+    }
+    let result = load_session(&path).map_err(|e| format!("{}: {e}", file_name(&path)));
+    Done::Opened { generation, path, result }
 }
 
 pub fn add_files(s: &mut State, paths: Vec<PathBuf>) {
@@ -915,11 +954,10 @@ pub fn save_as(s: &mut State, tx: &mut Tx) {
     if s.saving || s.multi.session().is_none() {
         return;
     }
-    let name = s.multi.name().unwrap_or_default();
     let options = FileDialogOptions {
         title: "Save session".into(),
-        file_name: Some(format!("{}.{SESSION_EXT}", stem(&name))),
-        directory: s.multi.path.as_deref().and_then(Path::parent).map(Path::to_path_buf),
+        file_name: Some(format!("{}.{SESSION_EXT}", s.multi.base_name())),
+        directory: s.multi.folder(),
         filters: vec![("FM Studio session".into(), vec![SESSION_EXT.into()])],
         ..FileDialogOptions::default()
     };
@@ -949,11 +987,10 @@ pub fn mixdown(s: &mut State, tx: &mut Tx) {
     if s.multi.mixing || session.frames() == 0 {
         return;
     }
-    let name = s.multi.name().unwrap_or_default();
     let options = FileDialogOptions {
         title: "Mixdown".into(),
-        file_name: Some(format!("{} Mixdown.wav", stem(&name))),
-        directory: s.multi.path.as_deref().and_then(Path::parent).map(Path::to_path_buf),
+        file_name: Some(format!("{} Mixdown.wav", s.multi.base_name())),
+        directory: s.multi.folder(),
         filters: vec![("WAV".into(), vec!["wav".into()])],
         ..FileDialogOptions::default()
     };
@@ -986,12 +1023,26 @@ pub fn poll(s: &mut State) -> bool {
     for d in done {
         match d {
             Done::Opened { generation, path, result } => {
-                if generation != s.multi.generation || s.multi.opening.as_deref() != Some(path.as_path()) {
+                if !s.multi.awaits(generation, &path) {
                     continue;
                 }
                 s.multi.opening = None;
                 match result {
                     Ok(session) => s.multi.set_session(session, Some(path)),
+                    Err(e) => s.error = Some(e),
+                }
+            }
+            Done::Imported { generation, path, result } => {
+                if !s.multi.awaits(generation, &path) {
+                    continue;
+                }
+                s.multi.opening = None;
+                match result {
+                    Ok(imported) => {
+                        s.multi.set_session(imported.session, None);
+                        s.multi.imported = Some(path);
+                        s.multi.notes = imported.notes;
+                    }
                     Err(e) => s.error = Some(e),
                 }
             }
@@ -1024,6 +1075,7 @@ pub fn poll(s: &mut State) -> bool {
                 {
                     doc.mark_saved(&snapshot);
                     s.multi.path = Some(path);
+                    s.multi.imported = None;
                 }
                 s.multi.after = match after_save(pending, s.multi.is_dirty()) {
                     AfterSave::Nothing => None,
@@ -1051,6 +1103,11 @@ pub fn finish(s: &mut State, tx: &mut Tx) {
         s.request(action, tx);
     }
     s.sync_title(tx);
+    if let Some(notice) = s.multi.take_notice()
+        && let MessageResult::Unsupported = notice.try_show()
+    {
+        log::warn!("{}: {}", notice.message_text(), notice.detail_text().unwrap_or_default());
+    }
 }
 
 pub fn on_command(s: &mut State, c: Command, tx: &mut Tx) -> bool {

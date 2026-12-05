@@ -720,3 +720,75 @@ fn a_new_session_cancels_a_pending_open() {
     assert_eq!(track_count(&s), 0);
     assert_eq!(s.multi.path(), None);
 }
+
+fn write_sesx(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fm-studio-multi-sesx-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Morning Show.sesx");
+    let body = "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n<!DOCTYPE sesx>\n<sesx version=\"1.7\"><session audioChannelType=\"stereo\" sampleRate=\"44100\"><tracks>\
+        <audioTrack id=\"10001\"><trackParameters><name>Host</name></trackParameters>\
+        <audioClip endPoint=\"100\" fileID=\"0\" sourceInPoint=\"0\" startPoint=\"0\" zOrder=\"0\"/></audioTrack>\
+        </tracks></session><files><file absolutePath=\"Z:/gone/Host.wav\" id=\"0\" relativePath=\"gone/Host.wav\"/></files></sesx>";
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+#[test]
+fn an_imported_sesx_is_unsaved_with_no_path_and_its_notes_reach_the_user_once() {
+    let path = write_sesx("import");
+    let mut s = shell();
+    s.multi.opening = Some(path.clone());
+
+    deliver(&s, open_job(s.multi.generation, path.clone()));
+    poll(&mut s);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+    assert_eq!(s.multi.opening, None);
+    assert_eq!(s.multi.path(), None);
+    assert_eq!(s.multi.name().as_deref(), Some("Morning Show"));
+    assert_eq!(s.multi.base_name(), "Morning Show");
+    assert_eq!(s.multi.folder().as_deref(), path.parent());
+    assert!(s.multi.is_dirty());
+    assert_eq!(s.multi.session().map(|x| (x.rate, x.tracks.len())), Some((44_100, 1)));
+    let notice = s.multi.take_notice().map(|n| (n.message_text().to_string(), n.detail_text().map(str::to_string)));
+    assert_eq!(
+        notice,
+        Some(("Morning Show was imported with these differences".into(), Some("Missing file: Z:/gone/Host.wav (1 clip left out)".into())))
+    );
+    assert!(s.multi.take_notice().is_none());
+}
+
+#[test]
+fn saving_an_imported_session_names_it_and_makes_it_clean() {
+    let path = write_sesx("save");
+    let mut s = shell();
+    s.multi.opening = Some(path.clone());
+    deliver(&s, open_job(s.multi.generation, path.clone()));
+    poll(&mut s);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    let snapshot = s.multi.session().cloned().unwrap_or_else(|| Arc::new(session(0)));
+    let saved = path.with_extension("fmsession");
+
+    deliver(&s, Done::Saved { generation: s.multi.generation, snapshot, path: saved.clone(), result: Ok(()) });
+    poll(&mut s);
+
+    assert_eq!(s.multi.path(), Some(saved.as_path()));
+    assert_eq!(s.multi.name().as_deref(), Some("Morning Show.fmsession"));
+    assert!(!s.multi.is_dirty());
+}
+
+#[test]
+fn a_new_session_clears_an_import() {
+    let path = write_sesx("new");
+    let mut s = shell();
+    s.multi.opening = Some(path.clone());
+    deliver(&s, open_job(s.multi.generation, path.clone()));
+    poll(&mut s);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+    new_session(&mut s);
+
+    assert_eq!(s.multi.name().as_deref(), Some("Untitled Session"));
+    assert!(!s.multi.is_dirty());
+    assert!(s.multi.take_notice().is_none());
+}
