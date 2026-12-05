@@ -1,0 +1,6 @@
+[package]
+name = "fm-studio-native"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
