@@ -1001,6 +1001,7 @@ impl State {
         if let Some(dir) = self.recovered_from.take() {
             recovery::discard(&dir);
         }
+        crate::crash::quit();
         if let Err(e) = update.restart(file) {
             self.error = Some(format!("The update could not start: {e}"));
             self.recovery = self.data_dir.as_deref().and_then(|dir| Recovery::claim(dir).ok());
