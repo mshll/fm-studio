@@ -82,6 +82,9 @@ fn live_print(print: &NoisePrint, rate: u32) -> bool {
 }
 
 fn latency(slot: &Slot, rate: u32) -> u64 {
+    if slot.bypass {
+        return 0;
+    }
     match slot.settings.kind {
         EffectKind::Limiter => lookahead_frames(slot.settings.limiter().lookahead_ms.min(MAX_LOOKAHEAD_MS), rate) as u64,
         EffectKind::NoiseReduction if slot.print.as_ref().is_some_and(|p| live_print(p, rate)) => NOISE_LATENCY,
@@ -91,7 +94,7 @@ fn latency(slot: &Slot, rate: u32) -> u64 {
 
 impl Rack {
     fn latency(&self, rate: u32) -> u64 {
-        self.slots.iter().filter(|s| !s.bypass).map(|s| latency(s, rate)).sum()
+        self.slots.iter().map(|s| latency(s, rate)).sum()
     }
 
     fn same_structure(&self, other: &Rack, rate: u32) -> bool {
