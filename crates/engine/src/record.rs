@@ -16,6 +16,7 @@ const SIM_RATE: u32 = 48_000;
 const SIM_CHANNELS: usize = 2;
 const SIM_BLOCKS_PER_SECOND: u32 = 100;
 const SIMULATED: &str = "Simulated input";
+const DEVICE_LOST: &str = "the input device stopped working";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputInfo {
@@ -76,7 +77,14 @@ struct Shared {
     ending: AtomicBool,
     recorded: AtomicU64,
     dropped: AtomicU64,
+    device_lost: AtomicBool,
+    disk_error: Mutex<Option<String>>,
     fresh: Mutex<Vec<Vec<Peak>>>,
+}
+
+fn device_failed(shared: &Shared) {
+    shared.recording.store(false, Ordering::SeqCst);
+    shared.device_lost.store(true, Ordering::Release);
 }
 
 pub struct Push {
@@ -126,45 +134,62 @@ struct Writer {
     out: SampleWriter,
     peaks: PeakBuilder,
     published: usize,
+    failed: bool,
     shared: Arc<Shared>,
     buf: Vec<f32>,
 }
 
 impl Writer {
+    fn new(ring: rtrb::Consumer<f32>, out: SampleWriter, channels: usize, shared: Arc<Shared>) -> Writer {
+        Writer {
+            ring,
+            out,
+            peaks: PeakBuilder::new(channels),
+            published: 0,
+            failed: false,
+            shared,
+            buf: vec![0.0; READ_FRAMES * channels],
+        }
+    }
+
     fn run(mut self) -> (rtrb::Consumer<f32>, Take) {
-        let mut failed = None;
         loop {
             let ending = self.shared.ending.load(Ordering::Acquire);
-            let n = self.ring.slots().min(self.buf.len());
-            if n == 0 {
+            if !self.step() {
                 if ending {
                     break;
                 }
                 std::thread::sleep(POLL);
-                continue;
-            }
-            if let Ok(chunk) = self.ring.read_chunk(n) {
-                let (a, b) = chunk.as_slices();
-                self.buf[..a.len()].copy_from_slice(a);
-                self.buf[a.len()..n].copy_from_slice(b);
-                chunk.commit_all();
-            }
-            if failed.is_none()
-                && let Err(e) = self.write(n)
-            {
-                self.shared.recording.store(false, Ordering::SeqCst);
-                failed = Some(e);
             }
         }
-        if failed.is_none() && self.out.frames() > 0 {
+        if !self.failed && self.out.frames() > 0 {
             self.publish(true);
         }
-        let Writer { ring, out, peaks, .. } = self;
-        let take = match failed {
-            Some(e) => Err(e),
-            None => finish(out, peaks),
-        };
+        let Writer { ring, out, peaks, failed, .. } = self;
+        let take = if failed { salvage(out) } else { finish(out, peaks) };
         (ring, take)
+    }
+
+    fn step(&mut self) -> bool {
+        let n = self.ring.slots().min(self.buf.len());
+        if n == 0 {
+            return false;
+        }
+        if let Ok(chunk) = self.ring.read_chunk(n) {
+            let (a, b) = chunk.as_slices();
+            self.buf[..a.len()].copy_from_slice(a);
+            self.buf[a.len()..n].copy_from_slice(b);
+            chunk.commit_all();
+        }
+        if !self.failed
+            && let Err(e) = self.write(n)
+        {
+            self.shared.recording.store(false, Ordering::SeqCst);
+            self.failed = true;
+            *self.shared.disk_error.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(format!("could not write the recording to disk: {e}"));
+        }
+        true
     }
 
     fn write(&mut self, n: usize) -> io::Result<()> {
@@ -189,6 +214,14 @@ impl Writer {
         }
         self.published = end;
     }
+}
+
+fn salvage(out: SampleWriter) -> Take {
+    let data = out.salvage()?;
+    if data.frames() == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(Peaks::build(Arc::new(data)))))
 }
 
 fn finish(out: SampleWriter, peaks: PeakBuilder) -> Take {
@@ -306,6 +339,9 @@ impl Recorder {
         if self.writer.is_some() {
             return Ok(());
         }
+        if self.shared.device_lost.load(Ordering::Acquire) {
+            return Err(io::Error::other(DEVICE_LOST));
+        }
         let out = SampleWriter::new(self.rate, self.channels)?;
         let mut ring = self.ring.take().ok_or_else(|| io::Error::other("the recording ring was lost"))?;
         if let Ok(stale) = ring.read_chunk(ring.slots()) {
@@ -315,14 +351,8 @@ impl Recorder {
         self.shared.recorded.store(0, Ordering::Release);
         self.shared.dropped.store(0, Ordering::Relaxed);
         self.shared.ending.store(false, Ordering::Release);
-        let writer = Writer {
-            ring,
-            out,
-            peaks: PeakBuilder::new(self.channels),
-            published: 0,
-            shared: self.shared.clone(),
-            buf: vec![0.0; READ_FRAMES * self.channels],
-        };
+        *self.shared.disk_error.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let writer = Writer::new(ring, out, self.channels, self.shared.clone());
         let handle = std::thread::Builder::new().name("fm-studio recorder".into()).spawn(move || writer.run())?;
         self.writer = Some(handle);
         self.shared.recording.store(true, Ordering::SeqCst);
@@ -339,6 +369,13 @@ impl Recorder {
 
     pub fn dropped(&self) -> u64 {
         self.shared.dropped.load(Ordering::Relaxed)
+    }
+
+    pub fn failure(&self) -> Option<String> {
+        if self.shared.device_lost.load(Ordering::Acquire) {
+            return Some(DEVICE_LOST.into());
+        }
+        self.shared.disk_error.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub fn take_peaks(&self, out: &mut Vec<Vec<Peak>>) {
@@ -416,10 +453,11 @@ fn build<T: SizedSample>(device: &cpal::Device, config: StreamConfig, mut push: 
 where
     f32: FromSample<T>,
 {
+    let shared = push.shared.clone();
     device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| push.feed(data),
-        |e| log::error!("audio input stream: {e}"),
+        move |_| device_failed(&shared),
         None,
     )
 }
