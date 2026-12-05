@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 const BLOCK: usize = 4096;
 const SETTLED: f64 = 1e-3;
+pub const MAX_PREROLL_SECONDS: u64 = 5;
 
 fn settle(radius: f64) -> u64 {
     if radius > 0.0 && radius < 1.0 { (SETTLED.ln() / radius.ln()).ceil() as u64 } else { 0 }
@@ -173,7 +174,8 @@ fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64) -> i
     let mut sink = Sink::new(session.rate, channels)?;
     let mut block = Planar::new(channels, BLOCK);
     let mut interleaved = vec![0.0; BLOCK * channels];
-    let mut at = span.start - effect.preroll(session.rate).min(span.start);
+    let preroll = effect.preroll(session.rate).min(MAX_PREROLL_SECONDS * u64::from(session.rate));
+    let mut at = span.start - preroll.min(span.start);
     while at < span.start {
         let n = (span.start - at).min(BLOCK as u64) as usize;
         render_all(session, at, &mut interleaved[..n * channels], channels);
