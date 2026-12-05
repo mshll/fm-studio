@@ -134,6 +134,23 @@ impl Multi {
         self.document.as_ref().is_some_and(Document::can_redo)
     }
 
+    pub fn busy(&self) -> bool {
+        self.opening.is_some() || self.adding > 0
+    }
+
+    pub fn set_rate_if_empty(&mut self, rate: u32) -> bool {
+        let Some(mut next) = self.edited() else { return false };
+        if next.rate == rate {
+            return true;
+        }
+        if rate_for(&next, rate).is_err() {
+            return false;
+        }
+        next.rate = rate;
+        self.commit(next);
+        true
+    }
+
     pub fn set_session(&mut self, session: Session, path: Option<PathBuf>) {
         let frames = extent(&session);
         self.document = Some(Document::new(session));
