@@ -91,7 +91,7 @@ pub fn run_batch(
         };
         match convert(&settings.export, input, out, process, &mut exported) {
             Ok(path) => report.written.push(path),
-            Err(ExportError::Cancelled) => {
+            Err(e) if matches!(e, ExportError::Cancelled) || cancel.load(Ordering::Relaxed) => {
                 report.cancelled = true;
                 break;
             }
