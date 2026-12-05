@@ -65,14 +65,17 @@ impl Resampler {
         while self.produced < target {
             let partial = self.pending.len() / self.channels;
             self.pending.resize(self.inner.input_frames_next() * self.channels, 0.0);
-            self.run(Some(partial), out);
+            if !self.run(Some(partial), out) {
+                out.resize(out.len() + (target - self.produced) as usize * self.channels, 0.0);
+                self.produced = target;
+            }
         }
         let excess = (self.produced - target) as usize * self.channels;
         out.truncate(out.len() - excess.min(out.len()));
         self.produced = target;
     }
 
-    fn run(&mut self, partial: Option<usize>, out: &mut Vec<f32>) {
+    fn run(&mut self, partial: Option<usize>, out: &mut Vec<f32>) -> bool {
         let frames_in = self.pending.len() / self.channels;
         let frames_out = self.scratch.len() / self.channels;
         let indexing = Indexing { input_offset: 0, output_offset: 0, partial_len: partial, active_channels_mask: None };
@@ -88,13 +91,14 @@ impl Resampler {
             Ok((_, written)) => written,
             Err(e) => {
                 log::warn!("resampler: {e}");
-                0
+                return false;
             }
         };
         let skip = self.delay.min(written);
         self.delay -= skip;
         out.extend_from_slice(&self.scratch[skip * self.channels..written * self.channels]);
         self.produced += (written - skip) as u64;
+        true
     }
 }
 
