@@ -420,11 +420,12 @@ fn word_at(text: &str, at: usize, word: &str, fold: bool) -> Option<usize> {
 }
 
 fn path_at(text: &str, at: usize) -> Option<(usize, String)> {
-    if before(text, at).is_some_and(|c| is_word(c) || matches!(c, '/' | '\\' | '.' | ':' | '~' | '-')) {
+    let prev = before(text, at);
+    if prev.is_some_and(is_word) {
         return None;
     }
     let rest = &text[at..];
-    let mut i = path_start(rest)?;
+    let mut i = path_start(rest, prev)?;
     while let Some(c) = rest[i..].chars().next() {
         let stops = c.is_whitespace() || STOPS.contains(&c);
         if stops && !(c == ' ' && continues(&rest[i + 1..])) {
@@ -436,7 +437,7 @@ fn path_at(text: &str, at: usize) -> Option<(usize, String)> {
     Some((path.len(), path_replacement(path)))
 }
 
-fn path_start(text: &str) -> Option<usize> {
+fn path_start(text: &str, prev: Option<char>) -> Option<usize> {
     let b = text.as_bytes();
     if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') {
         return Some(3);
@@ -444,13 +445,13 @@ fn path_start(text: &str) -> Option<usize> {
     if text.starts_with("\\\\?\\") {
         return Some(4);
     }
-    if text.starts_with("\\\\") && b.get(2).is_some_and(u8::is_ascii_alphanumeric) {
+    if text.starts_with("\\\\") && prev.is_none_or(|c| !matches!(c, '\\' | '/')) && b.get(2).is_some_and(u8::is_ascii_alphanumeric) {
         return Some(2);
     }
     if text.starts_with("~/") || text.starts_with("~\\") {
         return Some(2);
     }
-    let rest = text.strip_prefix('/')?;
+    let rest = text.strip_prefix('/').filter(|_| prev.is_none_or(|c| !matches!(c, '/' | '\\' | '.' | ':' | '~' | '-')))?;
     let root = rest.split('/').next()?;
     (UNIX_ROOTS.contains(&root) && rest[root.len()..].starts_with('/')).then_some(1)
 }
@@ -458,7 +459,7 @@ fn path_start(text: &str) -> Option<usize> {
 fn continues(text: &str) -> bool {
     let end = text.find(|c: char| c.is_whitespace() || STOPS.contains(&c)).unwrap_or(text.len());
     let chunk = text[..end].trim_end_matches(TRAILING);
-    !chunk.is_empty() && path_start(chunk).is_none() && (chunk.contains(['\\', '/']) || extension(without_position(chunk)).is_some_and(|e| known(&e)))
+    !chunk.is_empty() && path_start(chunk, None).is_none() && (chunk.contains(['\\', '/']) || extension(without_position(chunk)).is_some_and(|e| known(&e)))
 }
 
 fn without_position(path: &str) -> &str {

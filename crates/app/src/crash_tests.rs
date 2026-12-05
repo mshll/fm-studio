@@ -88,6 +88,15 @@ fn drive_unc_verbatim_and_unix_paths_are_replaced() {
 }
 
 #[test]
+fn paths_right_after_punctuation_are_still_replaced() {
+    let r = Redactor { home: None, user: None, ignore_case: true };
+    assert_eq!(r.redact(r"key:D:\Tapes\x.wav"), "key:<path>");
+    assert_eq!(r.redact("file:///C:/Work/x.wav"), "file:///<path>");
+    assert_eq!(r.redact("a=/tmp/x"), "a=<path>");
+    assert_eq!(r.redact("b-/tmp/y"), "b-/tmp/y");
+}
+
+#[test]
 fn source_paths_keep_their_repo_relative_tail() {
     let r = windows_user();
     assert_eq!(r.redact(r"at C:\Users\Dana\src\fm\crates\engine\src\player.rs:42:9"), "at crates/engine/src/player.rs:42:9");
@@ -162,20 +171,21 @@ fn reports(dir: &Path) -> Vec<String> {
 fn a_fatal_panic_writes_a_redacted_report_that_round_trips_through_the_issue_link() {
     let dir = temp("fatal");
     let log = dir.join("app.log");
-    let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).expect("home");
-    let user = std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).expect("user");
+    let mut redactor = Redactor::from_env();
+    let home = redactor.home.clone().expect("a home dir");
+    let user = redactor.user.get_or_insert_with(|| "Dana".into()).clone();
     let marker = format!("crash-marker-{}", std::process::id());
     let lines: Vec<String> = (0..60).map(|i| format!("[INFO] line {i} opened \"Song {i}.mp3\"")).collect();
     std::fs::write(&log, lines.join("\n")).expect("log");
     let message = format!("{marker} {home}{}Music{}Secret Interview.wav by {user} in Echo.vst3", std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR);
-    with_hook(|fatal| hook(&dir, Some(log.clone()), fatal), |tx| tx.send(message).expect("send"));
+    with_hook(|fatal| Hook { redactor, ..hook(&dir, Some(log.clone()), fatal) }, |tx| tx.send(message).expect("send"));
     let found = reports(&dir);
     assert_eq!(found.len(), 1);
     let report = &found[0];
     let lower = report.to_lowercase();
     assert!(report.starts_with(&format!("Crash: {marker} <path> by <user> in Echo.vst3\n")), "{report}");
     assert!(!lower.contains(&home.to_lowercase()), "{report}");
-    assert!(!lower.contains(&user.to_lowercase()), "{report}");
+    assert!(!report.split(|c: char| !is_word(c)).any(|w| w.to_lowercase() == user.to_lowercase()), "{report}");
     assert!(!report.contains("Secret Interview"), "{report}");
     assert!(!report.contains("Song 59"), "{report}");
     assert!(report.contains("[INFO] line 59 opened \"<file>.mp3\""), "{report}");
@@ -322,4 +332,61 @@ fn no_reports_means_nothing_to_offer() {
     let dir = temp("empty");
     assert_eq!(pending(&dir, None, &windows_user()), None);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct Probe;
+
+fn probe_view(_: &Probe, _: &mut rune::Cx<Probe>) -> rune::El {
+    rune::el()
+}
+
+fn acted(name: &str, report: &str, choice: Choice) -> (Vec<String>, Option<String>, bool) {
+    let dir = temp(name);
+    let file = dir.join("panic-1.txt");
+    std::fs::write(&file, report).expect("write");
+    let clipboard = rune::clipboard::memory();
+    let mut rt = rune::Runtime::new(Probe, probe_view, (100.0, 100.0), rune::Env::new(true, 1.0));
+    rt.use_clipboard(&clipboard);
+    rt.frame(0.0);
+    let pending = Pending { files: vec![file.clone()], report: report.to_string() };
+    rt.update(|_, tx| act::<Probe>(pending, choice, tx));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let kept = file.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    (rt.take_url_requests(), clipboard.text().map(|t| t.to_string()), kept)
+}
+
+#[test]
+fn report_opens_the_issue_link_and_removes_the_report() {
+    let report = "Crash: boom\n\nMessage: boom\n";
+    let (urls, copied, kept) = acted("act-report", report, Choice::Report);
+    assert_eq!(urls, vec![issue_link(report).url]);
+    assert_eq!(copied, None);
+    assert!(!kept);
+}
+
+#[test]
+fn reporting_a_shortened_report_also_copies_it_whole() {
+    let report = sample(5, 400);
+    let (urls, copied, kept) = acted("act-long", &report, Choice::Report);
+    assert_eq!(urls, vec![issue_link(&report).url]);
+    assert_eq!(copied.as_deref(), Some(report.as_str()));
+    assert!(!kept);
+}
+
+#[test]
+fn copy_puts_the_report_on_the_clipboard_and_removes_it() {
+    let (urls, copied, kept) = acted("act-copy", "Crash: boom\n", Choice::Copy);
+    assert!(urls.is_empty());
+    assert_eq!(copied.as_deref(), Some("Crash: boom\n"));
+    assert!(!kept);
+}
+
+#[test]
+fn dismiss_removes_the_report_without_sending_anything() {
+    let (urls, copied, kept) = acted("act-dismiss", "Crash: boom\n", Choice::Dismiss);
+    assert!(urls.is_empty());
+    assert_eq!(copied, None);
+    assert!(!kept);
 }
