@@ -1,7 +1,9 @@
 use crate::effects::{Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, lookahead_frames};
 use crate::session_file::MAX_ID;
-use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, Session};
+use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, PluginInfo, PluginProcessor, PluginState, Session};
+use std::cell::UnsafeCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RackTarget {
@@ -15,6 +17,14 @@ pub struct Slot {
     pub settings: EffectSettings,
     pub bypass: bool,
     pub print: Option<Arc<NoisePrint>>,
+    pub plugin: Option<Arc<PluginSlot>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginSlot {
+    pub info: PluginInfo,
+    pub state: PluginState,
+    pub latency: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -78,6 +88,108 @@ pub fn build(slot: &Slot, rate: u32, channels: usize, max_block: usize) -> Optio
     Some(effect)
 }
 
+pub(crate) struct Fitted {
+    processor: PluginProcessor,
+    narrow: Planar,
+    max_block: usize,
+}
+
+impl Fitted {
+    pub(crate) fn new(processor: PluginProcessor, width: usize, max_block: usize) -> Fitted {
+        Fitted { processor, narrow: Planar::new(width, max_block), max_block }
+    }
+}
+
+impl RackEffect for Fitted {
+    fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
+
+    fn latency(&self) -> u64 {
+        self.processor.latency()
+    }
+
+    fn set(&mut self, _settings: &EffectSettings) {}
+
+    fn reset(&mut self) {
+        self.processor.reset();
+    }
+
+    fn process(&mut self, block: &mut Planar) {
+        let width = self.narrow.channels();
+        if block.channels() <= width {
+            self.processor.process(block);
+            return;
+        }
+        let frames = block.frames();
+        let mut start = 0;
+        while start < frames {
+            let n = (frames - start).min(self.max_block);
+            self.narrow.set_frames(n);
+            for c in 0..width {
+                self.narrow.channel_mut(c).copy_from_slice(&block.channel(c)[start..start + n]);
+            }
+            self.processor.process(&mut self.narrow);
+            for c in 0..block.channels() {
+                let from = if width == 1 { 0 } else if c < width { c } else { continue };
+                block.channel_mut(c)[start..start + n].copy_from_slice(self.narrow.channel(from));
+            }
+            start += n;
+        }
+    }
+}
+
+pub(crate) struct SharedPlugin {
+    effect: UnsafeCell<Fitted>,
+    busy: AtomicBool,
+    latency: u64,
+}
+
+// SAFETY: `effect` is only reached through `with`, which holds the `busy` claim for the whole access.
+unsafe impl Sync for SharedPlugin {}
+
+impl SharedPlugin {
+    pub(crate) fn new(effect: Fitted) -> Arc<SharedPlugin> {
+        let latency = effect.latency();
+        Arc::new(SharedPlugin { effect: UnsafeCell::new(effect), busy: AtomicBool::new(false), latency })
+    }
+
+    pub(crate) fn claim(self: &Arc<SharedPlugin>) -> Box<dyn RackEffect> {
+        Box::new(Claim(self.clone()))
+    }
+
+    fn with(&self, f: impl FnOnce(&mut Fitted)) {
+        // WARNING: old and new Racks share this processor; a failed claim must leave the audio untouched.
+        if self.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            // SAFETY: the successful claim gives this thread sole access until it is released below.
+            f(unsafe { &mut *self.effect.get() });
+            self.busy.store(false, Ordering::Release);
+        }
+    }
+}
+
+struct Claim(Arc<SharedPlugin>);
+
+impl RackEffect for Claim {
+    fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
+
+    fn latency(&self) -> u64 {
+        self.0.latency
+    }
+
+    fn set(&mut self, _settings: &EffectSettings) {}
+
+    fn reset(&mut self) {
+        self.0.with(Fitted::reset);
+    }
+
+    fn process(&mut self, block: &mut Planar) {
+        self.0.with(|effect| effect.process(block));
+    }
+}
+
+pub(crate) fn plugin_width(session: &Session, rack_channels: usize) -> usize {
+    session.channels.min(rack_channels).clamp(1, 2)
+}
+
 fn live_print(print: &NoisePrint, rate: u32) -> bool {
     print.rate() == rate && !print.power().is_empty()
 }
@@ -89,6 +201,7 @@ fn latency(slot: &Slot, rate: u32) -> u64 {
     match slot.settings.kind {
         EffectKind::Limiter => lookahead_frames(slot.settings.limiter().lookahead_ms.min(MAX_LOOKAHEAD_MS), rate) as u64,
         EffectKind::NoiseReduction if slot.print.as_ref().is_some_and(|p| live_print(p, rate)) => NOISE_LATENCY,
+        EffectKind::Plugin => slot.plugin.as_ref().map_or(0, |p| p.latency),
         _ => 0,
     }
 }
@@ -106,13 +219,18 @@ impl Rack {
                     (None, None) => true,
                     _ => false,
                 };
-                print && a.id == b.id && a.settings.kind == b.settings.kind && latency(a, rate) == latency(b, rate)
+                print
+                    && a.id == b.id
+                    && a.settings.kind == b.settings.kind
+                    && a.plugin.as_ref().map(|p| &p.info) == b.plugin.as_ref().map(|p| &p.info)
+                    && latency(a, rate) == latency(b, rate)
             })
     }
 }
 
 pub(crate) fn same_structure(a: &Session, b: &Session) -> bool {
     a.rate == b.rate
+        && a.channels == b.channels
         && a.tracks.len() == b.tracks.len()
         && a.racks().zip(b.racks()).all(|(x, y)| x.same_structure(y, a.rate))
 }
@@ -139,12 +257,16 @@ pub(crate) struct LiveRack {
 }
 
 impl LiveRack {
-    fn new(rack: &Rack, rate: u32, channels: usize, max_block: usize) -> LiveRack {
+    fn new(rack: &Rack, rate: u32, channels: usize, max_block: usize, plugins: Plugins<'_>) -> LiveRack {
         let slots: Vec<Instance> = rack
             .slots
             .iter()
             .filter_map(|s| {
-                let effect = build(s, rate, channels, max_block)?;
+                let effect = if s.settings.kind == EffectKind::Plugin {
+                    plugins(s)?
+                } else {
+                    build(s, rate, channels, max_block)?
+                };
                 Some(Instance { id: s.id, effect, bypass: s.bypass, version: 0 })
             })
             .collect();
@@ -188,17 +310,19 @@ impl LiveRack {
     }
 }
 
+pub(crate) type Plugins<'p> = &'p mut dyn FnMut(&Slot) -> Option<Box<dyn RackEffect>>;
+
 pub(crate) struct Racks {
     pub(crate) tracks: Vec<LiveRack>,
     pub(crate) master: LiveRack,
 }
 
 impl Racks {
-    pub(crate) fn new(session: &Session, channels: usize, max_block: usize) -> Racks {
+    pub(crate) fn new(session: &Session, channels: usize, max_block: usize, plugins: Plugins<'_>) -> Racks {
         let rate = session.rate;
         Racks {
-            tracks: session.tracks.iter().map(|t| LiveRack::new(&t.rack, rate, channels, max_block)).collect(),
-            master: LiveRack::new(&session.master_rack, rate, channels, max_block),
+            tracks: session.tracks.iter().map(|t| LiveRack::new(&t.rack, rate, channels, max_block, plugins)).collect(),
+            master: LiveRack::new(&session.master_rack, rate, channels, max_block, plugins),
         }
     }
 
@@ -228,6 +352,12 @@ impl Session {
 
     fn racks(&self) -> impl Iterator<Item = &Rack> {
         self.tracks.iter().map(|t| &t.rack).chain(std::iter::once(&self.master_rack))
+    }
+
+    pub fn slots(&self) -> impl Iterator<Item = (RackTarget, &Slot)> {
+        let tracks = self.tracks.iter().enumerate();
+        let tracks = tracks.flat_map(|(i, t)| t.rack.slots.iter().map(move |s| (RackTarget::Track(i), s)));
+        tracks.chain(self.master_rack.slots.iter().map(|s| (RackTarget::Master, s)))
     }
 
     pub(crate) fn warm_up_frames(&self) -> u64 {
@@ -263,8 +393,14 @@ impl Session {
         let id = last.checked_add(1).filter(|&id| id <= MAX_ID)?;
         let rack = self.rack_mut(target)?;
         let index = index.min(rack.slots.len());
-        rack.slots.insert(index, Slot { id, settings, bypass: false, print });
+        rack.slots.insert(index, Slot { id, settings, bypass: false, print, plugin: None });
         self.last_slot_id = id;
+        Some(id)
+    }
+
+    pub fn insert_plugin(&mut self, target: RackTarget, index: usize, plugin: PluginSlot) -> Option<u64> {
+        let id = self.insert_slot(target, index, EffectSettings::of(EffectKind::Plugin), None)?;
+        self.slot_mut(target, id)?.plugin = Some(Arc::new(plugin));
         Some(id)
     }
 

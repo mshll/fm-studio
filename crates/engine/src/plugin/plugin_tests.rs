@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::time::Instant;
 
 thread_local! {
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
 struct Counting;

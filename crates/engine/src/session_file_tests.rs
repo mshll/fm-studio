@@ -786,3 +786,64 @@ fn numbers_that_are_not_finite_are_saved_as_values_that_load() {
     assert_eq!(loaded.tracks[0].rack.slots[0].settings, EffectSettings::of(EffectKind::Amplify));
     assert!(loaded.master_rack.slots[0].print.is_none());
 }
+
+fn plugin_slot(path: PathBuf) -> crate::PluginSlot {
+    let info = crate::PluginInfo {
+        path,
+        class_id: "464D53747564696F5465737446696C74".into(),
+        name: "Gone Filter".into(),
+        vendor: "Nobody".into(),
+        version: "1.2.3".into(),
+    };
+    let state = crate::PluginState { component: vec![0, 255, 7, 128, 64], controller: b"ctl".to_vec() };
+    crate::PluginSlot { info, state, latency: 64 }
+}
+
+#[test]
+fn a_plugin_slot_whose_bundle_is_missing_keeps_its_state_through_save_and_load() {
+    let dir = Dir::new("plugin");
+    let mut s = Session::empty(48_000, 2);
+    s.add_track("Vox");
+    let plugin = plugin_slot(dir.0.join("Gone.vst3"));
+    let id = s.insert_plugin(RackTarget::Track(0), 0, plugin.clone()).unwrap();
+    let path = dir.0.join("s.fmsession");
+    let again = dir.0.join("again.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+    save_session(&loaded, &again).unwrap();
+
+    let slot = &loaded.tracks[0].rack.slots[0];
+    assert_eq!((slot.id, slot.settings.kind, slot.plugin.as_deref()), (id, EffectKind::Plugin, Some(&plugin)));
+    assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&path).unwrap());
+    let v = json(&path);
+    assert_eq!(v["tracks"][0]["rack"][0]["plugin"]["format"], "vst3");
+    assert_eq!(v["tracks"][0]["rack"][0]["plugin"]["component"], "AP8HgEA=");
+    assert_eq!(v["tracks"][0]["rack"][0]["plugin"]["controller"], "Y3Rs");
+    assert_eq!(v["tracks"][0]["rack"][0]["plugin"]["latency"], 64);
+}
+
+#[test]
+fn damaged_plugin_slots_are_parse_errors() {
+    let effect = |kind: &str| format!(r#"{{"kind":"{kind}","values":[],"choice":0,"bands_on":[true,true,true,true,true]}}"#);
+    let plugin = |format: &str, component: &str| {
+        format!(
+            r#","plugin":{{"format":"{format}","path":"Gone.vst3","class_id":"00","name":"n","vendor":"v",
+            "version":"1","latency":0,"component":"{component}","controller":""}}"#
+        )
+    };
+    let slot = |kind: &str, plugin: &str| {
+        let rack = format!(r#","rack":[{{"id":1,"effect":{},"bypass":false{plugin}}}]"#, effect(kind));
+        v2(&track_json(&rack, ""), "")
+    };
+    assert!(!parse_error("plugin-ok", &slot("plugin", &plugin("vst3", "AP8H"))));
+    let cases = [
+        ("plugin-without-data", slot("plugin", "")),
+        ("plugin-bad-base64", slot("plugin", &plugin("vst3", "not base64!"))),
+        ("plugin-format", slot("plugin", &plugin("vst2", "AP8H"))),
+        ("plugin-on-amplify", slot("amplify", &plugin("vst3", "AP8H"))),
+    ];
+    for (name, body) in cases {
+        assert!(parse_error(name, &body), "{name} loaded");
+    }
+}

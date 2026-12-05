@@ -458,3 +458,35 @@ fn mp3_rates_snap_to_the_nearest_legal_rate() {
 
     assert_eq!(got, [8_000, 44_100, 48_000, 44_100, 48_000, 44_100, 48_000, 48_000, 32_000]);
 }
+
+fn with_missing_plugin(bypass: bool, dir: &Path) -> Session {
+    let mut session = tone(48_000, 4_800, 2);
+    let info = crate::PluginInfo {
+        path: dir.join("Gone.vst3"),
+        class_id: crate::plugin::test_plugin::CLASS_ID.into(),
+        name: "Gone Filter".into(),
+        vendor: String::new(),
+        version: String::new(),
+    };
+    let plugin = crate::PluginSlot { info, state: crate::PluginState::default(), latency: 0 };
+    let id = session.insert_plugin(crate::RackTarget::Master, 0, plugin).expect("slot");
+    session.slot_mut(crate::RackTarget::Master, id).expect("slot").bypass = bypass;
+    session
+}
+
+#[test]
+fn a_plugin_that_cannot_load_fails_the_export_unless_bypassed() {
+    let dir = dir("plugin");
+    let path = dir.join("out.wav");
+    let format = settings(ExportFormat::Wav(WavFormat::Float32));
+    let missing = with_missing_plugin(false, &dir);
+
+    let failed = export(&missing, whole(&missing), &format, &path, &mut |_| true).expect_err("fails");
+
+    assert!(matches!(&failed, ExportError::Plugin { error: crate::PluginError::Missing(_), .. }));
+    assert_eq!(failed.to_string(), "Gone Filter could not load: the plugin file is missing");
+    assert!(files(&dir).is_empty());
+    let bypassed = with_missing_plugin(true, &dir);
+    export(&bypassed, whole(&bypassed), &format, &path, &mut |_| true).expect("exports");
+    assert_eq!(files(&dir), vec!["out.wav".to_string()]);
+}

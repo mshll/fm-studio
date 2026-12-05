@@ -1299,6 +1299,7 @@ dependencies = [
 name = "fm-studio-engine"
 version = "0.5.1"
 dependencies = [
+ "base64 0.22.1",
  "core-foundation-sys",
  "cpal",
  "flacenc",

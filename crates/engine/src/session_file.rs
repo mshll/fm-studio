@@ -1,7 +1,10 @@
 use crate::{
-    Clip, EffectSettings, Envelope, Fade, FadeShape, LoadError, Marker, NoisePrint, Peaks, Point, Rack, Session, Slot,
-    Track, WavFormat, db_to_gain, gain_to_db, load, resample, save_wav,
+    Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, LoadError, Marker, NoisePrint, Peaks, PluginInfo,
+    PluginSlot, PluginState, Point, Rack, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
+    save_wav,
 };
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs::File;
@@ -12,6 +15,7 @@ use std::sync::Arc;
 const FORMAT: &str = "fm-studio-session";
 const VERSION: u32 = 2;
 const MAX_CHANNELS: usize = 32;
+const PLUGIN_FORMAT: &str = "vst3";
 pub(crate) const MAX_RATE: u32 = 768_000;
 pub(crate) const MAX_FRAMES: u64 = 1 << 40;
 pub(crate) const MAX_ID: u64 = 1 << 53;
@@ -107,6 +111,56 @@ struct SlotJson {
     bypass: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     print: Option<PrintJson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plugin: Option<PluginJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PluginJson {
+    format: String,
+    path: PathBuf,
+    class_id: String,
+    name: String,
+    vendor: String,
+    version: String,
+    latency: u64,
+    component: String,
+    controller: String,
+}
+
+impl PluginJson {
+    fn of(slot: &PluginSlot) -> PluginJson {
+        let info = slot.info.clone();
+        PluginJson {
+            format: PLUGIN_FORMAT.into(),
+            path: info.path,
+            class_id: info.class_id,
+            name: info.name,
+            vendor: info.vendor,
+            version: info.version,
+            latency: slot.latency,
+            component: STANDARD.encode(&slot.state.component),
+            controller: STANDARD.encode(&slot.state.controller),
+        }
+    }
+
+    fn slot(self) -> Option<PluginSlot> {
+        if self.format != PLUGIN_FORMAT {
+            return None;
+        }
+        let state = PluginState {
+            component: STANDARD.decode(&self.component).ok()?,
+            controller: STANDARD.decode(&self.controller).ok()?,
+        };
+        let info = PluginInfo {
+            path: self.path,
+            class_id: self.class_id,
+            name: self.name,
+            vendor: self.vendor,
+            version: self.version,
+        };
+        Some(PluginSlot { info, state, latency: self.latency })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -184,6 +238,7 @@ fn rack_json(rack: &Rack) -> Vec<SlotJson> {
                 .as_ref()
                 .filter(|p| p.power().iter().flatten().all(|v| v.is_finite()))
                 .map(|p| PrintJson { rate: p.rate(), power: p.power().to_vec() }),
+            plugin: s.plugin.as_deref().map(PluginJson::of),
         })
         .collect()
 }
@@ -201,13 +256,17 @@ fn rack(slots: Vec<SlotJson>, owner: &str) -> Result<Rack, SessionError> {
         .into_iter()
         .map(|s| {
             let print = s.print.map(|p| NoisePrint::from_parts(p.rate, p.power).map(Arc::new));
+            let is_plugin = s.effect.kind == EffectKind::Plugin;
+            let plugin = s.plugin.map(|p| p.slot().map(Arc::new));
             if s.id > MAX_ID
                 || print.as_ref().is_some_and(Option::is_none)
                 || s.effect.values.iter().any(|v| !v.is_finite())
+                || !plugin.as_ref().map_or(!is_plugin, |p| is_plugin && p.is_some())
             {
                 return Err(SessionError::Parse(format!("an effect on {owner} is damaged")));
             }
-            Ok(Slot { id: s.id, settings: s.effect, bypass: s.bypass, print: print.flatten() })
+            let (print, plugin) = (print.flatten(), plugin.flatten());
+            Ok(Slot { id: s.id, settings: s.effect, bypass: s.bypass, print, plugin })
         })
         .collect::<Result<_, _>>()?;
     Ok(Rack { slots })

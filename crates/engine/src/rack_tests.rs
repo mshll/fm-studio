@@ -89,7 +89,7 @@ fn every_live_kind_plays_like_its_offline_effect() {
     let print = print(&session);
     let mut dry = vec![0.0; FRAMES * 2];
     render_all(&session, 0, &mut dry, 2);
-    for kind in EffectKind::ALL.into_iter().filter(|k| k.is_live()) {
+    for kind in EffectKind::ALL.into_iter().filter(|k| k.is_live() && *k != EffectKind::Plugin) {
         let s = settings(kind);
         let want = offline(&session, &s, Some(print.clone()));
         assert!(max_error(&want, &dry) > 1e-3, "{} leaves the signal unchanged", kind.name());
@@ -124,7 +124,7 @@ fn a_bypassed_slot_passes_audio_through_unchanged() {
 
     assert_eq!(bits(got), bits(played(session.clone(), 0, 480, FRAMES)));
     let mut rendered = vec![0.0; FRAMES * 2];
-    Renderer::new(&racked, 0, 2).render(&mut rendered);
+    Renderer::new(&racked, 0, 2).expect("renders").render(&mut rendered);
     let mut plain = vec![0.0; FRAMES * 2];
     render_all(&session, 0, &mut plain, 2);
     assert_eq!(bits(rendered), bits(plain));
@@ -150,14 +150,14 @@ fn a_seek_resets_rack_state_and_realigns_latency() {
     pull.fill(&mut out);
 
     let mut fresh = vec![0.0; 1_000 * 2];
-    Renderer::new(&racked, 15_200, 2).render(&mut fresh);
+    Renderer::new(&racked, 15_200, 2).expect("renders").render(&mut fresh);
     assert_eq!(out, fresh);
 }
 
 #[test]
 fn only_live_kinds_with_what_they_need_build() {
     let session = stereo();
-    let slot = |kind, print| Slot { id: 1, settings: EffectSettings::of(kind), bypass: false, print };
+    let slot = |kind, print| Slot { id: 1, settings: EffectSettings::of(kind), bypass: false, print, plugin: None };
     let built = |s: &Slot, rate| build(s, rate, 2, 512).map(|e| e.latency());
 
     assert_eq!(built(&slot(EffectKind::Reverse, None), RATE), None);
@@ -170,7 +170,7 @@ fn only_live_kinds_with_what_they_need_build() {
 #[test]
 fn a_limiter_look_ahead_change_moves_its_latency_without_a_rebuild() {
     let mut s = settings(EffectKind::Limiter);
-    let mut effect = build(&Slot { id: 1, settings: s.clone(), bypass: false, print: None }, RATE, 2, 512).expect("limiter");
+    let mut effect = build(&Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None }, RATE, 2, 512).expect("limiter");
 
     s.values[2] = 20.0;
     effect.set(&s);
@@ -193,8 +193,42 @@ fn a_removed_slot_id_is_not_given_to_the_next_slot() {
 #[test]
 fn a_slot_with_the_largest_id_does_not_overflow_the_next_id() {
     let mut s = stereo();
-    s.master_rack.slots.push(Slot { id: u64::MAX, settings: settings(EffectKind::Amplify), bypass: false, print: None });
+    s.master_rack.slots.push(Slot { id: u64::MAX, settings: settings(EffectKind::Amplify), bypass: false, print: None, plugin: None });
 
     assert_eq!(s.insert_slot(RackTarget::Track(0), 0, settings(EffectKind::Amplify), None), None);
     assert!(s.tracks[0].rack.slots.is_empty());
+}
+
+fn plugin_slot(latency: u64) -> PluginSlot {
+    let info = PluginInfo {
+        path: "Gone.vst3".into(),
+        class_id: "00".into(),
+        name: "Gone".into(),
+        vendor: String::new(),
+        version: String::new(),
+    };
+    PluginSlot { info, state: PluginState::default(), latency }
+}
+
+#[test]
+fn a_plugin_slot_lists_with_the_others_and_adds_its_latency_unless_bypassed() {
+    let mut session = stereo();
+    let amp = session.insert_slot(RackTarget::Track(0), 0, settings(EffectKind::Amplify), None).expect("slot");
+    let plugin = session.insert_plugin(RackTarget::Master, 0, plugin_slot(300)).expect("plugin");
+
+    let listed: Vec<(RackTarget, u64)> = session.slots().map(|(t, s)| (t, s.id)).collect();
+
+    assert_eq!(listed, vec![(RackTarget::Track(0), amp), (RackTarget::Master, plugin)]);
+    assert_eq!(session.master_rack.slots[0].settings, EffectSettings::of(EffectKind::Plugin));
+    assert_eq!(session.warm_up_frames(), 300);
+    session.slot_mut(RackTarget::Master, plugin).expect("slot").bypass = true;
+    assert_eq!(session.warm_up_frames(), 0);
+}
+
+#[test]
+fn a_plugin_slot_cannot_be_built_without_a_loaded_instance() {
+    let mut session = stereo();
+    session.insert_plugin(RackTarget::Master, 0, plugin_slot(0)).expect("plugin");
+
+    assert!(build(&session.master_rack.slots[0], RATE, 2, 512).is_none());
 }
