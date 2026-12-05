@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use fm_studio_engine::{
-    AudioHost, Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, Session, Span, Track, WavFormat, apply,
-    read_markers, write_markers,
+    AudioHost, Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, PlayerError, Session, Span, Track,
+    WavFormat, apply, read_markers, write_markers,
 };
 
 const UPDATE_DELAY: Duration = Duration::from_secs(3);
@@ -175,6 +175,7 @@ pub struct State {
     pub fit: bool,
     pub mode: Mode,
     pub audio: AudioMode,
+    pub opener: fn(u32, Output) -> Result<Player, PlayerError>,
     pub multi: Multi,
     pub markers: MarkerUi,
     pub rec: Rec,
@@ -231,6 +232,7 @@ impl State {
             fit: true,
             mode: Mode::Waveform,
             audio: if rune::is_headless() { AudioMode::Simulated } else { AudioMode::Device(AudioHost::System) },
+            opener: Player::open,
             multi: Multi::new(),
             markers: MarkerUi::new(),
             rec: Rec::new(),
@@ -268,22 +270,26 @@ impl State {
         self.data_dir = settings::data_dir();
         let Some(dir) = self.data_dir.clone() else { return Vec::new() };
         self.settings = Settings::load(&dir);
-        if !rune::is_headless() {
+        if !plugins::isolated() {
             self.plugins.load(&dir);
         }
-        let host = self.settings.audio_host;
-        if matches!(self.audio, AudioMode::Device(_)) {
-            self.audio = AudioMode::Device(host);
-            if !AudioHost::available().contains(&host) {
-                self.fall_back(format!("{} is not available", host.name()));
-            }
-        }
+        self.start_audio(&AudioHost::available());
         let found = recovery::found(&dir);
         match Recovery::claim(&dir) {
             Ok(r) => self.recovery = Some(r),
             Err(e) => log::warn!("recovery: autosave is off: {e}"),
         }
         found
+    }
+
+    pub fn start_audio(&mut self, available: &[AudioHost]) {
+        let host = self.settings.audio_host;
+        if matches!(self.audio, AudioMode::Device(_)) {
+            self.audio = AudioMode::Device(host);
+            if !available.contains(&host) {
+                self.fall_back(format!("{} is not available", host.name()));
+            }
+        }
     }
 
     pub fn offer_recovery(&mut self, found: &[PathBuf]) {
@@ -495,6 +501,13 @@ impl State {
         }
         self.settings.audio_host = host;
         self.save_settings();
+        self.use_host(host);
+    }
+
+    fn use_host(&mut self, host: AudioHost) {
+        if self.rec.is_recording() {
+            return;
+        }
         if matches!(self.audio, AudioMode::Device(_)) {
             self.audio = AudioMode::Device(host);
         }
@@ -504,7 +517,8 @@ impl State {
             Err(e) => self.error = Some(e),
             Ok(()) => {}
         }
-        let Some(rate) = self.player.take().map(|p| p.rate) else { return };
+        let Some(rate) = self.player.as_ref().map(|p| p.rate) else { return };
+        self.drop_player();
         self.ensure_player(rate);
         multi::sync_player(self);
         if let Some(doc) = &self.doc
@@ -519,7 +533,7 @@ impl State {
     fn fall_back(&mut self, problem: String) {
         let system = AudioHost::System.name();
         log::warn!("audio: {problem}; using {system}");
-        self.set_audio_host(AudioHost::System);
+        self.use_host(AudioHost::System);
         self.error = Some(format!("{problem}. Using {system}."));
     }
 
@@ -785,13 +799,13 @@ impl State {
         if self.player.as_ref().is_some_and(|p| p.rate == rate) {
             return;
         }
-        self.player = None;
+        self.drop_player();
         let opened = match self.audio {
-            AudioMode::Simulated => Player::open(rate, Output::Null),
-            AudioMode::Device(host) => match Player::open(rate, Output::Device(host)) {
+            AudioMode::Simulated => (self.opener)(rate, Output::Null),
+            AudioMode::Device(host) => match (self.opener)(rate, Output::Device(host)) {
                 Err(e) if host != AudioHost::System => {
                     self.fall_back(format!("{} could not start: {e}", host.name()));
-                    Player::open(rate, Output::Device(AudioHost::System))
+                    (self.opener)(rate, Output::Device(AudioHost::System))
                 }
                 opened => opened,
             },
@@ -803,6 +817,13 @@ impl State {
             }
             Err(e) => self.error = Some(e.to_string()),
         }
+    }
+
+    fn drop_player(&mut self) {
+        if self.player.is_some() {
+            plugins::flush(self);
+        }
+        self.player = None;
     }
 
     pub fn load_generated(&mut self, name: &str, peaks: Arc<Peaks>) {
@@ -910,6 +931,7 @@ impl State {
         if !self.confirm_stop_work(&action) {
             return false;
         }
+        let quitting = action == Pending::Quit;
         let dirty = self.is_dirty() || self.multi.is_dirty();
         let leave = match close_step(self.saving, dirty) {
             CloseStep::Close => true,
@@ -922,6 +944,9 @@ impl State {
         if leave {
             sheet::stop_work(self);
             self.end_recovery();
+            if quitting {
+                plugins::stop_scans();
+            }
         }
         leave
     }
@@ -948,6 +973,7 @@ impl State {
                 self.finish_record();
                 sheet::stop_work(self);
                 self.end_recovery();
+                plugins::stop_scans();
                 tx.quit();
             }
             Pending::Open(path) => self.open(path),
@@ -965,6 +991,7 @@ impl State {
 
     fn restart_to_update(&mut self) {
         sheet::stop_work(self);
+        plugins::stop_scans();
         self.stop();
         let Some(update) = &self.update else { return };
         let file = self.opening.as_deref().or(self.doc.as_ref().map(|d| d.path.as_path())).filter(|p| p.is_file());
