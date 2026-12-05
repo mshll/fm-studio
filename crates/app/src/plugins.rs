@@ -381,7 +381,7 @@ pub fn insert(s: &mut State, target: RackTarget, info: PluginInfo) {
             p.set_session(Arc::new(next.clone()));
         }
     }
-    for loaded in take_events(s, &next) {
+    for loaded in take_events(s, &next).0 {
         apply(&mut next, &loaded);
     }
     s.multi.commit(next);
@@ -413,8 +413,9 @@ pub fn open_window(s: &mut State, target: RackTarget, id: u64, report: bool) {
     }
 }
 
-fn take_events(s: &mut State, session: &Session) -> Vec<Loaded> {
-    let Some(events) = s.player.as_mut().map(Player::take_plugin_events) else { return Vec::new() };
+fn take_events(s: &mut State, session: &Session) -> (Vec<Loaded>, bool) {
+    let Some(events) = s.player.as_mut().map(Player::take_plugin_events) else { return (Vec::new(), false) };
+    let handled = !events.is_empty();
     let wake = waker(&s.shared);
     let mut loaded = Vec::new();
     for event in events {
@@ -424,6 +425,7 @@ fn take_events(s: &mut State, session: &Session) -> Vec<Loaded> {
                 control.set_edit_waker(wake.clone());
                 let empty = session.slots().find(|(_, x)| x.id == slot).and_then(|(_, x)| x.plugin.as_ref()).is_some_and(|p| p.state == PluginState::default());
                 let state = if empty { read_state(control) } else { None };
+                control.take_edited();
                 let (bundle, editor) = (control.info().path.clone(), control.has_editor());
                 s.plugins.mark(slot, &bundle, Status::Live { editor });
                 loaded.push(Loaded { slot, latency, state });
@@ -439,7 +441,7 @@ fn take_events(s: &mut State, session: &Session) -> Vec<Loaded> {
             }
         }
     }
-    loaded
+    (loaded, handled)
 }
 
 fn read_state(control: &mut PluginControl) -> Option<PluginState> {
@@ -465,9 +467,9 @@ fn session_slot(session: &mut Session, id: u64) -> Option<&mut fm_studio_engine:
 
 pub fn settle(s: &mut State) -> bool {
     let Some(session) = s.multi.session().cloned() else { return false };
-    let loaded = take_events(s, &session);
+    let (loaded, handled) = take_events(s, &session);
     if loaded.is_empty() {
-        return false;
+        return handled;
     }
     let mut next = Session::clone(&session);
     let changed = loaded.iter().fold(false, |changed, l| apply(&mut next, l) | changed);
@@ -491,6 +493,16 @@ fn take_edits(s: &mut State) -> bool {
         && !s.rec.is_recording()
         && s.multi.session().zip(s.multi.shown()).is_some_and(|(a, b)| Arc::ptr_eq(a, b));
     idle && commit_live(s, PluginControl::take_edited)
+}
+
+pub fn discard_edits(s: &mut State) {
+    let Some(session) = s.multi.session().cloned() else { return };
+    let Some(player) = s.player.as_mut() else { return };
+    for (_, slot) in session.slots().filter(|(_, x)| x.plugin.is_some()) {
+        if let Some(control) = player.plugin(slot.id) {
+            control.take_edited();
+        }
+    }
 }
 
 pub fn flush(s: &mut State) -> bool {
