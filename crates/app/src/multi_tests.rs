@@ -1027,6 +1027,55 @@ fn delete_removes_the_selected_point_before_the_clip() {
 }
 
 #[test]
+fn undo_during_a_point_drag_ends_the_drag() {
+    let mut m = clip_session();
+    let (hit, x, y) = on_line(300.0);
+    m.press_envelope(0, hit, x, y, LANE);
+    m.release_envelope(false);
+    m.press_envelope(0, Hit { clip: 0, line: Line::Volume, point: Some(0) }, x, y, LANE);
+    m.drag_envelope(x + 20.0, y + 10.0, 20.0, 10.0, LANE);
+
+    m.undo();
+    m.drag_envelope(x + 40.0, y + 10.0, 40.0, 10.0, LANE);
+    m.release_envelope(false);
+
+    assert!(volume(&m).is_empty());
+    assert!(m.can_redo());
+}
+
+#[test]
+fn undo_during_a_clip_drag_ends_the_drag() {
+    let mut m = one_clip(2);
+    m.add_track();
+    m.press_lane(0, Some((0, Part::Body)), 150.0);
+    m.drag_lane(250.0, 100.0, 0.0, 76.0);
+
+    m.undo();
+    m.drag_lane(300.0, 150.0, 0.0, 76.0);
+    m.release_lane(false);
+
+    assert_eq!(audio(&m, 0), vec![(100, 100)]);
+    assert!(m.can_redo());
+}
+
+#[test]
+fn delete_while_adding_a_point_drops_the_point_and_keeps_the_clip() {
+    let mut s = shell();
+    s.multi.set_session(clip_session().session().map(|x| Session::clone(x)).unwrap_or_else(|| session(0)), None);
+    s.multi.viewport = Viewport { start: 0.0, frames_per_point: 1.0, width: 2000.0 };
+    let (hit, x, y) = on_line(300.0);
+    s.multi.press_envelope(0, hit, x, y, LANE);
+
+    delete_clip(&mut s);
+    s.multi.drag_envelope(x + 20.0, y, 20.0, 0.0, LANE);
+    s.multi.release_envelope(false);
+
+    assert!(volume(&s.multi).is_empty());
+    assert_eq!(s.multi.session().map(|x| x.tracks[0].clips.len()), Some(1));
+    assert!(!s.multi.can_undo());
+}
+
+#[test]
 fn a_cancelled_point_drag_adds_nothing() {
     let mut m = clip_session();
     let (hit, x, y) = on_line(300.0);
