@@ -10,19 +10,25 @@ mod volume;
 
 pub use biquad::Biquad;
 pub use dynamics::{Compressor, Limiter};
+pub(crate) use dynamics::{MAX_LOOKAHEAD_MS, lookahead_frames};
 pub use eq::{BandKind, Eq, EqBand};
 pub use fade::{FadeIn, FadeOut};
 pub use loudness::loudness;
 pub(crate) use loudness::LoudnessMeter;
 pub use noise::{NoisePrint, NoiseReduction};
+pub(crate) use noise::NOISE_LATENCY;
 pub use repair::{DcRemove, HumRemoval, Mains, dc_offset};
+pub(crate) use repair::dc_offset_cancellable;
 pub use true_peak::{TruePeakLimiter, true_peak_db};
 pub(crate) use true_peak::TruePeakMeter;
 pub use volume::{Amplify, NormalizeTarget, normalize, peak_db};
+pub(crate) use volume::normalize_cancellable;
 
-use crate::{Clip, PeakBuilder, Peaks, SampleWriter, Session, Span, Track, render_all};
+use crate::chain::cancelled;
+use crate::{Clip, EffectSettings, PeakBuilder, Peaks, SampleWriter, Session, Span, Track, render_all};
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const BLOCK: usize = 4096;
 const SETTLED: f64 = 1e-3;
@@ -73,6 +79,23 @@ impl Planar {
         }
     }
 
+    pub(crate) fn load(&mut self, interleaved: &[f32], stride: usize) {
+        self.set_frames(interleaved.len() / stride);
+        for (c, ch) in self.data.iter_mut().enumerate() {
+            for (v, frame) in ch[..self.frames].iter_mut().zip(interleaved.chunks_exact(stride)) {
+                *v = frame[c];
+            }
+        }
+    }
+
+    pub(crate) fn store(&self, interleaved: &mut [f32], stride: usize) {
+        for (c, ch) in self.data.iter().enumerate() {
+            for (v, frame) in ch[..self.frames].iter().zip(interleaved.chunks_exact_mut(stride)) {
+                frame[c] = *v;
+            }
+        }
+    }
+
     fn slices(&self, from: usize) -> Vec<&[f32]> {
         self.data.iter().map(|c| &c[from..self.frames]).collect()
     }
@@ -88,6 +111,14 @@ pub trait Effect: Send {
         0
     }
     fn process(&mut self, pos: u64, block: &mut Planar);
+}
+
+pub(crate) trait Live: Effect {
+    fn prepare_live(&mut self, rate: u32, channels: usize, max_block: usize) {
+        self.prepare(rate, channels, 0, max_block);
+    }
+    fn retune(&mut self, settings: &EffectSettings, rate: u32);
+    fn clear(&mut self);
 }
 
 #[derive(Debug, Clone, Default)]
@@ -109,12 +140,27 @@ impl Effect for Invert {
     }
 }
 
+impl Live for Invert {
+    fn retune(&mut self, _settings: &EffectSettings, _rate: u32) {}
+
+    fn clear(&mut self) {}
+}
+
 pub fn apply(session: &Session, span: Span, effect: &mut dyn Effect) -> io::Result<(Session, Span)> {
+    apply_cancellable(session, span, effect, &AtomicBool::new(false))
+}
+
+pub fn apply_cancellable(
+    session: &Session,
+    span: Span,
+    effect: &mut dyn Effect,
+    cancel: &AtomicBool,
+) -> io::Result<(Session, Span)> {
     let span = target(session, span);
     if span.is_empty() {
         return Ok((session.clone(), span));
     }
-    let peaks = run(session, span, effect, span.len())?;
+    let peaks = run(session, span, effect, span.len(), cancel)?;
     Ok((replace(session, span, peaks), span))
 }
 
@@ -126,11 +172,15 @@ pub fn preview(session: &Session, span: Span, effect: &mut dyn Effect, max_frame
         empty.tracks.push(Track::new("Preview"));
         return Ok(empty);
     }
-    let peaks = run(session, span, effect, frames)?;
+    let peaks = run(session, span, effect, frames, &AtomicBool::new(false))?;
     Ok(Session::single(Arc::new(peaks), "Preview"))
 }
 
 pub fn reverse(session: &Session, span: Span) -> io::Result<(Session, Span)> {
+    reverse_cancellable(session, span, &AtomicBool::new(false))
+}
+
+pub fn reverse_cancellable(session: &Session, span: Span, cancel: &AtomicBool) -> io::Result<(Session, Span)> {
     let span = target(session, span);
     if span.is_empty() {
         return Ok((session.clone(), span));
@@ -141,6 +191,9 @@ pub fn reverse(session: &Session, span: Span) -> io::Result<(Session, Span)> {
     let mut reversed = vec![0.0; BLOCK * channels];
     let mut end = span.end;
     while end > span.start {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let n = (end - span.start).min(BLOCK as u64) as usize;
         end -= n as u64;
         let block = &mut interleaved[..n * channels];
@@ -167,7 +220,7 @@ fn replace(session: &Session, span: Span, peaks: Peaks) -> Session {
     next
 }
 
-fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64) -> io::Result<Peaks> {
+fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64, cancel: &AtomicBool) -> io::Result<Peaks> {
     let channels = session.channels.max(1);
     let len = span.len();
     effect.prepare(session.rate, channels, len, BLOCK);
@@ -179,6 +232,9 @@ fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64) -> i
     let preroll = effect.preroll(session.rate).min(MAX_PREROLL_SECONDS * u64::from(session.rate));
     let mut at = span.start - preroll.min(span.start);
     while at < span.start {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let n = (span.start - at).min(BLOCK as u64) as usize;
         render_all(session, at, &mut interleaved[..n * channels], channels);
         block.set_frames(n);
@@ -189,6 +245,9 @@ fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64) -> i
     let mut skip = latency;
     let mut pos = 0;
     while pos < total {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let n = (total - pos).min(BLOCK as u64) as usize;
         let live = len.saturating_sub(pos).min(n as u64) as usize;
         render_all(session, span.start + pos, &mut interleaved[..live * channels], channels);

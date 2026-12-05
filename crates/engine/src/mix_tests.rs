@@ -10,7 +10,7 @@ fn source(samples: Vec<f32>) -> Arc<Peaks> {
 fn a_mono_clip_plays_on_both_channels_at_its_position() {
     let mut track = Track::new("a");
     track.clips.push(Clip::whole(source(vec![1.0, 2.0, 3.0]), 2));
-    let session = Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 };
+    let session = Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) };
     let mut out = vec![9.0; 12];
 
     render(&session, 0, &mut out, 2);
@@ -28,7 +28,7 @@ fn tracks_sum_with_gain_and_mute_silences() {
     let mut c = Track::new("c");
     c.clips.push(Clip::whole(source(vec![7.0; 4]), 0));
     c.mute = true;
-    let session = Session { rate: 48_000, channels: 1, tracks: vec![a, b, c], master: 1.0 };
+    let session = Session { tracks: vec![a, b, c], master: 1.0, ..Session::empty(48_000, 1) };
     let mut out = vec![0.0; 4];
 
     render(&session, 1, &mut out, 1);
@@ -40,7 +40,7 @@ fn tracks_sum_with_gain_and_mute_silences() {
 fn a_trimmed_clip_reads_from_its_offset() {
     let mut track = Track::new("a");
     track.clips.push(Clip { source: Some(source(vec![1.0, 2.0, 3.0, 4.0, 5.0])), offset: 2, len: 2, ..Clip::silence(0, 0) });
-    let session = Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 };
+    let session = Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) };
     let mut out = vec![0.0; 3];
 
     render(&session, 0, &mut out, 1);
@@ -55,7 +55,7 @@ fn multi(channels: Vec<Vec<f32>>) -> Arc<Peaks> {
 fn one_clip(source: Arc<Peaks>, channels: usize) -> Session {
     let mut track = Track::new("a");
     track.clips.push(Clip::whole(source, 0));
-    Session { rate: 48_000, channels, tracks: vec![track], master: 1.0 }
+    Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, channels) }
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn render_all_applies_gain_and_skips_muted_tracks_and_silence() {
     let mut b = Track::new("b");
     b.clips.push(Clip::whole(source(vec![7.0; 3]), 0));
     b.mute = true;
-    let session = Session { rate: 48_000, channels: 1, tracks: vec![a, b], master: 1.0 };
+    let session = Session { tracks: vec![a, b], master: 1.0, ..Session::empty(48_000, 1) };
     let mut out = vec![9.0; 8];
 
     render_all(&session, 0, &mut out, 2);
@@ -107,7 +107,7 @@ fn render_all_applies_gain_and_skips_muted_tracks_and_silence() {
 }
 
 fn stereo_session(tracks: Vec<Track>) -> Session {
-    Session { rate: 48_000, channels: 2, tracks, master: 1.0 }
+    Session { tracks, master: 1.0, ..Session::empty(48_000, 2) }
 }
 
 fn panned(pan: f32) -> Session {
@@ -184,7 +184,7 @@ fn faded(len: usize, fade_in: Fade, fade_out: Fade) -> Vec<f32> {
     let mut track = Track::new("a");
     track.clips.push(clip);
     let mut out = vec![9.0; len];
-    render(&Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 }, 0, &mut out, 1);
+    render(&Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) }, 0, &mut out, 1);
     out
 }
 
@@ -237,7 +237,7 @@ fn clip_gain_scales_the_clip_with_its_fade() {
     track.clips.push(clip);
     let mut out = vec![9.0; 4];
 
-    render(&Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 }, 0, &mut out, 1);
+    render(&Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) }, 0, &mut out, 1);
 
     assert_close(out, &[0.0, 0.5, 0.5, 0.5]);
 }
@@ -246,11 +246,90 @@ fn clip_gain_scales_the_clip_with_its_fade() {
 fn a_split_keeps_clip_gain() {
     let mut track = Track::new("a");
     track.clips.push(Clip { gain: 0.25, ..Clip::whole(source(vec![1.0; 4]), 0) });
-    let mut session = Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 };
+    let mut session = Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) };
     session.place(0, Clip::silence(1, 1));
     let mut out = vec![9.0; 4];
 
     render(&session, 0, &mut out, 1);
 
     assert_eq!(out, vec![0.25, 0.0, 0.25, 0.25]);
+}
+
+#[test]
+fn a_volume_envelope_ramps_linearly_per_sample_in_source_positions() {
+    let mut clip = Clip { offset: 10, len: 8, ..Clip::whole(source(vec![1.0; 20]), 2) };
+    clip.volume.insert(12, 0.0);
+    clip.volume.insert(16, 2.0);
+    let mut track = Track::new("a");
+    track.clips.push(clip);
+    let mut out = vec![9.0; 10];
+
+    render(&Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) }, 0, &mut out, 1);
+
+    assert_eq!(out, vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.0]);
+}
+
+#[test]
+fn a_pan_envelope_moves_a_clip_between_channels() {
+    let mut clip = Clip::whole(source(vec![1.0; 5]), 0);
+    clip.pan.insert(0, -1.0);
+    clip.pan.insert(4, 1.0);
+    let mut track = Track::new("a");
+    track.clips.push(clip);
+    let mut out = vec![9.0; 10];
+
+    render(&stereo_session(vec![track]), 0, &mut out, 2);
+
+    assert_eq!(out, vec![1.0, 0.0, 1.0, 0.5, 1.0, 1.0, 0.5, 1.0, 0.0, 1.0]);
+}
+
+#[test]
+fn a_mono_session_ignores_a_pan_envelope() {
+    let mut clip = Clip::whole(source(vec![1.0; 2]), 0);
+    clip.pan.insert(0, -1.0);
+    let mut track = Track::new("a");
+    track.clips.push(clip);
+    let mut out = vec![9.0; 4];
+
+    render(&Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) }, 0, &mut out, 2);
+
+    assert_eq!(out, vec![1.0; 4]);
+}
+
+#[test]
+fn a_volume_envelope_is_clamped_to_its_maximum_gain() {
+    let mut clip = Clip::whole(source(vec![1.0; 2]), 0);
+    clip.volume.insert(0, 100.0);
+    let mut track = Track::new("a");
+    track.clips.push(clip);
+    let mut out = vec![9.0; 2];
+
+    render(&Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) }, 0, &mut out, 1);
+
+    assert_eq!(out, vec![max_envelope_gain(); 2]);
+}
+
+#[test]
+fn a_renderer_without_racks_matches_render_all_in_consecutive_blocks() {
+    let mut a = Track::new("a");
+    let mut clip = Clip::whole(source((0..30_000).map(|i| (i as f32 * 0.01).sin()).collect()), 7);
+    clip.volume.insert(100, 0.2);
+    clip.volume.insert(20_000, 1.3);
+    clip.pan.insert(5_000, -0.4);
+    a.clips.push(clip);
+    a.pan = 0.3;
+    let mut b = Track::new("b");
+    b.clips.push(Clip::whole(source(vec![0.25; 9_000]), 3_000));
+    b.mute = true;
+    let session = Session { tracks: vec![a, b], master: 0.8, ..Session::empty(48_000, 2) };
+    let mut want = vec![0.0; 30_000 * 2];
+    render_all(&session, 11, &mut want, 2);
+
+    let mut got = vec![0.0; 30_000 * 2];
+    let mut renderer = Renderer::new(&session, 11, 2);
+    for chunk in got.chunks_mut(997 * 2) {
+        renderer.render(chunk);
+    }
+
+    assert_eq!(got, want);
 }

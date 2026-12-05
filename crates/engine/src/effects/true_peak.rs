@@ -3,6 +3,7 @@ use super::volume::blocks;
 use super::{Effect, Planar};
 use crate::{DEFAULT_CEILING_DBTP, Session, Span, db_to_gain, gain_to_db};
 use std::f64::consts::PI;
+use std::sync::atomic::AtomicBool;
 
 const FACTOR: usize = 4;
 const HALF: usize = 8;
@@ -95,8 +96,8 @@ impl TruePeakMeter {
 
 pub fn true_peak_db(session: &Session, span: Span) -> f32 {
     let mut meter = TruePeakMeter::new(session.channels);
-    blocks(session, span, |block| meter.push(block));
-    meter.db()
+    let measured = blocks(session, span, &AtomicBool::new(false), |block| meter.push(block));
+    measured.map_or(f32::NEG_INFINITY, |()| meter.db())
 }
 
 #[derive(Debug, Clone, Default)]

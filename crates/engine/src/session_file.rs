@@ -1,6 +1,6 @@
 use crate::{
-    Clip, Fade, FadeShape, LoadError, Peaks, Session, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
-    save_wav,
+    Clip, EffectSettings, Envelope, Fade, FadeShape, LoadError, Marker, NoisePrint, Peaks, Point, Rack, Session, Slot,
+    Track, WavFormat, db_to_gain, gain_to_db, load, resample, save_wav,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const FORMAT: &str = "fm-studio-session";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_CHANNELS: usize = 32;
 pub(crate) const MAX_RATE: u32 = 768_000;
 pub(crate) const MAX_FRAMES: u64 = 1 << 40;
@@ -41,24 +41,28 @@ impl From<io::Error> for SessionError {
 }
 
 #[derive(Serialize, Deserialize)]
-struct FileV1 {
+struct SessionJson {
     format: String,
     version: u32,
     rate: u32,
     channels: usize,
     #[serde(default = "unity_db")]
     master_db: Option<f32>,
-    sources: Vec<SourceV1>,
-    tracks: Vec<TrackV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    master_rack: Vec<SlotJson>,
+    sources: Vec<SourceJson>,
+    tracks: Vec<TrackJson>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    markers: Vec<MarkerJson>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct SourceV1 {
+struct SourceJson {
     path: String,
 }
 
 #[derive(Serialize, Deserialize)]
-struct TrackV1 {
+struct TrackJson {
     name: String,
     #[serde(default = "unity_db")]
     gain_db: Option<f32>,
@@ -66,36 +70,71 @@ struct TrackV1 {
     mute: bool,
     solo: bool,
     armed: bool,
-    clips: Vec<ClipV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rack: Vec<SlotJson>,
+    clips: Vec<ClipJson>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct ClipV1 {
+struct ClipJson {
     source: Option<usize>,
     offset: u64,
     len: u64,
     at: u64,
-    fade_in: FadeV1,
-    fade_out: FadeV1,
+    fade_in: FadeJson,
+    fade_out: FadeJson,
     #[serde(default = "unity_db")]
     gain_db: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    volume: Vec<PointJson>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pan: Vec<PointJson>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct FadeV1 {
+struct PointJson {
+    pos: u64,
+    value: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SlotJson {
+    id: u64,
+    effect: EffectSettings,
+    bypass: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    print: Option<PrintJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PrintJson {
+    rate: u32,
+    power: Vec<Vec<f32>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MarkerJson {
+    id: u64,
+    name: String,
+    at: u64,
+    len: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FadeJson {
     len: u64,
     shape: FadeShape,
     #[serde(default)]
     skip: Option<u64>,
 }
 
-impl From<Fade> for FadeV1 {
-    fn from(f: Fade) -> FadeV1 {
-        FadeV1 { len: f.len, shape: f.shape, skip: Some(f.skip) }
+impl From<Fade> for FadeJson {
+    fn from(f: Fade) -> FadeJson {
+        FadeJson { len: f.len, shape: f.shape, skip: Some(f.skip) }
     }
 }
 
-impl FadeV1 {
+impl FadeJson {
     fn on(self, clip_len: u64) -> Fade {
         match self.skip {
             Some(skip) => Fade { len: self.len, shape: self.shape, skip },
@@ -114,6 +153,62 @@ fn to_db(gain: f32) -> Option<f32> {
 
 fn from_db(db: Option<f32>) -> f32 {
     db.map_or(0.0, db_to_gain)
+}
+
+fn points_json(envelope: &Envelope) -> Vec<PointJson> {
+    envelope.points.iter().map(|p| PointJson { pos: p.pos, value: p.value }).collect()
+}
+
+fn rack_json(rack: &Rack) -> Vec<SlotJson> {
+    rack.slots
+        .iter()
+        .map(|s| SlotJson {
+            id: s.id,
+            effect: s.settings.clone(),
+            bypass: s.bypass,
+            print: s.print.as_ref().map(|p| PrintJson { rate: p.rate(), power: p.power().to_vec() }),
+        })
+        .collect()
+}
+
+fn envelope(points: Vec<PointJson>, track: &str) -> Result<Envelope, SessionError> {
+    let ordered = points.windows(2).all(|w| w[0].pos < w[1].pos);
+    if !ordered || points.iter().any(|p| !p.value.is_finite()) {
+        return Err(SessionError::Parse(format!("an envelope on \"{track}\" is out of order or not a number")));
+    }
+    Ok(Envelope { points: points.into_iter().map(|p| Point { pos: p.pos, value: p.value }).collect() })
+}
+
+fn rack(slots: Vec<SlotJson>, owner: &str) -> Result<Rack, SessionError> {
+    let slots = slots
+        .into_iter()
+        .map(|s| {
+            let print = s.print.map(|p| NoisePrint::from_parts(p.rate, p.power).map(Arc::new));
+            if print.as_ref().is_some_and(Option::is_none) || s.effect.values.iter().any(|v| !v.is_finite()) {
+                return Err(SessionError::Parse(format!("an effect on {owner} is damaged")));
+            }
+            Ok(Slot { id: s.id, settings: s.effect, bypass: s.bypass, print: print.flatten() })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Rack { slots })
+}
+
+fn markers(markers: Vec<MarkerJson>) -> Result<Vec<Marker>, SessionError> {
+    let mut markers: Vec<Marker> = markers
+        .into_iter()
+        .map(|m| {
+            if m.at.checked_add(m.len).is_none_or(|end| end > MAX_FRAMES) {
+                return Err(SessionError::Parse(format!("marker \"{}\" lies past the end of any session", m.name)));
+            }
+            Ok(Marker { id: m.id, name: m.name, at: m.at, len: m.len })
+        })
+        .collect::<Result<_, _>>()?;
+    markers.sort_by_key(|m| m.id);
+    if let Some(w) = markers.windows(2).find(|w| w[0].id == w[1].id) {
+        return Err(SessionError::Parse(format!("two markers share id {}", w[0].id)));
+    }
+    markers.sort_by_key(|m| (m.at, m.id));
+    Ok(markers)
 }
 
 pub fn write_session(
@@ -144,7 +239,7 @@ pub fn write_session(
                     }
                 }),
             };
-            clips.push(ClipV1 {
+            clips.push(ClipJson {
                 source,
                 offset: clip.offset,
                 len: clip.len,
@@ -152,26 +247,35 @@ pub fn write_session(
                 fade_in: clip.fade_in.into(),
                 fade_out: clip.fade_out.into(),
                 gain_db: to_db(clip.gain),
+                volume: points_json(&clip.volume),
+                pan: points_json(&clip.pan),
             });
         }
-        tracks.push(TrackV1 {
+        tracks.push(TrackJson {
             name: track.name.clone(),
             gain_db: to_db(track.gain),
             pan: track.pan,
             mute: track.mute,
             solo: track.solo,
             armed: track.armed,
+            rack: rack_json(&track.rack),
             clips,
         });
     }
-    let file = FileV1 {
+    let file = SessionJson {
         format: FORMAT.into(),
         version: VERSION,
         rate: session.rate,
         channels: session.channels,
         master_db: to_db(session.master),
-        sources: paths.into_iter().map(|path| SourceV1 { path }).collect(),
+        master_rack: rack_json(&session.master_rack),
+        sources: paths.into_iter().map(|path| SourceJson { path }).collect(),
         tracks,
+        markers: session
+            .markers
+            .iter()
+            .map(|m| MarkerJson { id: m.id, name: m.name.clone(), at: m.at, len: m.len })
+            .collect(),
     };
     let json = serde_json::to_vec_pretty(&file).map_err(|e| SessionError::Io(io::Error::other(e)))?;
     write_atomic(path, &json)?;
@@ -219,7 +323,7 @@ fn stored(origin: &Path, dir: &Path) -> String {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{name}.fm-studio-tmp"));
     let result = File::create(&tmp)
@@ -239,11 +343,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub fn load_session(path: &Path) -> Result<Session, SessionError> {
     let path = &std::path::absolute(path)?;
     let bytes = std::fs::read(path)?;
-    let file: FileV1 = serde_json::from_slice(&bytes).map_err(|e| SessionError::Parse(e.to_string()))?;
+    let file: SessionJson = serde_json::from_slice(&bytes).map_err(|e| SessionError::Parse(e.to_string()))?;
     if file.format != FORMAT {
         return Err(SessionError::Parse(format!("not a session file (format \"{}\")", file.format)));
     }
-    if file.version != VERSION {
+    if !(1..=VERSION).contains(&file.version) {
         return Err(SessionError::Parse(format!("version {} is not supported", file.version)));
     }
     if !(1..=MAX_CHANNELS).contains(&file.channels) {
@@ -268,11 +372,24 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
         };
         sources.push(peaks);
     }
-    let tracks = file.tracks.into_iter().map(|t| track(t, &sources)).collect::<Result<_, _>>()?;
-    Ok(Session { rate: file.rate, channels: file.channels, tracks, master: from_db(file.master_db) })
+    let tracks: Vec<Track> = file.tracks.into_iter().map(|t| track(t, &sources)).collect::<Result<_, _>>()?;
+    let master_rack = rack(file.master_rack, "the master")?;
+    let racks = tracks.iter().map(|t| &t.rack).chain([&master_rack]);
+    let mut ids: Vec<u64> = racks.flat_map(|r| r.slots.iter().map(|s| s.id)).collect();
+    ids.sort_unstable();
+    if let Some(w) = ids.windows(2).find(|w| w[0] == w[1]) {
+        return Err(SessionError::Parse(format!("two effects share id {}", w[0])));
+    }
+    Ok(Session {
+        tracks,
+        master: from_db(file.master_db),
+        master_rack,
+        markers: markers(file.markers)?,
+        ..Session::empty(file.rate, file.channels)
+    })
 }
 
-fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
+fn track(t: TrackJson, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
     let mut clips = t
         .clips
         .into_iter()
@@ -302,6 +419,8 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
                 fade_in,
                 fade_out,
                 gain: from_db(c.gain_db),
+                volume: envelope(c.volume, &t.name)?,
+                pan: envelope(c.pan, &t.name)?,
             })
         })
         .collect::<Result<Vec<Clip>, SessionError>>()?;
@@ -309,6 +428,7 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
     if clips.windows(2).any(|w| w[0].end() > w[1].at) {
         return Err(SessionError::Parse(format!("clips on \"{}\" overlap", t.name)));
     }
+    let rack = rack(t.rack, &format!("\"{}\"", t.name))?;
     Ok(Track {
         name: t.name,
         clips,
@@ -317,6 +437,7 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
         mute: t.mute,
         solo: t.solo,
         armed: t.armed,
+        rack,
     })
 }
 

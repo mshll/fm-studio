@@ -25,7 +25,7 @@ fn session() -> Session {
     let mut muted = Track::new("c");
     muted.clips.push(Clip::whole(source(vec![vec![0.9; 9_000]]), 0));
     muted.mute = true;
-    Session { rate: 48_000, channels: 2, tracks: vec![a, b, muted], master: 0.7 }
+    Session { tracks: vec![a, b, muted], master: 0.7, ..Session::empty(48_000, 2) }
 }
 
 fn await_ready(pull: &Pull) {
@@ -110,7 +110,7 @@ fn a_clip_change_while_playing_refills_from_the_current_position() {
 fn the_meter_reports_the_master_peak_since_the_last_read() {
     let mut track = Track::new("a");
     track.clips.push(Clip::whole(source(vec![vec![0.5, -0.75, 0.25], vec![0.1, 0.2, -0.4]]), 0));
-    let session = Arc::new(Session { rate: 48_000, channels: 2, tracks: vec![track], master: 0.5 });
+    let session = Arc::new(Session { tracks: vec![track], master: 0.5, ..Session::empty(48_000, 2) });
     let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
     player.set_session(session);
     player.play(0);
@@ -146,12 +146,12 @@ fn hand_fed(frames: &[f32]) -> (Callback, rtrb::Producer<f32>) {
     ring.push_entire_slice(frames).unwrap();
     let mut track = Track::new("a");
     track.clips.push(Clip::silence(1_000, 0));
-    let session = Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 };
+    let session = Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) };
     params_tx.push(Box::new(Params::of(&session, 1))).map_err(|_| "params").unwrap();
     let feed = Feed { generation: 1, rings: vec![consumer], owed: vec![0] };
     feeds_tx.push(Box::new(feed)).map_err(|_| "feed").unwrap();
     shared.state.store(state(0, 1, true), Ordering::Release);
-    (Callback::new(1, shared, params_rx, feeds, (used_params, used_feeds)), ring)
+    (Callback::new((48_000, 1), shared, params_rx, feeds, (used_params, used_feeds)), ring)
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn streamer(channels: usize) -> (Streamer, rtrb::Consumer<Box<Feed>>) {
 }
 
 fn primed_frames(streamer: &mut Streamer, feeds: &mut rtrb::Consumer<Box<Feed>>) -> usize {
-    let job = Job { generation: 1, session: Arc::new(session()), from: 0 };
+    let job = Job { generation: 1, session: Arc::new(session()), from: 0, latency: 0 };
     let mut buf = vec![0.0; BLOCK * streamer.channels];
     let _source = streamer.start(job, &mut buf);
     let feed = feeds.pop().map_err(|_| "feed").unwrap();
@@ -282,4 +282,96 @@ fn output_latency_is_unknown_until_a_device_callback_reports_it() {
 
     player.shared.latency.note(cpal::StreamInstant::from_millis(32), cpal::StreamInstant::from_millis(12));
     assert_eq!(player.output_latency(), Some(Duration::from_millis(20)));
+}
+
+fn amplified(session: &Session, db: f32) -> Session {
+    let mut s = session.clone();
+    let mut amplify = crate::EffectSettings::of(crate::EffectKind::Amplify);
+    amplify.values[0] = db;
+    match s.tracks[0].rack.slots.first_mut() {
+        Some(slot) => slot.settings = amplify,
+        None => {
+            s.insert_slot(crate::RackTarget::Track(0), 0, amplify, None).expect("slot");
+        }
+    }
+    s
+}
+
+#[test]
+fn a_rack_setting_change_retunes_the_next_block_without_a_rebuild() {
+    let session = amplified(&session(), 0.0);
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+    player.play(0);
+    pulled(&mut pull);
+    let built = pull.callback.mixer.racks.tracks.as_ptr();
+    let quieter = Arc::new(amplified(&session, -12.0));
+
+    player.set_session(quieter.clone());
+    let mut out = vec![9.0; STEP * CHANNELS];
+    pull.fill(&mut out);
+
+    let mut want = vec![0.0; STEP * CHANNELS];
+    let mut renderer = crate::Renderer::new(&quieter, STEP as u64, CHANNELS);
+    renderer.render(&mut want);
+    assert_eq!(bits(&out), bits(&want));
+    assert_eq!(pull.callback.mixer.racks.tracks.as_ptr(), built);
+    assert_eq!(player.generation, 1);
+}
+
+#[test]
+fn callback_stats_count_every_fill_and_take_resets_them() {
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session()));
+    player.play(0);
+    for _ in 0..3 {
+        pulled(&mut pull);
+    }
+
+    let stats = player.take_callback_stats();
+
+    assert_eq!(stats.callbacks, 3);
+    assert!(stats.max >= stats.mean && stats.mean > Duration::ZERO);
+    assert_eq!(player.callback_stats(), CallbackStats::default());
+}
+
+fn limited(session: &Session, bypass: bool) -> Session {
+    let mut s = session.clone();
+    let mut limiter = crate::EffectSettings::of(crate::EffectKind::Limiter);
+    limiter.values = vec![-12.0, 6.0, 5.0, 50.0];
+    s.insert_slot(crate::RackTarget::Track(0), 0, limiter, None).expect("slot");
+    s.tracks[0].rack.slots[0].bypass = bypass;
+    s
+}
+
+#[test]
+fn a_rack_structure_or_latency_change_while_playing_refills_aligned() {
+    let session = session();
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+    player.play(0);
+    pulled(&mut pull);
+
+    for (generation, next) in [(2, limited(&session, false)), (3, limited(&session, true)), (4, limited(&session, false))] {
+        let next = Arc::new(next);
+        player.set_session(next.clone());
+        let at = player.position();
+        let mut want = vec![0.0; STEP * CHANNELS];
+        crate::Renderer::new(&next, at, CHANNELS).render(&mut want);
+
+        assert_eq!(bits(&pulled(&mut pull)), bits(&want), "generation {generation}");
+        assert_eq!(player.generation, generation);
+    }
+    assert_eq!(player.underruns(), 0);
+}
+
+#[test]
+fn a_feed_is_primed_with_the_rack_warm_up_on_top() {
+    let (mut streamer, mut feeds) = streamer(CHANNELS);
+    let job = Job { generation: 1, session: Arc::new(session()), from: 0, latency: 3_000 };
+    let mut buf = vec![0.0; BLOCK * CHANNELS];
+    let _source = streamer.start(job, &mut buf);
+    let feed = feeds.pop().map_err(|_| "feed").unwrap();
+
+    assert!(feed.rings.iter().map(rtrb::Consumer::slots).min().unwrap() / CHANNELS >= 8_192 + 3_000);
 }

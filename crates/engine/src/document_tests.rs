@@ -1,7 +1,7 @@
 use super::*;
 
 fn session(rate: u32) -> Session {
-    Session { rate, channels: 1, tracks: Vec::new(), master: 1.0 }
+    Session { tracks: Vec::new(), master: 1.0, ..Session::empty(rate, 1) }
 }
 
 #[test]

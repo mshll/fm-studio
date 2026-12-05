@@ -1,4 +1,5 @@
-use super::{Biquad, Effect, Planar, settle};
+use super::{Biquad, Effect, Live, Planar, settle};
+use crate::EffectSettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BandKind {
@@ -77,6 +78,32 @@ impl Effect for Eq {
         for (c, chain) in self.chains.iter_mut().enumerate().take(block.channels()) {
             for v in block.channel_mut(c) {
                 *v = chain.iter_mut().fold(*v, |x, f| f.process(x));
+            }
+        }
+    }
+}
+
+impl Live for Eq {
+    fn prepare_live(&mut self, rate: u32, channels: usize, _max_block: usize) {
+        self.chains = vec![vec![Biquad::identity(); self.bands.len()]; channels];
+        self.tune(rate);
+    }
+
+    fn retune(&mut self, settings: &EffectSettings, rate: u32) {
+        self.bands = settings.eq().bands;
+        self.tune(rate);
+    }
+
+    fn clear(&mut self) {
+        self.chains.iter_mut().flatten().for_each(Biquad::reset);
+    }
+}
+
+impl Eq {
+    fn tune(&mut self, rate: u32) {
+        for chain in &mut self.chains {
+            for (filter, band) in chain.iter_mut().zip(&self.bands) {
+                filter.retune(&band.filter(rate).unwrap_or_else(Biquad::identity));
             }
         }
     }

@@ -98,6 +98,7 @@ impl Session {
                 .collect();
             track.clips = clips;
         }
+        self.remove_marker_span(span);
     }
 
     pub fn cut(&mut self, span: Span) -> Clipboard {
@@ -126,6 +127,7 @@ impl Session {
             clips.extend(pieces(&track.clips, at, u64::MAX).map(|c| Clip { at: c.at + len, ..c }));
             track.clips = clips;
         }
+        self.insert_marker_span(at, len);
         Ok(Span { start: at, end: at + len })
     }
 
@@ -163,6 +165,31 @@ impl Session {
         self.place(track, clip);
     }
 
+    fn remove_marker_span(&mut self, span: Span) {
+        let removed = |x: u64| if x <= span.start { x } else { x.saturating_sub(span.len()).max(span.start) };
+        self.markers.retain_mut(|m| {
+            let point = m.len == 0;
+            if point && span.start < m.at && m.at < span.end {
+                return false;
+            }
+            let end = removed(m.at + m.len);
+            m.at = removed(m.at);
+            m.len = end - m.at;
+            point || m.len > 0
+        });
+        self.sort_markers();
+    }
+
+    fn insert_marker_span(&mut self, at: u64, len: u64) {
+        for m in &mut self.markers {
+            if m.at >= at {
+                m.at += len;
+            } else if m.at + m.len > at {
+                m.len += len;
+            }
+        }
+    }
+
     fn clamp(&self, span: Span) -> Span {
         let frames = self.frames();
         Span::between(span.start.min(frames), span.end.min(frames))
@@ -181,6 +208,8 @@ pub(crate) fn pieces(clips: &[Clip], from: u64, to: u64) -> impl Iterator<Item =
             fade_in: skipped(c.fade_in, a - c.at),
             fade_out: skipped(c.fade_out, c.end() - b),
             gain: c.gain,
+            volume: c.volume.clone(),
+            pan: c.pan.clone(),
         })
     })
 }

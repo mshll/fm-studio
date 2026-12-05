@@ -10,7 +10,7 @@ fn two_clips() -> Session {
     let mut track = Track::new("a");
     track.clips.push(Clip::whole(source((1..=10).map(|v| v as f32)), 0));
     track.clips.push(Clip::whole(source((101..=110).map(|v| v as f32)), 10));
-    Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 }
+    Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) }
 }
 
 fn timeline() -> Vec<f32> {
@@ -25,7 +25,7 @@ fn rendered(session: &Session) -> Vec<f32> {
 
 fn rendered_clipboard(clipboard: &Clipboard) -> Vec<f32> {
     let tracks = clipboard.tracks.iter().map(|clips| Track { clips: clips.clone(), ..Track::new("c") }).collect();
-    let mut out = rendered(&Session { rate: clipboard.rate, channels: 1, tracks, master: 1.0 });
+    let mut out = rendered(&Session { tracks, master: 1.0, ..Session::empty(clipboard.rate, 1) });
     out.resize(clipboard.len as usize, 0.0);
     out
 }
@@ -322,4 +322,93 @@ fn resampling_a_clipboard_to_its_own_rate_keeps_its_clips() {
     assert_eq!(same.len, 13);
     assert_eq!(rendered_clipboard(&same), rendered_clipboard(&clipboard));
     assert!(Arc::ptr_eq(same.tracks[0][0].source.as_ref().unwrap(), clipboard.tracks[0][0].source.as_ref().unwrap()));
+}
+
+fn marked(markers: &[(u64, u64)]) -> Session {
+    let mut session = two_clips();
+    for &(at, len) in markers {
+        session.add_marker(at, len);
+    }
+    session
+}
+
+fn spots(session: &Session) -> Vec<(u64, u64)> {
+    session.markers.iter().map(|m| (m.at, m.len)).collect()
+}
+
+#[test]
+fn delete_drops_point_markers_inside_and_ripples_later_ones() {
+    let mut session = marked(&[(2, 0), (4, 0), (6, 0), (8, 0), (15, 0)]);
+
+    session.delete(Span::between(4, 8));
+
+    assert_eq!(spots(&session), [(2, 0), (4, 0), (4, 0), (11, 0)]);
+    assert_eq!(session.markers.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 2, 4, 5]);
+}
+
+#[test]
+fn delete_trims_range_markers_and_drops_those_wholly_inside() {
+    let mut session = marked(&[(0, 6), (5, 2), (6, 10), (2, 10), (4, 4)]);
+
+    session.delete(Span::between(4, 8));
+
+    assert_eq!(spots(&session), [(0, 4), (2, 6), (4, 8)]);
+}
+
+#[test]
+fn delete_ripples_by_the_clamped_span() {
+    let mut session = marked(&[(16, 0), (30, 0)]);
+
+    session.delete(Span::between(15, 100));
+
+    assert_eq!(spots(&session), [(25, 0)]);
+}
+
+#[test]
+fn cut_moves_markers_like_delete() {
+    let mut session = marked(&[(0, 0), (1, 0), (12, 3)]);
+
+    session.cut(Span::between(0, 10));
+
+    assert_eq!(spots(&session), [(0, 0), (2, 3)]);
+}
+
+#[test]
+fn paste_pushes_markers_at_or_after_the_cursor_and_stretches_ranges_across_it() {
+    let mut session = marked(&[(2, 0), (5, 0), (8, 0), (3, 4), (5, 2)]);
+    let clipboard = session.copy(Span::between(0, 3));
+
+    session.paste(Span::at(5), &clipboard).unwrap();
+
+    assert_eq!(spots(&session), [(2, 0), (3, 7), (8, 0), (8, 2), (11, 0)]);
+}
+
+#[test]
+fn pasted_audio_brings_no_markers() {
+    let source = marked(&[(1, 0), (2, 3)]);
+    let clipboard = source.copy(Span::between(0, 10));
+    let mut session = two_clips();
+
+    session.paste(Span::at(4), &clipboard).unwrap();
+
+    assert!(session.markers.is_empty());
+}
+
+#[test]
+fn paste_over_a_selection_removes_it_from_markers_then_inserts() {
+    let mut session = marked(&[(5, 0), (12, 0)]);
+    let clipboard = session.copy(Span::between(0, 2));
+
+    session.paste(Span::between(4, 10), &clipboard).unwrap();
+
+    assert_eq!(spots(&session), [(8, 0)]);
+}
+
+#[test]
+fn silence_leaves_markers_alone() {
+    let mut session = marked(&[(5, 0), (2, 10)]);
+
+    session.silence(Span::between(4, 8));
+
+    assert_eq!(spots(&session), [(2, 10), (5, 0)]);
 }

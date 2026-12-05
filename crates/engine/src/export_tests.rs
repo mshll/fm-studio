@@ -1,5 +1,5 @@
 use super::*;
-use crate::{AudioData, Peaks, load, loudness, true_peak_db};
+use crate::{AudioData, Peaks, load, loudness, render_all, true_peak_db};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
