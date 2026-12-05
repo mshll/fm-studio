@@ -13,7 +13,7 @@ mod wave;
 
 use app::{Pending, State};
 use keys::Command;
-use rune::{App, AppSpec, CloseResponse, Key, KeyEvent, LaunchArgs, QuitResponse, Tx, Waker};
+use rune::{App, AppSpec, Chrome, CloseResponse, Key, KeyEvent, LaunchArgs, QuitResponse, Tx, Waker};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -118,6 +118,7 @@ fn main() {
         on_key: Some(on_key),
         ..AppSpec::new("FM Studio", (1280.0, 760.0), init, view::view)
     })
+    .chrome(Chrome { full_size_content: false, ..Chrome::DEFAULT })
     .on_close_request(on_close_request)
     .on_quit_request(on_quit_request)
     .on_open_files(on_open_files);
