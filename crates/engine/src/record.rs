@@ -1,8 +1,21 @@
-use crate::{Peak, Peaks};
-use cpal::traits::{DeviceTrait, HostTrait};
+use crate::{Peak, PeakBuilder, Peaks, SampleWriter};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
+use std::f64::consts::TAU;
 use std::fmt;
 use std::io;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const RING_SECONDS: usize = 4;
+const READ_FRAMES: usize = 16_384;
+const POLL: Duration = Duration::from_millis(2);
+const SIM_RATE: u32 = 48_000;
+const SIM_CHANNELS: usize = 2;
+const SIM_BLOCKS_PER_SECOND: u32 = 100;
+const SIMULATED: &str = "Simulated input";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputInfo {
@@ -15,11 +28,12 @@ pub fn input_devices() -> Vec<InputInfo> {
     let default = host.default_input_device().and_then(|d| d.id().ok());
     let Ok(devices) = host.input_devices() else { return Vec::new() };
     devices
-        .map(|d| InputInfo {
-            name: d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| "Audio input".into()),
-            is_default: default.is_some() && d.id().ok() == default,
-        })
+        .map(|d| InputInfo { name: device_name(&d), is_default: default.is_some() && d.id().ok() == default })
         .collect()
+}
+
+fn device_name(device: &cpal::Device) -> String {
+    device.description().map(|x| x.name().to_string()).unwrap_or_else(|_| "Audio input".into())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,21 +62,228 @@ impl fmt::Display for RecordError {
 
 impl std::error::Error for RecordError {}
 
+impl From<cpal::Error> for RecordError {
+    fn from(e: cpal::Error) -> Self {
+        RecordError::Device(e.to_string())
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    meter: [AtomicU32; 2],
+    recording: AtomicBool,
+    busy: AtomicBool,
+    ending: AtomicBool,
+    recorded: AtomicU64,
+    dropped: AtomicU64,
+    fresh: Mutex<Vec<Vec<Peak>>>,
+}
+
+pub struct Push {
+    ring: rtrb::Producer<f32>,
+    shared: Arc<Shared>,
+    channels: usize,
+}
+
+impl Push {
+    pub fn push(&mut self, interleaved: &[f32]) {
+        self.feed(interleaved);
+    }
+
+    fn feed<T: Sample>(&mut self, interleaved: &[T])
+    where
+        f32: FromSample<T>,
+    {
+        let channels = self.channels;
+        let data = &interleaved[..interleaved.len() - interleaved.len() % channels];
+        let mut peak = [0.0f32; 2];
+        for frame in data.chunks_exact(channels) {
+            peak[0] = peak[0].max(f32::from_sample(frame[0]).abs());
+            peak[1] = peak[1].max(f32::from_sample(frame[1.min(channels - 1)]).abs());
+        }
+        for (m, p) in self.shared.meter.iter().zip(peak) {
+            m.fetch_max(p.to_bits(), Ordering::Relaxed);
+        }
+        self.shared.busy.store(true, Ordering::SeqCst);
+        if self.shared.recording.load(Ordering::SeqCst) {
+            match self.ring.write_chunk_uninit(data.len()) {
+                Ok(chunk) => {
+                    chunk.fill_from_iter(data.iter().map(|&s| f32::from_sample(s)));
+                }
+                Err(_) => {
+                    self.shared.dropped.fetch_add((data.len() / channels) as u64, Ordering::Relaxed);
+                }
+            }
+        }
+        self.shared.busy.store(false, Ordering::SeqCst);
+    }
+}
+
+type Take = io::Result<Option<Arc<Peaks>>>;
+
+struct Writer {
+    ring: rtrb::Consumer<f32>,
+    out: SampleWriter,
+    peaks: PeakBuilder,
+    published: usize,
+    shared: Arc<Shared>,
+    buf: Vec<f32>,
+}
+
+impl Writer {
+    fn run(mut self) -> (rtrb::Consumer<f32>, Take) {
+        let mut failed = None;
+        loop {
+            let ending = self.shared.ending.load(Ordering::Acquire);
+            let n = self.ring.slots().min(self.buf.len());
+            if n == 0 {
+                if ending {
+                    break;
+                }
+                std::thread::sleep(POLL);
+                continue;
+            }
+            if let Ok(chunk) = self.ring.read_chunk(n) {
+                let (a, b) = chunk.as_slices();
+                self.buf[..a.len()].copy_from_slice(a);
+                self.buf[a.len()..n].copy_from_slice(b);
+                chunk.commit_all();
+            }
+            if failed.is_none()
+                && let Err(e) = self.write(n)
+            {
+                self.shared.recording.store(false, Ordering::SeqCst);
+                failed = Some(e);
+            }
+        }
+        if failed.is_none() && self.out.frames() > 0 {
+            self.publish(true);
+        }
+        let Writer { ring, out, peaks, .. } = self;
+        let take = match failed {
+            Some(e) => Err(e),
+            None => finish(out, peaks),
+        };
+        (ring, take)
+    }
+
+    fn write(&mut self, n: usize) -> io::Result<()> {
+        let block = &self.buf[..n];
+        self.out.write_interleaved(block)?;
+        self.peaks.push_interleaved(block);
+        self.publish(false);
+        self.shared.recorded.store(self.out.frames(), Ordering::Release);
+        Ok(())
+    }
+
+    fn publish(&mut self, all: bool) {
+        let base = self.peaks.base();
+        let len = base.first().map_or(0, Vec::len);
+        let end = if all { len } else { len.saturating_sub(1) };
+        if end <= self.published {
+            return;
+        }
+        let mut fresh = self.shared.fresh.lock().unwrap_or_else(PoisonError::into_inner);
+        for (f, b) in fresh.iter_mut().zip(base) {
+            f.extend_from_slice(&b[self.published..end]);
+        }
+        self.published = end;
+    }
+}
+
+fn finish(out: SampleWriter, peaks: PeakBuilder) -> Take {
+    if out.frames() == 0 {
+        return Ok(None);
+    }
+    let data = Arc::new(out.finish()?);
+    Ok(Some(Arc::new(peaks.finish(data))))
+}
+
 pub struct Recorder {
     name: String,
     rate: u32,
     channels: usize,
+    shared: Arc<Shared>,
+    ring: Option<rtrb::Consumer<f32>>,
+    writer: Option<JoinHandle<(rtrb::Consumer<f32>, Take)>>,
+    generator: Option<(JoinHandle<()>, Arc<AtomicBool>)>,
+    _stream: Option<cpal::Stream>,
 }
 
-pub struct Push;
-
 impl Recorder {
-    pub fn open(_input: Input, _rate: Option<u32>) -> Result<Recorder, RecordError> {
-        todo!()
+    pub fn open(input: Input, rate: Option<u32>) -> Result<Recorder, RecordError> {
+        match input {
+            Input::Simulated => Ok(Recorder::simulated(rate.unwrap_or(SIM_RATE))),
+            Input::Default => Recorder::open_device(None, rate),
+            Input::Named(name) => Recorder::open_device(Some(name), rate),
+        }
     }
 
-    pub fn manual(_rate: u32, _channels: usize) -> (Recorder, Push) {
-        todo!()
+    pub fn manual(rate: u32, channels: usize) -> (Recorder, Push) {
+        Recorder::parts(rate, channels.max(1), "Manual".into())
+    }
+
+    fn parts(rate: u32, channels: usize, name: String) -> (Recorder, Push) {
+        let shared = Arc::new(Shared::default());
+        let (producer, consumer) = rtrb::RingBuffer::new(rate.max(1) as usize * RING_SECONDS * channels);
+        let push = Push { ring: producer, shared: shared.clone(), channels };
+        let recorder = Recorder {
+            name,
+            rate,
+            channels,
+            shared,
+            ring: Some(consumer),
+            writer: None,
+            generator: None,
+            _stream: None,
+        };
+        (recorder, push)
+    }
+
+    fn simulated(rate: u32) -> Recorder {
+        let (mut recorder, push) = Recorder::parts(rate, SIM_CHANNELS, SIMULATED.into());
+        let alive = Arc::new(AtomicBool::new(true));
+        let running = alive.clone();
+        let generator = std::thread::Builder::new()
+            .name("fm-studio simulated input".into())
+            .spawn(move || simulate(push, rate, &running))
+            .ok();
+        recorder.generator = generator.map(|g| (g, alive));
+        recorder
+    }
+
+    fn open_device(name: Option<String>, rate: Option<u32>) -> Result<Recorder, RecordError> {
+        let host = cpal::default_host();
+        let device = match name {
+            Some(name) => host.input_devices()?.find(|d| device_name(d) == name),
+            None => host.default_input_device(),
+        }
+        .ok_or(RecordError::NoDevice)?;
+        let default = device.default_input_config()?;
+        let target = rate.unwrap_or(default.sample_rate());
+        let exact = device
+            .supported_input_configs()?
+            .filter_map(|c| c.try_with_sample_rate(target))
+            .filter(|c| format_rank(c.sample_format()) < UNSUPPORTED)
+            .min_by_key(|c| (format_rank(c.sample_format()), c.channels() != default.channels()));
+        let supported = match (exact, rate) {
+            (Some(c), _) => c,
+            (None, None) => default,
+            (None, Some(rate)) => return Err(RecordError::NoConfig(rate)),
+        };
+        let format = supported.sample_format();
+        let config: StreamConfig = supported.into();
+        let (mut recorder, push) =
+            Recorder::parts(config.sample_rate, usize::from(config.channels).max(1), device_name(&device));
+        let stream = match format {
+            SampleFormat::F32 => build::<f32>(&device, config, push)?,
+            SampleFormat::I32 => build::<i32>(&device, config, push)?,
+            SampleFormat::I16 => build::<i16>(&device, config, push)?,
+            _ => return Err(RecordError::NoConfig(target)),
+        };
+        stream.play()?;
+        recorder._stream = Some(stream);
+        Ok(recorder)
     }
 
     pub fn name(&self) -> &str {
@@ -78,38 +299,129 @@ impl Recorder {
     }
 
     pub fn meter(&self) -> [f32; 2] {
-        todo!()
+        self.shared.meter.each_ref().map(|m| f32::from_bits(m.swap(0, Ordering::Relaxed)))
     }
 
     pub fn start(&mut self) -> io::Result<()> {
-        todo!()
+        if self.writer.is_some() {
+            return Ok(());
+        }
+        let out = SampleWriter::new(self.rate, self.channels)?;
+        let mut ring = self.ring.take().ok_or_else(|| io::Error::other("the recording ring was lost"))?;
+        if let Ok(stale) = ring.read_chunk(ring.slots()) {
+            stale.commit_all();
+        }
+        *self.shared.fresh.lock().unwrap_or_else(PoisonError::into_inner) = vec![Vec::new(); self.channels];
+        self.shared.recorded.store(0, Ordering::Release);
+        self.shared.dropped.store(0, Ordering::Relaxed);
+        self.shared.ending.store(false, Ordering::Release);
+        let writer = Writer {
+            ring,
+            out,
+            peaks: PeakBuilder::new(self.channels),
+            published: 0,
+            shared: self.shared.clone(),
+            buf: vec![0.0; READ_FRAMES * self.channels],
+        };
+        let handle = std::thread::Builder::new().name("fm-studio recorder".into()).spawn(move || writer.run())?;
+        self.writer = Some(handle);
+        self.shared.recording.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
     pub fn is_recording(&self) -> bool {
-        todo!()
+        self.writer.is_some()
     }
 
     pub fn recorded(&self) -> u64 {
-        todo!()
+        self.shared.recorded.load(Ordering::Acquire)
     }
 
     pub fn dropped(&self) -> u64 {
-        todo!()
+        self.shared.dropped.load(Ordering::Relaxed)
     }
 
-    pub fn take_peaks(&self, _out: &mut Vec<Vec<Peak>>) {
-        todo!()
+    pub fn take_peaks(&self, out: &mut Vec<Vec<Peak>>) {
+        let mut fresh = self.shared.fresh.lock().unwrap_or_else(PoisonError::into_inner);
+        if out.len() < fresh.len() {
+            out.resize_with(fresh.len(), Vec::new);
+        }
+        for (o, f) in out.iter_mut().zip(fresh.iter_mut()) {
+            o.append(f);
+        }
     }
 
     pub fn stop(&mut self) -> io::Result<Option<Arc<Peaks>>> {
-        todo!()
+        // WARNING: `ending` must be set only after no push can still be writing, or the final drain misses samples.
+        self.shared.recording.store(false, Ordering::SeqCst);
+        let Some(writer) = self.writer.take() else { return Ok(None) };
+        while self.shared.busy.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        self.shared.ending.store(true, Ordering::Release);
+        let (ring, take) = writer.join().map_err(|_| io::Error::other("the recording writer thread panicked"))?;
+        self.ring = Some(ring);
+        take
     }
 }
 
-impl Push {
-    pub fn push(&mut self, _interleaved: &[f32]) {
-        todo!()
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if let Some((generator, alive)) = self.generator.take() {
+            alive.store(false, Ordering::Relaxed);
+            if generator.join().is_err() {
+                log::warn!("recorder: the simulated input thread panicked");
+            }
+        }
+        if let Err(e) = self.stop() {
+            log::warn!("recorder: {e}");
+        }
     }
+}
+
+fn simulate(mut push: Push, rate: u32, alive: &AtomicBool) {
+    let frames = (rate / SIM_BLOCKS_PER_SECOND).max(1) as usize;
+    let period = Duration::from_secs_f64(frames as f64 / f64::from(rate.max(1)));
+    let mut block = vec![0.0f32; frames * SIM_CHANNELS];
+    let mut n = 0u64;
+    let mut noise = 0x2545_f491u32;
+    let mut next = Instant::now();
+    while alive.load(Ordering::Relaxed) {
+        for [left, right] in block.as_chunks_mut::<SIM_CHANNELS>().0 {
+            let tone = (TAU * 440.0 * n as f64 / f64::from(rate.max(1))).sin() as f32 * 0.5;
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let hiss = ((noise >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.02;
+            *left = tone + hiss;
+            *right = tone * 0.8 - hiss;
+            n += 1;
+        }
+        push.push(&block);
+        next += period;
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+}
+
+const UNSUPPORTED: u8 = 3;
+
+fn format_rank(f: SampleFormat) -> u8 {
+    match f {
+        SampleFormat::F32 => 0,
+        SampleFormat::I32 => 1,
+        SampleFormat::I16 => 2,
+        _ => UNSUPPORTED,
+    }
+}
+
+fn build<T: SizedSample>(device: &cpal::Device, config: StreamConfig, mut push: Push) -> Result<cpal::Stream, cpal::Error>
+where
+    f32: FromSample<T>,
+{
+    device.build_input_stream(
+        config,
+        move |data: &[T], _: &cpal::InputCallbackInfo| push.feed(data),
+        |e| log::error!("audio input stream: {e}"),
+        None,
+    )
 }
 
 #[cfg(test)]
