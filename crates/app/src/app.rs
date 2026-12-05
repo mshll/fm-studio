@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use fm_studio_engine::{Clipboard, Document, Peaks, Player, Session, Span, WavFormat};
+use fm_studio_engine::{Clipboard, Document, Output, Peaks, Player, Session, Span, WavFormat};
 
 const UPDATE_DELAY: Duration = Duration::from_secs(3);
 
@@ -249,7 +249,7 @@ impl State {
         let rate = session.rate;
         if self.player.as_ref().is_none_or(|p| p.rate != rate) {
             self.player = None;
-            match Player::open(rate) {
+            match Player::open(rate, Output::Device) {
                 Ok(p) => self.player = Some(p),
                 Err(e) => self.error = Some(e.to_string()),
             }
