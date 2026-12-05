@@ -1090,27 +1090,65 @@ fn every_crashed_folder_is_offered_one_at_a_time_newest_first() {
     s.unoffered = found;
 
     let mut answers = vec![Offer::Discard, Offer::Recover].into_iter();
-    s.offer_next(|dir| {
-        asked.push(dir.to_path_buf());
+    s.offer_next(|dir, count| {
+        asked.push((dir.to_path_buf(), count));
         answers.next().unwrap_or(Offer::Later)
     });
 
-    assert_eq!(asked, vec![folders[2].clone(), folders[1].clone()]);
+    assert_eq!(
+        asked,
+        vec![
+            (folders[2].clone(), Some("Recovered work 1 of 3".to_string())),
+            (folders[1].clone(), Some("Recovered work 2 of 3".to_string())),
+        ]
+    );
     assert!(!folders[2].exists() && folders[1].exists() && folders[0].exists());
     assert!(s.is_dirty());
-    s.offer_next(|_| panic!("nothing is offered while recovered work is unsaved"));
+    s.offer_next(|_, _| panic!("nothing is offered while recovered work is unsaved"));
 
     s.recovered_from = None;
     if let Some(d) = &mut s.doc {
         let saved = d.session().clone();
         d.document.mark_saved(&saved);
     }
-    s.offer_next(|dir| {
+    s.offer_next(|dir, count| {
         assert_eq!(dir, folders[0]);
+        assert_eq!(count.as_deref(), Some("Recovered work 3 of 3"));
         Offer::Later
     });
     assert!(s.unoffered.is_empty() && folders[0].exists());
     std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_single_crashed_folder_is_offered_without_a_count() {
+    let data = temp_data("single");
+    let folder = crashed(&data, wave_want());
+    let mut s = simulated();
+    s.unoffered = recovery::found(&data);
+    let mut asked = Vec::new();
+
+    s.offer_next(|dir, count| {
+        asked.push((dir.to_path_buf(), count));
+        Offer::Later
+    });
+
+    assert_eq!(asked, vec![(folder, None)]);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn the_recovery_dialog_shows_the_count_as_its_detail() {
+    let names = ["A.wav".to_string()];
+    let counted = recovery_dialog(&names, recovery_count(1, 3));
+    assert_eq!(counted.message_text(), recovery_question(&names));
+    assert_eq!(counted.detail_text(), Some("Recovered work 1 of 3"));
+    let labels: Vec<&str> = counted.button_list().iter().map(MessageButton::label).collect();
+    assert_eq!(labels, ["Recover", "Discard"]);
+
+    let alone = recovery_dialog(&names, recovery_count(1, 1));
+    assert_eq!(alone.message_text(), recovery_question(&names));
+    assert_eq!(alone.detail_text(), None);
 }
 
 fn one_second_session() -> State {
