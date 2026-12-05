@@ -1,5 +1,5 @@
-use super::{Effect, Planar};
-use crate::{Session, Span};
+use super::{BLOCK, Biquad, Effect, Planar, target};
+use crate::{Session, Span, render_all};
 
 #[derive(Debug, Clone, Default)]
 pub struct DcRemove {
@@ -12,21 +12,46 @@ pub enum Mains {
     Hz60,
 }
 
+impl Mains {
+    fn hz(self) -> f32 {
+        match self {
+            Mains::Hz50 => 50.0,
+            Mains::Hz60 => 60.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HumRemoval {
     pub mains: Mains,
     pub harmonics: usize,
     pub q: f32,
+    notches: Vec<Vec<Biquad>>,
 }
 
 impl Default for HumRemoval {
     fn default() -> HumRemoval {
-        HumRemoval { mains: Mains::Hz50, harmonics: 5, q: 30.0 }
+        HumRemoval { mains: Mains::Hz50, harmonics: 5, q: 30.0, notches: Vec::new() }
     }
 }
 
-pub fn dc_offset(_session: &Session, _span: Span) -> DcRemove {
-    todo!()
+pub fn dc_offset(session: &Session, span: Span) -> DcRemove {
+    let span = target(session, span);
+    let channels = session.channels.max(1);
+    let mut sums = vec![0.0f64; channels];
+    let mut interleaved = vec![0.0; BLOCK * channels];
+    let mut pos = span.start;
+    while pos < span.end {
+        let n = (span.end - pos).min(BLOCK as u64) as usize;
+        let block = &mut interleaved[..n * channels];
+        render_all(session, pos, block, channels);
+        for frame in block.chunks_exact(channels) {
+            sums.iter_mut().zip(frame).for_each(|(s, v)| *s += f64::from(*v));
+        }
+        pos += n as u64;
+    }
+    let frames = span.len().max(1) as f64;
+    DcRemove { offsets: sums.iter().map(|s| (s / frames) as f32).collect() }
 }
 
 impl Effect for DcRemove {
@@ -34,12 +59,12 @@ impl Effect for DcRemove {
         "DC Offset Removal"
     }
 
-    fn prepare(&mut self, _rate: u32, _channels: usize, _len: u64, _max_block: usize) {
-        todo!()
-    }
+    fn prepare(&mut self, _rate: u32, _channels: usize, _len: u64, _max_block: usize) {}
 
-    fn process(&mut self, _pos: u64, _block: &mut Planar) {
-        todo!()
+    fn process(&mut self, _pos: u64, block: &mut Planar) {
+        for (c, offset) in self.offsets.iter().enumerate().take(block.channels()) {
+            block.channel_mut(c).iter_mut().for_each(|v| *v -= offset);
+        }
     }
 }
 
@@ -48,11 +73,25 @@ impl Effect for HumRemoval {
         "Hum Removal"
     }
 
-    fn prepare(&mut self, _rate: u32, _channels: usize, _len: u64, _max_block: usize) {
-        todo!()
+    fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
+        let nyquist = rate as f32 / 2.0;
+        let chain: Vec<Biquad> = (1..=self.harmonics)
+            .map(|k| k as f32 * self.mains.hz())
+            .take_while(|f| *f < nyquist)
+            .map(|f| Biquad::notch(rate, f, self.q.max(0.01)))
+            .collect();
+        self.notches = vec![chain; channels];
     }
 
-    fn process(&mut self, _pos: u64, _block: &mut Planar) {
-        todo!()
+    fn process(&mut self, _pos: u64, block: &mut Planar) {
+        for (c, chain) in self.notches.iter_mut().enumerate().take(block.channels()) {
+            for v in block.channel_mut(c) {
+                *v = chain.iter_mut().fold(*v, |x, notch| notch.process(x));
+            }
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "repair_tests.rs"]
+mod tests;
