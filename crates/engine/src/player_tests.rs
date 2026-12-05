@@ -508,3 +508,31 @@ fn a_feed_is_primed_with_the_rack_warm_up_on_top() {
 
     assert!(feed.rings.iter().map(rtrb::Consumer::slots).min().unwrap() / CHANNELS >= 8_192 + 3_000);
 }
+
+fn looped_tone(clips: &[(u64, u64, u64)]) -> Session {
+    let tone: Vec<f32> = (0..6_000).map(|i| ((i * 7919) % 2003) as f32 / 2003.0 - 0.5).collect();
+    let src = source(vec![tone.clone(), tone]);
+    let mut track = Track::new("a");
+    for &(offset, len, at) in clips {
+        track.clips.push(Clip { offset, len, at, ..Clip::whole(src.clone(), 0) });
+    }
+    limited(&Session { tracks: vec![track], ..Session::empty(48_000, 2) }, false)
+}
+
+#[test]
+fn a_loop_wrap_keeps_the_rack_running_as_if_the_span_were_played_back_to_back() {
+    let session = Arc::new(looped_tone(&[(0, 6_000, 0)]));
+    let len = SPAN.len();
+    let unrolled = looped_tone(&(0..4).map(|k| (SPAN.start, len, k * len)).collect::<Vec<_>>());
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session);
+    player.play_span(SPAN.start, SPAN, true);
+
+    let mut want = vec![0.0; 4 * STEP * CHANNELS];
+    crate::Renderer::new(&unrolled, 0, CHANNELS).render(&mut want);
+    for (i, want) in want.chunks(STEP * CHANNELS).enumerate() {
+        assert_eq!(bits(&pulled(&mut pull)), bits(want), "block {i}");
+    }
+    assert_eq!(player.generation, 1);
+    assert_eq!(player.underruns(), 0);
+}
