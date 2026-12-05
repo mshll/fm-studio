@@ -58,3 +58,28 @@ fn headless_without_the_override_has_no_data_dir() {
 fn a_window_without_the_override_uses_the_platform_dir() {
     assert_eq!(pick_data_dir(None, false, || Some(PathBuf::from("C:/real"))), Some(PathBuf::from("C:/real")));
 }
+
+fn amplify(name: &str) -> Favorite {
+    Favorite { name: name.into(), chain: Chain { steps: vec![fm_studio_engine::EffectSettings::of(fm_studio_engine::EffectKind::Amplify)] } }
+}
+
+#[test]
+fn a_favorite_that_cannot_be_read_keeps_the_rest_and_survives_a_save() {
+    let dir = temp("unknown-effect");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let good = serde_json::to_value(amplify("Louder")).expect("json");
+    let mut unknown = serde_json::to_value(amplify("From a newer version")).expect("json");
+    unknown["chain"]["steps"][0]["kind"] = "no-such-effect".into();
+    let stored = serde_json::json!({ "latency_ms": -25, "favorites": [unknown.clone(), good] });
+    std::fs::write(dir.join("settings.json"), serde_json::to_vec(&stored).expect("json")).expect("write");
+
+    let mut settings = Settings::load(&dir);
+    assert_eq!((settings.latency_ms, settings.favorites.clone()), (-25, vec![amplify("Louder")]));
+    settings.favorites.push(amplify("Quieter"));
+    settings.save(&dir).expect("save");
+
+    let back: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("settings.json")).expect("read")).expect("json");
+    assert!(back["favorites"].as_array().is_some_and(|f| f.contains(&unknown)), "{back}");
+    assert_eq!(Settings::load(&dir).favorites, vec![amplify("Louder"), amplify("Quieter")]);
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}

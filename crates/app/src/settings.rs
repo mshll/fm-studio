@@ -1,5 +1,6 @@
 use fm_studio_engine::Chain;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};
@@ -10,11 +11,18 @@ pub const MIN_LATENCY_MS: i32 = -1000;
 pub const MAX_LATENCY_MS: i32 = 1000;
 const FILE: &str = "settings.json";
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Settings {
     pub latency_ms: i32,
     pub favorites: Vec<Favorite>,
+    unreadable: Vec<Value>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Stored {
+    latency_ms: i32,
+    favorites: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,18 +41,31 @@ impl Settings {
                 return Settings::default();
             }
         };
-        match serde_json::from_slice::<Settings>(&bytes) {
-            Ok(settings) => Settings { latency_ms: clamp_latency(settings.latency_ms), ..settings },
+        let stored = match serde_json::from_slice::<Stored>(&bytes) {
+            Ok(stored) => stored,
             Err(e) => {
                 log::warn!("settings: {} is damaged ({e}); using defaults", path.display());
-                Settings::default()
+                return Settings::default();
+            }
+        };
+        let mut settings = Settings { latency_ms: clamp_latency(stored.latency_ms), ..Settings::default() };
+        for raw in stored.favorites {
+            match Favorite::deserialize(&raw) {
+                Ok(favorite) => settings.favorites.push(favorite),
+                Err(e) => {
+                    log::warn!("settings: a favorite could not be read ({e}); it is kept as it is");
+                    settings.unreadable.push(raw);
+                }
             }
         }
+        settings
     }
 
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(dir)?;
-        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        let readable = self.favorites.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>().map_err(io::Error::other)?;
+        let stored = Stored { latency_ms: self.latency_ms, favorites: readable.into_iter().chain(self.unreadable.iter().cloned()).collect() };
+        let json = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
         write_atomic(&dir.join(FILE), &json)
     }
 }
