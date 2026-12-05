@@ -2,6 +2,7 @@
 name = "fm-studio"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
 
 [features]
 asio = ["fm-studio-engine/asio"]
