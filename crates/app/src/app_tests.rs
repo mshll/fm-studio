@@ -364,3 +364,20 @@ fn without_a_data_dir_the_latency_setting_is_kept_in_memory() {
 
     assert_eq!((s.settings.latency_ms, s.error.as_deref()), (-30, None));
 }
+
+#[test]
+fn an_interrupted_take_with_no_snapshot_opens_as_its_own_file() {
+    let dir = std::env::temp_dir().join(format!("fm-studio-app-recover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let take = Session::single(generated(48_000, 4_800), "take");
+    fm_studio_engine::save_wav(&take, WavFormat::Float32, &dir.join(recovery::TAKE)).expect("backup");
+    let meta = r#"{"target":"Waveform","at":0,"tracks":[],"rate":48000,"latency_ms":0.0}"#;
+    std::fs::write(dir.join("take.json"), meta).expect("describe");
+    let mut s = simulated();
+
+    s.recover(&dir);
+
+    let doc = s.doc.as_ref().expect("recovered doc");
+    assert_eq!((doc.name.as_str(), doc.frames(), doc.document.is_dirty()), ("Recovered take.wav", 4_800, true));
+    assert!(!dir.exists());
+}
