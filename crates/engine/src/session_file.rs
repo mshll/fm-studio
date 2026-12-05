@@ -284,3 +284,7 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
 #[cfg(test)]
 #[path = "session_file_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mixdown_tests.rs"]
+mod mixdown_tests;
