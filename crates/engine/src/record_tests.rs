@@ -1,5 +1,4 @@
 use super::*;
-use crate::cache_dir;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -207,7 +206,7 @@ fn simulated_input_records_a_metered_signal() {
 }
 
 fn cache_files() -> HashSet<PathBuf> {
-    std::fs::read_dir(cache_dir()).map_or_else(|_| HashSet::new(), |d| d.flatten().map(|e| e.path()).collect())
+    std::fs::read_dir(crate::store::process_dir().unwrap()).map_or_else(|_| HashSet::new(), |d| d.flatten().map(|e| e.path()).collect())
 }
 
 #[test]

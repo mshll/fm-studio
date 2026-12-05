@@ -1,15 +1,19 @@
 use crate::AudioData;
 use memmap2::Mmap;
 use std::fmt;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, BufWriter, Write};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const SAMPLE_BYTES: usize = size_of::<f32>();
+const LOCK: &str = "lock";
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+static OWNED: Mutex<Option<Owned>> = Mutex::new(None);
 
 pub fn cache_dir() -> PathBuf {
     std::env::temp_dir().join("fm-studio-cache")
@@ -19,20 +23,70 @@ pub fn sweep_cache() {
     sweep(&cache_dir());
 }
 
-fn sweep(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let own = owner_prefix();
-    for entry in entries.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with(&own)) {
-        if let Err(e) = std::fs::remove_file(entry.path())
-            && e.kind() != io::ErrorKind::PermissionDenied
-        {
-            log::warn!("cache sweep: {}: {e}", entry.path().display());
+struct Owned {
+    dir: PathBuf,
+    _lock: File,
+}
+
+pub(crate) fn process_dir() -> io::Result<PathBuf> {
+    let mut owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(owned) = owned.as_ref() {
+        return Ok(owned.dir.clone());
+    }
+    let claimed = claim(&cache_dir())?;
+    let dir = claimed.dir.clone();
+    *owned = Some(claimed);
+    Ok(dir)
+}
+
+fn claim(cache: &Path) -> io::Result<Owned> {
+    std::fs::create_dir_all(cache)?;
+    loop {
+        let dir = cache.join(format!("{}-{}", std::process::id(), nonce()));
+        match std::fs::create_dir(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            result => result?,
+        }
+        let path = dir.join(LOCK);
+        let lock = match OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+            Ok(lock) => lock,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        match lock.try_lock() {
+            Ok(()) if path.exists() => return Ok(Owned { dir, _lock: lock }),
+            Ok(()) | Err(TryLockError::WouldBlock) => continue,
+            Err(TryLockError::Error(e)) => return Err(e),
         }
     }
 }
 
-fn owner_prefix() -> String {
-    format!("{}-", std::process::id())
+fn nonce() -> u64 {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    nanos ^ NEXT.fetch_add(1, Ordering::Relaxed).rotate_left(48)
+}
+
+fn sweep(cache: &Path) {
+    let Ok(entries) = std::fs::read_dir(cache) else { return };
+    for dir in entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()) {
+        let lock = match OpenOptions::new().read(true).write(true).open(dir.join(LOCK)) {
+            Ok(lock) => lock,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                log::warn!("cache sweep: {}: {e}", dir.display());
+                continue;
+            }
+        };
+        match lock.try_lock() {
+            Ok(()) => {
+                if let Err(e) = std::fs::remove_dir_all(&dir) {
+                    log::warn!("cache sweep: {}: {e}", dir.display());
+                }
+            }
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(e)) => log::warn!("cache sweep: {}: {e}", dir.display()),
+        }
+    }
 }
 
 pub struct Samples(Repr);
@@ -99,10 +153,9 @@ struct Pending {
 
 impl Pending {
     fn create() -> io::Result<Pending> {
-        let dir = cache_dir();
-        std::fs::create_dir_all(&dir)?;
+        let dir = process_dir()?;
         loop {
-            let path = dir.join(format!("{}{}.f32", owner_prefix(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let path = dir.join(format!("{}.f32", NEXT.fetch_add(1, Ordering::Relaxed)));
             match OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
                 Ok(file) => return Ok(Pending { out: Some(BufWriter::with_capacity(1 << 16, file)), path }),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
