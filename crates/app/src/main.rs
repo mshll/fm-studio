@@ -212,6 +212,7 @@ fn main() {
     .chrome(Chrome { full_size_content: false, ..Chrome::DEFAULT })
     .on_close_request(on_close_request)
     .on_quit_request(on_quit_request)
+    .on_quit(|_: &mut State, _: &mut Tx| crash::quit())
     .on_open_files(on_open_files);
     let window = app.handle();
     app.on_open_args(move |s: &mut State, launch: LaunchArgs, tx: &mut Tx| {

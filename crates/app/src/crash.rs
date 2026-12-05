@@ -4,8 +4,8 @@ use rune::{MessageButton, MessageDialog, MessageResult, Tx};
 use std::backtrace::Backtrace;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
-use std::thread::ThreadId;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_URL: usize = 8000;
@@ -14,18 +14,15 @@ const LOG_LINES: usize = 50;
 const LOG_BYTES: u64 = 64 * 1024;
 const BACKTRACE: &str = "Backtrace:";
 const LOG: &str = "Log (last lines):";
+const OTHERS: &str = "Other reports:";
 const SHORTENED: &str = "This report was shortened to fit the link. The full report is on your clipboard.";
 const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 const MEDIA: [&str; 10] = ["wav", "mp3", "flac", "ogg", "m4a", "aac", "aif", "aiff", "fmsession", "sesx"];
 const MODULES: [&str; 4] = ["vst3", "dll", "so", "dylib"];
-const UNIX_ROOTS: [&str; 18] = [
-    "home", "Users", "tmp", "var", "Volumes", "private", "mnt", "media", "opt", "root", "run", "srv", "Applications", "Library", "usr",
-    "etc", "nix", "snap",
-];
-const STOPS: [char; 7] = ['"', '\'', '<', '>', '|', '*', '?'];
-const TRAILING: [char; 6] = ['.', ',', ':', ';', ')', ']'];
+const DELIMITERS: [char; 5] = ['"', '\'', '(', '=', ':'];
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+static LAUNCH: OnceLock<(PathBuf, u128)> = OnceLock::new();
 
 #[derive(Debug, PartialEq)]
 pub struct Pending {
@@ -36,7 +33,7 @@ pub struct Pending {
 pub struct Hook {
     pub dir: PathBuf,
     pub log: Option<PathBuf>,
-    pub fatal: ThreadId,
+    pub launch: u128,
     pub redactor: Redactor,
     pub os: String,
 }
@@ -65,8 +62,21 @@ pub fn start() {
     let log = update::log_path();
     let redactor = Redactor::from_env();
     *PENDING.lock().unwrap_or_else(PoisonError::into_inner) = pending(&dir, log.as_deref(), &redactor);
-    fm_studio_native::install_crash_handler(dir.join(format!("native-{}.txt", millis())));
-    install(Hook { dir, log, fatal: std::thread::current().id(), redactor, os: os_name() });
+    let launch = millis();
+    LAUNCH.get_or_init(|| (dir.clone(), launch));
+    fm_studio_native::install_crash_handler(dir.join(format!("native-{launch}.txt")));
+    install(Hook { dir, log, launch, redactor, os: os_name() });
+}
+
+pub fn quit() {
+    if let Some((dir, launch)) = LAUNCH.get() {
+        discard(dir, *launch);
+    }
+}
+
+pub fn discard(dir: &Path, launch: u128) {
+    let prefix = format!("panic-{launch}-");
+    remove(&listed(dir, |name| name.starts_with(&prefix)));
 }
 
 pub fn offer<S: 'static>(tx: &mut Tx) {
@@ -118,63 +128,56 @@ fn remove(files: &[PathBuf]) {
     }
 }
 
-pub fn pending(dir: &Path, log: Option<&Path>, redactor: &Redactor) -> Option<Pending> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
+fn listed(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|path| path.file_name().and_then(|n| n.to_str()).is_some_and(&keep))
+            .collect(),
         Err(e) => {
             log::warn!("could not read {}: {e}", dir.display());
-            return None;
+            Vec::new()
         }
-    };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|path| {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            (name.starts_with("panic-") || name.starts_with("native-")) && name.ends_with(".txt")
-        })
-        .collect();
-    files.sort_by_key(|path| {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-        (name.starts_with("panic-"), name)
-    });
-    let newest = files.last()?;
-    let text = match std::fs::read_to_string(newest) {
-        Ok(text) => text,
-        Err(e) => {
-            log::warn!("could not read {}: {e}", newest.display());
-            return None;
-        }
-    };
+    }
+}
+
+fn read(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).map_err(|e| log::warn!("could not read {}: {e}", path.display())).ok()
+}
+
+pub fn pending(dir: &Path, log: Option<&Path>, redactor: &Redactor) -> Option<Pending> {
+    let mut files = listed(dir, |name| (name.starts_with("panic-") || name.starts_with("native-")) && name.ends_with(".txt"));
+    files.sort_by_cached_key(|path| (std::fs::metadata(path).and_then(|m| m.modified()).ok(), path.clone()));
+    let (newest, others) = files.split_last()?;
+    let text = read(newest)?;
     let native = newest.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("native-"));
-    let report = if native { redactor.redact(&format!("{text}{}", log_section(log))) } else { text };
+    let mut report = if native { redactor.redact(&format!("{text}{}", log_section(log))) } else { text };
+    let titles: Vec<String> = others.iter().rev().filter_map(|p| read(p)?.lines().next().map(|l| redactor.redact(l))).collect();
+    if !titles.is_empty() {
+        report.push_str(&format!("\n{OTHERS}\n{}\n", titles.join("\n")));
+    }
     Some(Pending { files, report })
 }
 
 pub fn install(hook: Hook) {
     let previous = std::panic::take_hook();
-    let earlier = Mutex::new(None);
+    let count = AtomicUsize::new(0);
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("unnamed");
         let message = info.payload_as_str().unwrap_or("Box<dyn Any>");
         let location = info.location().map(|l| l.to_string()).unwrap_or_default();
-        let mut earlier = earlier.lock().unwrap_or_else(PoisonError::into_inner);
-        if thread.id() == hook.fatal {
-            let report = hook.report(name, message, &location, &Backtrace::force_capture().to_string(), earlier.take());
-            let path = hook.dir.join(format!("panic-{}.txt", millis()));
-            if let Err(e) = std::fs::write(&path, report) {
-                log::error!("could not write {}: {e}", path.display());
-            }
-        } else {
-            *earlier = Some(format!("{message} (thread '{name}', {location})"));
+        let report = hook.report(name, message, &location, &Backtrace::force_capture().to_string());
+        let path = hook.dir.join(format!("panic-{}-{}.txt", hook.launch, count.fetch_add(1, Ordering::Relaxed)));
+        if let Err(e) = std::fs::write(&path, report) {
+            log::error!("could not write {}: {e}", path.display());
         }
-        drop(earlier);
         previous(info);
     }));
 }
 
 impl Hook {
-    pub fn report(&self, thread: &str, message: &str, location: &str, backtrace: &str, earlier: Option<String>) -> String {
+    pub fn report(&self, thread: &str, message: &str, location: &str, backtrace: &str) -> String {
         let title = message.lines().next().unwrap_or_default();
         let version = env!("CARGO_PKG_VERSION");
         let mut report = format!(
@@ -182,9 +185,6 @@ impl Hook {
             self.os,
             backtrace.trim_end()
         );
-        if let Some(earlier) = earlier {
-            report.push_str(&format!("\nEarlier panic: {earlier}\n"));
-        }
         report.push_str(&log_section(self.log.as_deref()));
         self.redactor.redact(&report)
     }
@@ -338,7 +338,7 @@ impl Redactor {
             text = rewrite(&text, |s, i| word_at(s, i, user, fold).map(|n| (n, "<user>".to_string())));
         }
         text = rewrite(&text, quoted_at);
-        rewrite(&text, media_at)
+        media(&text)
     }
 }
 
@@ -425,41 +425,34 @@ fn path_at(text: &str, at: usize) -> Option<(usize, String)> {
         return None;
     }
     let rest = &text[at..];
-    let mut i = path_start(rest, prev)?;
-    while let Some(c) = rest[i..].chars().next() {
-        let stops = c.is_whitespace() || STOPS.contains(&c);
-        if stops && !(c == ' ' && continues(&rest[i + 1..])) {
-            break;
-        }
-        i += c.len_utf8();
+    if !path_start(rest, prev) {
+        return None;
     }
-    let path = rest[..i].trim_end_matches(TRAILING);
+    let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+    let mut end = line.find(": ").unwrap_or(line.len());
+    if let Some(quote) = prev.filter(|c| matches!(c, '"' | '\'')) {
+        end = end.min(line.find(quote).unwrap_or(end));
+    }
+    let path = line[..end].trim_end();
     Some((path.len(), path_replacement(path)))
 }
 
-fn path_start(text: &str, prev: Option<char>) -> Option<usize> {
+fn path_start(text: &str, prev: Option<char>) -> bool {
     let b = text.as_bytes();
     if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') {
-        return Some(3);
+        return true;
     }
-    if text.starts_with("\\\\?\\") {
-        return Some(4);
+    if text.starts_with("\\\\?\\") || text.starts_with("~/") || text.starts_with("~\\") {
+        return true;
     }
-    if text.starts_with("\\\\") && prev.is_none_or(|c| !matches!(c, '\\' | '/')) && b.get(2).is_some_and(u8::is_ascii_alphanumeric) {
-        return Some(2);
+    if text.starts_with("\\\\") {
+        return prev.is_none_or(|c| !matches!(c, '\\' | '/')) && b.get(2).is_some_and(u8::is_ascii_alphanumeric);
     }
-    if text.starts_with("~/") || text.starts_with("~\\") {
-        return Some(2);
-    }
-    let rest = text.strip_prefix('/').filter(|_| prev.is_none_or(|c| !matches!(c, '/' | '\\' | '.' | ':' | '~' | '-')))?;
-    let root = rest.split('/').next()?;
-    (UNIX_ROOTS.contains(&root) && rest[root.len()..].starts_with('/')).then_some(1)
-}
-
-fn continues(text: &str) -> bool {
-    let end = text.find(|c: char| c.is_whitespace() || STOPS.contains(&c)).unwrap_or(text.len());
-    let chunk = text[..end].trim_end_matches(TRAILING);
-    !chunk.is_empty() && path_start(chunk, None).is_none() && (chunk.contains(['\\', '/']) || extension(without_position(chunk)).is_some_and(|e| known(&e)))
+    let Some(rest) = text.strip_prefix('/').filter(|_| prev.is_none_or(|c| !matches!(c, '/' | '\\' | '.' | '~' | '-'))) else {
+        return false;
+    };
+    let root = rest.find(|c: char| c == '/' || c.is_whitespace()).map_or(rest, |n| &rest[..n]);
+    !root.is_empty() && root != "rustc" && rest[root.len()..].starts_with('/')
 }
 
 fn without_position(path: &str) -> &str {
@@ -482,25 +475,9 @@ fn extension(name: &str) -> Option<String> {
     valid.then(|| ext.to_ascii_lowercase())
 }
 
-fn known(ext: &str) -> bool {
-    ext == "rs" || MEDIA.contains(&ext) || MODULES.contains(&ext)
-}
-
-fn is_module(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    MODULES.iter().any(|m| lower.ends_with(&format!(".{m}"))) || lower.contains(".so.")
-}
-
 fn path_replacement(path: &str) -> String {
     let unified = path.replace("\\\\", "/").replace('\\', "/");
-    if let Some(source) = source_tail(&unified) {
-        return source;
-    }
-    let parts: Vec<&str> = unified.split('/').collect();
-    match parts.iter().rposition(|p| is_module(p)) {
-        Some(k) => format!("<path>/{}", parts[k..].join("/")),
-        None => "<path>".to_string(),
-    }
+    source_tail(&unified).filter(|tail| !tail.contains(char::is_whitespace)).unwrap_or_else(|| "<path>".to_string())
 }
 
 fn source_tail(path: &str) -> Option<String> {
@@ -521,34 +498,63 @@ fn source_tail(path: &str) -> Option<String> {
     })
 }
 
+fn opens(text: &str, at: usize, c: char) -> bool {
+    DELIMITERS.contains(&c) && (c != '\'' || !before(text, at).is_some_and(is_word))
+}
+
 fn quoted_at(text: &str, at: usize) -> Option<(usize, String)> {
-    let inner = text[at..].strip_prefix('"')?;
-    let end = inner.find(['"', '\n'])?;
-    if !inner[end..].starts_with('"') {
+    let quote = text[at..].chars().next().filter(|&c| matches!(c, '"' | '\'') && opens(text, at, c))?;
+    let inner = &text[at + 1..];
+    let end = inner.find([quote, '\n'])?;
+    if !inner[end..].starts_with(quote) {
         return None;
     }
     let name = &inner[..end];
     let ext = extension(name).filter(|e| e != "rs" && !MODULES.contains(&e.as_str()))?;
     let original = &name[name.len() - ext.len()..];
-    Some((end + 2, format!("\"<file>.{original}\"")))
+    Some((end + 2, format!("{quote}<file>.{original}{quote}")))
 }
 
-fn media_at(text: &str, at: usize) -> Option<(usize, String)> {
-    let is_name = |c: char| is_word(c) || matches!(c, '-' | '.');
-    if before(text, at).is_some_and(is_name) || !text[at..].starts_with(is_word) {
-        return None;
+fn media(text: &str) -> String {
+    text.split_inclusive('\n').map(media_line).collect()
+}
+
+fn media_line(line: &str) -> String {
+    let mut start = tags_end(line);
+    let mut out = line[..start].to_string();
+    while let Some((dot, end)) = media_name(line, start) {
+        let span = &line[start..dot];
+        let cut = span.char_indices().rev().find(|&(i, c)| opens(span, i, c)).map_or(0, |(i, c)| i + c.len_utf8());
+        let stem = span[cut..].find(char::is_alphanumeric).map_or(span.len(), |n| cut + n);
+        out.push_str(&span[..stem]);
+        out.push_str("<file>");
+        out.push_str(&line[dot..end]);
+        start = end;
     }
-    let run_end = text[at..].find(|c: char| !is_name(c)).map_or(text.len(), |n| at + n);
-    let run = &text[at..run_end];
-    let lower = run.to_ascii_lowercase();
-    MEDIA.iter().find_map(|ext| {
-        let dotted = format!(".{ext}");
-        let k = lower.find(&dotted).filter(|&k| k > 0)?;
-        let end = k + dotted.len();
-        if run[end..].starts_with(|c: char| c.is_alphanumeric()) {
+    out.push_str(&line[start..]);
+    out
+}
+
+fn tags_end(line: &str) -> usize {
+    let is_tag = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | ':');
+    let mut rest = line;
+    while let Some(tag) = rest.trim_start().strip_prefix('[')
+        && let Some(close) = tag.find(|c: char| !is_tag(c))
+        && tag[close..].starts_with(']')
+    {
+        rest = &tag[close + 1..];
+    }
+    line.len() - rest.len()
+}
+
+fn media_name(line: &str, from: usize) -> Option<(usize, usize)> {
+    line[from..].match_indices('.').map(|(k, _)| from + k).find_map(|dot| {
+        if !before(line, dot).is_some_and(|c| is_word(c) || c == '-') {
             return None;
         }
-        Some((end, format!("<file>.{}", &run[k + 1..end])))
+        let after = &line[dot + 1..];
+        let len = after.find(|c: char| !c.is_alphanumeric()).unwrap_or(after.len());
+        MEDIA.contains(&after[..len].to_ascii_lowercase().as_str()).then_some((dot, dot + 1 + len))
     })
 }
 
