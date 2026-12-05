@@ -619,3 +619,24 @@ fn a_cross_track_drag_highlights_the_clip_where_it_lands() {
     m.release_lane(false);
     assert_eq!(m.highlighted(), Some((1, 1)));
 }
+
+#[test]
+fn a_clip_on_a_one_track_session_trims_into_the_gap_before_it() {
+    let mut s = session(1);
+    s.place(0, clip(peaks(NEW_RATE, 100), 0));
+    let mut m = multi(s);
+    m.viewport.width = 400.0;
+    m.cursor = 50;
+    m.selected = Some((0, 0));
+    m.split();
+    m.press_lane(0, Some((1, Part::Body)), 60.0);
+    m.drag_lane(210.0, 150.0, 0.0, 76.0);
+    m.release_lane(false);
+    let Some((t, c)) = m.selected else { panic!("the moved clip is not selected") };
+
+    m.press_lane(t, Some((c, Part::Start)), 201.0);
+    m.drag_lane(171.0, -30.0, 0.0, 76.0);
+    m.release_lane(false);
+
+    assert_eq!(audio(&m, 0), vec![(0, 50), (170, 80)]);
+}
