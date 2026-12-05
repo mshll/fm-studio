@@ -133,7 +133,6 @@ fn handle_plain_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if t.eq_ignore_ascii_case("d") && e.mods.shift && s.mode == Mode::Waveform => s.spectral.toggle(),
         _ if s.doc.is_none() && s.mode == Mode::Waveform => return false,
         _ if space => s.toggle_play(),
-        Key::Text(t) if t.eq_ignore_ascii_case("l") && !e.mods.shift && !keys::typing(s) => s.toggle_loop(),
         Key::Text(t) if t.eq_ignore_ascii_case("p") && e.mods.shift && s.mode == Mode::Waveform => s.capture_noise_print(),
         _ if s.mode == Mode::Multitrack => return false,
         Key::Text(t) if t == "=" => s.zoom(0.5),

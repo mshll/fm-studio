@@ -41,7 +41,7 @@ pub fn command(e: &KeyEvent) -> Option<Command> {
 
 pub fn is_toggle(e: &KeyEvent) -> bool {
     match &e.key {
-        Key::Text(t) => t == " " || (t.eq_ignore_ascii_case("l") && !e.mods.shift),
+        Key::Text(t) => t == " ",
         Key::Command(_) => e.is_command('l') && !e.mods.shift,
         _ => false,
     }
