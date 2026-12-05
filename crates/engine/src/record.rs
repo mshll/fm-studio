@@ -1,4 +1,4 @@
-use crate::{Peak, PeakBuilder, Peaks, SampleWriter};
+use crate::{Peak, PeakBuilder, Peaks, Resampler, SampleWriter};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig, StreamInstant};
 use std::f64::consts::TAU;
@@ -157,10 +157,18 @@ struct Writer {
     failed: bool,
     shared: Arc<Shared>,
     buf: Vec<f32>,
+    resampler: Option<Resampler>,
+    resampled: Vec<f32>,
 }
 
 impl Writer {
-    fn new(ring: rtrb::Consumer<f32>, out: SampleWriter, channels: usize, shared: Arc<Shared>) -> Writer {
+    fn new(
+        ring: rtrb::Consumer<f32>,
+        out: SampleWriter,
+        channels: usize,
+        shared: Arc<Shared>,
+        resampler: Option<Resampler>,
+    ) -> Writer {
         Writer {
             ring,
             out,
@@ -169,6 +177,8 @@ impl Writer {
             failed: false,
             shared,
             buf: vec![0.0; READ_FRAMES * channels],
+            resampled: Vec::with_capacity(if resampler.is_some() { 2 * READ_FRAMES * channels } else { 0 }),
+            resampler,
         }
     }
 
@@ -181,6 +191,11 @@ impl Writer {
                 }
                 std::thread::sleep(POLL);
             }
+        }
+        if !self.failed
+            && let Err(e) = self.drain_resampler()
+        {
+            self.fail(&e);
         }
         if !self.failed && self.out.frames() > 0 {
             self.publish(true);
@@ -204,19 +219,40 @@ impl Writer {
         if !self.failed
             && let Err(e) = self.write(n)
         {
-            self.shared.recording.store(false, Ordering::SeqCst);
-            self.failed = true;
-            *self.shared.disk_error.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some(format!("could not write the recording to disk: {e}"));
+            self.fail(&e);
         }
         true
     }
 
+    fn fail(&mut self, e: &io::Error) {
+        self.shared.recording.store(false, Ordering::SeqCst);
+        self.failed = true;
+        *self.shared.disk_error.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(format!("could not write the recording to disk: {e}"));
+    }
+
     fn write(&mut self, n: usize) -> io::Result<()> {
-        let block = &self.buf[..n];
+        let block = match &mut self.resampler {
+            Some(resampler) => {
+                self.resampled.clear();
+                resampler.process(&self.buf[..n], &mut self.resampled);
+                &self.resampled[..]
+            }
+            None => &self.buf[..n],
+        };
         self.out.write_interleaved(block)?;
         self.peaks.push_interleaved(block);
         self.publish(false);
+        self.shared.recorded.store(self.out.frames(), Ordering::Release);
+        Ok(())
+    }
+
+    fn drain_resampler(&mut self) -> io::Result<()> {
+        let Some(resampler) = &mut self.resampler else { return Ok(()) };
+        self.resampled.clear();
+        resampler.finish(&mut self.resampled);
+        self.out.write_interleaved(&self.resampled)?;
+        self.peaks.push_interleaved(&self.resampled);
         self.shared.recorded.store(self.out.frames(), Ordering::Release);
         Ok(())
     }
@@ -255,6 +291,7 @@ fn finish(out: SampleWriter, peaks: PeakBuilder) -> Take {
 pub struct Recorder {
     name: String,
     rate: u32,
+    device_rate: u32,
     channels: usize,
     shared: Arc<Shared>,
     ring: Option<rtrb::Consumer<f32>>,
@@ -273,16 +310,21 @@ impl Recorder {
     }
 
     pub fn manual(rate: u32, channels: usize) -> (Recorder, Push) {
-        Recorder::parts(rate, channels.max(1), "Manual".into())
+        Recorder::manual_at(rate, rate, channels)
     }
 
-    fn parts(rate: u32, channels: usize, name: String) -> (Recorder, Push) {
+    pub fn manual_at(device_rate: u32, rate: u32, channels: usize) -> (Recorder, Push) {
+        Recorder::parts(device_rate, rate, channels.max(1), "Manual".into())
+    }
+
+    fn parts(device_rate: u32, rate: u32, channels: usize, name: String) -> (Recorder, Push) {
         let shared = Arc::new(Shared::default());
-        let (producer, consumer) = rtrb::RingBuffer::new(rate.max(1) as usize * RING_SECONDS * channels);
+        let (producer, consumer) = rtrb::RingBuffer::new(device_rate.max(1) as usize * RING_SECONDS * channels);
         let push = Push { ring: producer, shared: shared.clone(), channels };
         let recorder = Recorder {
             name,
             rate,
+            device_rate,
             channels,
             shared,
             ring: Some(consumer),
@@ -294,12 +336,12 @@ impl Recorder {
     }
 
     fn simulated(rate: u32) -> Recorder {
-        let (mut recorder, push) = Recorder::parts(rate, SIM_CHANNELS, SIMULATED.into());
+        let (mut recorder, push) = Recorder::parts(SIM_RATE, rate, SIM_CHANNELS, SIMULATED.into());
         let alive = Arc::new(AtomicBool::new(true));
         let running = alive.clone();
         let generator = std::thread::Builder::new()
             .name("fm-studio simulated input".into())
-            .spawn(move || simulate(push, rate, &running))
+            .spawn(move || simulate(push, SIM_RATE, &running))
             .ok();
         recorder.generator = generator.map(|g| (g, alive));
         recorder
@@ -319,15 +361,22 @@ impl Recorder {
             .filter_map(|c| c.try_with_sample_rate(target))
             .filter(|c| format_rank(c.sample_format()) < UNSUPPORTED)
             .min_by_key(|c| (format_rank(c.sample_format()), c.channels() != default.channels()));
-        let supported = match (exact, rate) {
-            (Some(c), _) => c,
-            (None, None) => default,
-            (None, Some(rate)) => return Err(RecordError::NoConfig(rate)),
+        let usable = || -> Result<Option<cpal::SupportedStreamConfig>, RecordError> {
+            Ok(device
+                .supported_input_configs()?
+                .filter(|c| format_rank(c.sample_format()) < UNSUPPORTED)
+                .min_by_key(|c| format_rank(c.sample_format()))
+                .map(|c| c.try_with_sample_rate(default.sample_rate()).unwrap_or_else(|| c.with_max_sample_rate())))
+        };
+        let supported = match exact {
+            Some(c) => c,
+            None if format_rank(default.sample_format()) < UNSUPPORTED => default,
+            None => usable()?.ok_or(RecordError::NoConfig(target))?,
         };
         let format = supported.sample_format();
         let config: StreamConfig = supported.into();
         let (mut recorder, push) =
-            Recorder::parts(config.sample_rate, usize::from(config.channels).max(1), device_name(&device));
+            Recorder::parts(config.sample_rate, target, usize::from(config.channels).max(1), device_name(&device));
         let stream = match format {
             SampleFormat::F32 => build::<f32>(&device, config, push)?,
             SampleFormat::I32 => build::<i32>(&device, config, push)?,
@@ -345,6 +394,10 @@ impl Recorder {
 
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    pub fn device_rate(&self) -> u32 {
+        self.device_rate
     }
 
     pub fn input_latency(&self) -> Option<Duration> {
@@ -367,6 +420,8 @@ impl Recorder {
             return Err(io::Error::other(DEVICE_LOST));
         }
         let out = SampleWriter::new(self.rate, self.channels)?;
+        let resampler =
+            (self.device_rate != self.rate).then(|| Resampler::new(self.device_rate, self.rate, self.channels)).transpose()?;
         let mut ring = self.ring.take().ok_or_else(|| io::Error::other("the recording ring was lost"))?;
         if let Ok(stale) = ring.read_chunk(ring.slots()) {
             stale.commit_all();
@@ -376,7 +431,7 @@ impl Recorder {
         self.shared.dropped.store(0, Ordering::Relaxed);
         self.shared.ending.store(false, Ordering::Release);
         *self.shared.disk_error.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        let writer = Writer::new(ring, out, self.channels, self.shared.clone());
+        let writer = Writer::new(ring, out, self.channels, self.shared.clone(), resampler);
         let handle = std::thread::Builder::new().name("fm-studio recorder".into()).spawn(move || writer.run())?;
         self.writer = Some(handle);
         self.shared.recording.store(true, Ordering::SeqCst);
