@@ -89,3 +89,41 @@ fn opening_audio_or_a_new_file_asks_only_about_the_file() {
     assert_eq!(concerns(&Pending::Open(PathBuf::from("C:/a/take.wav"))), (true, false));
     assert_eq!(concerns(&Pending::NewFile), (true, false));
 }
+
+fn simulated() -> State {
+    let mut s = State::new();
+    s.audio = AudioMode::Simulated;
+    s
+}
+
+fn generated(rate: u32, frames: usize) -> Arc<Peaks> {
+    let wave: Vec<f32> = (0..frames).map(|i| (i % 100) as f32 / 100.0 - 0.5).collect();
+    Arc::new(Peaks::build(Arc::new(fm_studio_engine::AudioData::from_vecs(rate, vec![wave.clone(), wave]))))
+}
+
+fn missing_wav() -> PathBuf {
+    std::env::temp_dir().join("fm-studio-app-tests-missing.wav")
+}
+
+#[test]
+fn recording_waits_while_a_file_opens() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.open(missing_wav());
+    s.record();
+    assert!(!s.rec.is_recording());
+    assert_eq!(s.opening, Some(missing_wav()));
+}
+
+#[test]
+fn recording_waits_while_a_session_opens() {
+    let mut s = simulated();
+    s.set_mode(Mode::Multitrack);
+    let mut session = Session::empty(48_000, 2);
+    session.tracks.push(Track::new("Voice"));
+    session.tracks[0].armed = true;
+    s.multi.set_session(session, None);
+    s.multi.opening = Some(PathBuf::from("show.fmsession"));
+    s.record();
+    assert!(!s.rec.is_recording());
+}

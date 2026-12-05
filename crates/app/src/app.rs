@@ -720,7 +720,7 @@ impl State {
     pub fn record(&mut self) {
         if self.rec.is_recording() {
             self.finish_record();
-        } else if !self.fx.busy() && self.dialog.is_none() {
+        } else if self.can_record() {
             self.error = None;
             if let Err(e) = match self.mode {
                 Mode::Waveform => self.record_wave(),
@@ -730,6 +730,12 @@ impl State {
             }
         }
         self.sync_ticking();
+    }
+
+    pub fn can_record(&self) -> bool {
+        let opening = self.opening.is_some() || self.multi.opening.is_some();
+        let target = self.mode == Mode::Waveform || self.multi.session().is_some();
+        target && !opening && !self.fx.busy() && self.dialog.is_none()
     }
 
     fn record_wave(&mut self) -> Result<(), String> {
