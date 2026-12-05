@@ -4,7 +4,7 @@ use crate::multi::{self, MAX_DB, MIN_DB, Param, Part, Toggle};
 use crate::theme;
 use fm_studio_engine::{Clip, Fade, Peaks, Session, Track, fade_in_gain, fade_out_gain};
 use rune::{
-    Color, Cursor, Drag, El, LineCap, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo, row, text,
+    Color, Cursor, Drag, El, LineCap, Phase, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo, row, text,
     text_input,
 };
 use std::path::PathBuf;
@@ -292,7 +292,10 @@ fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, t: usiz
         .center()
         .radius(RADIUS)
         .focusable(true)
-        .on_press(move |s: &mut State| multi::toggle(s, t, which));
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            multi::toggle(s, t, which);
+            s.sync_title(tx);
+        });
     if on {
         b.fill(color).child(text(glyph).font(theme::LABEL).color(theme::GROUND))
     } else {
@@ -321,7 +324,10 @@ fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
                 .single_line()
                 .w_full()
                 .on_edit(|s: &mut State| &mut s.multi.edit)
-                .on_submit(|s: &mut State, _| multi::submit_edit(s))
+                .on_submit(|s: &mut State, tx: &mut Tx| {
+                    multi::submit_edit(s);
+                    s.sync_title(tx);
+                })
                 .on_focus_change(|s: &mut State, focused, _| {
                     if !focused {
                         s.multi.cancel_edit();
@@ -339,7 +345,12 @@ fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
         .cursor(Cursor::ResizeEw)
         .center()
         .hover_fill(theme::CONTROL_HOVER)
-        .on_drag(move |s: &mut State, d: &mut Drag, _| multi::param_drag(s, param, d))
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            multi::param_drag(s, param, d);
+            if d.phase == Phase::Up {
+                s.sync_title(tx);
+            }
+        })
         .child(el().absolute(span[0] * w, 0.0).w(((span[1] - span[0]) * w).max(0.0)).h(CONTROL_H).fill(theme::CONTROL_PRESS))
         .child(text(label).font(theme::NUM).color(theme::INK))
 }
@@ -366,9 +377,12 @@ fn lane(s: &State, t: usize, track: &Track) -> El {
                 s.multi.hover = hover;
             }
         })
-        .on_drag(move |s: &mut State, d: &mut Drag, _| {
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             let found = s.multi.shown().and_then(|x| x.tracks.get(t)).and_then(|tr| hit(tr, &s.multi.viewport, d.x, d.y, LANE_H));
             multi::lane_drag(s, t, found, d, LANE_H);
+            if d.phase == Phase::Up {
+                s.sync_title(tx);
+            }
         })
         .on_wheel(wheel)
         .on_drop_files(move |s: &mut State, paths: &[PathBuf], _: &mut Tx| multi::add_files_to(s, paths.to_vec(), Some(t)));
@@ -450,11 +464,12 @@ fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selecte
         viewport: v.clone(),
         left,
     };
-    let name_x = (x0.max(0.0) - left) + HANDLE + 6.0;
-    let name_w = (x1.min(v.width) - left) - name_x - HANDLE - 6.0;
+    let [fade_in, fade_out] = handles(clip, v);
+    let name_x = x0.max(0.0).max(fade_in) - left + HANDLE / 2.0 + 6.0;
+    let name_w = x1.min(v.width).min(fade_out) - left - name_x - HANDLE / 2.0 - 6.0;
     Some(memo(format!("clip-{t}-{c}"), version, move || {
         let mut e = el()
-            .key(format!("clip-{c}"))
+            .key(format!("clip-{t}-{c}"))
             .absolute(left, PAD)
             .w(w)
             .h(h)
