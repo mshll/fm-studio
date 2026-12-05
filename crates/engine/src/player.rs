@@ -1,7 +1,7 @@
 use crate::mix::{self, Mixer, TrackGains};
 use crate::rack::{self, Racks, SlotState};
 use crate::record::Latency;
-use crate::{Clip, Session, Span, Track};
+use crate::{AudioHost, Clip, Session, Span, Track};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use std::fmt;
@@ -20,7 +20,7 @@ const IDLE: Duration = Duration::from_millis(5);
 const NULL_CHANNELS: usize = 2;
 
 pub enum Output {
-    Device,
+    Device(AudioHost),
     Null,
 }
 
@@ -511,7 +511,7 @@ impl Pull {
 impl Player {
     pub fn open(rate: u32, output: Output) -> Result<Player, PlayerError> {
         match output {
-            Output::Device => Player::open_device(rate),
+            Output::Device(host) => Player::open_device(host, rate),
             Output::Null => Ok(Player::open_null(rate)),
         }
     }
@@ -578,8 +578,8 @@ impl Player {
         player
     }
 
-    fn open_device(rate: u32) -> Result<Player, PlayerError> {
-        let host = cpal::default_host();
+    fn open_device(host: AudioHost, rate: u32) -> Result<Player, PlayerError> {
+        let host = host.cpal();
         let device = host.default_output_device().ok_or(PlayerError::NoDevice)?;
         let exact = device
             .supported_output_configs()?

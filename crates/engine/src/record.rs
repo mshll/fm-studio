@@ -1,4 +1,4 @@
-use crate::{Peak, PeakBuilder, Peaks, Resampler, SampleWriter};
+use crate::{AudioHost, Peak, PeakBuilder, Peaks, Resampler, SampleWriter};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig, StreamInstant};
 use std::f64::consts::TAU;
@@ -42,8 +42,8 @@ pub struct InputInfo {
     pub is_default: bool,
 }
 
-pub fn input_devices() -> Vec<InputInfo> {
-    let host = cpal::default_host();
+pub fn input_devices(host: AudioHost) -> Vec<InputInfo> {
+    let host = host.cpal();
     let default = host.default_input_device().and_then(|d| d.id().ok());
     let Ok(devices) = host.input_devices() else { return Vec::new() };
     devices
@@ -373,11 +373,11 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn open(input: Input, rate: Option<u32>) -> Result<Recorder, RecordError> {
+    pub fn open(host: AudioHost, input: Input, rate: Option<u32>) -> Result<Recorder, RecordError> {
         match input {
             Input::Simulated => Ok(Recorder::simulated(rate.unwrap_or(SIM_RATE))),
-            Input::Default => Recorder::open_device(None, rate),
-            Input::Named(name) => Recorder::open_device(Some(name), rate),
+            Input::Default => Recorder::open_device(host, None, rate),
+            Input::Named(name) => Recorder::open_device(host, Some(name), rate),
         }
     }
 
@@ -419,8 +419,8 @@ impl Recorder {
         recorder
     }
 
-    fn open_device(name: Option<String>, rate: Option<u32>) -> Result<Recorder, RecordError> {
-        let host = cpal::default_host();
+    fn open_device(host: AudioHost, name: Option<String>, rate: Option<u32>) -> Result<Recorder, RecordError> {
+        let host = host.cpal();
         let device = match name {
             Some(name) => host.input_devices()?.find(|d| device_name(d) == name),
             None => host.default_input_device(),
