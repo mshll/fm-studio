@@ -1,5 +1,5 @@
 use super::*;
-use crate::{AudioData, Clip, Peaks, Track};
+use crate::{AudioData, Clip, Fade, FadeShape, Peaks, Track};
 use std::sync::Arc;
 
 fn source(samples: Vec<f32>) -> Arc<Peaks> {
@@ -10,7 +10,7 @@ fn source(samples: Vec<f32>) -> Arc<Peaks> {
 fn a_mono_clip_plays_on_both_channels_at_its_position() {
     let mut track = Track::new("a");
     track.clips.push(Clip::whole(source(vec![1.0, 2.0, 3.0]), 2));
-    let session = Session { rate: 48_000, channels: 1, tracks: vec![track] };
+    let session = Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 };
     let mut out = vec![9.0; 12];
 
     render(&session, 0, &mut out, 2);
@@ -28,7 +28,7 @@ fn tracks_sum_with_gain_and_mute_silences() {
     let mut c = Track::new("c");
     c.clips.push(Clip::whole(source(vec![7.0; 4]), 0));
     c.mute = true;
-    let session = Session { rate: 48_000, channels: 1, tracks: vec![a, b, c] };
+    let session = Session { rate: 48_000, channels: 1, tracks: vec![a, b, c], master: 1.0 };
     let mut out = vec![0.0; 4];
 
     render(&session, 1, &mut out, 1);
@@ -39,8 +39,8 @@ fn tracks_sum_with_gain_and_mute_silences() {
 #[test]
 fn a_trimmed_clip_reads_from_its_offset() {
     let mut track = Track::new("a");
-    track.clips.push(Clip { source: Some(source(vec![1.0, 2.0, 3.0, 4.0, 5.0])), offset: 2, len: 2, at: 0 });
-    let session = Session { rate: 48_000, channels: 1, tracks: vec![track] };
+    track.clips.push(Clip { source: Some(source(vec![1.0, 2.0, 3.0, 4.0, 5.0])), offset: 2, len: 2, ..Clip::silence(0, 0) });
+    let session = Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 };
     let mut out = vec![0.0; 3];
 
     render(&session, 0, &mut out, 1);
@@ -55,7 +55,7 @@ fn multi(channels: Vec<Vec<f32>>) -> Arc<Peaks> {
 fn one_clip(source: Arc<Peaks>, channels: usize) -> Session {
     let mut track = Track::new("a");
     track.clips.push(Clip::whole(source, 0));
-    Session { rate: 48_000, channels, tracks: vec![track] }
+    Session { rate: 48_000, channels, tracks: vec![track], master: 1.0 }
 }
 
 #[test]
@@ -98,10 +98,124 @@ fn render_all_applies_gain_and_skips_muted_tracks_and_silence() {
     let mut b = Track::new("b");
     b.clips.push(Clip::whole(source(vec![7.0; 3]), 0));
     b.mute = true;
-    let session = Session { rate: 48_000, channels: 1, tracks: vec![a, b] };
+    let session = Session { rate: 48_000, channels: 1, tracks: vec![a, b], master: 1.0 };
     let mut out = vec![9.0; 8];
 
     render_all(&session, 0, &mut out, 2);
 
     assert_eq!(out, vec![0.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.0, 0.0]);
+}
+
+fn stereo_session(tracks: Vec<Track>) -> Session {
+    Session { rate: 48_000, channels: 2, tracks, master: 1.0 }
+}
+
+fn panned(pan: f32) -> Session {
+    let mut track = Track::new("a");
+    track.clips.push(Clip::whole(source(vec![1.0]), 0));
+    track.gain = 0.5;
+    track.pan = pan;
+    stereo_session(vec![track])
+}
+
+fn rendered(session: &Session, frames: usize, channels: usize) -> Vec<f32> {
+    let mut out = vec![9.0; frames * channels];
+    render(session, 0, &mut out, channels);
+    out
+}
+
+#[test]
+fn pan_follows_the_balance_law() {
+    assert_eq!(rendered(&panned(-1.0), 1, 2), vec![0.5, 0.0]);
+    assert_eq!(rendered(&panned(0.0), 1, 2), vec![0.5, 0.5]);
+    assert_eq!(rendered(&panned(0.5), 1, 2), vec![0.25, 0.5]);
+    assert_eq!(rendered(&panned(1.0), 1, 2), vec![0.0, 0.5]);
+}
+
+#[test]
+fn a_mono_session_ignores_pan() {
+    let mut session = panned(-1.0);
+    session.channels = 1;
+
+    assert_eq!(rendered(&session, 1, 2), vec![0.5, 0.5]);
+}
+
+fn flat(value: f32) -> Track {
+    let mut track = Track::new("t");
+    track.clips.push(Clip::whole(source(vec![value; 2]), 0));
+    track
+}
+
+#[test]
+fn solo_silences_every_track_that_is_not_soloed() {
+    let mut b = flat(0.25);
+    b.solo = true;
+    let mut c = flat(0.125);
+    c.solo = true;
+    let session = stereo_session(vec![flat(1.0), b, c]);
+
+    assert_eq!(rendered(&session, 1, 2), vec![0.375, 0.375]);
+}
+
+#[test]
+fn mute_wins_over_solo() {
+    let mut a = flat(1.0);
+    a.solo = true;
+    a.mute = true;
+    let session = stereo_session(vec![a, flat(0.25)]);
+
+    assert_eq!(rendered(&session, 1, 2), vec![0.0, 0.0]);
+    assert!(!session.audible(0));
+    assert!(!session.audible(1));
+}
+
+#[test]
+fn master_scales_the_sum_of_tracks() {
+    let mut session = stereo_session(vec![flat(1.0), flat(0.5)]);
+    session.master = 0.5;
+
+    assert_eq!(rendered(&session, 2, 2), vec![0.75; 4]);
+}
+
+fn faded(len: usize, fade_in: Fade, fade_out: Fade) -> Vec<f32> {
+    let mut clip = Clip::whole(source(vec![1.0; len]), 0);
+    clip.fade_in = fade_in;
+    clip.fade_out = fade_out;
+    let mut track = Track::new("a");
+    track.clips.push(clip);
+    let mut out = vec![9.0; len];
+    render(&Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 }, 0, &mut out, 1);
+    out
+}
+
+fn fade(len: u64, shape: FadeShape) -> Fade {
+    Fade { len, shape }
+}
+
+fn assert_close(got: Vec<f32>, want: &[f32]) {
+    assert_eq!(got.len(), want.len());
+    assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{got:?} != {want:?}");
+}
+
+#[test]
+fn a_linear_fade_in_covers_the_first_frames() {
+    assert_eq!(faded(6, fade(5, FadeShape::Linear), Fade::NONE), vec![0.0, 0.25, 0.5, 0.75, 1.0, 1.0]);
+}
+
+#[test]
+fn a_linear_fade_out_covers_the_last_frames() {
+    assert_eq!(faded(6, Fade::NONE, fade(5, FadeShape::Linear)), vec![1.0, 1.0, 0.75, 0.5, 0.25, 0.0]);
+}
+
+#[test]
+fn logarithmic_and_s_curve_fades_follow_their_formulas() {
+    assert_close(faded(3, fade(3, FadeShape::Logarithmic), Fade::NONE), &[0.0, 0.740_363, 1.0]);
+    assert_close(faded(3, Fade::NONE, fade(3, FadeShape::Logarithmic)), &[1.0, 0.740_363, 0.0]);
+    assert_close(faded(3, fade(3, FadeShape::SCurve), Fade::NONE), &[0.0, 0.5, 1.0]);
+    assert_close(faded(3, Fade::NONE, fade(3, FadeShape::SCurve)), &[1.0, 0.5, 0.0]);
+}
+
+#[test]
+fn overlapping_fades_multiply_and_are_clamped_to_the_clip() {
+    assert_eq!(faded(3, fade(3, FadeShape::Linear), fade(30, FadeShape::Linear)), vec![0.0, 0.25, 0.0]);
 }

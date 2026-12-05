@@ -1,5 +1,5 @@
 use super::*;
-use crate::{AudioData, Span};
+use crate::{AudioData, FadeShape, Span};
 
 fn stereo(frames: usize) -> Arc<Peaks> {
     let left: Vec<f32> = (0..frames).map(|i| ((i * 7919) % 1999) as f32 / 4000.0 - 0.25).collect();
@@ -106,4 +106,66 @@ fn a_mono_source_feeds_every_channel_and_muted_tracks_are_hidden() {
     session.tracks.push(muted);
 
     assert_eq!(session.columns(1, 0.0, 10.0, 1), vec![Peak { min: 0.5, max: 0.5 }]);
+}
+
+fn mono(values: Vec<f32>) -> Arc<Peaks> {
+    Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![values]))))
+}
+
+fn layout(track: &Track) -> Vec<(u64, u64, u64, bool)> {
+    track.clips.iter().map(|c| (c.at, c.len, c.offset, c.source.is_some())).collect()
+}
+
+#[test]
+fn place_cuts_away_what_the_new_clip_covers() {
+    let mut session = Session::empty(48_000, 1);
+    session.tracks = vec![Track::new("a"), Track::new("b")];
+    session.place(0, Clip::whole(mono(vec![1.0; 10]), 0));
+    let mut old = session.tracks[0].clips[0].clone();
+    old.fade_in = Fade { len: 2, shape: FadeShape::SCurve };
+    old.fade_out = Fade { len: 3, shape: FadeShape::Linear };
+    session.tracks[0].clips[0] = old;
+
+    session.place(0, Clip::whole(mono(vec![2.0; 4]), 3));
+
+    assert_eq!(layout(&session.tracks[0]), vec![(0, 3, 0, true), (3, 4, 0, true), (7, 3, 7, true)]);
+    let clips = &session.tracks[0].clips;
+    assert_eq!((clips[0].fade_in.len, clips[0].fade_out), (2, Fade::NONE));
+    assert_eq!((clips[2].fade_in, clips[2].fade_out.len), (Fade::NONE, 3));
+    assert!(session.tracks[1].clips.is_empty());
+}
+
+#[test]
+fn place_leaves_gaps_on_a_multitrack_session() {
+    let mut session = Session::empty(48_000, 1);
+    session.tracks = vec![Track::new("a"), Track::new("b")];
+    session.place(1, Clip::whole(mono(vec![1.0; 4]), 0));
+
+    session.place(1, Clip::whole(mono(vec![2.0; 4]), 10));
+    session.place(1, Clip::whole(mono(vec![3.0; 2]), 6));
+
+    assert_eq!(layout(&session.tracks[1]), vec![(0, 4, 0, true), (6, 2, 0, true), (10, 4, 0, true)]);
+}
+
+#[test]
+fn place_past_the_end_of_a_single_track_pads_with_silence() {
+    let mut session = Session::single(mono(vec![1.0; 4]), "a");
+
+    session.place(0, Clip::whole(mono(vec![2.0; 4]), 10));
+
+    assert_eq!(layout(&session.tracks[0]), vec![(0, 4, 0, true), (4, 6, 0, false), (10, 4, 0, true)]);
+    assert_eq!(session.frames(), 14);
+}
+
+#[test]
+fn audible_follows_mute_and_solo() {
+    let mut session = Session::empty(48_000, 2);
+    session.tracks = vec![Track::new("a"), Track::new("b"), Track::new("c")];
+    assert!((0..3).all(|t| session.audible(t)));
+
+    session.tracks[1].solo = true;
+    session.tracks[2].mute = true;
+
+    assert_eq!((0..3).map(|t| session.audible(t)).collect::<Vec<_>>(), vec![false, true, false]);
+    assert!(!session.audible(3));
 }

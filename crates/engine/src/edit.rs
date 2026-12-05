@@ -1,4 +1,4 @@
-use crate::{Clip, Session, Span};
+use crate::{Clip, Fade, Session, Span};
 use std::fmt;
 
 #[derive(Clone)]
@@ -93,21 +93,44 @@ impl Session {
         }
     }
 
+    pub fn place(&mut self, track: usize, clip: Clip) {
+        let pads = self.tracks.len() == 1;
+        let Some(t) = self.tracks.get_mut(track) else { return };
+        if clip.len == 0 {
+            return;
+        }
+        let end = clip.end();
+        let mut clips: Vec<Clip> = pieces(&t.clips, 0, clip.at).collect();
+        if pads {
+            pad(&mut clips, clip.at);
+        }
+        clips.push(clip);
+        clips.extend(pieces(&t.clips, end, u64::MAX));
+        t.clips = clips;
+    }
+
     fn clamp(&self, span: Span) -> Span {
         let frames = self.frames();
         Span::between(span.start.min(frames), span.end.min(frames))
     }
 }
 
-fn pieces(clips: &[Clip], from: u64, to: u64) -> impl Iterator<Item = Clip> + '_ {
+pub(crate) fn pieces(clips: &[Clip], from: u64, to: u64) -> impl Iterator<Item = Clip> + '_ {
     clips.iter().filter_map(move |c| {
         let a = c.at.max(from);
         let b = c.end().min(to);
-        (a < b).then(|| Clip { source: c.source.clone(), offset: c.offset + (a - c.at), len: b - a, at: a })
+        (a < b).then(|| Clip {
+            source: c.source.clone(),
+            offset: c.offset + (a - c.at),
+            len: b - a,
+            at: a,
+            fade_in: if a == c.at { c.fade_in } else { Fade::NONE },
+            fade_out: if b == c.end() { c.fade_out } else { Fade::NONE },
+        })
     })
 }
 
-fn pad(clips: &mut Vec<Clip>, to: u64) {
+pub(crate) fn pad(clips: &mut Vec<Clip>, to: u64) {
     let end = clips.last().map_or(0, Clip::end);
     if end < to {
         clips.push(Clip::silence(to - end, end));

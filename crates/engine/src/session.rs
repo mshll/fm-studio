@@ -1,5 +1,15 @@
-use crate::{Peak, Peaks};
+use crate::{FadeShape, Peak, Peaks, fade_in_gain, fade_out_gain};
 use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Fade {
+    pub len: u64,
+    pub shape: FadeShape,
+}
+
+impl Fade {
+    pub const NONE: Fade = Fade { len: 0, shape: FadeShape::Linear };
+}
 
 #[derive(Clone)]
 pub struct Clip {
@@ -7,20 +17,40 @@ pub struct Clip {
     pub offset: u64,
     pub len: u64,
     pub at: u64,
+    pub fade_in: Fade,
+    pub fade_out: Fade,
 }
 
 impl Clip {
     pub fn whole(source: Arc<Peaks>, at: u64) -> Clip {
         let len = source.data().frames() as u64;
-        Clip { source: Some(source), offset: 0, len, at }
+        Clip { source: Some(source), offset: 0, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE }
     }
 
     pub fn silence(len: u64, at: u64) -> Clip {
-        Clip { source: None, offset: 0, len, at }
+        Clip { source: None, offset: 0, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE }
     }
 
     pub fn end(&self) -> u64 {
         self.at + self.len
+    }
+
+    pub(crate) fn is_faded(&self) -> bool {
+        self.fade_in.len > 0 || self.fade_out.len > 0
+    }
+
+    pub(crate) fn fade_gain(&self, i: u64) -> f32 {
+        let mut gain = 1.0;
+        let fade_in = self.fade_in.len.min(self.len);
+        if i < fade_in {
+            gain *= fade_in_gain(self.fade_in.shape, i, fade_in);
+        }
+        let fade_out = self.fade_out.len.min(self.len);
+        let out_from = self.len - fade_out;
+        if i >= out_from {
+            gain *= fade_out_gain(self.fade_out.shape, i - out_from, fade_out);
+        }
+        gain
     }
 }
 
@@ -29,12 +59,15 @@ pub struct Track {
     pub name: String,
     pub clips: Vec<Clip>,
     pub gain: f32,
+    pub pan: f32,
     pub mute: bool,
+    pub solo: bool,
+    pub armed: bool,
 }
 
 impl Track {
     pub fn new(name: impl Into<String>) -> Track {
-        Track { name: name.into(), clips: Vec::new(), gain: 1.0, mute: false }
+        Track { name: name.into(), clips: Vec::new(), gain: 1.0, pan: 0.0, mute: false, solo: false, armed: false }
     }
 
     fn peak(&self, channel: usize, first: usize, a: u64, b: u64, level: Option<usize>) -> Peak {
@@ -54,6 +87,7 @@ pub struct Session {
     pub rate: u32,
     pub channels: usize,
     pub tracks: Vec<Track>,
+    pub master: f32,
 }
 
 impl Session {
@@ -62,7 +96,16 @@ impl Session {
         let channels = source.data().channels.len();
         let mut track = Track::new(name);
         track.clips.push(Clip::whole(source, 0));
-        Session { rate, channels, tracks: vec![track] }
+        Session { rate, channels, tracks: vec![track], master: 1.0 }
+    }
+
+    pub fn empty(rate: u32, channels: usize) -> Session {
+        Session { rate, channels, tracks: Vec::new(), master: 1.0 }
+    }
+
+    pub fn audible(&self, track: usize) -> bool {
+        let soloing = self.tracks.iter().any(|t| t.solo);
+        self.tracks.get(track).is_some_and(|t| !t.mute && (!soloing || t.solo))
     }
 
     pub fn frames(&self) -> u64 {
