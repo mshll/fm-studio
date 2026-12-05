@@ -761,3 +761,28 @@ fn a_removed_slot_id_is_not_reused_after_save_and_load() {
     let next = loaded.insert_slot(RackTarget::Track(0), 1, EffectSettings::of(EffectKind::Limiter), None);
     assert_eq!(next, Some(newest + 1));
 }
+
+#[test]
+fn numbers_that_are_not_finite_are_saved_as_values_that_load() {
+    let dir = Dir::new("not-finite");
+    let noise = AudioData::from_vecs(48_000, vec![vec![f32::NAN; 8_192]]);
+    let noise = Session::single(Arc::new(Peaks::build(Arc::new(noise))), "noise");
+    let print = Arc::new(NoisePrint::capture(&noise, crate::Span::between(0, 8_192)).unwrap());
+    let mut s = Session::empty(48_000, 2);
+    s.add_track("Vox");
+    s.tracks[0].pan = f32::NAN;
+    s.tracks[0].clips = vec![Clip { volume: points(&[(0, 1.0), (50, f32::NAN), (99, 0.5)]), ..Clip::silence(100, 0) }];
+    let mut amplify = EffectSettings::of(EffectKind::Amplify);
+    amplify.values[0] = f32::INFINITY;
+    s.insert_slot(RackTarget::Track(0), 0, amplify, None);
+    s.insert_slot(RackTarget::Master, 0, EffectSettings::of(EffectKind::NoiseReduction), Some(print));
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    assert_eq!(loaded.tracks[0].pan, 0.0);
+    assert_eq!(loaded.tracks[0].clips[0].volume, points(&[(0, 1.0), (99, 0.5)]));
+    assert_eq!(loaded.tracks[0].rack.slots[0].settings, EffectSettings::of(EffectKind::Amplify));
+    assert!(loaded.master_rack.slots[0].print.is_none());
+}
