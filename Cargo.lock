@@ -1280,7 +1280,7 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
 name = "fm-studio"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "fm-studio-engine",
  "fm-studio-native",
@@ -1297,7 +1297,7 @@ dependencies = [
 
 [[package]]
 name = "fm-studio-engine"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "core-foundation-sys",
@@ -1322,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "fm-studio-native"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -1330,7 +1330,7 @@ dependencies = [
 
 [[package]]
 name = "fm-studio-test-plugin"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "vst3",
 ]
