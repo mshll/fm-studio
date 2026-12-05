@@ -1,5 +1,5 @@
 use super::*;
-use crate::{AudioData, FadeShape, Peaks, Track, render_all};
+use crate::{AudioData, FadeShape, Peaks, Resampler, Track, render_all};
 use std::sync::Arc;
 
 fn source(values: impl Iterator<Item = f32>) -> Arc<Peaks> {
@@ -278,4 +278,48 @@ fn overwrite_of_an_empty_clip_changes_nothing() {
     session.overwrite(0, Clip::silence(0, 40));
 
     assert_eq!(layout(&session), vec![(0, 10, true), (10, 10, true)]);
+}
+
+fn sine(rate: u32, frames: usize, hz: f32) -> Vec<f32> {
+    (0..frames).map(|i| (i as f32 * hz * std::f32::consts::TAU / rate as f32).sin() * 0.5).collect()
+}
+
+#[test]
+fn a_resampled_clipboard_renders_each_track_with_its_fades_at_the_new_rate() {
+    let rate = 44_100;
+    let mut clip = Clip::whole(source(sine(rate, 4_410, 441.0).into_iter()), 441);
+    clip.fade_out = Fade { len: 2_205, shape: FadeShape::Linear, skip: 0 };
+    let clipboard = Clipboard { rate, channels: 1, len: 6_000, tracks: vec![vec![clip], Vec::new()] };
+
+    let resampled = clipboard.resample(48_000).unwrap();
+
+    let len = Resampler::output_frames(44_100, 48_000, 6_000);
+    assert_eq!((resampled.rate, resampled.channels, resampled.len), (48_000, 1, len));
+    assert!(resampled.tracks[1].is_empty());
+    let [whole] = &resampled.tracks[0][..] else { panic!("expected one clip") };
+    assert_eq!((whole.at, whole.len, whole.offset), (0, len, 0));
+    assert_eq!((whole.fade_in, whole.fade_out), (Fade::NONE, Fade::NONE));
+    let got = rendered_clipboard(&resampled);
+    let want: Vec<f32> = (0..len as usize)
+        .map(|i| {
+            let t = i as f32 / 48_000.0;
+            let local = t - 0.01;
+            let fade = ((0.11 - t) / 0.05).clamp(0.0, 1.0);
+            if (0.0..0.1).contains(&local) { (local * 441.0 * std::f32::consts::TAU).sin() * 0.5 * fade } else { 0.0 }
+        })
+        .collect();
+    let worst = got[600..4_800].iter().zip(&want[600..4_800]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-2, "resampled clipboard differs by {worst}");
+    assert!(got[5_400..].iter().all(|v| v.abs() < 1e-3));
+}
+
+#[test]
+fn resampling_a_clipboard_to_its_own_rate_keeps_its_clips() {
+    let clipboard = faded_clip().copy(Span::between(2, 15));
+
+    let same = clipboard.resample(48_000).unwrap();
+
+    assert_eq!(same.len, 13);
+    assert_eq!(rendered_clipboard(&same), rendered_clipboard(&clipboard));
+    assert!(Arc::ptr_eq(same.tracks[0][0].source.as_ref().unwrap(), clipboard.tracks[0][0].source.as_ref().unwrap()));
 }
