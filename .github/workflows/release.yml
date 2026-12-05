@@ -184,7 +184,7 @@ jobs:
         run: |
           sign=()
           if [ "$SIGN_OSX" = true ]; then
-            sign=(--signInstallIdentity "Developer ID Installer: ${APPLE_SIGNING_NAME:?is not set}" --notaryProfile fm-studio --keychain "$RUNNER_TEMP/signing.keychain-db")
+            sign=(--signInstallIdentity "Developer ID Installer: ${APPLE_SIGNING_NAME:?is not set}" --notaryProfile fm-studio --keychain "$RUNNER_TEMP/signing.keychain-db" --signEntitlements .github/fm-studio.entitlements)
           fi
           apple_version=${VERSION%%[-+]*}
           plist=$RUNNER_TEMP/Info.plist
