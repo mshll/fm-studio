@@ -450,9 +450,9 @@ fn the_old_folder_goes_only_once_the_recovered_work_is_autosaved() {
     let woken = wakes(&s);
     s.recovery = Some(Recovery::claim(&data).expect("claim"));
     s.recover(&old);
+    assert!(old.exists());
 
     s.autosave();
-    assert!(old.exists());
     woken.recv().expect("autosaved");
     s.autosave();
 
