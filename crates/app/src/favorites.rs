@@ -3,9 +3,8 @@ use crate::dialog::{Kind, Values};
 use crate::fx;
 use crate::settings::Favorite;
 use crate::sheet::{self, Open};
-use crate::view;
 use fm_studio_engine::{Chain, Session};
-use rune::{El, PopupItem, PopupMenu, TextEdit, Tx};
+use rune::{PopupItem, PopupMenu, TextEdit};
 use std::sync::atomic::AtomicBool;
 
 pub const SHORTCUTS: usize = 9;
@@ -178,26 +177,6 @@ pub fn pick(s: &mut State, id: &str) {
             }
         }
     }
-}
-
-pub fn button(s: &State) -> El {
-    let b = view::button("favorites", "Favorites", !s.rec.is_recording(), |s, tx: &mut Tx| {
-        tx.popup_menu(menu(s), "favorites", |s: &mut State, picked, tx| {
-            if let Some(id) = picked {
-                pick(s, id);
-                s.sync_title(tx);
-            }
-        });
-    });
-    b.help("Apply a favorite").help_keys(shortcut_keys())
-}
-
-pub fn shortcut_keys() -> Vec<String> {
-    let mut caps = view::keycaps("alt+1");
-    if let Some(digit) = caps.last_mut() {
-        *digit = format!("1–{SHORTCUTS}");
-    }
-    caps
 }
 
 #[cfg(test)]
