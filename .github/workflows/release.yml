@@ -49,8 +49,29 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2.9.3
 
+      - name: Cache ASIO SDK
+        id: asio-sdk
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/asio_sdk
+          key: asio-sdk-v1
+
+      - name: Download ASIO SDK
+        if: steps.asio-sdk.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP asio_sdk.zip
+          $out = Join-Path $env:RUNNER_TEMP asio_sdk_extract
+          Invoke-WebRequest -Uri https://www.steinberg.net/asiosdk -OutFile $zip
+          Expand-Archive $zip -DestinationPath $out
+          $sdk = Get-ChildItem $out -Directory | Where-Object Name -like 'asio*' | Select-Object -First 1
+          if (-not $sdk) { throw 'ASIO SDK folder not found in archive' }
+          Move-Item $sdk.FullName (Join-Path $env:RUNNER_TEMP asio_sdk)
+
       - name: Build
-        run: cargo build --release -p fm-studio
+        env:
+          CPAL_ASIO_DIR: ${{ runner.temp }}/asio_sdk
+        run: cargo build --release -p fm-studio --features asio
 
       - uses: actions/setup-dotnet@v6.1.0
         with:

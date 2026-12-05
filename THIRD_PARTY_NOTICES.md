@@ -73,4 +73,17 @@ Crates added for plugin hosting, crash reports and the audio system choice:
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | crash report links |
 | url | 2.5.9 | MIT OR Apache-2.0 | tests only |
 
-ASIO support (the `asio` cargo feature) is not part of release builds. The ASIO SDK is licensed under GPLv3 or a Steinberg proprietary agreement.
+## ASIO
+
+Windows release builds include ASIO® support (the `asio` cargo feature), built from the Steinberg ASIO SDK 2.3.4 through the `cpal` crate. The SDK is licensed under the Steinberg ASIO License or, alternatively, the GNU General Public License version 3. FM Studio uses it under the GPLv3; FM Studio itself is licensed GPL-3.0-or-later (see `LICENSE`).
+
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+
+```
+(c) 2025, Steinberg Media Technologies GmbH, All Rights Reserved
+
+This Software Development Kit is licensed under the terms of the Steinberg ASIO License,
+or alternatively under the terms of the General Public License (GPL) Version 3.
+You may use the Software Development Kit according to either of these licenses as it is
+most appropriate for your project on a case-by-case basis (commercial or not).
+```
