@@ -66,3 +66,18 @@ fn dirty_follows_the_saved_snapshot_through_undo_and_redo() {
     doc.redo(Span::at(0));
     assert!(!doc.is_dirty());
 }
+
+#[test]
+fn an_unsaved_document_stays_dirty_until_marked_saved() {
+    let mut doc = Document::unsaved(session(1));
+    assert!(doc.is_dirty());
+    assert!(!doc.can_undo());
+
+    doc.commit(Span::at(0), session(2));
+    doc.undo(Span::at(0));
+    assert!(doc.is_dirty());
+
+    let snapshot = doc.session().clone();
+    doc.mark_saved(&snapshot);
+    assert!(!doc.is_dirty());
+}
