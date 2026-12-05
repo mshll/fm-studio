@@ -134,7 +134,7 @@ pub struct State {
     pub fade_drag: Option<FadeDrag>,
     pub window_w: f32,
     pub spare_edit: TextEdit,
-    skip_doc: Option<Pending>,
+    skip_doc: Option<(Pending, Option<Arc<Session>>)>,
     title: String,
     next_id: u64,
 }
@@ -408,8 +408,7 @@ impl State {
     fn resolve(&mut self, action: Pending, tx: &mut Tx) -> bool {
         self.finish_record();
         let (doc, session) = concerns(&action);
-        let skip_doc = self.skip_doc.take().is_some_and(|a| a == action);
-        if doc && !skip_doc && self.is_dirty() {
+        if doc && !self.skips_file_prompt(&action) && self.is_dirty() {
             let name = self.doc.as_ref().map_or(String::new(), |d| d.name.clone());
             match ask(&name) {
                 Answer::Save => {
@@ -424,7 +423,7 @@ impl State {
         if session && self.multi.is_dirty() {
             match ask(&self.multi.name().unwrap_or_default()) {
                 Answer::Save => {
-                    self.skip_doc = Some(action.clone());
+                    self.skip_file_prompt(action.clone());
                     self.pending = Some(action);
                     multi::save(self, tx);
                     return false;
@@ -434,6 +433,20 @@ impl State {
             }
         }
         true
+    }
+
+    fn skip_file_prompt(&mut self, action: Pending) {
+        self.skip_doc = Some((action, self.doc.as_ref().map(|d| d.session().clone())));
+    }
+
+    fn skips_file_prompt(&mut self, action: &Pending) -> bool {
+        let Some((skipped, seen)) = self.skip_doc.take() else { return false };
+        let current = self.doc.as_ref().map(Doc::session);
+        let unchanged = match (&seen, current) {
+            (Some(seen), Some(current)) => Arc::ptr_eq(seen, current),
+            (seen, current) => seen.is_none() && current.is_none(),
+        };
+        skipped == *action && unchanged && !self.multi.is_dirty()
     }
 
     pub fn close_request(&mut self, tx: &mut Tx) -> CloseResponse {
