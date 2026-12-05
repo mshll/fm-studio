@@ -1,0 +1,628 @@
+use super::*;
+use crate::render_all;
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let dir = std::env::temp_dir().join(format!("fm-studio-sesx-{name}-{}", std::process::id()));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+
+    fn wav(&self, name: &str, rate: u32, channels: &[Vec<f32>]) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let spec = hound::WavSpec {
+            channels: channels.len() as u16,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..channels[0].len() {
+            for c in channels {
+                w.write_sample(c[i]).unwrap();
+            }
+        }
+        w.finalize().unwrap();
+        path
+    }
+
+    fn sesx(&self, body: &str) -> PathBuf {
+        let path = self.0.join("show.sesx");
+        let text = format!(
+            "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n<!DOCTYPE sesx>\n<sesx version=\"1.7\">\n{body}\n</sesx>\n"
+        );
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("could not remove {}: {e}", self.0.display());
+        }
+    }
+}
+
+fn wave(n: usize, step: f32) -> Vec<f32> {
+    (0..n).map(|i| (i as f32 * step).sin() * 0.8).collect()
+}
+
+fn peaks(path: &Path) -> Arc<Peaks> {
+    Arc::new(load(path).unwrap())
+}
+
+const EQ_OFF: &str = r#"<component componentGuid="a3e26f19" componentID="Audition.EQ" id="trackEQ" name="EQ" powered="false"><parameter index="0" name="Low Shelf Frequency" parameterValue="0.0009"/><parameter index="1" name="Low Shelf Gain" parameterValue="0.5"/></component>"#;
+
+const SENDS_OFF: &str = r#"<sendList><sendSlot preFader="false" sendOutputID="0" slotIndex="0"><component componentGuid="47e5" id="sendComponent" powered="false"><parameter index="0" name="On/Off" parameterValue="0"/><parameter index="1" name="Level" parameterValue="0"/></component><component id="sendPan" powered="true"/></sendSlot><sendSlot preFader="false" sendOutputID="0" slotIndex="1"><component id="sendComponent" powered="false"/><component id="sendPan" powered="true"/></sendSlot></sendList>"#;
+
+const KEYS: &str = r#"<parameterKeyframes enableSplines="false" readOnly="false"><parameterKeyframe sampleOffset="10" select="false" type="linear" value="0.2"/></parameterKeyframes>"#;
+
+fn fader(id: &str, volume: f64, keys: &str) -> String {
+    format!(
+        r#"<component componentGuid="c393" componentID="Audition.Fader" id="{id}" name="volume" powered="true"><parameter index="0" name="volume" parameterValue="{volume}">{keys}</parameter><parameter index="1" name="static gain" parameterValue="1"/></component>"#
+    )
+}
+
+fn mute(id: &str, on: bool) -> String {
+    format!(
+        r#"<component componentGuid="39d2" componentID="Audition.Mute" id="{id}" name="Mute" powered="true"><parameter index="0" parameterValue="0"/><parameter index="1" name="mute" parameterValue="{}"/></component>"#,
+        u8::from(on)
+    )
+}
+
+fn panner(id: &str, pan: f64) -> String {
+    format!(
+        r#"<component componentGuid="fec1" componentID="Audition.StereoPanner" id="{id}" name="StereoPanner" powered="true"><parameter index="0" name="Pan" parameterValue="{pan}"/></component>"#
+    )
+}
+
+struct T {
+    id: u32,
+    name: &'static str,
+    volume: f64,
+    volume_keys: &'static str,
+    mute: bool,
+    pan: f64,
+    solo: bool,
+    output: u32,
+    rack: String,
+    sends: String,
+    clips: Vec<C>,
+}
+
+impl T {
+    fn new(id: u32, name: &'static str) -> T {
+        T {
+            id,
+            name,
+            volume: 1.0,
+            volume_keys: "",
+            mute: false,
+            pan: 0.0,
+            solo: false,
+            output: 10000,
+            rack: EQ_OFF.into(),
+            sends: SENDS_OFF.into(),
+            clips: Vec::new(),
+        }
+    }
+
+    fn xml(&self) -> String {
+        let T { id, name, volume, volume_keys, mute: muted, pan, solo, output, rack, sends, clips } = self;
+        let clips: String = clips.iter().map(C::xml).collect();
+        format!(
+            r#"<audioTrack automationLaneOpenState="false" id="{id}" index="1" select="false" visible="true"><trackParameters trackHeight="134" trackHue="-1" trackMinimized="false"><name>{name}</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="true" solo="{solo}" soloSafe="false"><trackOutput outputID="{output}" type="trackID"/><trackInput inputID="1"/>{}{}{}{rack}</trackAudioParameters>{sends}<editParameter parameterIndex="0" slotIndex="4294967280"/>{clips}</audioTrack>"#,
+            fader("trackFader", *volume, volume_keys),
+            mute("trackMute", *muted),
+            panner("trackPan", *pan)
+        )
+    }
+}
+
+struct C {
+    file: u32,
+    start: u64,
+    end: u64,
+    source_in: u64,
+    z: i64,
+    gain: f64,
+    gain_keys: &'static str,
+    mute: bool,
+    pan: f64,
+    fade_in: (u64, &'static str),
+    fade_out: (u64, &'static str),
+}
+
+impl C {
+    fn new(file: u32, start: u64, end: u64, source_in: u64) -> C {
+        C {
+            file,
+            start,
+            end,
+            source_in,
+            z: 0,
+            gain: 1.0,
+            gain_keys: "",
+            mute: false,
+            pan: 0.0,
+            fade_in: (0, "cosine"),
+            fade_out: (0, "cosine"),
+        }
+    }
+
+    fn xml(&self) -> String {
+        let len = self.end - self.start;
+        format!(
+            r#"<audioClip clipAutoCrossfade="true" crossFadeHeadClipID="-1" crossFadeTailClipID="-1" endPoint="{}" fileID="{}" hue="-1" id="0" lockedInTime="false" looped="false" name="Clip" offline="false" select="false" sourceInPoint="{}" sourceOutPoint="{}" startPoint="{}" zOrder="{}">{}{}{}<fadeIn crossFadeLinkType="linkedAsymmetric" endPoint="{}" shape="19" startPoint="0" type="{}"/><fadeOut crossFadeLinkType="linkedAsymmetric" endPoint="{len}" shape="-48" startPoint="{}" type="{}"/><editParameter parameterIndex="0" slotIndex="4294967280"/><channelMap><channel index="0" sourceIndex="0"/></channelMap></audioClip>"#,
+            self.end,
+            self.file,
+            self.source_in,
+            self.source_in + len,
+            self.start,
+            self.z,
+            fader("clipGain", self.gain, self.gain_keys),
+            mute("clipMute", self.mute),
+            panner("clipPan", self.pan),
+            self.fade_in.0,
+            self.fade_in.1,
+            len - self.fade_out.0,
+            self.fade_out.1
+        )
+    }
+}
+
+struct S {
+    rate: u32,
+    channels: &'static str,
+    master: f64,
+    tracks: Vec<T>,
+    extra_tracks: String,
+    files: Vec<(u32, String, Option<String>)>,
+}
+
+impl S {
+    fn new(tracks: Vec<T>, files: Vec<(u32, String, Option<String>)>) -> S {
+        S { rate: 48_000, channels: "stereo", master: 1.0, tracks, extra_tracks: String::new(), files }
+    }
+
+    fn xml(&self) -> String {
+        let tracks: String = self.tracks.iter().map(T::xml).collect();
+        let files: String = self
+            .files
+            .iter()
+            .map(|(id, absolute, relative)| {
+                let relative = relative.as_ref().map(|r| format!(r#" relativePath="{r}""#)).unwrap_or_default();
+                format!(r#"<file absolutePath="{absolute}" id="{id}" mediaHandler="AmioWav"{relative}/>"#)
+            })
+            .collect();
+        format!(
+            r#"<session appBuild="25.6.6.5" appVersion="25.6" audioChannelType="{}" bitDepth="16" duration="2000" sampleRate="{}"><tracks>{tracks}{}<masterTrack automationLaneOpenState="false" id="10000" index="9" select="false" visible="true"><trackParameters trackHeight="234" trackHue="-1" trackMinimized="false"><name>Master</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="false" solo="false" soloSafe="true"><trackOutput outputID="1" type="hardwareOutput"/><trackInput inputID="-1"/>{}{}{}{EQ_OFF}</trackAudioParameters></masterTrack></tracks><sessionState ctiPosition="0" smpteStart="0"><mixingOptionState defaultPanModeLogarithmic="false" panPower="-3"/></sessionState><metronome enabled="false" soundSet="sticks"><metronomeTrack automationLaneOpenState="false" id="40000" index="0" select="false" visible="false"><trackParameters><name>Metronome</name></trackParameters></metronomeTrack></metronome></session>
+<files>{files}</files>"#,
+            self.channels,
+            self.rate,
+            self.extra_tracks,
+            fader("trackFader", self.master, ""),
+            mute("trackMute", false),
+            panner("trackPan", 0.0)
+        )
+    }
+}
+
+fn slash(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn rendered(session: &Session) -> Vec<f32> {
+    let mut out = vec![0.0; session.frames() as usize * session.channels];
+    render_all(session, 0, &mut out, session.channels);
+    out
+}
+
+fn assert_close(a: &[f32], b: &[f32]) {
+    assert_eq!(a.len(), b.len());
+    let worst = a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+    assert!(worst <= 1e-6, "renders differ by {worst}");
+}
+
+fn spans(track: &Track) -> Vec<(u64, u64, u64)> {
+    track.clips.iter().map(|c| (c.at, c.len, c.offset)).collect()
+}
+
+fn assert_tidy(session: &Session) {
+    for t in &session.tracks {
+        assert!(t.clips.windows(2).all(|w| w[0].end() <= w[1].at), "clips on {} overlap or are unsorted", t.name);
+    }
+}
+
+#[test]
+fn a_multitrack_session_maps_every_field_and_renders_the_same() {
+    let dir = Dir::new("map");
+    let a = dir.wav("Imported Files/a.wav", 48_000, &[wave(1000, 0.05)]);
+    let b = dir.wav("Imported Files/b.wav", 48_000, &[wave(800, 0.11), wave(800, 0.07)]);
+    let mut host = T::new(10001, "Host");
+    host.volume = 0.501_187_205_314_636;
+    host.solo = true;
+    let mut first = C::new(0, 100, 400, 50);
+    first.gain = 1.5;
+    first.fade_in = (40, "cosine");
+    first.fade_out = (30, "log");
+    let mut second = C::new(1, 500, 700, 0);
+    second.fade_in = (20, "linear");
+    host.clips = vec![first, second];
+    let mut music = T::new(10002, "Music");
+    music.mute = true;
+    music.pan = -0.25;
+    music.clips = vec![C::new(1, 0, 300, 100)];
+    let mut guest = T::new(10003, "Guest");
+    guest.solo = true;
+    guest.pan = 0.5;
+    let mut late = C::new(0, 200, 600, 300);
+    late.gain = 0.25;
+    guest.clips = vec![late];
+    let mut s = S::new(
+        vec![host, music, guest],
+        vec![
+            (0, "/Volumes/projects/Show/Imported Files/a.wav".into(), Some("Imported Files/a.wav".into())),
+            (1, "/Volumes/projects/Show/Imported Files/b.wav".into(), Some("Imported Files/b.wav".into())),
+        ],
+    );
+    s.master = 0.8;
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    assert_eq!(imported.notes, vec![]);
+    let got = &imported.session;
+    assert_eq!((got.rate, got.channels), (48_000, 2));
+    assert!((got.master - 0.8).abs() < 1e-6);
+    let names: Vec<&str> = got.tracks.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Host", "Music", "Guest"]);
+    let mixes: Vec<(bool, bool, f32, bool)> = got.tracks.iter().map(|t| (t.mute, t.solo, t.pan, t.armed)).collect();
+    assert_eq!(mixes, [(false, true, 0.0, false), (true, false, -0.25, false), (false, true, 0.5, false)]);
+    assert!((got.tracks[0].gain - 0.501_187_2).abs() < 1e-6);
+    assert_eq!(spans(&got.tracks[0]), vec![(100, 300, 50), (500, 200, 0)]);
+    let host = &got.tracks[0].clips;
+    assert_eq!((host[0].fade_in, host[0].fade_out), (Fade { len: 40, shape: FadeShape::SCurve }, Fade { len: 30, shape: FadeShape::Logarithmic }));
+    assert_eq!((host[1].fade_in, host[1].fade_out), (Fade { len: 20, shape: FadeShape::Linear }, Fade::NONE));
+    assert_eq!((host[0].gain, host[1].gain), (1.5, 1.0));
+    assert_eq!(spans(&got.tracks[1]), vec![(0, 300, 100)]);
+    assert_eq!(spans(&got.tracks[2]), vec![(200, 400, 300)]);
+    assert_eq!(got.tracks[2].clips[0].gain, 0.25);
+
+    let (a, b) = (peaks(&a), peaks(&b));
+    let clip = |source: &Arc<Peaks>, offset, len, at| Clip {
+        source: Some(source.clone()),
+        offset,
+        len,
+        at,
+        fade_in: Fade::NONE,
+        fade_out: Fade::NONE,
+        gain: 1.0,
+    };
+    let mut expected = Session::empty(48_000, 2);
+    let mut t = Track::new("Host");
+    t.gain = 0.501_187_2;
+    t.solo = true;
+    t.clips = vec![
+        Clip {
+            fade_in: Fade { len: 40, shape: FadeShape::SCurve },
+            fade_out: Fade { len: 30, shape: FadeShape::Logarithmic },
+            gain: 1.5,
+            ..clip(&a, 50, 300, 100)
+        },
+        Clip { fade_in: Fade { len: 20, shape: FadeShape::Linear }, ..clip(&b, 0, 200, 500) },
+    ];
+    expected.tracks.push(t);
+    let mut t = Track::new("Music");
+    t.mute = true;
+    t.pan = -0.25;
+    t.clips = vec![clip(&b, 100, 300, 0)];
+    expected.tracks.push(t);
+    let mut t = Track::new("Guest");
+    t.solo = true;
+    t.pan = 0.5;
+    t.clips = vec![Clip { gain: 0.25, ..clip(&a, 300, 400, 200) }];
+    expected.tracks.push(t);
+    expected.master = 0.8;
+    assert_close(&rendered(got), &rendered(&expected));
+}
+
+#[test]
+fn a_missing_file_skips_only_its_clips_and_a_stale_relative_path_falls_back_to_the_absolute_one() {
+    let dir = Dir::new("missing");
+    dir.wav("a.wav", 48_000, &[wave(500, 0.05)]);
+    let moved = dir.wav("elsewhere/c.wav", 48_000, &[wave(500, 0.02)]);
+    let mut t = T::new(10001, "Track 1");
+    t.clips = vec![C::new(0, 0, 100, 0), C::new(1, 100, 200, 0), C::new(1, 300, 400, 0), C::new(2, 400, 450, 10)];
+    let s = S::new(
+        vec![t],
+        vec![
+            (0, r"D:\Old\a.wav".into(), Some("a.wav".into())),
+            (1, r"D:\Shows\Host.wav".into(), Some("Imported Files/Host.wav".into())),
+            (2, slash(&moved), Some("Imported Files/c.wav".into())),
+        ],
+    );
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    assert_eq!(imported.notes, vec![ImportNote::MissingFile { path: PathBuf::from(r"D:\Shows\Host.wav"), clips: 2 }]);
+    assert_eq!(spans(&imported.session.tracks[0]), vec![(0, 100, 0), (400, 50, 10)]);
+}
+
+#[test]
+fn features_in_use_are_reported_once_each() {
+    let dir = Dir::new("unsupported");
+    let a = dir.wav("a.wav", 48_000, &[wave(500, 0.05)]);
+    let mut one = T::new(10001, "Track 1");
+    one.volume_keys = KEYS;
+    one.rack = r#"<component componentGuid="a3e2" componentID="Audition.EQ" id="trackEQ" name="EQ" powered="true"><parameter index="0" name="Low Shelf Frequency" parameterValue="0.0009"/></component><component componentGuid="77aa" componentID="Audition.HardLimiter" id="rack0" name="Hard Limiter" powered="true"><parameter index="0" name="Maximum Amplitude" parameterValue="0.5"/></component>"#.into();
+    one.clips = vec![C::new(0, 0, 100, 0)];
+    let mut two = T::new(10002, "Track 2");
+    two.output = 10005;
+    two.sends = SENDS_OFF.replacen(r#"sendOutputID="0" slotIndex="1""#, r#"sendOutputID="10005" slotIndex="1""#, 1);
+    let mut panned = C::new(0, 200, 300, 0);
+    panned.pan = 0.5;
+    panned.gain_keys = KEYS;
+    two.clips = vec![panned];
+    let mut s = S::new(vec![one, two], vec![(0, slash(&a), None)]);
+    s.extra_tracks = r#"<busTrack automationLaneOpenState="false" id="10005" index="3" select="false" visible="true"><trackParameters><name>Bus A</name></trackParameters><trackAudioParameters solo="false"><trackOutput outputID="10000" type="trackID"/></trackAudioParameters></busTrack>"#.into();
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    let note = |feature: &str, place: &str| ImportNote::Unsupported { feature: feature.into(), place: place.into() };
+    assert_eq!(
+        imported.notes,
+        vec![
+            note("Volume automation", "Track 1"),
+            note("EQ", "Track 1"),
+            note("Hard Limiter", "Track 1"),
+            note("Routing to a bus", "Track 2"),
+            note("Send", "Track 2"),
+            note("Clip volume automation", "Track 2"),
+            note("Clip pan", "Track 2"),
+            note("Bus track", "Bus A"),
+        ]
+    );
+    let names: Vec<&str> = imported.session.tracks.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Track 1", "Track 2"]);
+    assert_eq!(imported.session.tracks[1].clips.len(), 1);
+}
+
+#[test]
+fn unused_eq_and_sends_are_not_reported() {
+    let dir = Dir::new("unused");
+    let a = dir.wav("a.wav", 48_000, &[wave(100, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    t.clips = vec![C::new(0, 0, 100, 0)];
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![t], vec![(0, slash(&a), None)]).xml())).unwrap();
+
+    assert_eq!(imported.notes, vec![]);
+}
+
+#[test]
+fn a_crossfade_chain_alternates_onto_a_sibling_track() {
+    let dir = Dir::new("crossfade");
+    let a = dir.wav("a.wav", 48_000, &[wave(1000, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    t.volume = 0.5;
+    t.solo = true;
+    t.pan = -0.5;
+    let mut first = C::new(0, 0, 300, 0);
+    first.fade_out = (50, "log");
+    let mut second = C::new(0, 250, 600, 0);
+    second.fade_in = (50, "log");
+    second.fade_out = (40, "log");
+    let mut third = C::new(0, 560, 900, 0);
+    third.fade_in = (40, "log");
+    t.clips = vec![first, second, third];
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![t], vec![(0, slash(&a), None)]).xml())).unwrap();
+
+    assert_eq!(imported.notes, vec![ImportNote::Overlaps { track: "Track 1".into(), to: "Track 1 2".into(), clips: 1 }]);
+    let tracks = &imported.session.tracks;
+    assert_tidy(&imported.session);
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(spans(&tracks[0]), vec![(0, 300, 0), (560, 340, 0)]);
+    assert_eq!(spans(&tracks[1]), vec![(250, 350, 0)]);
+    let log = |len| Fade { len, shape: FadeShape::Logarithmic };
+    assert_eq!((tracks[0].clips[0].fade_out, tracks[0].clips[1].fade_in), (log(50), log(40)));
+    assert_eq!((tracks[1].clips[0].fade_in, tracks[1].clips[0].fade_out), (log(50), log(40)));
+    let sibling = &tracks[1];
+    assert_eq!((sibling.name.as_str(), sibling.gain, sibling.pan, sibling.mute, sibling.solo), ("Track 1 2", 0.5, -0.5, false, true));
+}
+
+#[test]
+fn an_overlap_without_a_crossfade_goes_to_the_higher_z_order() {
+    let dir = Dir::new("z-order");
+    let a = dir.wav("a.wav", 48_000, &[wave(1000, 0.05)]);
+    let mut lower_first = T::new(10001, "Track 1");
+    let mut over = C::new(0, 200, 600, 0);
+    over.z = 5;
+    lower_first.clips = vec![C::new(0, 0, 400, 0), over];
+    let mut higher_first = T::new(10002, "Track 2");
+    let mut under = C::new(0, 0, 400, 0);
+    under.z = 5;
+    higher_first.clips = vec![under, C::new(0, 200, 600, 0)];
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![lower_first, higher_first], vec![(0, slash(&a), None)]).xml())).unwrap();
+
+    assert_eq!(imported.notes, vec![]);
+    assert_tidy(&imported.session);
+    assert_eq!(imported.session.tracks.len(), 2);
+    assert_eq!(spans(&imported.session.tracks[0]), vec![(0, 200, 0), (200, 400, 0)]);
+    assert_eq!(spans(&imported.session.tracks[1]), vec![(0, 400, 0), (400, 200, 200)]);
+}
+
+#[test]
+fn a_rate_mismatch_skips_the_file_a_backslash_path_resolves_and_clips_clamp_to_their_source() {
+    let dir = Dir::new("rate");
+    let slow = dir.wav("slow.wav", 44_100, &[wave(500, 0.05)]);
+    let short = dir.wav("short.wav", 48_000, &[wave(300, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    let mut long = C::new(1, 0, 500, 100);
+    long.fade_out = (300, "cosine");
+    t.clips = vec![C::new(0, 600, 700, 0), long, C::new(1, 800, 900, 300)];
+    let backslashed = short.to_string_lossy().replace('/', r"\");
+
+    let imported =
+        import_sesx(&dir.sesx(&S::new(vec![t], vec![(0, slash(&slow), None), (1, backslashed.clone(), None)]).xml())).unwrap();
+
+    assert_eq!(
+        imported.notes,
+        vec![
+            ImportNote::RateMismatch { path: PathBuf::from(slash(&slow)), rate: 44_100, session: 48_000, clips: 1 },
+            ImportNote::Shortened { path: PathBuf::from(backslashed), clips: 2 },
+        ]
+    );
+    let clips = &imported.session.tracks[0].clips;
+    assert_eq!(spans(&imported.session.tracks[0]), vec![(0, 200, 100)]);
+    assert_eq!(clips[0].fade_out, Fade { len: 200, shape: FadeShape::SCurve });
+}
+
+#[test]
+fn a_file_that_is_not_a_session_fails() {
+    let dir = Dir::new("not-a-session");
+    let path = dir.0.join("x.sesx");
+    std::fs::write(&path, "<?xml version=\"1.0\"?><project/>").unwrap();
+
+    assert!(matches!(import_sesx(&path), Err(SessionError::Parse(_))));
+    assert!(matches!(import_sesx(&dir.0.join("absent.sesx")), Err(SessionError::Io(_))));
+}
+
+#[test]
+fn notes_read_as_one_line_each() {
+    let path = PathBuf::from("Host.wav");
+    let lines: Vec<String> = [
+        ImportNote::MissingFile { path: path.clone(), clips: 2 },
+        ImportNote::UnreadableFile { path: path.clone(), error: "the file has no audio".into(), clips: 1 },
+        ImportNote::RateMismatch { path: path.clone(), rate: 44_100, session: 48_000, clips: 3 },
+        ImportNote::Shortened { path, clips: 2 },
+        ImportNote::MutedClips { track: "Track 1".into(), clips: 1 },
+        ImportNote::MutedClips { track: "Track 1".into(), clips: 2 },
+        ImportNote::TooLate { track: "Track 1".into(), clips: 1 },
+        ImportNote::Overlaps { track: "Track 1".into(), to: "Track 1 2".into(), clips: 2 },
+        ImportNote::Unsupported { feature: "Volume automation".into(), place: "Track 2".into() },
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+
+    assert_eq!(
+        lines,
+        [
+            "Missing file: Host.wav (2 clips left out)",
+            "Unreadable file: Host.wav (1 clip left out): the file has no audio",
+            "Host.wav is 44100 Hz, the session is 48000 Hz (3 clips left out)",
+            "Host.wav is shorter than the session uses (2 clips cut short or left out)",
+            "1 muted clip left out on Track 1",
+            "2 muted clips left out on Track 1",
+            "1 clip left out on Track 1: past the end of the supported timeline",
+            "Crossfaded clips moved from Track 1 to Track 1 2 (2 clips)",
+            "Volume automation not imported (Track 2)",
+        ]
+    );
+}
+
+#[test]
+fn muted_clips_are_left_out_and_counted() {
+    let dir = Dir::new("muted");
+    let a = dir.wav("a.wav", 48_000, &[wave(500, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    let mut muted = C::new(0, 100, 200, 0);
+    muted.mute = true;
+    t.clips = vec![C::new(0, 0, 100, 0), muted];
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![t], vec![(0, slash(&a), None)]).xml())).unwrap();
+
+    assert_eq!(imported.notes, vec![ImportNote::MutedClips { track: "Track 1".into(), clips: 1 }]);
+    assert_eq!(spans(&imported.session.tracks[0]), vec![(0, 100, 0)]);
+}
+
+#[test]
+fn an_automated_fader_imports_at_unity_and_is_reported() {
+    let dir = Dir::new("automated");
+    let a = dir.wav("a.wav", 48_000, &[wave(500, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    t.volume = 0.25;
+    t.volume_keys = KEYS;
+    let mut quiet = C::new(0, 0, 100, 0);
+    quiet.gain = 0.008_2;
+    quiet.gain_keys = KEYS;
+    t.clips = vec![quiet];
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![t], vec![(0, slash(&a), None)]).xml())).unwrap();
+
+    let track = &imported.session.tracks[0];
+    assert_eq!((track.gain, track.clips[0].gain), (1.0, 1.0));
+    assert_eq!(imported.notes.len(), 2);
+}
+
+#[test]
+fn a_clip_past_the_timeline_limit_is_left_out_with_a_note() {
+    let dir = Dir::new("far");
+    let a = dir.wav("a.wav", 48_000, &[wave(500, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    t.clips = vec![C::new(0, 0, 100, 0)];
+    let far = C::new(0, 0, 100, 0).xml().replacen(r#"startPoint="0""#, r#"startPoint="18446744073709549568""#, 1).replacen(
+        r#"endPoint="100""#,
+        r#"endPoint="18446744073709551615""#,
+        1,
+    );
+    let xml = S::new(vec![t], vec![(0, slash(&a), None)]).xml().replacen("</audioTrack>", &format!("{far}</audioTrack>"), 1);
+
+    let imported = import_sesx(&dir.sesx(&xml)).unwrap();
+
+    assert_eq!(imported.notes, vec![ImportNote::TooLate { track: "Track 1".into(), clips: 1 }]);
+    assert_eq!(spans(&imported.session.tracks[0]), vec![(0, 100, 0)]);
+    assert_eq!(imported.session.frames(), 100);
+}
+
+#[test]
+fn looped_clips_master_pan_and_direct_hardware_output_are_reported() {
+    let dir = Dir::new("looped");
+    let a = dir.wav("a.wav", 48_000, &[wave(500, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    t.clips = vec![C::new(0, 0, 100, 0)];
+    let xml = S::new(vec![t], vec![(0, slash(&a), None)])
+        .xml()
+        .replacen(r#"looped="false""#, r#"looped="true""#, 1)
+        .replacen(r#"<trackOutput outputID="10000" type="trackID"/>"#, r#"<trackOutput outputID="1" type="hardwareOutput"/>"#, 1)
+        .replacen(&panner("trackPan", 0.0), &panner("trackPan", 0.5), 2);
+
+    let imported = import_sesx(&dir.sesx(&xml)).unwrap();
+
+    let note = |feature: &str, place: &str| ImportNote::Unsupported { feature: feature.into(), place: place.into() };
+    assert_eq!(
+        imported.notes,
+        vec![note("Pan", "Master"), note("Direct hardware output", "Track 1"), note("Looped clip", "Track 1")]
+    );
+}
+
+#[test]
+fn non_finite_values_read_as_defaults_and_odd_tags_read_as_words() {
+    let dir = Dir::new("odd");
+    let a = dir.wav("a.wav", 48_000, &[wave(500, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    t.volume = 1e39;
+    t.pan = f64::NAN;
+    let mut c = C::new(0, 0, 100, 0);
+    c.gain = 1e39;
+    c.fade_in = (10, "");
+    t.clips = vec![c];
+    let mut s = S::new(vec![t], vec![(0, slash(&a), None)]);
+    s.extra_tracks = r#"<midiTrack id="10009"><trackParameters><name>Keys</name></trackParameters></midiTrack>"#.into();
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    let track = &imported.session.tracks[0];
+    assert_eq!((track.gain, track.pan, track.clips[0].gain), (1.0, 0.0, 1.0));
+    assert_eq!(track.clips[0].fade_in, Fade { len: 10, shape: FadeShape::Linear });
+    assert_eq!(imported.notes, vec![ImportNote::Unsupported { feature: "Midi track".into(), place: "Keys".into() }]);
+}
