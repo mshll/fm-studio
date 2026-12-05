@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use fm_studio_engine::{
     Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, Session, Span, Track, WavFormat, apply,
+    read_markers, write_markers,
 };
 
 const UPDATE_DELAY: Duration = Duration::from_secs(3);
@@ -61,6 +62,7 @@ struct Opened {
     path: PathBuf,
     peaks: Arc<Peaks>,
     format: Option<WavFormat>,
+    markers: Result<Vec<Marker>, String>,
 }
 
 struct Saved {
@@ -69,6 +71,7 @@ struct Saved {
     path: PathBuf,
     format: WavFormat,
     result: Result<(), String>,
+    markers: Result<(), String>,
 }
 
 #[derive(Default)]
@@ -133,6 +136,13 @@ pub enum Announce {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
+    Recover,
+    Discard,
+    Later,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioMode {
     Device,
     Simulated,
@@ -179,6 +189,7 @@ pub struct State {
     pub last_take_ms: Option<f64>,
     pub recovery: Option<Recovery>,
     recovered_from: Option<PathBuf>,
+    unoffered: Vec<PathBuf>,
     launch: Option<PathBuf>,
     pub announce: Option<Announce>,
     resume_scrub: Option<bool>,
@@ -231,6 +242,7 @@ impl State {
             last_take_ms: None,
             recovery: None,
             recovered_from: None,
+            unoffered: Vec::new(),
             launch: None,
             announce: None,
             resume_scrub: None,
@@ -257,15 +269,38 @@ impl State {
     }
 
     pub fn offer_recovery(&mut self, found: &[PathBuf]) {
-        let Some(newest) = found.first() else { return };
-        let answer = MessageDialog::warning("FM Studio closed before your changes were saved. Recover them?")
-            .button(MessageButton::default_action("Recover"))
-            .button(MessageButton::destructive("Discard"))
-            .try_show();
-        match answer {
-            MessageResult::Clicked(0) => self.recover(newest),
-            MessageResult::Clicked(1) => found.iter().for_each(|dir| recovery::discard(dir)),
-            _ => {}
+        self.unoffered = found.to_vec();
+        self.offer_next(ask_recover);
+    }
+
+    fn holds_recovery(&self) -> bool {
+        self.recovered_from.is_some() || self.is_dirty() || self.multi.is_dirty()
+    }
+
+    fn offer_next(&mut self, mut ask: impl FnMut(&Path) -> Offer) {
+        while !self.unoffered.is_empty() && !self.holds_recovery() {
+            let dir = self.unoffered.remove(0);
+            match ask(&dir) {
+                Offer::Recover => self.recover(&dir),
+                Offer::Discard => recovery::discard(&dir),
+                Offer::Later => self.unoffered.clear(),
+            }
+        }
+    }
+
+    fn offer_when_idle(&mut self) {
+        let idle = self.dialog.is_none()
+            && !sheet::is_open(self)
+            && sheet::running_work(self).is_none()
+            && !self.rec.is_recording()
+            && self.playhead.is_none()
+            && !self.fx.busy()
+            && self.opening.is_none()
+            && !self.multi.busy()
+            && !self.saving
+            && self.pending.is_none();
+        if idle && !self.unoffered.is_empty() {
+            self.offer_next(ask_recover);
         }
     }
 
@@ -475,6 +510,7 @@ impl State {
         std::thread::spawn(move || {
             let opened = fm_studio_engine::load(&path)
                 .map(|peaks| Opened {
+                    markers: read_markers(&path, peaks.data().rate).map_err(|e| e.to_string()),
                     peaks: Arc::new(peaks),
                     format: fm_studio_engine::wav_format(&path),
                     path: path.clone(),
@@ -501,6 +537,7 @@ impl State {
             self.request(Pending::Open(path), tx);
         }
         self.forget_unfinished_skip();
+        self.offer_when_idle();
         self.measure_latency();
         let opened = self.shared.inbox.lock().ok().and_then(|mut i| i.take()).and_then(|(path, opened)| self.latest_open(&path).then_some(opened));
         let saved = self.shared.saves.lock().ok().and_then(|mut i| i.take());
@@ -673,13 +710,18 @@ impl State {
     }
 
     pub fn load_generated(&mut self, name: &str, peaks: Arc<Peaks>) {
-        self.set_doc(Opened { path: PathBuf::from(name), peaks, format: None });
+        self.set_doc(Opened { path: PathBuf::from(name), peaks, format: None, markers: Ok(Vec::new()) });
     }
 
     fn set_doc(&mut self, opened: Opened) {
         self.close_dialog();
         let name = file_name(&opened.path);
-        let document = Document::new(Session::single(opened.peaks, name.clone()));
+        let mut session = Session::single(opened.peaks, name.clone());
+        match opened.markers {
+            Ok(markers) => session.markers = markers,
+            Err(e) => self.error = Some(format!("The markers of {name} could not be read: {e}")),
+        }
+        let document = Document::new(session);
         if self.mode == Mode::Waveform {
             self.ensure_player(document.session().rate);
             if let Some(p) = &mut self.player {
@@ -900,8 +942,12 @@ impl State {
         let shared = self.shared.clone();
         std::thread::spawn(move || {
             let result = fm_studio_engine::save_wav(&snapshot, format, &path).map_err(|e| format!("{}: {e}", file_name(&path)));
+            let markers = match &result {
+                Ok(()) => write_markers(&path, snapshot.rate, &snapshot.markers).map_err(|e| e.to_string()),
+                Err(_) => Ok(()),
+            };
             if let Ok(mut saves) = shared.saves.lock() {
-                *saves = Some(Saved { doc: id, snapshot, path, format, result });
+                *saves = Some(Saved { doc: id, snapshot, path, format, result, markers });
             }
             shared.wake();
         });
@@ -913,6 +959,9 @@ impl State {
         if let Err(e) = saved.result {
             self.error = Some(e);
             return;
+        }
+        if let Err(e) = saved.markers {
+            self.error = Some(format!("The markers of {} could not be saved: {e}", file_name(&saved.path)));
         }
         let Some(doc) = self.doc.as_mut().filter(|d| d.id == saved.doc) else { return };
         doc.document.mark_saved(&saved.snapshot);
@@ -1015,8 +1064,7 @@ impl State {
     }
 
     pub fn commit_markers(&mut self, markers: Vec<Marker>) {
-        let Some(doc) = &self.doc else { return };
-        let mut next = Session::clone(doc.session());
+        let Some(mut next) = self.edited() else { return };
         next.markers = markers;
         let span = self.span();
         self.commit(next, span);
@@ -1241,7 +1289,7 @@ impl State {
         self.ready().is_some_and(|d| d.frames() > 0)
     }
 
-    fn effect_span(&self) -> Span {
+    pub fn effect_span(&self) -> Span {
         let frames = self.frames();
         self.selection.filter(|s| !s.is_empty()).unwrap_or(Span::between(0, frames))
     }
@@ -1284,12 +1332,12 @@ impl State {
         self.dialog = Some(dialog);
     }
 
-    fn print_mismatch(&self, print: &NoisePrint) -> Option<String> {
+    pub fn print_mismatch(&self, print: &NoisePrint) -> Option<String> {
         let rate = self.doc.as_ref().map_or(0, Doc::rate);
         (print.rate() != rate).then(|| format!("The noise print is {} Hz and this file is {rate} Hz", print.rate()))
     }
 
-    fn start_job(&mut self, name: &str, span: Span, work: Work, preview: bool) {
+    pub fn start_job(&mut self, name: &str, span: Span, work: Work, preview: bool) {
         let Some((id, base)) = self.ready().map(|d| (d.id, d.session().clone())) else { return };
         let job = Job {
             generation: self.fx.next(),
@@ -1663,6 +1711,27 @@ pub fn place_wave_take(session: &mut Session, take: Arc<Peaks>, at: u64, limit: 
     let len = clip.len;
     session.overwrite(0, clip);
     Ok(Span::between(at, at + len))
+}
+
+fn ask_recover(dir: &Path) -> Offer {
+    let answer = MessageDialog::warning(recovery_question(&recovery::names(dir)))
+        .button(MessageButton::default_action("Recover"))
+        .button(MessageButton::destructive("Discard"))
+        .try_show();
+    match answer {
+        MessageResult::Clicked(0) => Offer::Recover,
+        MessageResult::Clicked(1) => Offer::Discard,
+        _ => Offer::Later,
+    }
+}
+
+pub fn recovery_question(names: &[String]) -> String {
+    let work = match names {
+        [] => "your changes".to_string(),
+        [one] => format!("your changes to {one}"),
+        [rest @ .., last] => format!("your changes to {} and {last}", rest.join(", ")),
+    };
+    format!("FM Studio closed before {work} were saved. Recover them?")
 }
 
 fn ask(name: &str) -> Answer {

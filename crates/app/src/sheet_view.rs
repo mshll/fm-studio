@@ -1,14 +1,16 @@
 use crate::app::{Mode, State, file_name};
-use crate::dialog::{GROUPS, Kind};
+use crate::dialog::{GROUPS, Kind, Values};
 use crate::dialog_view::{self, Access};
 use crate::editor::timecode;
 use crate::sheet::{self, Field, FORMATS, Open, Output};
-use crate::theme;
-use rune::{El, PopupItem, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use crate::{favorites, theme};
+use rune::{El, PopupItem, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
 const EXPORT_W: f32 = 560.0;
 const BATCH_W: f32 = 600.0;
 const PREFERENCES_W: f32 = 400.0;
+const FAVORITES_W: f32 = 520.0;
+const NAME_W: f32 = 280.0;
 const LABEL_W: f32 = 128.0;
 const LIST_MAX_H: f32 = 120.0;
 const ROW_H: f32 = 26.0;
@@ -20,6 +22,7 @@ pub fn view(s: &State) -> Option<El> {
         Open::Export => export(s),
         Open::Batch => batch(s),
         Open::Preferences => preferences(s),
+        Open::Favorites => favorites_sheet(s),
     };
     Some(
         col()
@@ -142,10 +145,19 @@ fn output(o: &Output) -> El {
 
 fn export(s: &State) -> El {
     let mut panel = col().key("export-sheet").label("Export").w(EXPORT_W).child(title("Export"));
-    if s.mode == Mode::Multitrack
-        && let (Some(sel), Some(session)) = (s.multi.selection.filter(|x| !x.is_empty()), s.multi.session())
-    {
-        panel = panel.child(text(format!("Selection, {}", timecode(sel.len(), session.rate))).font(theme::NUM).color(theme::INK_DIM));
+    let rate = match s.mode {
+        Mode::Waveform => s.doc.as_ref().map(|d| d.rate()),
+        Mode::Multitrack => s.multi.session().map(|x| x.rate),
+    };
+    let scope = match (&s.sheets.range, s.mode) {
+        (Some((span, name)), _) => Some(format!("{name}, {}", timecode(span.len(), rate.unwrap_or(1)))),
+        (None, Mode::Multitrack) => {
+            s.multi.selection.filter(|x| !x.is_empty()).map(|sel| format!("Selection, {}", timecode(sel.len(), rate.unwrap_or(1))))
+        }
+        (None, Mode::Waveform) => None,
+    };
+    if let Some(scope) = scope {
+        panel = panel.child(text(scope).font(theme::NUM).color(theme::INK_DIM));
     }
     let footer = row()
         .gap(8.0)
@@ -189,6 +201,53 @@ pub fn effect_menu(has_print: bool) -> PopupMenu {
     })
 }
 
+fn steps_editor(s: &State, key: &str, steps: &[Values], running: bool, actions: Vec<El>) -> El {
+    let count = steps.len();
+    let rows = steps
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let mut r = list_row(format!("{key}-step-{i}"))
+                .child(text(format!("{}", i + 1)).font(theme::NUM).color(theme::INK_DIM).w(18.0))
+                .child(text(v.kind.name()).font(theme::NUM).color(theme::INK).truncate().grow(1.0));
+            if running {
+                return r;
+            }
+            if v.kind.has_settings() {
+                r = r.child(small_button(format!("{key}-step-edit-{i}"), "Edit", "Edit", move |s, _| sheet::edit_step(s, i)));
+            }
+            if i > 0 {
+                r = r.child(small_button(format!("{key}-step-up-{i}"), "↑", "Move up", move |s, _| {
+                    sheet::move_step(s.sheets.steps_mut(), i, true);
+                }));
+            }
+            if i + 1 < count {
+                r = r.child(small_button(format!("{key}-step-down-{i}"), "↓", "Move down", move |s, _| {
+                    sheet::move_step(s.sheets.steps_mut(), i, false);
+                }));
+            }
+            r.child(small_button(format!("{key}-step-remove-{i}"), "×", "Remove", move |s, _| {
+                let steps = s.sheets.steps_mut();
+                if i < steps.len() {
+                    steps.remove(i);
+                }
+            }))
+        })
+        .collect();
+    let has_print = s.noise_print.is_some();
+    let add_key = format!("{key}-add-effect");
+    let anchor = add_key.clone();
+    let add_effect = small_button(add_key, "Add effect ▾", "Add effect", move |_, tx| {
+        tx.popup_menu(effect_menu(has_print), anchor.clone(), |s: &mut State, picked, _| {
+            if let Some(kind) = picked.and_then(Kind::from_id) {
+                sheet::add_step(s, kind);
+            }
+        });
+    });
+    let actions = actions.into_iter().chain([add_effect]).map(|a| locked(a, running));
+    col().gap(6.0).child(section("Effects", actions)).child(list(&format!("{key}-steps"), rows, "No effects"))
+}
+
 fn batch(s: &State) -> El {
     let b = &s.sheets.batch;
     let running = b.run.is_some();
@@ -209,43 +268,14 @@ fn batch(s: &State) -> El {
             }))
         })
         .collect();
-    let count = b.steps.len();
-    let steps = b
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let mut r = list_row(format!("batch-step-{i}"))
-                .child(text(format!("{}", i + 1)).font(theme::NUM).color(theme::INK_DIM).w(18.0))
-                .child(text(v.kind.name()).font(theme::NUM).color(theme::INK).truncate().grow(1.0));
-            if running {
-                return r;
-            }
-            if v.kind.has_settings() {
-                r = r.child(small_button(format!("batch-step-edit-{i}"), "Edit", "Edit", move |s, _| sheet::edit_step(s, i)));
-            }
-            if i > 0 {
-                r = r.child(small_button(format!("batch-step-up-{i}"), "↑", "Move up", move |s, _| s.sheets.batch.move_step(i, true)));
-            }
-            if i + 1 < count {
-                r = r.child(small_button(format!("batch-step-down-{i}"), "↓", "Move down", move |s, _| s.sheets.batch.move_step(i, false)));
-            }
-            r.child(small_button(format!("batch-step-remove-{i}"), "×", "Remove", move |s, _| {
-                if i < s.sheets.batch.steps.len() {
-                    s.sheets.batch.steps.remove(i);
-                }
-            }))
-        })
-        .collect();
-    let has_print = s.noise_print.is_some();
-    let add_effect = small_button("batch-add-effect".into(), "Add effect ▾", "Add effect", move |_, tx| {
-        tx.popup_menu(effect_menu(has_print), "batch-add-effect", |s: &mut State, picked, _| {
-            if let Some(kind) = picked.and_then(Kind::from_id) {
-                sheet::add_step(s, kind);
-            }
-        });
-    });
-    let add_effect = locked(add_effect, running);
+    let mut actions = Vec::new();
+    if !b.steps.is_empty() {
+        actions.push(small_button("batch-save-favorite".into(), "Save as Favorite…", "Save as Favorite", |s, _| {
+            let steps = s.sheets.batch.steps.clone();
+            favorites::open_new(s, steps);
+        }));
+    }
+    let steps = steps_editor(s, "batch", &b.steps, running, actions);
     let folder = b.folder.as_ref().map_or(el().grow(1.0), |f| {
         text(f.display().to_string()).font(theme::NUM).color(theme::INK).truncate().grow(1.0)
     });
@@ -276,7 +306,7 @@ fn batch(s: &State) -> El {
                 ))
                 .child(list("batch-files", files, "No files yet")),
         )
-        .child(col().gap(6.0).child(section("Effects", [add_effect])).child(list("batch-steps", steps, "No effects")))
+        .child(steps)
         .child(locked(output(&b.output), running))
         .child(labeled("Folder", folder))
         .child(locked(
@@ -308,11 +338,12 @@ fn batch_footer(s: &State) -> El {
             .radius(2.0)
             .fill(theme::CONTROL)
             .child(el().w(160.0 * run.percent as f32 / 100.0).h(4.0).radius(2.0).fill(theme::WAVE));
-        return footer
-            .child(text(line).font(theme::NUM).color(theme::INK))
-            .child(bar)
-            .child(el().grow(1.0))
-            .child(dialog_view::button("batch-cancel", "Cancel", |s, _| sheet::cancel(s)));
+        let cancel = if run.stopping() {
+            disabled_button("batch-cancel", "Stopping…")
+        } else {
+            dialog_view::button("batch-cancel", "Cancel", |s, _| sheet::cancel(s))
+        };
+        return footer.child(text(line).font(theme::NUM).color(theme::INK)).child(bar).child(el().grow(1.0)).child(cancel);
     }
     let run = if b.can_run() {
         dialog_view::button("batch-run", "Run", |s, _| sheet::run_batch_sheet(s)).default_button()
@@ -335,6 +366,59 @@ fn checkbox(key: &str, label: &str, on: bool, toggle: fn(&mut State)) -> El {
         .child(check)
         .child(text(label.to_string()).font(theme::LABEL).color(theme::INK))
         .on_press(toggle)
+}
+
+fn favorites_sheet(s: &State) -> El {
+    let d = &s.sheets.favorite;
+    let rows = s
+        .settings
+        .favorites
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let on = d.editing == Some(i);
+            let r = list_row(format!("favorite-{i}"))
+                .role("button")
+                .label(f.name.clone())
+                .checked(on)
+                .focusable(true)
+                .child(text(f.name.clone()).font(theme::NUM).color(if on { theme::INK } else { theme::INK_DIM }).truncate().grow(1.0));
+            if on { r.fill(theme::CONTROL_PRESS) } else { r.hover_fill(theme::CONTROL_HOVER).on_press(move |s: &mut State| favorites::select(s, i)) }
+        })
+        .collect::<Vec<_>>();
+    let mut panel = col().key("favorites-sheet").label("Favorites").w(FAVORITES_W).child(
+        row().w_full().items_center().child(title("Favorites")).child(el().grow(1.0)).child(small_button(
+            "favorite-new".into(),
+            "New",
+            "New favorite",
+            |s, _| favorites::open_new(s, Vec::new()),
+        )),
+    );
+    if !rows.is_empty() {
+        panel = panel.child(list("favorites", rows, ""));
+    }
+    let name = text_input(&d.name, theme::NUM)
+        .key("favorite-name")
+        .label("Name")
+        .single_line()
+        .w_full()
+        .on_edit(|s: &mut State| &mut s.sheets.favorite.name);
+    let field = el().w(NAME_W).h(24.0).px(6.0).items_center().radius(4.0).fill(theme::LANE).border(1.0, theme::HAIRLINE).child(name);
+    panel = panel.child(labeled("Name", field)).child(steps_editor(s, "favorite", &d.steps, false, Vec::new()));
+    if let Some(e) = &d.error {
+        panel = panel.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).wrap());
+    }
+    let mut footer = row().gap(8.0).items_center();
+    if d.editing.is_some() {
+        footer = footer.child(dialog_view::button("favorite-delete", "Delete", |s, _| favorites::delete(s)));
+    }
+    let save = if d.can_save() {
+        dialog_view::button("favorite-save", "Save", |s, _| favorites::save(s)).default_button()
+    } else {
+        disabled_button("favorite-save", "Save")
+    };
+    footer = footer.child(el().grow(1.0)).child(dialog_view::button("favorite-cancel", "Cancel", |s, _| favorites::close(s))).child(save);
+    panel.child(footer)
 }
 
 fn fact(label: &str, value: String) -> El {
