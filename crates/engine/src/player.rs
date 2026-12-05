@@ -1,4 +1,5 @@
 use crate::mix::{self, TrackGains};
+use crate::record::Latency;
 use crate::{Clip, Session};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
@@ -85,6 +86,7 @@ struct Shared {
     underruns: AtomicU64,
     stream_errors: AtomicU64,
     meter: [AtomicU32; 2],
+    latency: Latency,
 }
 
 const GENERATION_BITS: u32 = 20;
@@ -511,6 +513,10 @@ impl Player {
     pub fn underruns(&self) -> u64 {
         self.shared.underruns.load(Ordering::Relaxed)
     }
+
+    pub fn output_latency(&self) -> Option<Duration> {
+        self.shared.latency.get()
+    }
 }
 
 impl Drop for Player {
@@ -563,7 +569,16 @@ fn build<T: SizedSample + FromSample<f32>>(
     mut callback: Callback,
 ) -> Result<cpal::Stream, cpal::Error> {
     let shared = callback.shared.clone();
-    device.build_output_stream(config, move |out: &mut [T], _| callback.fill(out), move |_| stream_failed(&shared), None)
+    device.build_output_stream(
+        config,
+        move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
+            let at = info.timestamp();
+            callback.shared.latency.note(at.playback, at.callback);
+            callback.fill(out);
+        },
+        move |_| stream_failed(&shared),
+        None,
+    )
 }
 
 #[cfg(test)]

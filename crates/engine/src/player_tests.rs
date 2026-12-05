@@ -274,3 +274,12 @@ fn a_stopped_player_is_ready_even_with_a_drained_ring() {
 
     assert!(Pull { callback }.ready());
 }
+
+#[test]
+fn output_latency_is_unknown_until_a_device_callback_reports_it() {
+    let (player, _pull) = Player::manual(48_000, CHANNELS);
+    assert_eq!(player.output_latency(), None);
+
+    player.shared.latency.note(cpal::StreamInstant::from_millis(32), cpal::StreamInstant::from_millis(12));
+    assert_eq!(player.output_latency(), Some(Duration::from_millis(20)));
+}

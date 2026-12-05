@@ -1,6 +1,6 @@
 use crate::{Peak, PeakBuilder, Peaks, SampleWriter};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig, StreamInstant};
 use std::f64::consts::TAU;
 use std::fmt;
 use std::io;
@@ -17,6 +17,21 @@ const SIM_CHANNELS: usize = 2;
 const SIM_BLOCKS_PER_SECOND: u32 = 100;
 const SIMULATED: &str = "Simulated input";
 const DEVICE_LOST: &str = "the input device stopped working";
+
+#[derive(Default)]
+pub(crate) struct Latency(AtomicU64);
+
+impl Latency {
+    pub(crate) fn note(&self, later: StreamInstant, earlier: StreamInstant) {
+        if let Some(d) = later.checked_duration_since(earlier) {
+            self.0.store(u64::try_from(d.as_nanos()).unwrap_or(u64::MAX).max(1), Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn get(&self) -> Option<Duration> {
+        Some(self.0.load(Ordering::Relaxed)).filter(|&n| n > 0).map(Duration::from_nanos)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputInfo {
@@ -77,6 +92,7 @@ struct Shared {
     ending: AtomicBool,
     recorded: AtomicU64,
     dropped: AtomicU64,
+    latency: Latency,
     device_lost: AtomicBool,
     disk_error: Mutex<Option<String>>,
     fresh: Mutex<Vec<Vec<Peak>>>,
@@ -331,6 +347,10 @@ impl Recorder {
         self.rate
     }
 
+    pub fn input_latency(&self) -> Option<Duration> {
+        self.shared.latency.get()
+    }
+
     pub fn channels(&self) -> usize {
         self.channels
     }
@@ -460,7 +480,11 @@ where
     let shared = push.shared.clone();
     device.build_input_stream(
         config,
-        move |data: &[T], _: &cpal::InputCallbackInfo| push.feed(data),
+        move |data: &[T], info: &cpal::InputCallbackInfo| {
+            let at = info.timestamp();
+            push.shared.latency.note(at.callback, at.capture);
+            push.feed(data);
+        },
         move |e: cpal::Error| {
             if is_fatal(e.kind()) {
                 device_failed(&shared);

@@ -287,3 +287,15 @@ fn a_lost_or_invalidated_device_stops_the_take() {
     assert!(is_fatal(cpal::ErrorKind::DeviceNotAvailable));
     assert!(is_fatal(cpal::ErrorKind::StreamInvalidated));
 }
+
+#[test]
+fn input_latency_is_the_gap_from_capture_to_callback() {
+    let (recorder, _push) = Recorder::manual(RATE, 2);
+    assert_eq!(recorder.input_latency(), None);
+
+    recorder.shared.latency.note(StreamInstant::from_micros(15_250), StreamInstant::from_micros(10_000));
+    assert_eq!(recorder.input_latency(), Some(Duration::from_micros(5_250)));
+
+    recorder.shared.latency.note(StreamInstant::from_micros(1_000), StreamInstant::from_micros(2_000));
+    assert_eq!(recorder.input_latency(), Some(Duration::from_micros(5_250)));
+}
