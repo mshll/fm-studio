@@ -1283,10 +1283,13 @@ name = "fm-studio"
 version = "0.5.1"
 dependencies = [
  "fm-studio-engine",
+ "fm-studio-native",
  "log",
+ "percent-encoding",
  "rune",
  "serde",
  "serde_json",
+ "url",
  "velopack",
  "winreg",
  "winresource",
@@ -1319,6 +1322,10 @@ dependencies = [
 [[package]]
 name = "fm-studio-native"
 version = "0.5.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "fm-studio-test-plugin"
