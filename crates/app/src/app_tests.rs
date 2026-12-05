@@ -244,3 +244,35 @@ fn saving_goes_ahead_with_no_effect_running() {
     assert!(!s.refuse_save());
     assert_eq!(s.error, None);
 }
+
+fn armed_session(rate: u32) -> Session {
+    let mut session = Session::empty(rate, 2);
+    let t = session.add_track("Voice");
+    session.tracks[t].armed = true;
+    session
+}
+
+#[test]
+fn recording_into_an_empty_session_takes_the_input_rate() {
+    let mut s = simulated();
+    s.set_mode(Mode::Multitrack);
+    s.multi.set_session(armed_session(44_100), None);
+    s.record();
+    let input = s.rec.rate();
+    s.finish_record();
+    assert_ne!(input, Some(44_100));
+    assert_eq!(s.multi.session().map(|x| x.rate), input);
+}
+
+#[test]
+fn recording_into_a_session_with_audio_keeps_its_rate() {
+    let mut s = simulated();
+    s.set_mode(Mode::Multitrack);
+    let mut session = armed_session(44_100);
+    session.place(0, Clip::whole(generated(44_100, 4_410), 0));
+    s.multi.set_session(session, None);
+    s.record();
+    let input = s.rec.rate();
+    s.finish_record();
+    assert_eq!((input, s.multi.session().map(|x| x.rate)), (Some(44_100), Some(44_100)));
+}
