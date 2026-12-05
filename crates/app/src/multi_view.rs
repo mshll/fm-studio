@@ -265,6 +265,7 @@ fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, t: usiz
         .center()
         .radius(RADIUS)
         .focusable(true)
+        .keyboard_focus_only()
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             multi::toggle(s, t, which);
             s.sync_title(tx);
