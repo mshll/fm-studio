@@ -238,7 +238,7 @@ jobs:
           cp target/release/fm-studio pack/
           vpk pack --packId FMStudio --packVersion "$VERSION" --packDir pack --mainExe fm-studio --packTitle "FM Studio" --packAuthors mshll --icon crates/app/assets/fm-studio.png --runtime linux-x64 --channel linux --outputDir releases
           test -x releases/FMStudio.AppImage
-          ldd --version | head -1
+          getconf GNU_LIBC_VERSION
 
       - name: Launch packed app
         env:
