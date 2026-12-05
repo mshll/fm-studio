@@ -765,7 +765,7 @@ impl State {
     }
 
     pub fn can_record(&self) -> bool {
-        let opening = self.opening.is_some() || self.multi.opening.is_some();
+        let opening = self.opening.is_some() || self.multi.busy();
         let target = self.mode == Mode::Waveform || self.multi.session().is_some();
         target && !opening && !self.fx.busy() && self.dialog.is_none()
     }
@@ -786,12 +786,16 @@ impl State {
     }
 
     fn record_multi(&mut self) -> Result<(), String> {
-        let Some(session) = self.multi.session().cloned() else { return Ok(()) };
+        let Some(rate) = self.multi.session().map(|s| s.rate) else { return Ok(()) };
         let armed = self.multi.armed();
         if armed.is_empty() {
             return Err("Arm a track to record".into());
         }
-        self.rec.open(self.audio, Some(session.rate))?;
+        self.rec.open(self.audio, None)?;
+        if !self.multi.set_rate_if_empty(self.rec.rate().unwrap_or(rate)) {
+            self.rec.open(self.audio, Some(rate))?;
+        }
+        let Some(session) = self.multi.session().cloned() else { return Ok(()) };
         self.stop();
         let at = self.multi.selection.map_or(self.multi.cursor, |s| s.start);
         self.rec.start(Target::Multi { at, tracks: armed })?;
