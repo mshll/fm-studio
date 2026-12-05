@@ -1171,7 +1171,8 @@ fn duck_shell(voice: Arc<Peaks>) -> State {
 
 fn ducked(s: &State) -> Done {
     let base = s.multi.session().cloned().unwrap_or_else(|| Arc::new(session(0)));
-    let result = auto_duck(&base, 0, 1, &Duck::default());
+    let duck = Duck::default();
+    let result = (!duck_regions(&base, 1, &duck).is_empty()).then(|| auto_duck(&base, 0, 1, &duck));
     Done::Ducked { generation: s.multi.generation, base, result }
 }
 
@@ -1212,6 +1213,22 @@ fn a_duck_with_nothing_to_duck_says_so_and_adds_no_step() {
 
     assert!(!s.multi.can_undo());
     assert_eq!(s.error.as_deref(), Some("Nothing to duck: Track 2 never rises above -30 dB"));
+}
+
+#[test]
+fn a_duck_with_nothing_to_duck_keeps_hand_drawn_music_points() {
+    let silent = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(NEW_RATE, vec![vec![0.0; 48_000]]))));
+    let mut s = duck_shell(silent);
+    let Some(mut drawn) = s.multi.edited() else { return };
+    drawn.tracks[0].clips[0].volume.insert(1000, 0.5);
+    s.multi.set_session(drawn, None);
+    open_duck(&mut s, 0);
+
+    deliver(&s, ducked(&s));
+    poll(&mut s);
+
+    assert_eq!(volume(&s.multi), vec![(1000, 0.5)]);
+    assert!(!s.multi.can_undo());
 }
 
 #[test]
