@@ -348,9 +348,13 @@ fn stem(name: &str) -> String {
     Path::new(name).file_stem().map_or_else(|| name.to_string(), |s| s.to_string_lossy().into_owned())
 }
 
+fn file_safe(name: &str) -> String {
+    name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect()
+}
+
 pub fn export_name(mode: Mode, name: &str, range: Option<&str>, extension: &str) -> String {
     match (range, mode) {
-        (Some(range), _) => format!("{} {range}.{extension}", stem(name)),
+        (Some(range), _) => format!("{} {}.{extension}", stem(name), file_safe(range)),
         (None, Mode::Waveform) => format!("{}.{extension}", stem(name)),
         (None, Mode::Multitrack) => format!("{} Mixdown.{extension}", stem(name)),
     }
