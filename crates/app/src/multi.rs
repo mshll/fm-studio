@@ -1,26 +1,113 @@
-use crate::app::{State, file_name};
+use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name, with_wav_extension};
 use crate::editor::{Selection, Viewport};
 use crate::keys::Command;
-use fm_studio_engine::{Document, Session};
-use rune::{KeyEvent, Tx};
-use std::path::PathBuf;
-use std::sync::Arc;
+use fm_studio_engine::{
+    Clip, Document, Edge, Fade, FadeShape, Peaks, Session, Span, WavFormat, db_to_gain, gain_to_db, load_session,
+    save_session, save_wav_span,
+};
+use rune::{Drag, FileDialogOptions, Key, KeyEvent, Live, Phase, TextEdit, Tx};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub const NEW_RATE: u32 = 48_000;
+pub const NEW_CHANNELS: usize = 2;
+pub const MIN_DB: f32 = -60.0;
+pub const MAX_DB: f32 = 15.0;
+const DB_PER_POINT: f32 = 0.1;
+const PAN_PER_POINT: f32 = 1.0;
+const SHAPE_DY: f32 = 10.0;
+const MOVE_SLOP: f32 = 3.0;
+const METER_FALL: f32 = 0.85;
+const SESSION_EXT: &str = "fmsession";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Body,
+    Start,
+    End,
+    FadeIn,
+    FadeOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Param {
+    Volume(usize),
+    Pan(usize),
+    Master,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toggle {
+    Mute,
+    Solo,
+    Arm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Gesture {
+    Clip { track: usize, clip: usize, part: Part, grab: i64, shaped: bool, landed: Option<(usize, usize)> },
+    Select { anchor: u64 },
+    Mixer { param: Param, from: f32 },
+}
+
+enum Done {
+    Opened(PathBuf, Result<Session, String>),
+    Added { at: u64, track: Option<usize>, files: Vec<(String, Result<Arc<Peaks>, String>)> },
+    Saved { snapshot: Arc<Session>, path: PathBuf, result: Result<(), String> },
+    Mixed(Result<(), String>),
+}
 
 pub struct Multi {
     pub viewport: Viewport,
     pub selection: Option<Selection>,
     pub cursor: u64,
+    pub selected: Option<(usize, usize)>,
+    pub gesture: Option<Gesture>,
+    pub hover: Option<(usize, Part)>,
+    pub editing: Option<Param>,
+    pub edit: TextEdit,
+    pub meter: [Live<f32>; 2],
+    pub opening: Option<PathBuf>,
+    pub adding: usize,
+    pub mixing: bool,
+    preview: Option<Arc<Session>>,
     document: Option<Document>,
     path: Option<PathBuf>,
+    levels: [f32; 2],
+    after: Option<Pending>,
+    inbox: Arc<Mutex<Vec<Done>>>,
 }
 
 impl Multi {
     pub fn new() -> Multi {
-        Multi { viewport: Viewport::new(), selection: None, cursor: 0, document: None, path: None }
+        Multi {
+            viewport: Viewport::new(),
+            selection: None,
+            cursor: 0,
+            selected: None,
+            gesture: None,
+            hover: None,
+            editing: None,
+            edit: TextEdit::new(""),
+            meter: [Live::new(0.0), Live::new(0.0)],
+            opening: None,
+            adding: 0,
+            mixing: false,
+            preview: None,
+            document: None,
+            path: None,
+            levels: [0.0; 2],
+            after: None,
+            inbox: Arc::new(Mutex::new(Vec::new())),
+        }
     }
 
     pub fn session(&self) -> Option<&Arc<Session>> {
         self.document.as_ref().map(Document::session)
+    }
+
+    pub fn shown(&self) -> Option<&Arc<Session>> {
+        self.preview.as_ref().or(self.session())
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -30,22 +117,896 @@ impl Multi {
     pub fn name(&self) -> Option<String> {
         self.document.as_ref().map(|_| self.path.as_deref().map_or_else(|| "Untitled Session".to_string(), file_name))
     }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn armed(&self) -> Vec<usize> {
+        self.session().map_or_else(Vec::new, |s| (0..s.tracks.len()).filter(|&i| s.tracks[i].armed).collect())
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.document.as_ref().is_some_and(Document::can_undo)
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.document.as_ref().is_some_and(Document::can_redo)
+    }
+
+    pub fn set_session(&mut self, session: Session, path: Option<PathBuf>) {
+        let frames = extent(&session);
+        self.document = Some(Document::new(session));
+        self.path = path;
+        self.preview = None;
+        self.gesture = None;
+        self.selection = None;
+        self.selected = None;
+        self.editing = None;
+        self.cursor = 0;
+        if self.viewport.width > 1.0 {
+            self.viewport.fit(frames);
+        }
+    }
+
+    pub fn extent(&self) -> u64 {
+        self.shown().map_or(u64::from(NEW_RATE) * 30, |s| extent(s))
+    }
+
+    fn span(&self) -> Span {
+        self.selection.unwrap_or(Span::at(self.cursor))
+    }
+
+    fn edited(&self) -> Option<Session> {
+        self.session().map(|s| Session::clone(s))
+    }
+
+    fn commit(&mut self, next: Session) {
+        let span = self.span();
+        let Some(doc) = &mut self.document else { return };
+        doc.commit(span, next);
+        self.preview = None;
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        let Some(session) = self.session() else { return };
+        self.selected = self.selected.filter(|&(t, c)| is_audio(session, t, c));
+    }
+
+    fn back(&mut self, span: Option<Span>) {
+        let Some(span) = span else { return };
+        self.preview = None;
+        self.selection = (!span.is_empty()).then_some(span);
+        self.cursor = span.start;
+        self.settle();
+    }
+
+    pub fn undo(&mut self) {
+        let span = self.span();
+        let back = self.document.as_mut().and_then(|d| d.undo(span));
+        self.back(back);
+    }
+
+    pub fn redo(&mut self) {
+        let span = self.span();
+        let back = self.document.as_mut().and_then(|d| d.redo(span));
+        self.back(back);
+    }
+
+    pub fn record(&mut self, take: Arc<Peaks>, at: u64, tracks: &[usize]) {
+        let Some(mut next) = self.edited() else { return };
+        let tracks: Vec<usize> = tracks.iter().copied().filter(|&t| t < next.tracks.len()).collect();
+        if tracks.is_empty() {
+            return;
+        }
+        for &t in &tracks {
+            next.place(t, Clip::whole(take.clone(), at));
+        }
+        self.commit(next);
+    }
+
+    pub fn toggle(&mut self, track: usize, toggle: Toggle) {
+        let Some(mut next) = self.edited() else { return };
+        let Some(t) = next.tracks.get_mut(track) else { return };
+        let flag = match toggle {
+            Toggle::Mute => &mut t.mute,
+            Toggle::Solo => &mut t.solo,
+            Toggle::Arm => &mut t.armed,
+        };
+        *flag = !*flag;
+        self.commit(next);
+    }
+
+    pub fn delete_clip(&mut self) -> bool {
+        let Some((t, c)) = self.selected else { return false };
+        let Some(mut next) = self.edited() else { return false };
+        if !is_audio(&next, t, c) {
+            return false;
+        }
+        next.tracks[t].clips.remove(c);
+        self.selected = None;
+        self.commit(next);
+        true
+    }
+
+    pub fn split(&mut self) -> bool {
+        let Some(mut next) = self.edited() else { return false };
+        let before = clip_count(&next);
+        next.split_at(self.cursor, self.selected);
+        if clip_count(&next) == before {
+            return false;
+        }
+        self.commit(next);
+        true
+    }
+
+    pub fn add_track(&mut self) {
+        let Some(mut next) = self.edited() else { return };
+        let name = format!("Track {}", next.tracks.len() + 1);
+        next.add_track(name);
+        self.commit(next);
+    }
+
+    pub fn set_param(&mut self, param: Param, value: f32) {
+        let Some(mut next) = self.edited() else { return };
+        if get_param(&next, param) == Some(clamp_param(param, value)) {
+            return;
+        }
+        set_param(&mut next, param, value);
+        self.commit(next);
+    }
+
+    pub fn select_all(&mut self) {
+        let frames = self.session().map_or(0, |s| s.frames());
+        self.selection = (frames > 0).then(|| Selection::between(0, frames));
+    }
+
+    pub fn move_cursor(&mut self, frame: u64) {
+        let frames = self.extent();
+        self.cursor = frame.min(frames);
+        self.selection = None;
+        self.viewport.reveal(self.cursor, frames);
+    }
+
+    pub fn zoom(&mut self, factor: f64, marker: u64) {
+        let x = self.viewport.x_of(marker as f64).clamp(0.0, self.viewport.width);
+        let frames = self.extent();
+        self.viewport.zoom_at(x, factor, frames);
+    }
+
+    pub fn fit(&mut self) {
+        let frames = self.extent();
+        self.viewport.fit(frames);
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+        self.selected = None;
+    }
+
+    pub fn frame_at(&self, x: f32) -> u64 {
+        self.viewport.frame_at(x).clamp(0.0, self.extent() as f64).round() as u64
+    }
+
+    pub fn press_lane(&mut self, track: usize, hit: Option<(usize, Part)>, x: f32) {
+        let frame = self.frame_at(x);
+        self.preview = None;
+        self.selection = None;
+        match hit {
+            Some((clip, part)) => {
+                let at = self.session().and_then(|s| s.tracks.get(track)?.clips.get(clip)).map_or(0, |c| c.at);
+                self.selected = Some((track, clip));
+                if part == Part::Body {
+                    self.cursor = frame;
+                }
+                self.gesture = Some(Gesture::Clip {
+                    track,
+                    clip,
+                    part,
+                    grab: frame as i64 - at as i64,
+                    shaped: false,
+                    landed: None,
+                });
+            }
+            None => {
+                self.selected = None;
+                self.cursor = frame;
+                self.gesture = Some(Gesture::Select { anchor: frame });
+            }
+        }
+    }
+
+    pub fn drag_lane(&mut self, x: f32, dx: f32, dy: f32, lane_h: f32) {
+        let frame = self.frame_at(x);
+        match self.gesture {
+            Some(Gesture::Select { anchor }) => {
+                self.selection = (frame != anchor).then(|| Selection::between(anchor, frame));
+            }
+            Some(Gesture::Clip { track, clip, part, grab, shaped, .. }) => {
+                if part == Part::Body && self.preview.is_none() && dx.abs() < MOVE_SLOP && dy.abs() < MOVE_SLOP {
+                    return;
+                }
+                let Some(base) = self.session() else { return };
+                let Some(original) = base.tracks.get(track).and_then(|t| t.clips.get(clip)) else { return };
+                let mut next = Session::clone(base);
+                let mut landed = Some((track, clip));
+                let mut shaped = shaped;
+                match part {
+                    Part::Body => {
+                        let to = target_track(track, dy, lane_h, next.tracks.len());
+                        let at = (frame as i64 - grab).max(0) as u64;
+                        landed = Some((to, next.move_clip(track, clip, to, at)));
+                    }
+                    Part::Start => next.trim_clip(track, clip, Edge::Start, frame),
+                    Part::End => next.trim_clip(track, clip, Edge::End, frame),
+                    Part::FadeIn | Part::FadeOut => {
+                        let edge = if part == Part::FadeIn { Edge::Start } else { Edge::End };
+                        let current = if edge == Edge::Start { original.fade_in } else { original.fade_out };
+                        let (shape, now) = fade_shape(dy, shaped, current.shape);
+                        shaped = now;
+                        next.set_fade(track, clip, edge, Fade { len: fade_len(original, edge, frame), shape });
+                    }
+                }
+                self.preview = Some(Arc::new(next));
+                self.gesture = Some(Gesture::Clip { track, clip, part, grab, shaped, landed });
+            }
+            _ => {}
+        }
+    }
+
+    pub fn release_lane(&mut self, cancelled: bool) {
+        let gesture = self.gesture.take();
+        let Some(preview) = self.preview.take() else { return };
+        if cancelled {
+            return;
+        }
+        if let Some(Gesture::Clip { landed, .. }) = gesture {
+            self.selected = landed;
+        }
+        self.commit(Session::clone(&preview));
+    }
+
+    pub fn press_param(&mut self, param: Param) {
+        let Some(from) = self.session().and_then(|s| get_param(s, param)) else { return };
+        self.preview = None;
+        self.gesture = Some(Gesture::Mixer { param, from });
+    }
+
+    pub fn drag_param(&mut self, dx: f32) {
+        let Some(Gesture::Mixer { param, from }) = self.gesture else { return };
+        let Some(base) = self.session() else { return };
+        let mut next = Session::clone(base);
+        set_param(&mut next, param, from + dx * step(param));
+        self.preview = Some(Arc::new(next));
+    }
+
+    pub fn release_param(&mut self, cancelled: bool) {
+        self.gesture = None;
+        let Some(preview) = self.preview.take() else { return };
+        let Some(base) = self.session() else { return };
+        if cancelled || same_mix(base, &preview) {
+            return;
+        }
+        self.commit(Session::clone(&preview));
+    }
+
+    pub fn begin_edit(&mut self, param: Param) {
+        let Some(value) = self.session().and_then(|s| get_param(s, param)) else { return };
+        let text = match param {
+            Param::Pan(_) => pan_label(value),
+            Param::Volume(_) | Param::Master => format!("{value:.1}"),
+        };
+        let len = text.len();
+        self.edit = TextEdit::new(text);
+        self.edit.focused = true;
+        self.edit.set_selection(0, len);
+        self.editing = Some(param);
+    }
+
+    pub fn submit_edit(&mut self) {
+        let Some(param) = self.editing.take() else { return };
+        self.edit.focused = false;
+        let parsed = match param {
+            Param::Pan(_) => parse_pan(&self.edit.text),
+            Param::Volume(_) | Param::Master => parse_db(&self.edit.text),
+        };
+        if let Some(value) = parsed {
+            self.set_param(param, value);
+        }
+    }
+
+    pub fn cancel_edit(&mut self) {
+        self.editing = None;
+        self.edit.focused = false;
+    }
+
+    fn take_done(&self) -> Vec<Done> {
+        self.inbox.lock().map(|mut i| std::mem::take(&mut *i)).unwrap_or_default()
+    }
+
+    fn place_files(&mut self, at: u64, track: Option<usize>, files: Vec<(String, Arc<Peaks>)>) -> Vec<String> {
+        if self.document.is_none() {
+            self.set_session(Session::empty(NEW_RATE, NEW_CHANNELS), None);
+        }
+        let Some(mut next) = self.edited() else { return Vec::new() };
+        let (placed, errors) = arrange(&mut next, at, track, files);
+        if placed {
+            let frames = extent(&next);
+            self.commit(next);
+            self.viewport.clamp(frames);
+        }
+        errors
+    }
+
+    fn meter_tick(&mut self, peaks: Option<[f32; 2]>) {
+        let next = match peaks {
+            Some(p) => [0, 1].map(|c| p[c].max(self.levels[c] * METER_FALL)),
+            None => [0.0; 2],
+        };
+        if next != self.levels {
+            self.levels = next;
+            for (live, level) in self.meter.iter().zip(next) {
+                live.set(meter_frac(level));
+            }
+        }
+    }
 }
 
-pub fn new_session(_s: &mut State) {}
-
-pub fn open_session(_s: &mut State, _path: PathBuf) {}
-
-pub fn add_files(_s: &mut State, _paths: Vec<PathBuf>) {}
-
-pub fn poll(_s: &mut State) -> bool {
-    false
+pub fn extent(session: &Session) -> u64 {
+    let rate = u64::from(session.rate);
+    (session.frames() + rate * 5).max(rate * 30)
 }
 
-pub fn on_command(_s: &mut State, _c: Command, _tx: &mut Tx) -> bool {
-    false
+fn is_audio(session: &Session, track: usize, clip: usize) -> bool {
+    session.tracks.get(track).and_then(|t| t.clips.get(clip)).is_some_and(|c| c.source.is_some())
 }
 
-pub fn on_key(_s: &mut State, _e: &KeyEvent) -> bool {
-    false
+fn clip_count(session: &Session) -> usize {
+    session.tracks.iter().map(|t| t.clips.len()).sum()
 }
+
+fn same_mix(a: &Session, b: &Session) -> bool {
+    a.master == b.master
+        && a.tracks.iter().zip(&b.tracks).all(|(x, y)| x.gain == y.gain && x.pan == y.pan && x.mute == y.mute && x.solo == y.solo)
+}
+
+pub fn target_track(track: usize, dy: f32, lane_h: f32, tracks: usize) -> usize {
+    let shift = (dy / lane_h.max(1.0) + 0.5).floor() as i64;
+    (track as i64 + shift).clamp(0, tracks.saturating_sub(1) as i64) as usize
+}
+
+pub fn fade_len(clip: &Clip, edge: Edge, frame: u64) -> u64 {
+    match edge {
+        Edge::Start => frame.saturating_sub(clip.at),
+        Edge::End => clip.end().saturating_sub(frame),
+    }
+    .min(clip.len)
+}
+
+pub fn fade_shape(dy: f32, shaped: bool, current: FadeShape) -> (FadeShape, bool) {
+    if !shaped && dy.abs() < SHAPE_DY {
+        return (current, false);
+    }
+    let shape = if dy <= -SHAPE_DY {
+        FadeShape::Logarithmic
+    } else if dy >= SHAPE_DY {
+        FadeShape::SCurve
+    } else {
+        FadeShape::Linear
+    };
+    (shape, true)
+}
+
+pub fn step(param: Param) -> f32 {
+    match param {
+        Param::Pan(_) => PAN_PER_POINT,
+        Param::Volume(_) | Param::Master => DB_PER_POINT,
+    }
+}
+
+fn clamp_param(param: Param, value: f32) -> f32 {
+    match param {
+        Param::Pan(_) => value.round().clamp(-100.0, 100.0),
+        Param::Volume(_) | Param::Master => ((value * 10.0).round() / 10.0).clamp(MIN_DB, MAX_DB),
+    }
+}
+
+pub fn gain_db(gain: f32) -> f32 {
+    clamp_param(Param::Master, gain_to_db(gain))
+}
+
+pub fn get_param(session: &Session, param: Param) -> Option<f32> {
+    let db = gain_db;
+    match param {
+        Param::Volume(t) => session.tracks.get(t).map(|t| db(t.gain)),
+        Param::Pan(t) => session.tracks.get(t).map(|t| (t.pan * 100.0).round()),
+        Param::Master => Some(db(session.master)),
+    }
+}
+
+pub fn set_param(session: &mut Session, param: Param, value: f32) {
+    let value = clamp_param(param, value);
+    match param {
+        Param::Volume(t) => {
+            if let Some(t) = session.tracks.get_mut(t) {
+                t.gain = db_to_gain(value);
+            }
+        }
+        Param::Pan(t) => {
+            if let Some(t) = session.tracks.get_mut(t) {
+                t.pan = value / 100.0;
+            }
+        }
+        Param::Master => session.master = db_to_gain(value),
+    }
+}
+
+pub fn db_label(db: f32) -> String {
+    let db = (db * 10.0).round() / 10.0;
+    if db > 0.0 { format!("+{db:.1} dB") } else if db == 0.0 { "0.0 dB".to_string() } else { format!("{db:.1} dB") }
+}
+
+pub fn pan_label(pan: f32) -> String {
+    let pan = pan.round();
+    if pan < 0.0 {
+        format!("L{}", -pan)
+    } else if pan > 0.0 {
+        format!("R{pan}")
+    } else {
+        "C".to_string()
+    }
+}
+
+fn number(text: &str) -> Option<f32> {
+    text.trim().replace('\u{2212}', "-").parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+pub fn parse_db(text: &str) -> Option<f32> {
+    let t = text.trim();
+    let t = t.strip_suffix("dB").or_else(|| t.strip_suffix("db")).or_else(|| t.strip_suffix("DB")).unwrap_or(t);
+    number(t).map(|v| v.clamp(MIN_DB, MAX_DB))
+}
+
+pub fn parse_pan(text: &str) -> Option<f32> {
+    let t = text.trim();
+    let value = match t.chars().next().map(|c| c.to_ascii_uppercase()) {
+        Some('C') if t.len() == 1 => Some(0.0),
+        Some('L') => number(&t[1..]).map(|v| -v.abs()),
+        Some('R') => number(&t[1..]).map(f32::abs),
+        _ => number(t),
+    };
+    value.map(|v| v.round().clamp(-100.0, 100.0))
+}
+
+pub fn meter_frac(peak: f32) -> f32 {
+    if peak <= 0.0 {
+        return 0.0;
+    }
+    ((gain_to_db(peak) - MIN_DB) / -MIN_DB).clamp(0.0, 1.0)
+}
+
+pub fn rate_for(session: &Session, rate: u32) -> Result<u32, u32> {
+    let empty = session.tracks.iter().all(|t| t.clips.iter().all(|c| c.source.is_none()));
+    if empty || session.rate == rate { Ok(rate) } else { Err(session.rate) }
+}
+
+fn arrange(session: &mut Session, at: u64, track: Option<usize>, files: Vec<(String, Arc<Peaks>)>) -> (bool, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut placed = false;
+    let mut next_at = at;
+    for (name, peaks) in files {
+        let rate = peaks.data().rate;
+        match rate_for(session, rate) {
+            Ok(rate) => session.rate = rate,
+            Err(own) => {
+                errors.push(format!("{name} is {rate} Hz and the session is {own} Hz"));
+                continue;
+            }
+        }
+        let clip = Clip::whole(peaks, next_at);
+        match track.filter(|&t| t < session.tracks.len()) {
+            Some(t) => {
+                next_at = clip.end();
+                session.place(t, clip);
+            }
+            None => {
+                let t = session.add_track(stem(&name));
+                session.place(t, clip);
+            }
+        }
+        placed = true;
+    }
+    (placed, errors)
+}
+
+fn stem(name: &str) -> String {
+    Path::new(name).file_stem().map_or_else(|| name.to_string(), |s| s.to_string_lossy().into_owned())
+}
+
+pub fn with_session_extension(path: PathBuf) -> PathBuf {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(SESSION_EXT)) {
+        path
+    } else {
+        let mut name = path.into_os_string();
+        name.push(".");
+        name.push(SESSION_EXT);
+        PathBuf::from(name)
+    }
+}
+
+fn spawn(s: &State, job: impl FnOnce() -> Done + Send + 'static) {
+    let inbox = s.multi.inbox.clone();
+    let shared = s.shared.clone();
+    std::thread::spawn(move || {
+        let done = job();
+        if let Ok(mut i) = inbox.lock() {
+            i.push(done);
+        }
+        if let Some(wake) = shared.waker.get() {
+            wake();
+        }
+    });
+}
+
+fn sync_player(s: &mut State) {
+    if s.mode != Mode::Multitrack {
+        return;
+    }
+    let Some(session) = s.multi.shown().cloned() else { return };
+    if let Some(p) = s.player.as_mut().filter(|p| p.rate == session.rate) {
+        p.set_session(session);
+    }
+}
+
+fn editable(s: &State) -> bool {
+    s.multi.session().is_some() && !s.rec.is_recording()
+}
+
+pub fn new_session(s: &mut State) {
+    s.stop();
+    s.set_mode(Mode::Multitrack);
+    s.multi.set_session(Session::empty(NEW_RATE, NEW_CHANNELS), None);
+    s.error = None;
+}
+
+pub fn open_session(s: &mut State, path: PathBuf) {
+    s.multi.opening = Some(path.clone());
+    s.error = None;
+    let target = path.clone();
+    spawn(s, move || {
+        let result = load_session(&target).map_err(|e| format!("{}: {e}", file_name(&target)));
+        Done::Opened(target, result)
+    });
+}
+
+pub fn add_files(s: &mut State, paths: Vec<PathBuf>) {
+    add_files_to(s, paths, None);
+}
+
+pub fn add_files_to(s: &mut State, paths: Vec<PathBuf>, track: Option<usize>) {
+    if paths.is_empty() || s.rec.is_recording() {
+        return;
+    }
+    s.set_mode(Mode::Multitrack);
+    s.multi.adding += 1;
+    s.error = None;
+    let at = s.multi.cursor;
+    spawn(s, move || {
+        let files = paths
+            .iter()
+            .map(|p| {
+                let name = file_name(p);
+                let peaks = fm_studio_engine::load(p).map(Arc::new).map_err(|e| format!("{name}: {e}"));
+                (name, peaks)
+            })
+            .collect();
+        Done::Added { at, track, files }
+    });
+}
+
+pub fn add_dialog(tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Add files".into(),
+        filters: vec![(
+            "Audio".into(),
+            ["wav", "mp3", "flac", "ogg", "m4a", "aac", "aif", "aiff"].map(String::from).to_vec(),
+        )],
+        ..FileDialogOptions::default()
+    };
+    tx.open_files(options, |s: &mut State, picked, _| match picked {
+        Ok(Some(paths)) => add_files(s, paths),
+        Ok(None) => {}
+        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
+    });
+}
+
+pub fn add_recording(s: &mut State, take: Arc<Peaks>, at: u64, tracks: &[usize]) {
+    s.multi.record(take, at, tracks);
+    sync_player(s);
+}
+
+pub fn add_track(s: &mut State) {
+    if editable(s) {
+        s.multi.add_track();
+        sync_player(s);
+    }
+}
+
+pub fn toggle(s: &mut State, track: usize, toggle: Toggle) {
+    if editable(s) {
+        s.multi.toggle(track, toggle);
+        sync_player(s);
+    }
+}
+
+pub fn split(s: &mut State) {
+    if editable(s) && s.multi.split() {
+        sync_player(s);
+    }
+}
+
+pub fn undo(s: &mut State) {
+    if editable(s) {
+        s.multi.undo();
+        sync_player(s);
+    }
+}
+
+pub fn redo(s: &mut State) {
+    if editable(s) {
+        s.multi.redo();
+        sync_player(s);
+    }
+}
+
+pub fn lane_drag(s: &mut State, track: usize, hit: Option<(usize, Part)>, d: &Drag, lane_h: f32) {
+    if !editable(s) {
+        return;
+    }
+    match d.phase {
+        Phase::Down => s.multi.press_lane(track, hit, d.x),
+        Phase::Move => s.multi.drag_lane(d.x, d.dx, d.dy, lane_h),
+        Phase::Up => {
+            s.multi.drag_lane(d.x, d.dx, d.dy, lane_h);
+            s.multi.release_lane(d.cancelled());
+            sync_player(s);
+        }
+    }
+}
+
+pub fn ground_drag(s: &mut State, d: &Drag, x: f32) {
+    if s.multi.session().is_none() {
+        return;
+    }
+    match d.phase {
+        Phase::Down => {
+            let frame = s.multi.frame_at(x);
+            s.multi.selected = None;
+            s.multi.selection = None;
+            s.multi.cursor = frame;
+            s.multi.gesture = Some(Gesture::Select { anchor: frame });
+        }
+        Phase::Move => s.multi.drag_lane(x, d.dx, d.dy, 1.0),
+        Phase::Up => {
+            s.multi.drag_lane(x, d.dx, d.dy, 1.0);
+            s.multi.gesture = None;
+        }
+    }
+}
+
+pub fn param_drag(s: &mut State, param: Param, d: &Drag) {
+    if !editable(s) {
+        return;
+    }
+    match d.phase {
+        Phase::Down if d.clicks >= 2 => s.multi.begin_edit(param),
+        Phase::Down => s.multi.press_param(param),
+        Phase::Move => {
+            s.multi.drag_param(d.dx);
+            sync_player(s);
+        }
+        Phase::Up => {
+            s.multi.release_param(d.cancelled());
+            sync_player(s);
+        }
+    }
+}
+
+pub fn submit_edit(s: &mut State) {
+    s.multi.submit_edit();
+    sync_player(s);
+}
+
+pub fn save(s: &mut State, tx: &mut Tx) {
+    if s.saving || s.multi.session().is_none() {
+        return;
+    }
+    match s.multi.path.clone() {
+        Some(path) => start_save(s, path),
+        None => save_as(s, tx),
+    }
+}
+
+pub fn save_as(s: &mut State, tx: &mut Tx) {
+    if s.saving || s.multi.session().is_none() {
+        return;
+    }
+    let name = s.multi.name().unwrap_or_default();
+    let options = FileDialogOptions {
+        title: "Save session".into(),
+        file_name: Some(format!("{}.{SESSION_EXT}", stem(&name))),
+        directory: s.multi.path.as_deref().and_then(Path::parent).map(Path::to_path_buf),
+        filters: vec![("FM Studio session".into(), vec![SESSION_EXT.into()])],
+        ..FileDialogOptions::default()
+    };
+    tx.save_file(options, |s: &mut State, picked, _| match picked {
+        Ok(Some(path)) => start_save(s, with_session_extension(path)),
+        Ok(None) => s.pending = None,
+        Err(e) => {
+            s.pending = None;
+            s.error = Some(format!("The file dialog failed: {e}"));
+        }
+    });
+}
+
+fn start_save(s: &mut State, path: PathBuf) {
+    let Some(snapshot) = s.multi.session().cloned() else { return };
+    s.saving = true;
+    s.error = None;
+    spawn(s, move || {
+        let result = save_session(&snapshot, &path).map_err(|e| format!("{}: {e}", file_name(&path)));
+        Done::Saved { snapshot, path, result }
+    });
+}
+
+pub fn mixdown(s: &mut State, tx: &mut Tx) {
+    let Some(session) = s.multi.session() else { return };
+    if s.multi.mixing || session.frames() == 0 {
+        return;
+    }
+    let name = s.multi.name().unwrap_or_default();
+    let options = FileDialogOptions {
+        title: "Mixdown".into(),
+        file_name: Some(format!("{} Mixdown.wav", stem(&name))),
+        directory: s.multi.path.as_deref().and_then(Path::parent).map(Path::to_path_buf),
+        filters: vec![("WAV".into(), vec!["wav".into()])],
+        ..FileDialogOptions::default()
+    };
+    tx.save_file(options, |s: &mut State, picked, _| match picked {
+        Ok(Some(path)) => start_mixdown(s, with_wav_extension(path)),
+        Ok(None) => {}
+        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
+    });
+}
+
+pub fn mixdown_span(session: &Session, selection: Option<Selection>) -> Span {
+    selection.filter(|s| !s.is_empty()).unwrap_or(Span::between(0, session.frames()))
+}
+
+fn start_mixdown(s: &mut State, path: PathBuf) {
+    let Some(snapshot) = s.multi.session().cloned() else { return };
+    let span = mixdown_span(&snapshot, s.multi.selection);
+    s.multi.mixing = true;
+    s.error = None;
+    spawn(s, move || {
+        let result =
+            save_wav_span(&snapshot, span, WavFormat::DEFAULT, &path).map_err(|e| format!("{}: {e}", file_name(&path)));
+        Done::Mixed(result)
+    });
+}
+
+pub fn poll(s: &mut State) -> bool {
+    let done = s.multi.take_done();
+    let changed = !done.is_empty();
+    for d in done {
+        match d {
+            Done::Opened(path, result) => {
+                if s.multi.opening.as_deref() != Some(path.as_path()) {
+                    continue;
+                }
+                s.multi.opening = None;
+                match result {
+                    Ok(session) => s.multi.set_session(session, Some(path)),
+                    Err(e) => s.error = Some(e),
+                }
+            }
+            Done::Added { at, track, files } => {
+                s.multi.adding = s.multi.adding.saturating_sub(1);
+                let mut errors = Vec::new();
+                let mut decoded = Vec::new();
+                for (name, peaks) in files {
+                    match peaks {
+                        Ok(p) => decoded.push((name, p)),
+                        Err(e) => errors.push(e),
+                    }
+                }
+                errors.extend(s.multi.place_files(at, track, decoded));
+                s.error = (!errors.is_empty()).then(|| errors.join("; "));
+                sync_player(s);
+            }
+            Done::Saved { snapshot, path, result } => {
+                s.saving = false;
+                let pending = s.pending.take();
+                if let Err(e) = result {
+                    s.error = Some(e);
+                    continue;
+                }
+                let Some(doc) = s.multi.document.as_mut() else { continue };
+                doc.mark_saved(&snapshot);
+                s.multi.path = Some(path);
+                s.multi.after = match after_save(pending, doc.is_dirty()) {
+                    AfterSave::Nothing => None,
+                    AfterSave::Run(action) | AfterSave::Ask(action) => Some(action),
+                };
+            }
+            Done::Mixed(result) => {
+                s.multi.mixing = false;
+                if let Err(e) = result {
+                    s.error = Some(e);
+                }
+            }
+        }
+    }
+    let peaks = match (&s.player, s.playhead, s.mode) {
+        (Some(p), Some(_), Mode::Multitrack) => Some(p.meter()),
+        _ => None,
+    };
+    s.multi.meter_tick(peaks);
+    changed
+}
+
+pub fn finish(s: &mut State, tx: &mut Tx) {
+    if let Some(action) = s.multi.after.take() {
+        s.request(action, tx);
+    }
+    s.sync_title(tx);
+}
+
+pub fn on_command(s: &mut State, c: Command, tx: &mut Tx) -> bool {
+    if s.multi.session().is_none() {
+        return false;
+    }
+    match c {
+        Command::Undo => undo(s),
+        Command::Redo => redo(s),
+        Command::Save => save(s, tx),
+        Command::SaveAs => save_as(s, tx),
+        Command::Split => split(s),
+        Command::SelectAll => s.multi.select_all(),
+        _ => return false,
+    }
+    true
+}
+
+pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
+    if s.multi.editing.is_some() && e.key == Key::Escape {
+        s.multi.cancel_edit();
+        return true;
+    }
+    if s.multi.session().is_none() || e.mods.cmd || e.mods.ctrl || e.mods.alt {
+        return false;
+    }
+    let marker = s.marker();
+    match &e.key {
+        Key::Delete if editable(s) => {
+            if s.multi.delete_clip() {
+                sync_player(s);
+            }
+        }
+        Key::Home => s.multi.move_cursor(0),
+        Key::End => {
+            let frames = s.multi.session().map_or(0, |x| x.frames());
+            s.multi.move_cursor(frames);
+        }
+        Key::Text(t) if t == "=" => s.multi.zoom(0.5, marker),
+        Key::Text(t) if t == "-" => s.multi.zoom(2.0, marker),
+        Key::Escape => s.multi.clear_selection(),
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+#[path = "multi_tests.rs"]
+mod tests;

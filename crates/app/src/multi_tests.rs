@@ -1,0 +1,437 @@
+use super::*;
+use fm_studio_engine::{AudioData, Track};
+
+fn peaks(rate: u32, frames: usize) -> Arc<Peaks> {
+    Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(rate, vec![vec![0.5; frames]]))))
+}
+
+fn session(tracks: usize) -> Session {
+    let mut s = Session::empty(NEW_RATE, NEW_CHANNELS);
+    for i in 0..tracks {
+        s.tracks.push(Track::new(format!("Track {}", i + 1)));
+    }
+    s
+}
+
+fn multi(session: Session) -> Multi {
+    let mut m = Multi::new();
+    m.set_session(session, None);
+    m
+}
+
+fn clip(peaks: Arc<Peaks>, at: u64) -> Clip {
+    Clip::whole(peaks, at)
+}
+
+#[test]
+fn a_new_session_document_is_clean() {
+    let m = multi(session(2));
+
+    assert!(!m.is_dirty());
+    assert!(!m.can_undo());
+    assert_eq!(m.name().as_deref(), Some("Untitled Session"));
+}
+
+#[test]
+fn armed_lists_the_armed_tracks_in_order() {
+    let mut s = session(3);
+    s.tracks[0].armed = true;
+    s.tracks[2].armed = true;
+
+    assert_eq!(multi(s).armed(), vec![0, 2]);
+}
+
+#[test]
+fn a_recording_lands_on_every_listed_track_in_one_undo_step() {
+    let mut m = multi(session(3));
+
+    m.record(peaks(NEW_RATE, 100), 50, &[0, 2]);
+
+    let s = m.session().cloned().unwrap_or_else(|| Arc::new(session(0)));
+    assert_eq!(s.tracks[0].clips.iter().filter(|c| c.source.is_some()).map(|c| (c.at, c.len)).collect::<Vec<_>>(), vec![(50, 100)]);
+    assert!(s.tracks[1].clips.is_empty());
+    assert_eq!(s.tracks[2].clips.iter().filter(|c| c.source.is_some()).count(), 1);
+    m.undo();
+    assert!(!m.can_undo());
+    assert!(!m.is_dirty());
+}
+
+#[test]
+fn a_recording_ignores_tracks_that_do_not_exist() {
+    let mut m = multi(session(1));
+
+    m.record(peaks(NEW_RATE, 10), 0, &[4]);
+
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn toggles_flip_one_flag_and_undo_restores_it() {
+    let mut m = multi(session(2));
+
+    m.toggle(1, Toggle::Solo);
+    assert!(m.session().is_some_and(|s| s.tracks[1].solo && !s.tracks[0].solo));
+    m.undo();
+    assert!(m.session().is_some_and(|s| !s.tracks[1].solo));
+}
+
+#[test]
+fn deleting_removes_the_selected_clip_and_clears_the_selection() {
+    let mut s = session(2);
+    s.place(1, clip(peaks(NEW_RATE, 100), 0));
+    let mut m = multi(s);
+    m.selected = Some((1, 0));
+
+    assert!(m.delete_clip());
+
+    assert!(m.session().is_some_and(|s| s.tracks[1].clips.is_empty()));
+    assert_eq!(m.selected, None);
+}
+
+#[test]
+fn deleting_with_no_selected_clip_does_nothing() {
+    let mut m = multi(session(1));
+
+    assert!(!m.delete_clip());
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn undo_drops_a_selected_clip_that_no_longer_exists() {
+    let mut m = multi(session(1));
+    m.record(peaks(NEW_RATE, 10), 0, &[0]);
+    m.selected = Some((0, 0));
+
+    m.undo();
+
+    assert_eq!(m.selected, None);
+}
+
+#[test]
+fn volume_reads_and_writes_in_db() {
+    let mut s = session(1);
+    set_param(&mut s, Param::Volume(0), -6.0);
+
+    assert!((s.tracks[0].gain - 0.501_187).abs() < 1e-5);
+    assert_eq!(get_param(&s, Param::Volume(0)), Some(-6.0));
+}
+
+#[test]
+fn volume_clamps_to_its_range() {
+    let mut s = session(1);
+    set_param(&mut s, Param::Master, 40.0);
+
+    assert_eq!(get_param(&s, Param::Master), Some(MAX_DB));
+}
+
+#[test]
+fn pan_is_stored_as_minus_one_to_one() {
+    let mut s = session(1);
+    set_param(&mut s, Param::Pan(0), -150.0);
+
+    assert_eq!(s.tracks[0].pan, -1.0);
+    assert_eq!(get_param(&s, Param::Pan(0)), Some(-100.0));
+}
+
+#[test]
+fn setting_the_same_value_adds_no_undo_step() {
+    let mut m = multi(session(1));
+
+    m.set_param(Param::Volume(0), 0.0);
+
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn a_mixer_drag_previews_then_commits_once() {
+    let mut m = multi(session(1));
+
+    m.press_param(Param::Volume(0));
+    m.drag_param(-30.0);
+    m.drag_param(-60.0);
+
+    assert!(!m.can_undo());
+    assert_eq!(m.shown().and_then(|s| get_param(s, Param::Volume(0))), Some(-6.0));
+    m.release_param(false);
+    assert!(m.can_undo());
+    assert_eq!(m.session().and_then(|s| get_param(s, Param::Volume(0))), Some(-6.0));
+}
+
+#[test]
+fn a_cancelled_mixer_drag_leaves_the_session_alone() {
+    let mut m = multi(session(1));
+
+    m.press_param(Param::Pan(0));
+    m.drag_param(20.0);
+    m.release_param(true);
+
+    assert!(!m.can_undo());
+    assert_eq!(m.shown().and_then(|s| get_param(s, Param::Pan(0))), Some(0.0));
+}
+
+#[test]
+fn a_typed_value_commits_on_submit() {
+    let mut m = multi(session(1));
+
+    m.begin_edit(Param::Pan(0));
+    m.edit = TextEdit::new("L 25");
+    m.submit_edit();
+
+    assert_eq!(m.session().and_then(|s| get_param(s, Param::Pan(0))), Some(-25.0));
+    assert_eq!(m.editing, None);
+}
+
+#[test]
+fn an_unparsable_typed_value_changes_nothing() {
+    let mut m = multi(session(1));
+
+    m.begin_edit(Param::Volume(0));
+    m.edit = TextEdit::new("loud");
+    m.submit_edit();
+
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn db_labels_carry_a_sign_and_one_decimal() {
+    assert_eq!(db_label(0.0), "0.0 dB");
+    assert_eq!(db_label(2.04), "+2.0 dB");
+    assert_eq!(db_label(-12.25), "-12.3 dB");
+}
+
+#[test]
+fn pan_labels_name_the_side() {
+    assert_eq!(pan_label(0.0), "C");
+    assert_eq!(pan_label(-30.0), "L30");
+    assert_eq!(pan_label(100.0), "R100");
+}
+
+#[test]
+fn db_parses_with_or_without_a_unit() {
+    assert_eq!(parse_db("-3"), Some(-3.0));
+    assert_eq!(parse_db(" -4.5 dB "), Some(-4.5));
+    assert_eq!(parse_db("\u{2212}6"), Some(-6.0));
+    assert_eq!(parse_db("99"), Some(MAX_DB));
+    assert_eq!(parse_db("x"), None);
+}
+
+#[test]
+fn pan_parses_sides_and_signed_numbers() {
+    assert_eq!(parse_pan("C"), Some(0.0));
+    assert_eq!(parse_pan("l40"), Some(-40.0));
+    assert_eq!(parse_pan("R 15"), Some(15.0));
+    assert_eq!(parse_pan("-20"), Some(-20.0));
+    assert_eq!(parse_pan("300"), Some(100.0));
+    assert_eq!(parse_pan("left"), None);
+}
+
+#[test]
+fn meter_maps_minus_sixty_to_zero_db_onto_the_bar() {
+    assert_eq!(meter_frac(0.0), 0.0);
+    assert_eq!(meter_frac(1.0), 1.0);
+    assert!((meter_frac(0.031_622_78) - 0.5).abs() < 1e-4);
+    assert_eq!(meter_frac(2.0), 1.0);
+}
+
+#[test]
+fn an_empty_session_takes_the_first_files_rate() {
+    assert_eq!(rate_for(&session(1), 44_100), Ok(44_100));
+}
+
+#[test]
+fn a_session_with_audio_refuses_another_rate() {
+    let mut s = session(1);
+    s.place(0, clip(peaks(NEW_RATE, 10), 0));
+
+    assert_eq!(rate_for(&s, 44_100), Err(NEW_RATE));
+    assert_eq!(rate_for(&s, NEW_RATE), Ok(NEW_RATE));
+}
+
+#[test]
+fn files_dropped_on_a_track_go_end_to_end_from_the_cursor() {
+    let mut s = session(2);
+
+    let (placed, errors) = arrange(&mut s, 100, Some(1), vec![("a.wav".into(), peaks(NEW_RATE, 50)), ("b.wav".into(), peaks(NEW_RATE, 30))]);
+
+    assert!(placed);
+    assert!(errors.is_empty());
+    let clips: Vec<_> = s.tracks[1].clips.iter().filter(|c| c.source.is_some()).map(|c| (c.at, c.len)).collect();
+    assert_eq!(clips, vec![(100, 50), (150, 30)]);
+}
+
+#[test]
+fn a_file_at_another_rate_is_refused_by_name() {
+    let mut s = session(1);
+    s.place(0, clip(peaks(NEW_RATE, 10), 0));
+
+    let (placed, errors) = arrange(&mut s, 0, Some(0), vec![("talk.wav".into(), peaks(44_100, 10))]);
+
+    assert!(!placed);
+    assert_eq!(errors, vec!["talk.wav is 44100 Hz and the session is 48000 Hz".to_string()]);
+}
+
+#[test]
+fn fade_length_follows_the_pointer_within_the_clip() {
+    let c = clip(peaks(NEW_RATE, 100), 1000);
+
+    assert_eq!(fade_len(&c, Edge::Start, 1030), 30);
+    assert_eq!(fade_len(&c, Edge::Start, 900), 0);
+    assert_eq!(fade_len(&c, Edge::End, 1080), 20);
+    assert_eq!(fade_len(&c, Edge::End, 2000), 0);
+    assert_eq!(fade_len(&c, Edge::Start, 5000), 100);
+}
+
+#[test]
+fn fade_shape_keeps_its_curve_until_the_pointer_leaves_level() {
+    assert_eq!(fade_shape(4.0, false, FadeShape::SCurve), (FadeShape::SCurve, false));
+    assert_eq!(fade_shape(-12.0, false, FadeShape::Linear), (FadeShape::Logarithmic, true));
+    assert_eq!(fade_shape(15.0, false, FadeShape::Linear), (FadeShape::SCurve, true));
+    assert_eq!(fade_shape(2.0, true, FadeShape::SCurve), (FadeShape::Linear, true));
+}
+
+#[test]
+fn a_clip_drag_moves_one_track_per_lane_height() {
+    assert_eq!(target_track(1, 10.0, 76.0, 4), 1);
+    assert_eq!(target_track(1, 40.0, 76.0, 4), 2);
+    assert_eq!(target_track(1, -40.0, 76.0, 4), 0);
+    assert_eq!(target_track(1, 1000.0, 76.0, 4), 3);
+    assert_eq!(target_track(1, -1000.0, 76.0, 4), 0);
+}
+
+#[test]
+fn a_click_on_a_clip_selects_it_without_an_undo_step() {
+    let mut s = session(1);
+    s.place(0, clip(peaks(NEW_RATE, 100), 0));
+    let mut m = multi(s);
+    m.viewport.width = 100.0;
+
+    m.press_lane(0, Some((0, Part::Body)), 10.0);
+    m.drag_lane(11.0, 1.0, 1.0, 76.0);
+    m.release_lane(false);
+
+    assert_eq!(m.selected, Some((0, 0)));
+    assert_eq!(m.cursor, 10);
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn a_drag_on_an_empty_lane_selects_time() {
+    let mut m = multi(session(1));
+    m.viewport.width = 100.0;
+
+    m.press_lane(0, None, 20.0);
+    m.drag_lane(5.0, -15.0, 0.0, 76.0);
+    m.release_lane(false);
+
+    assert_eq!(m.selection, Some(Selection::between(5, 20)));
+    assert_eq!(m.selected, None);
+}
+
+#[test]
+fn mixdown_covers_the_time_selection_or_the_whole_session() {
+    let mut s = session(1);
+    s.place(0, clip(peaks(NEW_RATE, 100), 0));
+
+    assert_eq!(mixdown_span(&s, None), Span::between(0, 100));
+    assert_eq!(mixdown_span(&s, Some(Span::at(40))), Span::between(0, 100));
+    assert_eq!(mixdown_span(&s, Some(Span::between(10, 20))), Span::between(10, 20));
+}
+
+#[test]
+fn the_timeline_reaches_past_the_last_clip() {
+    let mut s = session(1);
+    assert_eq!(extent(&s), u64::from(NEW_RATE) * 30);
+    s.place(0, clip(peaks(NEW_RATE, NEW_RATE as usize * 60), 0));
+    assert_eq!(extent(&s), u64::from(NEW_RATE) * 65);
+}
+
+#[test]
+fn session_paths_gain_the_session_extension() {
+    assert_eq!(with_session_extension(PathBuf::from("a/show")), PathBuf::from("a/show.fmsession"));
+    assert_eq!(with_session_extension(PathBuf::from("a/show.FMSESSION")), PathBuf::from("a/show.FMSESSION"));
+}
+
+fn audio(m: &Multi, track: usize) -> Vec<(u64, u64)> {
+    m.session().map_or_else(Vec::new, |s| s.tracks[track].clips.iter().filter(|c| c.source.is_some()).map(|c| (c.at, c.len)).collect())
+}
+
+fn one_clip(tracks: usize) -> Multi {
+    let mut s = session(tracks);
+    s.place(0, clip(peaks(NEW_RATE, 100), 100));
+    let mut m = multi(s);
+    m.viewport.width = 400.0;
+    m
+}
+
+#[test]
+fn dragging_a_clip_body_moves_it_to_another_track_in_one_step() {
+    let mut m = one_clip(2);
+
+    m.press_lane(0, Some((0, Part::Body)), 150.0);
+    m.drag_lane(170.0, 20.0, 40.0, 76.0);
+    assert!(!m.can_undo());
+    assert_eq!(m.shown().map(|s| s.tracks[1].clips.len()), Some(1));
+    m.drag_lane(200.0, 50.0, 80.0, 76.0);
+    m.release_lane(false);
+
+    assert_eq!(audio(&m, 0), vec![]);
+    assert_eq!(audio(&m, 1), vec![(150, 100)]);
+    assert_eq!(m.selected, Some((1, 0)));
+    m.undo();
+    assert_eq!(audio(&m, 0), vec![(100, 100)]);
+}
+
+#[test]
+fn a_cancelled_clip_drag_changes_nothing() {
+    let mut m = one_clip(2);
+
+    m.press_lane(0, Some((0, Part::Body)), 150.0);
+    m.drag_lane(200.0, 50.0, 80.0, 76.0);
+    m.release_lane(true);
+
+    assert!(!m.can_undo());
+    assert_eq!(audio(&m, 0), vec![(100, 100)]);
+}
+
+#[test]
+fn dragging_an_edge_trims_the_clip() {
+    let mut m = one_clip(2);
+
+    m.press_lane(0, Some((0, Part::End)), 200.0);
+    m.drag_lane(160.0, -40.0, 0.0, 76.0);
+    m.release_lane(false);
+
+    assert_eq!(audio(&m, 0), vec![(100, 60)]);
+}
+
+#[test]
+fn dragging_a_fade_handle_sets_length_and_shape() {
+    let mut m = one_clip(2);
+
+    m.press_lane(0, Some((0, Part::FadeIn)), 104.0);
+    m.drag_lane(130.0, 26.0, -20.0, 76.0);
+    m.release_lane(false);
+
+    let fade = m.session().map(|s| s.tracks[0].clips.iter().find(|c| c.source.is_some()).map(|c| c.fade_in));
+    assert_eq!(fade, Some(Some(Fade { len: 30, shape: FadeShape::Logarithmic })));
+}
+
+#[test]
+fn split_cuts_the_selected_clip_at_the_cursor() {
+    let mut m = one_clip(2);
+    m.selected = Some((0, 0));
+    m.cursor = 140;
+
+    assert!(m.split());
+
+    assert_eq!(audio(&m, 0), vec![(100, 40), (140, 60)]);
+}
+
+#[test]
+fn split_outside_every_clip_adds_no_undo_step() {
+    let mut m = one_clip(2);
+    m.cursor = 10;
+
+    assert!(!m.split());
+    assert!(!m.can_undo());
+}
