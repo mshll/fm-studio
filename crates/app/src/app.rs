@@ -409,10 +409,14 @@ impl State {
             None => false,
         };
         if ready {
+            let landed = self.announce == Some(Announce::Landed);
             self.announce = None;
             let mut out = io::stdout().lock();
             if let Err(e) = writeln!(out, "READY").and_then(|()| out.flush()) {
                 log::warn!("could not announce: {e}");
+            }
+            if landed {
+                std::process::exit(0);
             }
         }
     }
