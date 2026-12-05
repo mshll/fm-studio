@@ -2,11 +2,12 @@ use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name};
 use crate::dialog::{Configure, Dialog, GROUPS, Kind, Param as Field, Values};
 use crate::editor::{Selection, Viewport};
 use crate::keys::Command;
+use crate::plugins;
 use crate::settings::Favorite;
 use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
 use fm_studio_engine::{
     CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, ImportNote, Imported, Marker, NoisePrint, Peaks,
-    RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session, resample, save_session,
+    PluginSlot, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session, resample, save_session,
 };
 use rune::{
     Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, PopupItem, PopupMenu, TextEdit, Tx,
@@ -280,7 +281,11 @@ impl Multi {
         self.session().map(|s| Session::clone(s))
     }
 
-    fn commit(&mut self, next: Session) {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn commit(&mut self, next: Session) {
         let span = self.span();
         let picked = self.picked();
         let Some(doc) = &mut self.document else { return };
@@ -288,6 +293,21 @@ impl Multi {
         self.preview = None;
         self.point = None;
         self.reselect(picked);
+    }
+
+    pub fn amend(&mut self, next: Session) -> bool {
+        let Some(doc) = &mut self.document else { return false };
+        if doc.can_undo() || doc.can_redo() {
+            return false;
+        }
+        *doc = if doc.is_dirty() { Document::unsaved(next) } else { Document::new(next) };
+        true
+    }
+
+    pub fn with_plugin(&self, target: RackTarget, plugin: PluginSlot) -> Option<(Session, u64)> {
+        let mut next = self.edited()?;
+        let id = next.insert_plugin(target, usize::MAX, plugin)?;
+        Some((next, id))
     }
 
     pub fn commit_markers(&mut self, markers: Vec<Marker>) {
@@ -826,7 +846,7 @@ pub fn rack_dialog_cancelled(s: &mut State) {
 }
 
 pub fn runs_live(kind: Kind, has_print: bool) -> bool {
-    kind.is_live() && (kind != Kind::NoiseReduction || has_print)
+    kind.is_live() && kind != Kind::Plugin && (kind != Kind::NoiseReduction || has_print)
 }
 
 pub fn slot_runs(slot: &Slot, rate: u32) -> bool {
@@ -838,7 +858,7 @@ pub fn rack_print(s: &State) -> Option<Arc<NoisePrint>> {
     s.noise_print.clone().filter(|p| p.rate() == rate)
 }
 
-pub fn rack_menu(has_print: bool, favorites: &[Favorite]) -> PopupMenu {
+pub fn rack_menu(has_print: bool, favorites: &[Favorite], plugins: Vec<PopupItem>) -> PopupMenu {
     let menu = GROUPS.iter().fold(PopupMenu::new(), |menu, (title, kinds)| {
         let items: Vec<PopupItem> = kinds
             .iter()
@@ -855,6 +875,7 @@ pub fn rack_menu(has_print: bool, favorites: &[Favorite]) -> PopupMenu {
             .collect();
         if items.is_empty() { menu } else { menu.submenu(*title, PopupMenu::new().items(items)) }
     });
+    let menu = if plugins.is_empty() { menu } else { menu.separator().submenu("Plugins", PopupMenu::new().items(plugins)) };
     if favorites.is_empty() {
         return menu;
     }
@@ -874,6 +895,7 @@ pub fn left_out(kinds: &[Kind]) -> Option<String> {
         .iter()
         .map(|k| match k {
             Kind::NoiseReduction => format!("{} ({NEEDS_PRINT})", k.name()),
+            Kind::Plugin => k.name().to_string(),
             _ => format!("{} (Waveform view only)", k.name()),
         })
         .collect();
@@ -885,7 +907,9 @@ pub fn toggle_rack(s: &mut State, target: RackTarget) {
 }
 
 pub fn rack_pick(s: &mut State, target: RackTarget, id: &str) {
-    if let Some(i) = id.strip_prefix(FAVORITE).and_then(|i| i.parse::<usize>().ok()) {
+    if id.starts_with(plugins::ITEM) {
+        plugins::pick(s, target, id);
+    } else if let Some(i) = id.strip_prefix(FAVORITE).and_then(|i| i.parse::<usize>().ok()) {
         insert_favorite(s, target, i);
     } else if let Some(kind) = Kind::from_id(id) {
         insert_kind(s, target, kind);
@@ -911,7 +935,9 @@ pub fn edit_effect(s: &mut State, target: RackTarget, id: u64) {
     else {
         return;
     };
-    if editable(s) && settings.kind.has_settings() {
+    if editable(s) && settings.kind == Kind::Plugin {
+        plugins::open_window(s, target, id, true);
+    } else if editable(s) && settings.kind.has_settings() {
         open_rack_dialog(s, &settings, Configure::Slot { target, id });
     }
 }
@@ -1280,17 +1306,21 @@ fn spawn(s: &State, job: impl FnOnce() -> Done + Send + 'static) {
     });
 }
 
-fn sync_player(s: &mut State) {
+pub fn sync_player(s: &mut State) {
     if s.mode != Mode::Multitrack {
         return;
     }
     let Some(session) = s.multi.shown().cloned() else { return };
+    if session.slots().any(|(_, x)| x.plugin.is_some()) {
+        s.ensure_player(session.rate);
+    }
     if let Some(p) = s.player.as_mut().filter(|p| p.rate == session.rate) {
         p.set_session(session);
     }
+    plugins::settle(s);
 }
 
-fn editable(s: &State) -> bool {
+pub fn editable(s: &State) -> bool {
     s.multi.session().is_some() && !s.rec.is_recording()
 }
 
@@ -1544,6 +1574,7 @@ pub fn save_as(s: &mut State, tx: &mut Tx) {
 }
 
 fn start_save(s: &mut State, path: PathBuf) {
+    plugins::flush(s);
     let Some(snapshot) = s.multi.session().cloned() else { return };
     s.saving = true;
     s.error = None;
@@ -1572,6 +1603,7 @@ pub fn poll(s: &mut State) -> bool {
                     Ok(session) => {
                         close_rack_dialog(s);
                         s.multi.set_session(session, Some(path));
+                        sync_player(s);
                     }
                     Err(e) => s.error = Some(e),
                 }
@@ -1587,6 +1619,7 @@ pub fn poll(s: &mut State) -> bool {
                         s.multi.set_session(imported.session, None);
                         s.multi.imported = Some(path);
                         s.multi.notes = imported.notes;
+                        sync_player(s);
                     }
                     Err(e) => s.error = Some(e),
                 }

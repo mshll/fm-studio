@@ -1,5 +1,6 @@
 use crate::app::State;
 use crate::multi::{self, Multi};
+use crate::plugins::{self, Status};
 use crate::theme;
 use crate::view::button;
 use fm_studio_engine::{RackTarget, Session, Slot};
@@ -30,11 +31,11 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
         )
         .child(button("rack-close", "Close", true, |s, _| s.multi.rack = None));
     let list = slots.iter().enumerate().fold(col().w_full().gap(2.0), |list, (i, slot)| {
-        list.child(slot_row(target, slot, i, slots.len(), multi::slot_runs(slot, session.rate)))
+        list.child(slot_row(target, slot, i, slots.len(), face(s, slot, session.rate)))
     });
     let print = multi::rack_print(s).is_some();
     let add = button("rack-add", "Add effect", true, move |s: &mut State, tx: &mut Tx| {
-        let menu = multi::rack_menu(print, &s.settings.favorites);
+        let menu = multi::rack_menu(print, &s.settings.favorites, plugins::menu(&s.plugins));
         tx.popup_menu(menu, "rack-add", move |s: &mut State, picked, tx| {
             if let Some(id) = picked {
                 multi::rack_pick(s, target, id);
@@ -54,15 +55,34 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
         .child(row().child(add))
 }
 
-fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, runs: bool) -> El {
+struct Face {
+    name: String,
+    help: Option<String>,
+    runs: bool,
+    opens: bool,
+}
+
+fn face(s: &State, slot: &Slot, rate: u32) -> Face {
+    let Some(plugin) = slot.plugin.as_ref() else {
+        let runs = multi::slot_runs(slot, rate);
+        let help = if runs { "Edit the effect" } else { multi::STALE_PRINT };
+        return Face { name: slot.settings.kind.name().to_string(), help: Some(help.to_string()), runs, opens: true };
+    };
+    let name = plugin.info.name.clone();
+    match s.plugins.status(slot.id, &plugin.info.path) {
+        Some(Status::Failed(why)) => Face { name, help: Some(why.clone()), runs: false, opens: false },
+        Some(Status::Live { editor: false }) => Face { name, help: None, runs: true, opens: false },
+        _ => Face { name, help: Some("Edit the effect".to_string()), runs: true, opens: true },
+    }
+}
+
+fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face) -> El {
     let id = slot.id;
-    let kind = slot.settings.kind;
     let on = !slot.bypass;
-    let help = if runs { "Edit the effect" } else { multi::STALE_PRINT };
     let check = el()
         .key(format!("rack-on-{i}"))
         .role("checkbox")
-        .label(format!("{} on", kind.name()))
+        .label(format!("{} on", face.name))
         .help("Turn the effect on or off")
         .checked(on)
         .w(STEP_W)
@@ -72,22 +92,22 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, runs: bool)
         .keyboard_focus_only()
         .on_press_tx(change(move |m| m.toggle_bypass(target, id)))
         .child(el().w(CHECK).h(CHECK).radius(3.0).border(1.0, theme::INK_DIM).fill(if on { theme::WAVE } else { theme::LANE }));
-    let name = el()
-        .key(format!("rack-slot-{i}"))
-        .role("button")
-        .label(kind.name())
-        .help(help)
-        .grow(1.0)
-        .min_w(0.0)
-        .h(ROW_H)
-        .px(6.0)
-        .items_center()
-        .radius(4.0)
-        .focusable(true)
-        .keyboard_focus_only()
-        .hover_fill(theme::CONTROL_HOVER)
-        .on_press(move |s: &mut State| multi::edit_effect(s, target, id))
-        .child(text(kind.name()).font(theme::LABEL).color(if on && runs { theme::INK } else { theme::INK_DIM }).truncate());
+    let ink = if on && face.runs { theme::INK } else { theme::INK_DIM };
+    let name = el().key(format!("rack-slot-{i}")).label(face.name.clone()).grow(1.0).min_w(0.0).h(ROW_H).px(6.0).items_center().radius(4.0);
+    let name = match face.help {
+        Some(help) => name.help(help),
+        None => name,
+    };
+    let name = if face.opens {
+        name.role("button")
+            .focusable(true)
+            .keyboard_focus_only()
+            .hover_fill(theme::CONTROL_HOVER)
+            .on_press(move |s: &mut State| multi::edit_effect(s, target, id))
+    } else {
+        name
+    };
+    let name = name.child(text(face.name).font(theme::LABEL).color(ink).truncate());
     row()
         .key(format!("rack-row-{i}"))
         .w_full()
