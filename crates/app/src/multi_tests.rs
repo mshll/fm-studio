@@ -452,6 +452,35 @@ fn an_empty_session_takes_the_takes_rate_in_the_takes_undo_step() {
     assert!(!m.can_undo());
 }
 
+fn marked(tracks: usize) -> Session {
+    let mut s = session(tracks);
+    s.markers.push(Marker { id: 1, name: "Break".into(), at: 480_000, len: 48_000 });
+    s
+}
+
+fn marks(m: &Multi) -> Vec<(u64, u64)> {
+    m.session().map_or_else(Vec::new, |s| s.markers.iter().map(|x| (x.at, x.len)).collect())
+}
+
+#[test]
+fn markers_keep_their_time_when_the_first_file_sets_the_rate() {
+    let mut m = multi(marked(0));
+
+    m.place_files(0, None, vec![("a.wav".into(), peaks(44_100, 100))]);
+
+    assert_eq!(m.session().map(|s| s.rate), Some(44_100));
+    assert_eq!(marks(&m), vec![(441_000, 44_100)]);
+}
+
+#[test]
+fn markers_keep_their_time_when_the_first_take_sets_the_rate() {
+    let mut m = multi(marked(1));
+
+    m.record(peaks(44_100, 100), 0, &[0], 0.0).expect("placed");
+
+    assert_eq!(marks(&m), vec![(441_000, 44_100)]);
+}
+
 #[test]
 fn a_session_with_audio_refuses_a_take_at_another_rate() {
     let mut s = session(1);

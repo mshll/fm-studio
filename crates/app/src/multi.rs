@@ -983,6 +983,14 @@ pub fn rescale(frame: u64, from: u32, to: u32) -> u64 {
     u64::try_from(u128::from(frame) * u128::from(to) / u128::from(from)).unwrap_or(u64::MAX)
 }
 
+fn set_rate(session: &mut Session, rate: u32) {
+    for m in &mut session.markers {
+        m.at = rescale(m.at, session.rate, rate);
+        m.len = rescale(m.len, session.rate, rate);
+    }
+    session.rate = rate;
+}
+
 pub fn latency_frames(ms: f64, rate: u32) -> i64 {
     (ms * f64::from(rate) / 1000.0).round() as i64
 }
@@ -1012,7 +1020,7 @@ pub fn place_take(session: &mut Session, take: Arc<Peaks>, at: u64, tracks: &[us
     let at = match rate_for(session, rate) {
         Ok(rate) => {
             let at = rescale(at, session.rate, rate);
-            session.rate = rate;
+            set_rate(session, rate);
             at
         }
         Err(own) => return Err(format!("The take is {rate} Hz and the session is {own} Hz")),
@@ -1203,7 +1211,7 @@ fn arrange(session: &mut Session, at: u64, track: Option<usize>, files: Vec<(Str
         match rate_for(session, rate) {
             Ok(rate) => {
                 next_at = rescale(next_at, session.rate, rate);
-                session.rate = rate;
+                set_rate(session, rate);
             }
             Err(own) => {
                 errors.push(format!("{name} is {rate} Hz and the session is {own} Hz"));
