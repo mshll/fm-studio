@@ -488,3 +488,10 @@ fn a_file_given_at_launch_opens_at_once_with_nothing_unsaved() {
 
     assert_eq!((s.opening.clone(), s.launch.clone()), (Some(missing_wav()), None));
 }
+
+#[test]
+fn stopping_work_to_leave_names_the_leave() {
+    assert_eq!(stop_label(&Pending::Quit), "Stop and Quit");
+    assert_eq!(stop_label(&Pending::Close), "Stop and Quit");
+    assert_eq!(stop_label(&Pending::Update), "Stop and Restart");
+}

@@ -7,7 +7,7 @@ use crate::record::{Rec, Target};
 use crate::spectral::Spectral;
 use crate::recovery::{self, MultiMeta, Recovered, Recovery, TakeMeta, TakeTarget, WaveMeta, Want};
 use crate::settings::{self, Settings};
-use crate::sheet::Sheets;
+use crate::sheet::{self, Sheets};
 use crate::update::{self, Update};
 use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, QuitResponse, TextEdit, Tx, Waker};
 use std::ffi::OsString;
@@ -726,6 +726,9 @@ impl State {
 
     fn may_leave(&mut self, action: Pending, tx: &mut Tx) -> bool {
         self.finish_record();
+        if !self.confirm_stop_work(&action) {
+            return false;
+        }
         let dirty = self.is_dirty() || self.multi.is_dirty();
         let leave = match close_step(self.saving, dirty) {
             CloseStep::Close => true,
@@ -736,9 +739,19 @@ impl State {
             CloseStep::Ask => self.resolve(action, tx),
         };
         if leave {
+            sheet::stop_work(self);
             self.end_recovery();
         }
         leave
+    }
+
+    fn confirm_stop_work(&self, action: &Pending) -> bool {
+        let Some(warning) = sheet::running_work(self) else { return true };
+        let answer = MessageDialog::warning(warning)
+            .button(MessageButton::destructive(stop_label(action)))
+            .button(MessageButton::cancel("Cancel"))
+            .try_show();
+        answer == MessageResult::Clicked(0)
     }
 
     fn run(&mut self, action: Pending, tx: &mut Tx) {
@@ -746,11 +759,13 @@ impl State {
         match action {
             Pending::Close => {
                 self.finish_record();
+                sheet::stop_work(self);
                 self.end_recovery();
                 tx.close_window();
             }
             Pending::Quit => {
                 self.finish_record();
+                sheet::stop_work(self);
                 self.end_recovery();
                 tx.quit();
             }
@@ -762,12 +777,13 @@ impl State {
     }
 
     pub fn request_update(&mut self, tx: &mut Tx) {
-        if update_allowed(self.saving, self.pending.as_ref()) {
+        if update_allowed(self.saving, self.pending.as_ref()) && self.confirm_stop_work(&Pending::Update) {
             self.request(Pending::Update, tx);
         }
     }
 
     fn restart_to_update(&mut self) {
+        sheet::stop_work(self);
         self.stop();
         let Some(update) = &self.update else { return };
         let file = self.opening.as_deref().or(self.doc.as_ref().map(|d| d.path.as_path())).filter(|p| p.is_file());
@@ -1459,6 +1475,13 @@ pub fn after_save(pending: Option<Pending>, dirty: bool) -> AfterSave {
         None => AfterSave::Nothing,
         Some(action) if dirty => AfterSave::Ask(action),
         Some(action) => AfterSave::Run(action),
+    }
+}
+
+pub fn stop_label(action: &Pending) -> &'static str {
+    match action {
+        Pending::Update => "Stop and Restart",
+        _ => "Stop and Quit",
     }
 }
 

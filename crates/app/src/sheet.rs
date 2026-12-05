@@ -13,6 +13,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 pub const FORMATS: [&str; 4] = ["WAV", "MP3", "FLAC", "OGG Vorbis"];
 pub const WAV_DEPTHS: [(&str, WavFormat); 3] =
@@ -147,6 +148,7 @@ pub struct Exporting {
     progress: Arc<Progress<Option<String>>>,
     cancel: Arc<AtomicBool>,
     shown: u32,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Exporting {
@@ -160,6 +162,7 @@ pub struct Running {
     cancel: Arc<AtomicBool>,
     pub at: Option<BatchProgress>,
     pub percent: u32,
+    worker: Option<JoinHandle<()>>,
 }
 
 #[derive(Default)]
@@ -492,28 +495,54 @@ fn start_export(s: &mut State, path: PathBuf) {
     let name = file_name(&path);
     s.sheets.open = None;
     s.error = None;
-    s.sheets.exporting = Some(Exporting { name: name.clone(), progress: progress.clone(), cancel: cancel.clone(), shown: 0 });
     let shared = s.shared.clone();
-    std::thread::spawn(move || {
+    let (reporting, cancelled, named) = (progress.clone(), cancel.clone(), name.clone());
+    let worker = std::thread::spawn(move || {
         let result = catch_unwind(AssertUnwindSafe(|| {
             export(&session, span, &settings, &path, &mut |f| {
-                progress.report(f, &shared);
-                !cancel.load(Ordering::Relaxed)
+                reporting.report(f, &shared);
+                !cancelled.load(Ordering::Relaxed)
             })
         }));
         let error = match result {
             Ok(Ok(())) | Ok(Err(ExportError::Cancelled)) => None,
-            Ok(Err(e)) => Some(format!("{name}: {e}")),
-            Err(_) => Some(format!("{name}: the export stopped unexpectedly")),
+            Ok(Err(e)) => Some(format!("{named}: {e}")),
+            Err(_) => Some(format!("{named}: the export stopped unexpectedly")),
         };
-        progress.finish(error, &shared);
+        reporting.finish(error, &shared);
     });
+    s.sheets.exporting = Some(Exporting { name, progress, cancel, shown: 0, worker: Some(worker) });
 }
 
 pub fn cancel_export(s: &mut State) {
     if let Some(x) = &s.sheets.exporting {
         x.cancel.store(true, Ordering::Relaxed);
     }
+}
+
+pub fn leave_warning(exporting: bool, batch: bool) -> Option<&'static str> {
+    match (exporting, batch) {
+        (true, true) => Some("An export and a batch are still running."),
+        (true, false) => Some("An export is still running."),
+        (false, true) => Some("A batch is still running."),
+        (false, false) => None,
+    }
+}
+
+pub fn running_work(s: &State) -> Option<&'static str> {
+    leave_warning(s.sheets.exporting.is_some(), s.sheets.batch.run.is_some())
+}
+
+pub fn stop_work(s: &mut State) {
+    let export = s.sheets.exporting.as_mut().map(|x| (x.cancel.clone(), x.worker.take()));
+    let batch = s.sheets.batch.run.as_mut().map(|r| (r.cancel.clone(), r.worker.take()));
+    for (cancel, worker) in export.into_iter().chain(batch) {
+        cancel.store(true, Ordering::Relaxed);
+        if let Some(Err(e)) = worker.map(JoinHandle::join) {
+            log::warn!("a background worker panicked: {e:?}");
+        }
+    }
+    poll(s);
 }
 
 pub fn add_files(tx: &mut Tx) {
@@ -594,29 +623,30 @@ pub fn run_batch_sheet(s: &mut State) {
     let cancel = Arc::new(AtomicBool::new(false));
     s.sheets.batch.report = None;
     s.sheets.batch.error = None;
-    s.sheets.batch.run = Some(Running { progress: progress.clone(), cancel: cancel.clone(), at: None, percent: 0 });
     let shared = s.shared.clone();
-    std::thread::spawn(move || {
+    let (reporting, cancelled) = (progress.clone(), cancel.clone());
+    let worker = std::thread::spawn(move || {
         let mut process = |session: Session| {
-            catch_unwind(AssertUnwindSafe(|| recipe.apply(session, &cancel)))
+            catch_unwind(AssertUnwindSafe(|| recipe.apply(session, &cancelled)))
                 .unwrap_or_else(|_| Err(io::Error::other("an effect stopped unexpectedly")))
         };
         let mut moved = |p: BatchProgress| {
-            if let Ok(mut file) = progress.file.lock()
+            if let Ok(mut file) = reporting.file.lock()
                 && file.is_none_or(|f| f.file != p.file)
             {
                 *file = Some(p);
                 shared.wake();
             }
-            progress.report(p.fraction, &shared);
+            reporting.report(p.fraction, &shared);
         };
-        let report = catch_unwind(AssertUnwindSafe(|| run_batch(&settings, &mut process, &mut moved, &cancel)))
+        let report = catch_unwind(AssertUnwindSafe(|| run_batch(&settings, &mut process, &mut moved, &cancelled)))
             .unwrap_or_else(|_| BatchReport {
                 failed: vec![(PathBuf::new(), "the batch stopped unexpectedly".to_string())],
                 ..BatchReport::default()
             });
-        progress.finish(report, &shared);
+        reporting.finish(report, &shared);
     });
+    s.sheets.batch.run = Some(Running { progress, cancel, at: None, percent: 0, worker: Some(worker) });
 }
 
 #[cfg(test)]
