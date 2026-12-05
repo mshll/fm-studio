@@ -129,7 +129,7 @@ pub struct Param {
 }
 
 impl Param {
-    fn new(label: &'static str, unit: &'static str, (min, max, step): (f32, f32, f32), decimals: usize, value: f32) -> Param {
+    pub fn new(label: &'static str, unit: &'static str, (min, max, step): (f32, f32, f32), decimals: usize, value: f32) -> Param {
         Param { label, unit, min, max, step, decimals, value, edit: TextEdit::new(format_value(value, decimals)) }
     }
 
@@ -167,19 +167,34 @@ pub struct Choice {
     pub index: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Configure {
+    Add,
+    Step(usize),
+}
+
 pub struct Dialog {
     pub kind: Kind,
     pub params: Vec<Param>,
     pub choice: Option<Choice>,
     pub bands_on: [bool; EQ_BANDS],
     pub note: Option<String>,
+    pub configure: Option<Configure>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Values {
+    pub kind: Kind,
+    pub values: Vec<f32>,
+    pub choice: usize,
+    pub bands_on: [bool; EQ_BANDS],
 }
 
 const DB: (f32, f32, f32) = (-48.0, 48.0, 0.1);
 
 impl Dialog {
     pub fn new(kind: Kind) -> Dialog {
-        let mut d = Dialog { kind, params: Vec::new(), choice: None, bands_on: [true; EQ_BANDS], note: None };
+        let mut d = Dialog { kind, params: Vec::new(), choice: None, bands_on: [true; EQ_BANDS], note: None, configure: None };
         match kind {
             Kind::Amplify => d.params.push(Param::new("Gain", "dB", DB, 1, 0.0)),
             Kind::Normalize => {
@@ -228,6 +243,19 @@ impl Dialog {
         d
     }
 
+    pub fn configure(values: &Values, configure: Configure) -> Dialog {
+        let mut d = Dialog::new(values.kind);
+        for (p, v) in d.params.iter_mut().zip(&values.values) {
+            p.set(*v);
+        }
+        if let Some(c) = &mut d.choice {
+            c.index = values.choice.min(c.options.len().saturating_sub(1));
+        }
+        d.bands_on = values.bands_on;
+        d.configure = Some(configure);
+        d
+    }
+
     pub fn shown(&self) -> Vec<usize> {
         match (self.kind, &self.choice) {
             (Kind::Normalize, Some(c)) => vec![c.index.min(1)],
@@ -235,12 +263,45 @@ impl Dialog {
         }
     }
 
-    fn value(&self, i: usize) -> f32 {
-        self.params.get(i).map_or(0.0, Param::current)
+    pub fn values(&self) -> Values {
+        Values {
+            kind: self.kind,
+            values: self.params.iter().map(Param::current).collect(),
+            choice: self.choice.as_ref().map_or(0, |c| c.index),
+            bands_on: self.bands_on,
+        }
     }
 
-    fn choice_index(&self) -> usize {
-        self.choice.as_ref().map_or(0, |c| c.index)
+    pub fn apply_work(&self, print: Option<Arc<NoisePrint>>) -> Option<Work> {
+        self.values().work(print)
+    }
+
+    pub fn preview_work(&self, print: Option<Arc<NoisePrint>>, rate: u32) -> Option<Work> {
+        let max = fx::PREVIEW_SECONDS * u64::from(rate);
+        let values = self.values();
+        let target = values.target();
+        let mut effect = match target {
+            Some(_) => None,
+            None => Some(values.effect(print)?),
+        };
+        Some(Box::new(move |session, span| {
+            let rendered = match (target, effect.as_mut()) {
+                (Some(target), _) => preview(session, span, &mut measured(session, span, target)?, max)?,
+                (None, Some(effect)) => preview(session, span, effect.as_mut(), max)?,
+                (None, None) => return Err(std::io::Error::other("nothing to preview")),
+            };
+            Ok(Outcome::Preview(rendered))
+        }))
+    }
+}
+
+impl Values {
+    pub fn of(kind: Kind) -> Values {
+        Dialog::new(kind).values()
+    }
+
+    fn value(&self, i: usize) -> f32 {
+        self.values.get(i).copied().unwrap_or(0.0)
     }
 
     pub fn eq(&self) -> Eq {
@@ -255,7 +316,7 @@ impl Dialog {
     }
 
     fn shape(&self) -> FadeShape {
-        SHAPES.get(self.choice_index()).map_or(FadeShape::Linear, |(_, s)| *s)
+        SHAPES.get(self.choice).map_or(FadeShape::Linear, |(_, s)| *s)
     }
 
     pub fn effect(&self, print: Option<Arc<NoisePrint>>) -> Option<Box<dyn Effect>> {
@@ -289,7 +350,7 @@ impl Dialog {
             }
             Kind::Hum => {
                 let mut h = HumRemoval::default();
-                h.mains = if self.choice_index() == 1 { Mains::Hz60 } else { Mains::Hz50 };
+                h.mains = if self.choice == 1 { Mains::Hz60 } else { Mains::Hz50 };
                 h.harmonics = self.value(0).round() as usize;
                 h.q = self.value(1);
                 Box::new(h)
@@ -300,13 +361,16 @@ impl Dialog {
     }
 
     pub fn target(&self) -> Option<NormalizeTarget> {
-        (self.kind == Kind::Normalize).then(|| match self.choice_index() {
+        (self.kind == Kind::Normalize).then(|| match self.choice {
             1 => NormalizeTarget::Loudness(self.value(1)),
             _ => NormalizeTarget::Peak(self.value(0)),
         })
     }
 
-    pub fn apply_work(&self, print: Option<Arc<NoisePrint>>) -> Option<Work> {
+    pub fn work(&self, print: Option<Arc<NoisePrint>>) -> Option<Work> {
+        if !self.kind.has_dialog() {
+            return self.kind.work().filter(|_| self.kind != Kind::CapturePrint);
+        }
         if let Some(target) = self.target() {
             return Some(fx::edit(move |session, span| {
                 let mut amp = measured(session, span, target)?;
@@ -315,23 +379,6 @@ impl Dialog {
         }
         let mut effect = self.effect(print)?;
         Some(fx::edit(move |session, span| apply(session, span, effect.as_mut())))
-    }
-
-    pub fn preview_work(&self, print: Option<Arc<NoisePrint>>, rate: u32) -> Option<Work> {
-        let max = fx::PREVIEW_SECONDS * u64::from(rate);
-        let target = self.target();
-        let mut effect = match target {
-            Some(_) => None,
-            None => Some(self.effect(print)?),
-        };
-        Some(Box::new(move |session, span| {
-            let rendered = match (target, effect.as_mut()) {
-                (Some(target), _) => preview(session, span, &mut measured(session, span, target)?, max)?,
-                (None, Some(effect)) => preview(session, span, effect.as_mut(), max)?,
-                (None, None) => return Err(std::io::Error::other("nothing to preview")),
-            };
-            Ok(Outcome::Preview(rendered))
-        }))
     }
 }
 

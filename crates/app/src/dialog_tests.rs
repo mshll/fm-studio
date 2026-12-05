@@ -52,12 +52,12 @@ fn a_param_keeps_its_last_value_when_the_text_is_not_a_number() {
 fn normalize_shows_only_the_field_of_the_chosen_target() {
     let mut d = Dialog::new(Kind::Normalize);
     assert_eq!(d.shown(), vec![0]);
-    assert_eq!(d.target(), Some(NormalizeTarget::Peak(-1.0)));
+    assert_eq!(d.values().target(), Some(NormalizeTarget::Peak(-1.0)));
     if let Some(c) = &mut d.choice {
         c.index = 1;
     }
     assert_eq!(d.shown(), vec![1]);
-    assert_eq!(d.target(), Some(NormalizeTarget::Loudness(-23.0)));
+    assert_eq!(d.values().target(), Some(NormalizeTarget::Loudness(-23.0)));
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn the_eq_dialog_reads_each_band_from_its_three_fields() {
     let mut d = Dialog::new(Kind::Eq);
     d.params[4].set(-6.0);
     d.bands_on[2] = false;
-    let eq = d.eq();
+    let eq = d.values().eq();
     assert_eq!(eq.bands[1].gain_db, -6.0);
     assert_eq!(eq.bands[1].freq, 250.0);
     assert!(!eq.bands[2].enabled);
@@ -73,7 +73,7 @@ fn the_eq_dialog_reads_each_band_from_its_three_fields() {
 
 #[test]
 fn noise_reduction_needs_a_print() {
-    assert!(Dialog::new(Kind::NoiseReduction).effect(None).is_none());
+    assert!(Values::of(Kind::NoiseReduction).effect(None).is_none());
 }
 
 #[test]
@@ -102,4 +102,58 @@ fn normalizing_silence_asks_for_a_louder_range() {
     let span = Span::between(0, 48_000);
     let job = fx::Job { generation: 1, doc: 1, base: Arc::new(session), span, name: "Normalize".into(), work };
     assert_eq!(job.run().result.err(), Some("Normalize failed: select a longer or louder range".to_string()));
+}
+
+fn tone() -> Session {
+    let wave: Vec<f32> = (0..48_000).map(|i| 0.25 * (i as f32 * 0.05).sin()).collect();
+    Session::single(Arc::new(fm_studio_engine::Peaks::build(Arc::new(fm_studio_engine::AudioData::from_vecs(48_000, vec![wave])))), "Tone")
+}
+
+fn edited(values: &Values, session: &Session) -> Session {
+    let span = Span::between(0, session.frames());
+    match values.work(None).expect("work")(session, span).expect("runs") {
+        Outcome::Edit(next, _) => next,
+        _ => panic!("an edit"),
+    }
+}
+
+#[test]
+fn a_configured_dialog_shows_the_values_it_was_given() {
+    let mut d = Dialog::new(Kind::Hum);
+    d.params[0].set(3.0);
+    if let Some(c) = &mut d.choice {
+        c.index = 1;
+    }
+    let values = d.values();
+    let again = Dialog::configure(&values, Configure::Step(2));
+    assert_eq!(again.values(), values);
+    assert_eq!(again.configure, Some(Configure::Step(2)));
+}
+
+#[test]
+fn values_build_a_fresh_edit_for_every_effect_a_batch_can_run() {
+    let session = tone();
+    let kinds = GROUPS.iter().flat_map(|(_, kinds)| kinds.iter().copied());
+    for kind in kinds.filter(|k| !matches!(k, Kind::CapturePrint | Kind::Silence | Kind::NoiseReduction)) {
+        let values = Values::of(kind);
+        assert_eq!(edited(&values, &session).frames(), session.frames(), "{kind:?}");
+        assert_eq!(edited(&values, &session).frames(), session.frames(), "{kind:?} again");
+    }
+}
+
+#[test]
+fn amplify_values_change_the_level_by_their_gain() {
+    let session = tone();
+    let mut d = Dialog::new(Kind::Amplify);
+    d.params[0].edit.replace_text("-6");
+    let next = edited(&d.values(), &session);
+    let peak = |s: &Session| fm_studio_engine::peak_db(s, Span::between(0, s.frames()));
+    assert!((peak(&next) - peak(&session) + 6.0).abs() < 0.05);
+}
+
+#[test]
+fn capture_and_silence_have_no_batch_work() {
+    assert!(Values::of(Kind::CapturePrint).work(None).is_none());
+    assert!(Values::of(Kind::Silence).work(None).is_none());
+    assert!(Values::of(Kind::NoiseReduction).work(None).is_none());
 }
