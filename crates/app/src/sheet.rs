@@ -428,6 +428,9 @@ pub fn open_batch(s: &mut State) {
 }
 
 pub fn open_preferences(s: &mut State) {
+    if s.rec.is_recording() {
+        return;
+    }
     let extra = s.latency_report().extra_ms;
     s.sheets.extra.set(extra as f32);
     s.sheets.open = Some(Open::Preferences);
