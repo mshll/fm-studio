@@ -141,8 +141,8 @@ pub fn toolbar(s: &State, shown: Shown) -> El {
     let mut bar = row()
         .gap(4.0)
         .items_center()
-        .child(tip(button("add-files", "Add files", !s.rec.is_recording(), |_, tx| multi::add_dialog(tx)), "Add audio files", None))
-        .child(tip(button("add-track", "Add track", has, |s, _| multi::add_track(s)), "Add a track", None))
+        .child(button("add-files", "Add files", !s.rec.is_recording(), |_, tx| multi::add_dialog(tx)))
+        .child(button("add-track", "Add track", has, |s, _| multi::add_track(s)))
         .child(shortcut_tip(button("split", "Split", frames > 0, |s, _| multi::split(s)), "mod+k"));
     if shown.mixdown {
         let mixdown = button("mixdown", "Mixdown", sheet::can_export(s), |s, _| sheet::open_export(s));

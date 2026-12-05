@@ -1,7 +1,7 @@
 use crate::app::State;
 use crate::multi::{self, Multi};
 use crate::theme;
-use crate::view::{button, tip};
+use crate::view::button;
 use fm_studio_engine::{RackTarget, Session, Slot};
 use rune::{El, Tx, col, el, row, text};
 
@@ -28,7 +28,7 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
                 .child(text(name).font(theme::TITLE).color(theme::INK).truncate())
                 .child(text("Effects Rack").font(theme::LABEL).color(theme::INK_DIM)),
         )
-        .child(tip(button("rack-close", "Close", true, |s, _| s.multi.rack = None), "Close the rack", None));
+        .child(button("rack-close", "Close", true, |s, _| s.multi.rack = None));
     let list = slots.iter().enumerate().fold(col().w_full().gap(2.0), |list, (i, slot)| {
         list.child(slot_row(target, slot, i, slots.len(), multi::slot_runs(slot, session.rate)))
     });
@@ -42,7 +42,6 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
             }
         });
     });
-    let add = tip(add, "Add an effect", None);
     col()
         .key("rack")
         .w(RACK_W)
