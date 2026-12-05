@@ -435,3 +435,51 @@ fn split_outside_every_clip_adds_no_undo_step() {
     assert!(!m.split());
     assert!(!m.can_undo());
 }
+
+#[test]
+fn an_empty_session_takes_the_recording_rate_in_one_undo_step() {
+    let mut m = multi(session(1));
+
+    assert!(m.set_rate_if_empty(44_100));
+
+    assert_eq!(m.session().map(|s| s.rate), Some(44_100));
+    assert!(m.can_undo());
+}
+
+#[test]
+fn the_same_rate_adds_no_undo_step() {
+    let mut m = multi(session(1));
+
+    assert!(m.set_rate_if_empty(NEW_RATE));
+
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn a_session_with_audio_keeps_its_rate() {
+    let mut s = session(1);
+    s.place(0, clip(peaks(NEW_RATE, 10), 0));
+    let mut m = multi(s);
+
+    assert!(!m.set_rate_if_empty(44_100));
+
+    assert_eq!(m.session().map(|s| s.rate), Some(NEW_RATE));
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn no_session_takes_no_rate() {
+    assert!(!Multi::new().set_rate_if_empty(44_100));
+}
+
+#[test]
+fn a_pending_open_or_add_is_busy() {
+    let mut m = Multi::new();
+    assert!(!m.busy());
+
+    m.opening = Some(PathBuf::from("a.fmsession"));
+    assert!(m.busy());
+    m.opening = None;
+    m.adding = 1;
+    assert!(m.busy());
+}
