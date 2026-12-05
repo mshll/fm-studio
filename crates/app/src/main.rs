@@ -4,14 +4,19 @@
 mod app;
 #[cfg(windows)]
 mod assoc;
+mod dialog;
 mod editor;
 mod keys;
+mod multi;
+mod multi_view;
+mod record;
+mod scenes;
 mod theme;
 mod update;
 mod view;
 mod wave;
 
-use app::{Pending, State};
+use app::{Mode, Pending, State};
 use keys::Command;
 use rune::{App, AppSpec, Chrome, CloseResponse, Key, KeyEvent, LaunchArgs, QuitResponse, Tx, Waker};
 use std::path::PathBuf;
@@ -44,7 +49,8 @@ fn setup(s: &mut State, waker: Waker) {
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
-    s.poll(tx)
+    let changed = s.poll(tx);
+    multi::poll(s) || changed
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -57,11 +63,16 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(command) = keys::command(e) else {
-        return s.doc.is_some() && handle_plain_key(s, e);
+        return handle_plain_key(s, e, tx);
     };
+    if s.mode == Mode::Multitrack && multi::on_command(s, command, tx) {
+        return true;
+    }
     match command {
         Command::Open => view::open_dialog(tx),
+        Command::NewFile => multi::new_session(s),
         Command::SelectAll => s.select_all(),
+        Command::Split => return false,
         _ if s.doc.is_none() => return false,
         Command::Cut => s.cut(),
         Command::Copy => s.copy(),
@@ -76,9 +87,17 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn handle_plain_key(s: &mut State, e: &KeyEvent) -> bool {
+fn handle_plain_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     match &e.key {
+        Key::Text(t) if t == "8" => s.set_mode(Mode::Waveform),
+        Key::Text(t) if t == "9" => s.set_mode(Mode::Multitrack),
+        Key::Escape if s.dialog.is_some() => s.dialog = None,
+        _ if s.mode == Mode::Multitrack && multi::on_key(s, e) => {}
+        _ if s.doc.is_none() && s.mode == Mode::Waveform => return false,
+        Key::Text(t) if t == " " && e.mods.shift => s.toggle_record(tx),
         Key::Text(t) if t == " " => s.toggle_play(),
+        Key::Text(t) if t.eq_ignore_ascii_case("p") && e.mods.shift => {}
+        _ if s.mode == Mode::Multitrack => return false,
         Key::Text(t) if t == "=" => s.zoom(0.5),
         Key::Text(t) if t == "-" => s.zoom(2.0),
         Key::Home => s.move_cursor(0),
@@ -109,6 +128,7 @@ fn main() {
     if !rune::single_instance(INSTANCE_ID) {
         return;
     }
+    std::thread::spawn(fm_studio_engine::sweep_cache);
     #[cfg(windows)]
     rune::set_app_icon_resource(1);
     let app = App::new(AppSpec::<State> {
@@ -116,6 +136,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
+        scenes: scenes::SCENES,
         ..AppSpec::new("FM Studio", (1280.0, 760.0), init, view::view)
     })
     .chrome(Chrome { full_size_content: false, ..Chrome::DEFAULT })

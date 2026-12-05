@@ -1,4 +1,7 @@
+use crate::dialog::Dialog;
 use crate::editor::{Selection, Viewport, timecode};
+use crate::multi::{self, Multi};
+use crate::record::Rec;
 use crate::update::{self, Update};
 use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, QuitResponse, Tx, Waker};
 use std::ffi::OsString;
@@ -6,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use fm_studio_engine::{Clipboard, Document, Output, Peaks, Player, Session, Span, WavFormat};
+use fm_studio_engine::{Clipboard, Document, NoisePrint, Output, Peaks, Player, Session, Span, WavFormat};
 
 const UPDATE_DELAY: Duration = Duration::from_secs(3);
 
@@ -77,6 +80,18 @@ enum Answer {
     Cancel,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Waveform,
+    Multitrack,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioMode {
+    Device,
+    Simulated,
+}
+
 pub struct State {
     pub doc: Option<Doc>,
     pub viewport: Viewport,
@@ -94,6 +109,12 @@ pub struct State {
     pub shared: Arc<Shared>,
     pub live_marker: Live<[f32; 2]>,
     pub live_time: LiveText,
+    pub mode: Mode,
+    pub audio: AudioMode,
+    pub multi: Multi,
+    pub rec: Rec,
+    pub dialog: Option<Dialog>,
+    pub noise_print: Option<Arc<NoisePrint>>,
     title: String,
     next_id: u64,
 }
@@ -117,6 +138,12 @@ impl State {
             shared: Arc::new(Shared::default()),
             live_marker: Live::new([0.0, 0.0]),
             live_time: LiveText::new(timecode(0, 1)),
+            mode: Mode::Waveform,
+            audio: if rune::is_headless() { AudioMode::Simulated } else { AudioMode::Device },
+            multi: Multi::new(),
+            rec: Rec::new(),
+            dialog: None,
+            noise_print: None,
             title: title(None),
             next_id: 0,
         }
@@ -131,7 +158,7 @@ impl State {
     }
 
     fn ready(&self) -> Option<&Doc> {
-        self.doc.as_ref().filter(|_| self.opening.is_none())
+        self.doc.as_ref().filter(|_| self.opening.is_none() && !self.rec.is_recording())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -164,6 +191,11 @@ impl State {
 
     pub fn open(&mut self, path: PathBuf) {
         self.stop();
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fmsession")) {
+            self.set_mode(Mode::Multitrack);
+            multi::open_session(self, path);
+            return;
+        }
         self.opening = Some(path.clone());
         self.error = None;
         let shared = self.shared.clone();
@@ -204,13 +236,14 @@ impl State {
             self.sync_title(tx);
         }
         if let (Some(player), Some(_)) = (&self.player, self.playhead) {
-            let frames = self.frames();
+            let frames = self.view_frames();
             if player.is_playing() {
                 let at = player.position().min(frames);
                 self.playhead = Some(at);
-                let before = self.viewport.start;
-                self.viewport.reveal(at, frames);
-                changed |= self.viewport.start != before;
+                let viewport = self.view_mut();
+                let before = viewport.start;
+                viewport.reveal(at, frames);
+                changed |= viewport.start != before;
             } else {
                 self.finish_playback();
                 changed = true;
@@ -225,7 +258,11 @@ impl State {
     }
 
     pub fn sync_title(&mut self, tx: &mut Tx) {
-        let next = title(self.doc.as_ref().map(|d| (d.name.as_str(), d.document.is_dirty())));
+        let session = self.multi.name();
+        let next = title(match self.mode {
+            Mode::Waveform => self.doc.as_ref().map(|d| (d.name.as_str(), d.document.is_dirty())),
+            Mode::Multitrack => session.as_deref().map(|name| (name, self.multi.is_dirty())),
+        });
         if next != self.title {
             tx.set_title(next.clone());
             self.title = next;
@@ -233,26 +270,62 @@ impl State {
     }
 
     pub fn marker(&self) -> u64 {
-        self.playhead.unwrap_or(self.cursor)
+        self.playhead.unwrap_or(match self.mode {
+            Mode::Waveform => self.cursor,
+            Mode::Multitrack => self.multi.cursor,
+        })
     }
 
     pub fn sync_live(&self) {
-        let x = self.viewport.x_of(self.marker() as f64);
-        self.live_marker.set([if (0.0..=self.viewport.width).contains(&x) { x } else { -10.0 }, 0.0]);
-        let rate = self.doc.as_ref().map_or(1, Doc::rate);
+        let (viewport, rate) = match self.mode {
+            Mode::Waveform => (&self.viewport, self.doc.as_ref().map_or(1, Doc::rate)),
+            Mode::Multitrack => (&self.multi.viewport, self.multi.session().map_or(1, |s| s.rate)),
+        };
+        let x = viewport.x_of(self.marker() as f64);
+        self.live_marker.set([if (0.0..=viewport.width).contains(&x) { x } else { -10.0 }, 0.0]);
         self.live_time.set(timecode(self.marker(), rate));
+    }
+
+    fn view_frames(&self) -> u64 {
+        match self.mode {
+            Mode::Waveform => self.frames(),
+            Mode::Multitrack => self.multi.session().map_or(0, |s| s.frames()),
+        }
+    }
+
+    fn view_mut(&mut self) -> &mut Viewport {
+        match self.mode {
+            Mode::Waveform => &mut self.viewport,
+            Mode::Multitrack => &mut self.multi.viewport,
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+    }
+
+    pub fn ensure_player(&mut self, rate: u32) {
+        if self.player.as_ref().is_some_and(|p| p.rate == rate) {
+            return;
+        }
+        self.player = None;
+        let output = match self.audio {
+            AudioMode::Device => Output::Device,
+            AudioMode::Simulated => Output::Null,
+        };
+        match Player::open(rate, output) {
+            Ok(p) => self.player = Some(p),
+            Err(e) => self.error = Some(e.to_string()),
+        }
     }
 
     fn set_doc(&mut self, opened: Opened) {
         let name = file_name(&opened.path);
         let session = Session::single(opened.peaks, name.clone());
         let rate = session.rate;
-        if self.player.as_ref().is_none_or(|p| p.rate != rate) {
-            self.player = None;
-            match Player::open(rate, Output::Device) {
-                Ok(p) => self.player = Some(p),
-                Err(e) => self.error = Some(e.to_string()),
-            }
+        self.ensure_player(rate);
+        if self.noise_print.as_ref().is_some_and(|p| p.rate() != rate) {
+            self.noise_print = None;
         }
         let document = Document::new(session);
         if let Some(p) = &mut self.player {
@@ -528,13 +601,26 @@ impl State {
             self.stop();
             return;
         }
-        let from = self.selection.map_or(self.cursor, |s| s.start);
-        let from = if from >= self.frames() { 0 } else { from };
+        let (session, from) = match self.mode {
+            Mode::Waveform => match &self.doc {
+                Some(doc) => (doc.session().clone(), self.selection.map_or(self.cursor, |s| s.start)),
+                None => return,
+            },
+            Mode::Multitrack => match self.multi.session() {
+                Some(session) => (session.clone(), self.multi.selection.map_or(self.multi.cursor, |s| s.start)),
+                None => return,
+            },
+        };
+        let from = if from >= session.frames() { 0 } else { from };
+        self.ensure_player(session.rate);
         let Some(player) = &mut self.player else { return };
+        player.set_session(session);
         player.play(from);
         self.playhead = Some(from);
         self.shared.ticking.store(true, Ordering::Relaxed);
     }
+
+    pub fn toggle_record(&mut self, _tx: &mut Tx) {}
 
     pub fn stop(&mut self) {
         if let Some(p) = &mut self.player {
