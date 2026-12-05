@@ -7,6 +7,7 @@ Run from the repo root:
 The icon is a master SVG (`<stem>.svg`, 256 viewBox) plus optional hand-tuned
 small drawings `<stem>-<n>.svg`, each on its own n x n pixel grid. A size s renders
 from the variant with n == s, else the smallest variant with n > s, else the master.
+The .icns renders from `<stem>-macos.svg`, which places the tile on Apple's 824/1024 grid.
 """
 
 import io
@@ -19,6 +20,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[3]
 MASTER = ROOT / "fm-studio.svg"
+MACOS = ROOT / "fm-studio-macos.svg"
 ICO = ROOT.parent / "fm-studio.ico"
 ICNS = ROOT.parent / "fm-studio.icns"
 PNG = ROOT.parent / "fm-studio.png"
@@ -110,7 +112,7 @@ def write_png(master: Path, out: Path) -> None:
 def main() -> None:
     write_ico(MASTER, ICO)
     print("ico", ICO.relative_to(REPO))
-    write_icns(MASTER, ICNS)
+    write_icns(MACOS, ICNS)
     print("icns", ICNS.relative_to(REPO))
     write_png(MASTER, PNG)
     print("png", PNG.relative_to(REPO))
