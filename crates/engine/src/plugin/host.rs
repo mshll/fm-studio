@@ -289,9 +289,11 @@ impl Handler {
         }
     }
 
-    pub(super) fn resend(&self) {
+    pub(super) fn resend(&self) -> bool {
         let epoch = self.epoch.load(Ordering::Relaxed);
-        self.outbox().resend(epoch);
+        let mut outbox = self.outbox();
+        outbox.resend(epoch);
+        !outbox.overflow.is_empty() || outbox.producer.slots() < outbox.producer.buffer().capacity()
     }
 
     pub(super) fn discard(&self) {
