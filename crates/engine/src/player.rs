@@ -540,7 +540,7 @@ pub struct Player {
     // WARNING: declared after `_stream` so the audio thread never drops the last reference to a plugin.
     plugins: Vec<LivePlugin>,
     retired: Vec<LivePlugin>,
-    failed: Vec<(u64, PathBuf)>,
+    failed: Vec<(u64, PathBuf, PluginError)>,
     blocked: Vec<PathBuf>,
     marker: Option<PathBuf>,
     events: Vec<PluginEvent>,
@@ -717,24 +717,40 @@ impl Player {
             .into_iter()
             .partition(|live| wanted.iter().any(|(s, p)| live.serves(s, p, rate, width)));
         let mut changed = !gone.is_empty();
-        self.retired.extend(gone.into_iter().map(|mut live| {
-            live.control.close_editor();
-            live
-        }));
+        self.retire(gone);
         self.plugins = kept;
-        self.failed.retain(|(id, bundle)| wanted.iter().any(|(s, p)| s.id == *id && p.info.path == *bundle));
+        self.failed.retain(|(id, bundle, error)| {
+            wanted.iter().any(|(s, p)| s.id == *id && p.info.path == *bundle)
+                && !(matches!(error, PluginError::Missing(_)) && bundle.exists())
+        });
         for (slot, plugin) in wanted {
-            if let Some(live) = self.plugins.iter_mut().find(|p| p.slot == slot.id) {
-                if live.control.last_state() != Some(&plugin.state)
-                    && let Err(e) = live.control.set_state(&plugin.state)
+            if let Some(at) = self.plugins.iter().position(|p| p.slot == slot.id) {
+                let control = &mut self.plugins[at].control;
+                if control.last_state() != Some(&plugin.state)
+                    && let Err(error) = control.set_state(&plugin.state)
                 {
-                    log::warn!("{}: {e}", plugin.info.name);
+                    let refused = self.plugins.remove(at);
+                    self.retire(vec![refused]);
+                    self.fail(slot.id, &plugin.info, error);
+                    changed = true;
                 }
-            } else if !self.failed.iter().any(|(id, bundle)| *id == slot.id && *bundle == plugin.info.path) {
+            } else if !self.failed.iter().any(|(id, bundle, _)| *id == slot.id && *bundle == plugin.info.path) {
                 changed |= self.load(slot.id, plugin, rate, width);
             }
         }
         changed
+    }
+
+    fn retire(&mut self, gone: Vec<LivePlugin>) {
+        self.retired.extend(gone.into_iter().map(|mut live| {
+            live.control.close_editor();
+            live
+        }));
+    }
+
+    fn fail(&mut self, slot: u64, info: &PluginInfo, error: PluginError) {
+        self.failed.push((slot, info.path.clone(), error.clone()));
+        self.events.push(PluginEvent::Failed { slot, name: info.name.clone(), error });
     }
 
     fn load(&mut self, slot: u64, plugin: &PluginSlot, rate: u32, width: usize) -> bool {
@@ -744,17 +760,14 @@ impl Player {
         } else {
             marked(self.marker.as_deref(), &info.path, || {
                 let mut loaded = Plugin::load(&info.path, &info.class_id, ProcessMode::Realtime, rate, width, MAX_BLOCK)?;
-                if let Err(e) = loaded.set_state(&plugin.state) {
-                    log::warn!("{}: {e}", info.name);
-                }
+                loaded.set_state(&plugin.state)?;
                 Ok(loaded)
             })
         };
         let loaded = match loaded {
             Ok(loaded) => loaded,
             Err(error) => {
-                self.failed.push((slot, info.path.clone()));
-                self.events.push(PluginEvent::Failed { slot, name: info.name.clone(), error });
+                self.fail(slot, info, error);
                 return false;
             }
         };
@@ -780,7 +793,7 @@ impl Player {
     }
 
     pub fn set_blocked(&mut self, bundles: Vec<PathBuf>) {
-        self.failed.retain(|(_, bundle)| !self.blocked.contains(bundle) || bundles.contains(bundle));
+        self.failed.retain(|(_, bundle, _)| !self.blocked.contains(bundle) || bundles.contains(bundle));
         self.blocked = bundles;
     }
 
