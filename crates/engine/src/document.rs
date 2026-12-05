@@ -5,13 +5,17 @@ pub struct Document {
     session: Arc<Session>,
     past: Vec<(Arc<Session>, Span)>,
     future: Vec<(Arc<Session>, Span)>,
-    saved: Arc<Session>,
+    saved: Option<Arc<Session>>,
 }
 
 impl Document {
     pub fn new(session: Session) -> Document {
         let session = Arc::new(session);
-        Document { saved: session.clone(), session, past: Vec::new(), future: Vec::new() }
+        Document { saved: Some(session.clone()), session, past: Vec::new(), future: Vec::new() }
+    }
+
+    pub fn unsaved(session: Session) -> Document {
+        Document { saved: None, session: Arc::new(session), past: Vec::new(), future: Vec::new() }
     }
 
     pub fn session(&self) -> &Arc<Session> {
@@ -45,11 +49,11 @@ impl Document {
     }
 
     pub fn is_dirty(&self) -> bool {
-        !Arc::ptr_eq(&self.session, &self.saved)
+        self.saved.as_ref().is_none_or(|saved| !Arc::ptr_eq(&self.session, saved))
     }
 
     pub fn mark_saved(&mut self, saved: &Arc<Session>) {
-        self.saved = saved.clone();
+        self.saved = Some(saved.clone());
     }
 }
 
