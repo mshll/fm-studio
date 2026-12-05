@@ -14,6 +14,7 @@ const VERSION: u32 = 2;
 const MAX_CHANNELS: usize = 32;
 pub(crate) const MAX_RATE: u32 = 768_000;
 pub(crate) const MAX_FRAMES: u64 = 1 << 40;
+pub(crate) const MAX_ID: u64 = 1 << 53;
 
 #[derive(Debug)]
 pub enum SessionError {
@@ -54,6 +55,8 @@ struct SessionJson {
     tracks: Vec<TrackJson>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     markers: Vec<MarkerJson>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    last_slot_id: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,6 +146,10 @@ impl FadeJson {
     }
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 fn unity_db() -> Option<f32> {
     Some(0.0)
 }
@@ -184,7 +191,10 @@ fn rack(slots: Vec<SlotJson>, owner: &str) -> Result<Rack, SessionError> {
         .into_iter()
         .map(|s| {
             let print = s.print.map(|p| NoisePrint::from_parts(p.rate, p.power).map(Arc::new));
-            if print.as_ref().is_some_and(Option::is_none) || s.effect.values.iter().any(|v| !v.is_finite()) {
+            if s.id > MAX_ID
+                || print.as_ref().is_some_and(Option::is_none)
+                || s.effect.values.iter().any(|v| !v.is_finite())
+            {
                 return Err(SessionError::Parse(format!("an effect on {owner} is damaged")));
             }
             Ok(Slot { id: s.id, settings: s.effect, bypass: s.bypass, print: print.flatten() })
@@ -199,6 +209,9 @@ fn markers(markers: Vec<MarkerJson>) -> Result<Vec<Marker>, SessionError> {
         .map(|m| {
             if m.at.checked_add(m.len).is_none_or(|end| end > MAX_FRAMES) {
                 return Err(SessionError::Parse(format!("marker \"{}\" lies past the end of any session", m.name)));
+            }
+            if m.id > MAX_ID {
+                return Err(SessionError::Parse(format!("marker \"{}\" has an id above 2^53", m.name)));
             }
             Ok(Marker { id: m.id, name: m.name, at: m.at, len: m.len })
         })
@@ -276,6 +289,7 @@ pub fn write_session(
             .iter()
             .map(|m| MarkerJson { id: m.id, name: m.name.clone(), at: m.at, len: m.len })
             .collect(),
+        last_slot_id: session.last_slot_id,
     };
     let json = serde_json::to_vec_pretty(&file).map_err(|e| SessionError::Io(io::Error::other(e)))?;
     write_atomic(path, &json)?;
@@ -356,6 +370,9 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
     if !(1..=MAX_RATE).contains(&file.rate) {
         return Err(SessionError::Parse(format!("a rate of {} Hz (1 to {MAX_RATE} Hz are supported)", file.rate)));
     }
+    if file.last_slot_id > MAX_ID {
+        return Err(SessionError::Parse("the last effect id is above 2^53".into()));
+    }
     let dir = path.parent().unwrap_or(Path::new(""));
     let mut decoded: Vec<(PathBuf, Arc<Peaks>)> = Vec::new();
     let mut sources = Vec::with_capacity(file.sources.len());
@@ -385,6 +402,7 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
         master: from_db(file.master_db),
         master_rack,
         markers: markers(file.markers)?,
+        last_slot_id: file.last_slot_id,
         ..Session::empty(file.rate, file.channels)
     })
 }

@@ -177,3 +177,24 @@ fn a_limiter_look_ahead_change_moves_its_latency_without_a_rebuild() {
 
     assert_eq!(effect.latency(), 960);
 }
+
+#[test]
+fn a_removed_slot_id_is_not_given_to_the_next_slot() {
+    let mut s = stereo();
+    s.insert_slot(RackTarget::Track(0), 0, settings(EffectKind::Amplify), None).expect("slot");
+    let newest = s.insert_slot(RackTarget::Track(0), 1, settings(EffectKind::Limiter), None).expect("slot");
+    s.remove_slot(RackTarget::Track(0), newest);
+
+    let next = s.insert_slot(RackTarget::Track(0), 1, settings(EffectKind::Limiter), None);
+
+    assert_eq!(next, Some(newest + 1));
+}
+
+#[test]
+fn a_slot_with_the_largest_id_does_not_overflow_the_next_id() {
+    let mut s = stereo();
+    s.master_rack.slots.push(Slot { id: u64::MAX, settings: settings(EffectKind::Amplify), bypass: false, print: None });
+
+    assert_eq!(s.insert_slot(RackTarget::Track(0), 0, settings(EffectKind::Amplify), None), None);
+    assert!(s.tracks[0].rack.slots.is_empty());
+}

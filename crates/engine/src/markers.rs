@@ -1,4 +1,4 @@
-use crate::session_file::{MAX_FRAMES, MAX_RATE, write_atomic};
+use crate::session_file::{MAX_FRAMES, MAX_ID, MAX_RATE, write_atomic};
 use crate::{Marker, Session};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -9,7 +9,9 @@ const VERSION: u32 = 1;
 
 impl Session {
     pub fn add_marker(&mut self, at: u64, len: u64) -> u64 {
-        let id = self.markers.iter().map(|m| m.id).max().map_or(1, |m| m + 1);
+        let free = |id: &u64| self.markers.iter().all(|m| m.id != *id);
+        let id = self.markers.iter().map(|m| m.id).max().map_or(Some(1), |m| m.checked_add(1)).filter(|&id| id <= MAX_ID);
+        let id = id.or_else(|| (1..).find(free)).unwrap_or_default();
         let name = (1..)
             .map(|n| format!("Marker {n:02}"))
             .find(|name| self.markers.iter().all(|m| m.name != *name))

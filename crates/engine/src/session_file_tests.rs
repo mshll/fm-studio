@@ -711,8 +711,53 @@ fn damaged_version_2_fields_are_parse_errors() {
         ("marker-far", v2(&plain, r#","markers":[{"id":1,"name":"a","at":1099511627776,"len":1}]"#)),
         ("marker-ids", v2(&plain, twins)),
         ("version-0", v2(&plain, "").replace(r#""version":2"#, r#""version":0"#)),
+        ("slot-id-huge", v2(&track_json(&rack(&[slot(9_007_199_254_740_993, "0.0", "")]), ""), "")),
+        ("marker-id-huge", v2(&plain, r#","markers":[{"id":9007199254740993,"name":"a","at":0,"len":0}]"#)),
+        ("slot-counter-huge", v2(&plain, r#","last_slot_id":9007199254740993"#)),
     ];
     for (name, body) in cases {
         assert!(parse_error(name, &body), "{name} loaded");
     }
+}
+
+#[test]
+fn ids_up_to_2_pow_53_load() {
+    let rack = format!(r#","rack":[{{"id":9007199254740992,"effect":{AMP},"bypass":false}}]"#);
+    let rest = r#","markers":[{"id":9007199254740992,"name":"a","at":0,"len":0}],"last_slot_id":9007199254740992"#;
+
+    assert!(!parse_error("ids-2-pow-53", &v2(&track_json(&rack, ""), rest)));
+}
+
+#[test]
+fn ids_issued_after_an_id_of_2_pow_53_still_load() {
+    let dir = Dir::new("ids-after-2-pow-53");
+    let rack = format!(r#","rack":[{{"id":9007199254740992,"effect":{AMP},"bypass":false}}]"#);
+    let rest = r#","markers":[{"id":9007199254740992,"name":"a","at":0,"len":0}]"#;
+    let path = dir.0.join("s.fmsession");
+    std::fs::write(&path, v2(&track_json(&rack, ""), rest)).unwrap();
+    let mut s = load_session(&path).unwrap();
+
+    let slot = s.insert_slot(RackTarget::Master, 0, EffectSettings::of(EffectKind::Amplify), None);
+    let marker = s.add_marker(5, 0);
+    save_session(&s, &path).unwrap();
+
+    assert_eq!((slot, marker), (None, 1));
+    assert_eq!(load_session(&path).unwrap().markers.len(), 2);
+}
+
+#[test]
+fn a_removed_slot_id_is_not_reused_after_save_and_load() {
+    let dir = Dir::new("slot-counter");
+    let mut s = Session::empty(48_000, 2);
+    s.add_track("Vox");
+    s.insert_slot(RackTarget::Track(0), 0, EffectSettings::of(EffectKind::Amplify), None);
+    let newest = s.insert_slot(RackTarget::Track(0), 1, EffectSettings::of(EffectKind::Limiter), None).unwrap();
+    s.remove_slot(RackTarget::Track(0), newest);
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let mut loaded = load_session(&path).unwrap();
+
+    let next = loaded.insert_slot(RackTarget::Track(0), 1, EffectSettings::of(EffectKind::Limiter), None);
+    assert_eq!(next, Some(newest + 1));
 }

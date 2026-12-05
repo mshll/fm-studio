@@ -123,6 +123,7 @@ pub struct Session {
     pub master: f32,
     pub master_rack: Rack,
     pub markers: Vec<Marker>,
+    pub last_slot_id: u64,
 }
 
 impl Session {
@@ -135,7 +136,15 @@ impl Session {
     }
 
     pub fn empty(rate: u32, channels: usize) -> Session {
-        Session { rate, channels, tracks: Vec::new(), master: 1.0, master_rack: Rack::default(), markers: Vec::new() }
+        Session {
+            rate,
+            channels,
+            tracks: Vec::new(),
+            master: 1.0,
+            master_rack: Rack::default(),
+            markers: Vec::new(),
+            last_slot_id: 0,
+        }
     }
 
     pub fn audible(&self, track: usize) -> bool {

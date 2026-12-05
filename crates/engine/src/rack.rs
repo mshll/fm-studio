@@ -1,4 +1,5 @@
 use crate::effects::{Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, lookahead_frames};
+use crate::session_file::MAX_ID;
 use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, Session};
 use std::sync::Arc;
 
@@ -258,10 +259,12 @@ impl Session {
         settings: EffectSettings,
         print: Option<Arc<NoisePrint>>,
     ) -> Option<u64> {
-        let id = self.racks().flat_map(|r| r.slots.iter().map(|s| s.id)).max().map_or(1, |m| m + 1);
+        let last = self.racks().flat_map(|r| r.slots.iter().map(|s| s.id)).fold(self.last_slot_id, u64::max);
+        let id = last.checked_add(1).filter(|&id| id <= MAX_ID)?;
         let rack = self.rack_mut(target)?;
         let index = index.min(rack.slots.len());
         rack.slots.insert(index, Slot { id, settings, bypass: false, print });
+        self.last_slot_id = id;
         Some(id)
     }
 
