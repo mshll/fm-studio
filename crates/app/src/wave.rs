@@ -20,13 +20,7 @@ pub fn shape(v: &WaveView, [w, h]: [f32; 2], scale: f32) -> Shape {
     let step = 1.0 / scale;
     let frames_per_px = v.viewport.frames_per_point / f64::from(scale);
     let lane_h = h / channels as f32;
-    let mut s = Shape::new();
-
-    if let Some(sel) = v.selection {
-        let a = v.viewport.x_of(sel.start as f64).clamp(0.0, w);
-        let b = v.viewport.x_of(sel.end as f64).clamp(0.0, w);
-        s = s.rect([a, 0.0, (b - a).max(step), h], theme::SELECTION);
-    }
+    let mut s = band(v.selection, &v.viewport, [w, h], step);
 
     for ch in 0..channels {
         let top = ch as f32 * lane_h;
@@ -45,6 +39,14 @@ pub fn shape(v: &WaveView, [w, h]: [f32; 2], scale: f32) -> Shape {
     }
 
     s
+}
+
+pub fn band(selection: Option<Selection>, v: &Viewport, [w, h]: [f32; 2], step: f32) -> Shape {
+    let s = Shape::new();
+    let Some(sel) = selection else { return s };
+    let a = v.x_of(sel.start as f64).clamp(0.0, w);
+    let b = v.x_of(sel.end as f64).clamp(0.0, w);
+    s.rect([a, 0.0, (b - a).max(step), h], theme::SELECTION)
 }
 
 pub fn live_columns(live: &[Vec<Peak>], at: u64, v: &Viewport, n: usize) -> Vec<Vec<Option<Peak>>> {

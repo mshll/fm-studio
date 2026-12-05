@@ -7,7 +7,9 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color {
 }
 
 pub const GROUND: Color = rgba(0x17, 0x18, 0x1b, 1.0);
-pub const LANE: Color = rgba(0x0f, 0x10, 0x12, 1.0);
+const LANE_SRGB: [u8; 3] = [0x0f, 0x10, 0x12];
+
+pub const LANE: Color = rgba(LANE_SRGB[0], LANE_SRGB[1], LANE_SRGB[2], 1.0);
 pub const HAIRLINE: Color = rgba(0x2c, 0x2e, 0x33, 1.0);
 pub const INK: Color = rgba(0xe6, 0xe7, 0xea, 1.0);
 pub const INK_DIM: Color = rgba(0x9a, 0x9d, 0xa5, 1.0);
@@ -30,6 +32,18 @@ pub const METER_TRACK: Color = rgba(0x0f, 0x10, 0x12, 1.0);
 pub const SCRIM: Color = rgba(0x00, 0x00, 0x00, 0.45);
 pub const PANEL: Color = rgba(0x1d, 0x1f, 0x23, 1.0);
 pub const HANDLE: Color = rgba(0xe6, 0xe7, 0xea, 0.75);
+pub const LABEL_SHADOW: Color = rgba(0x00, 0x00, 0x00, 0.85);
+
+pub const HEAT: [[u8; 3]; 8] = [
+    LANE_SRGB,
+    [0x14, 0x1e, 0x5a],
+    [0x24, 0x32, 0xaa],
+    [0x82, 0x2d, 0xaf],
+    [0xe1, 0x37, 0x2d],
+    [0xf5, 0x82, 0x1e],
+    [0xfa, 0xd7, 0x3c],
+    [0xff, 0xfa, 0xeb],
+];
 
 pub const RADIUS: f32 = 6.0;
 pub const PANEL_RADIUS: f32 = 10.0;

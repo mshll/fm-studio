@@ -14,6 +14,7 @@ mod multi;
 mod multi_view;
 mod record;
 mod scenes;
+mod spectral;
 mod theme;
 mod update;
 mod view;
@@ -55,7 +56,8 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let changed = s.poll(tx);
     let multi = multi::poll(s);
     multi::finish(s, tx);
-    multi || changed
+    let spectral = s.spectral.poll();
+    multi || changed || spectral
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -106,6 +108,7 @@ fn handle_plain_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if t == "8" => s.set_mode(Mode::Waveform),
         Key::Text(t) if t == "9" => s.set_mode(Mode::Multitrack),
         _ if s.mode == Mode::Multitrack && multi::on_key(s, e) => {}
+        Key::Text(t) if t.eq_ignore_ascii_case("d") && e.mods.shift && s.mode == Mode::Waveform => s.spectral.toggle(),
         _ if s.doc.is_none() && s.mode == Mode::Waveform => return false,
         _ if space => s.toggle_play(),
         Key::Text(t) if t.eq_ignore_ascii_case("p") && e.mods.shift && s.mode == Mode::Waveform => s.capture_noise_print(),

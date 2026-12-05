@@ -4,6 +4,7 @@ use crate::fx::{self, Done, Fx, Job, Outcome, Work};
 use crate::handles::{self, Edge, FadeDrag};
 use crate::multi::{self, Multi};
 use crate::record::{Rec, Target};
+use crate::spectral::Spectral;
 use crate::update::{self, Update};
 use rune::{CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, QuitResponse, TextEdit, Tx, Waker};
 use std::ffi::OsString;
@@ -132,6 +133,7 @@ pub struct State {
     pub noise_from: Option<String>,
     pub fx: Fx,
     pub fade_drag: Option<FadeDrag>,
+    pub spectral: Spectral,
     pub window_w: f32,
     pub spare_edit: TextEdit,
     skip_doc: Option<(Pending, Option<Arc<Session>>)>,
@@ -141,6 +143,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> State {
+        let shared = Arc::new(Shared::default());
         State {
             doc: None,
             viewport: Viewport::new(),
@@ -155,7 +158,8 @@ impl State {
             saving: false,
             pending: None,
             update: None,
-            shared: Arc::new(Shared::default()),
+            spectral: Spectral::new(shared.clone()),
+            shared,
             live_marker: Live::new([0.0, 0.0]),
             live_time: LiveText::new(timecode(0, 1)),
             mode: Mode::Waveform,
