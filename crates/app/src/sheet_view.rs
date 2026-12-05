@@ -370,9 +370,8 @@ fn checkbox(key: &str, label: &str, on: bool, toggle: fn(&mut State)) -> El {
 
 fn favorites_sheet(s: &State) -> El {
     let d = &s.sheets.favorite;
-    let rows = s
-        .settings
-        .favorites
+    let rows = d
+        .list
         .iter()
         .enumerate()
         .map(|(i, f)| {

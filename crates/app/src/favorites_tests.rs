@@ -72,12 +72,40 @@ fn a_blank_name_or_an_empty_chain_cannot_be_saved() {
 }
 
 #[test]
-fn deleting_removes_the_edited_favorite() {
+fn a_delete_waits_for_save() {
     let mut s = State::new();
     s.settings.favorites = vec![favorite("Voice", vec![louder(3.0)]), favorite("Music", vec![louder(-3.0)])];
     open_edit(&mut s);
     delete(&mut s);
+    assert_eq!(s.settings.favorites.len(), 2);
+    assert_eq!((s.sheets.open, s.sheets.favorite.editing), (Some(Open::Favorites), Some(0)));
+    assert_eq!(s.sheets.favorite.name.text, "Music");
+    save(&mut s);
     assert_eq!(s.settings.favorites, vec![favorite("Music", vec![louder(-3.0)])]);
+    assert_eq!(s.sheets.open, None);
+}
+
+#[test]
+fn cancel_undoes_a_delete() {
+    let mut s = State::new();
+    s.settings.favorites = vec![favorite("Voice", vec![louder(3.0)])];
+    open_edit(&mut s);
+    delete(&mut s);
+    open_new(&mut s, Vec::new());
+    close(&mut s);
+    assert_eq!(s.settings.favorites, vec![favorite("Voice", vec![louder(3.0)])]);
+}
+
+#[test]
+fn deleting_the_last_favorite_can_still_be_saved() {
+    let mut s = State::new();
+    s.settings.favorites = vec![favorite("Voice", vec![louder(3.0)])];
+    open_edit(&mut s);
+    delete(&mut s);
+    assert!(s.sheets.favorite.can_save());
+    open_new(&mut s, Vec::new());
+    save(&mut s);
+    assert!(s.settings.favorites.is_empty());
     assert_eq!(s.sheets.open, None);
 }
 

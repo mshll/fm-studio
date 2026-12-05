@@ -16,16 +16,22 @@ pub struct Draft {
     pub steps: Vec<Values>,
     pub back: Option<Open>,
     pub error: Option<String>,
+    pub list: Vec<Favorite>,
+    pub removed: bool,
 }
 
 impl Default for Draft {
     fn default() -> Draft {
-        Draft { editing: None, name: TextEdit::new(""), steps: Vec::new(), back: None, error: None }
+        Draft { editing: None, name: TextEdit::new(""), steps: Vec::new(), back: None, error: None, list: Vec::new(), removed: false }
     }
 }
 
 impl Draft {
     pub fn can_save(&self) -> bool {
+        self.removed || self.is_complete()
+    }
+
+    fn is_complete(&self) -> bool {
         !self.name.text.trim().is_empty() && !self.steps.is_empty()
     }
 }
@@ -56,9 +62,13 @@ pub fn new_name(favorites: &[Favorite]) -> String {
 }
 
 pub fn open_new(s: &mut State, steps: Vec<Values>) {
-    let name = TextEdit::new(new_name(&s.settings.favorites));
+    let (list, removed) = match s.sheets.open {
+        Some(Open::Favorites) => (std::mem::take(&mut s.sheets.favorite.list), s.sheets.favorite.removed),
+        _ => (s.settings.favorites.clone(), false),
+    };
+    let name = TextEdit::new(new_name(&list));
     let back = return_to(s);
-    s.sheets.favorite = Draft { editing: None, name, steps, back, error: None };
+    s.sheets.favorite = Draft { editing: None, name, steps, back, error: None, list, removed };
     sheet::open(s, Open::Favorites);
 }
 
@@ -68,6 +78,8 @@ pub fn open_edit(s: &mut State) {
         return;
     }
     s.sheets.favorite.back = return_to(s);
+    s.sheets.favorite.list = s.settings.favorites.clone();
+    s.sheets.favorite.removed = false;
     select(s, 0);
     sheet::open(s, Open::Favorites);
 }
@@ -80,39 +92,50 @@ fn return_to(s: &State) -> Option<Open> {
 }
 
 pub fn select(s: &mut State, i: usize) {
-    let Some(favorite) = s.settings.favorites.get(i) else { return };
     let d = &mut s.sheets.favorite;
-    d.editing = Some(i);
+    let Some(favorite) = d.list.get(i) else { return };
     d.name = TextEdit::new(favorite.name.clone());
     d.steps = favorite.chain.steps.clone();
+    d.editing = Some(i);
     d.error = None;
 }
 
 pub fn save(s: &mut State) {
-    let d = &s.sheets.favorite;
-    if !d.can_save() {
+    let d = &mut s.sheets.favorite;
+    if d.is_complete() {
+        let name = d.name.text.trim().to_string();
+        let editing = d.editing.filter(|i| *i < d.list.len());
+        if d.list.iter().enumerate().any(|(i, f)| Some(i) != editing && f.name.eq_ignore_ascii_case(&name)) {
+            d.error = Some(format!("A favorite named {name} already exists"));
+            return;
+        }
+        let favorite = Favorite { name, chain: Chain { steps: d.steps.clone() } };
+        match editing {
+            Some(i) => d.list[i] = favorite,
+            None => d.list.push(favorite),
+        }
+    } else if !d.removed {
         return;
     }
-    let name = d.name.text.trim().to_string();
-    let editing = d.editing.filter(|i| *i < s.settings.favorites.len());
-    if s.settings.favorites.iter().enumerate().any(|(i, f)| Some(i) != editing && f.name.eq_ignore_ascii_case(&name)) {
-        s.sheets.favorite.error = Some(format!("A favorite named {name} already exists"));
-        return;
-    }
-    let favorite = Favorite { name, chain: Chain { steps: d.steps.clone() } };
-    match editing {
-        Some(i) => s.settings.favorites[i] = favorite,
-        None => s.settings.favorites.push(favorite),
-    }
+    s.settings.favorites = std::mem::take(&mut d.list);
     store(s);
     close(s);
 }
 
 pub fn delete(s: &mut State) {
-    let Some(i) = s.sheets.favorite.editing.filter(|i| *i < s.settings.favorites.len()) else { return };
-    s.settings.favorites.remove(i);
-    store(s);
-    close(s);
+    let d = &mut s.sheets.favorite;
+    let Some(i) = d.editing.filter(|i| *i < d.list.len()) else { return };
+    d.list.remove(i);
+    d.removed = true;
+    if d.list.is_empty() {
+        d.editing = None;
+        d.name = TextEdit::new(new_name(&d.list));
+        d.steps.clear();
+        d.error = None;
+    } else {
+        let next = i.min(d.list.len() - 1);
+        select(s, next);
+    }
 }
 
 pub fn close(s: &mut State) {
