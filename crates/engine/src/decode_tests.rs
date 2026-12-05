@@ -31,7 +31,7 @@ fn loads_a_stereo_float_wav_sample_exact() {
     assert_eq!(data.rate, 44_100);
     assert_eq!(&data.channels[0][..], &left[..]);
     assert_eq!(&data.channels[1][..], &right[..]);
-    assert_eq!(data.origin.get(), Some(&path));
+    assert_eq!(data.origin.path(), Some(path.clone()));
 }
 
 #[test]

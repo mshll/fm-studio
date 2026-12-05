@@ -98,7 +98,7 @@ impl From<Fade> for FadeV1 {
 
 impl From<FadeV1> for Fade {
     fn from(f: FadeV1) -> Fade {
-        Fade { len: f.len, shape: f.shape }
+        Fade { len: f.len, shape: f.shape, skip: 0 }
     }
 }
 
@@ -175,8 +175,8 @@ pub fn save_session(session: &Session, path: &Path) -> Result<(), SessionError> 
 
 fn origin(peaks: &Arc<Peaks>, dir: &Path, stem: &str, track: &str) -> io::Result<PathBuf> {
     let data = peaks.data();
-    if let Some(origin) = data.origin.get().filter(|o| o.exists()) {
-        return Ok(origin.clone());
+    if let Some(origin) = data.origin.current() {
+        return Ok(origin);
     }
     let folder = dir.join(format!("{stem} Recorded"));
     std::fs::create_dir_all(&folder)?;
@@ -187,7 +187,7 @@ fn origin(peaks: &Arc<Peaks>, dir: &Path, stem: &str, track: &str) -> io::Result
         .find(|p| !p.exists())
         .ok_or_else(|| io::Error::other("no free file name for the recording"))?;
     save_wav(&Session::single(peaks.clone(), name), WavFormat::Float32, &target)?;
-    data.origin.get_or_init(|| target.clone());
+    data.origin.set(target.clone());
     Ok(target)
 }
 

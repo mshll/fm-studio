@@ -403,7 +403,7 @@ struct ClipView {
 fn clip_name(clip: &Clip, track: &Track) -> String {
     clip.source
         .as_ref()
-        .and_then(|p| p.data().origin.get().and_then(|o| o.file_stem()).map(|n| n.to_string_lossy().into_owned()))
+        .and_then(|p| p.data().origin.path().and_then(|o| o.file_stem().map(|n| n.to_string_lossy().into_owned())))
         .unwrap_or_else(|| track.name.clone())
 }
 

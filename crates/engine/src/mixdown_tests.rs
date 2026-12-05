@@ -25,8 +25,8 @@ fn soloed() -> Session {
     let mut s = base();
     let d = s.add_track("D");
     let mut clip = Clip::whole(mono(vec![0.8; 10]), 1);
-    clip.fade_in = Fade { len: 4, shape: FadeShape::Linear };
-    clip.fade_out = Fade { len: 4, shape: FadeShape::SCurve };
+    clip.fade_in = Fade { len: 4, shape: FadeShape::Linear, skip: 0 };
+    clip.fade_out = Fade { len: 4, shape: FadeShape::SCurve, skip: 0 };
     s.tracks[d].clips = vec![clip];
     s.tracks[d].solo = true;
     s.tracks[2].solo = true;

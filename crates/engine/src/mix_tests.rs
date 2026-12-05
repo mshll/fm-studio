@@ -189,7 +189,7 @@ fn faded(len: usize, fade_in: Fade, fade_out: Fade) -> Vec<f32> {
 }
 
 fn fade(len: u64, shape: FadeShape) -> Fade {
-    Fade { len, shape }
+    Fade { len, shape, skip: 0 }
 }
 
 fn assert_close(got: Vec<f32>, want: &[f32]) {

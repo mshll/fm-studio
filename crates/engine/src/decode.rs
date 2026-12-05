@@ -1,8 +1,8 @@
-use crate::{AudioData, PeakBuilder, Peaks, SampleWriter};
+use crate::{AudioData, Origin, PeakBuilder, Peaks, SampleWriter};
 use std::fmt;
 use std::fs::File;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
@@ -73,7 +73,7 @@ pub fn load(path: &Path) -> Result<Peaks, LoadError> {
     }
     let Some((writer, peaks)) = sink.filter(|(w, _)| w.frames() > 0) else { return Err(LoadError::Empty) };
     let data = writer.finish().map_err(LoadError::Io)?;
-    let data = AudioData { origin: OnceLock::from(path.to_path_buf()), ..data };
+    let data = AudioData { origin: Origin::at(path.to_path_buf()), ..data };
     Ok(peaks.finish(Arc::new(data)))
 }
 

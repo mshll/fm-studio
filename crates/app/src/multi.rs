@@ -414,7 +414,7 @@ impl Multi {
                         let current = if edge == Edge::Start { original.fade_in } else { original.fade_out };
                         let (shape, now) = fade_shape(dy, shaped, current.shape);
                         shaped = now;
-                        next.set_fade(track, clip, edge, Fade { len: fade_len(original, edge, to), shape });
+                        next.set_fade(track, clip, edge, Fade { len: fade_len(original, edge, to), shape, skip: 0 });
                     }
                 }
                 self.preview = Some(Arc::new(next));
