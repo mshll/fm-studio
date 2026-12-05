@@ -114,3 +114,16 @@ fn hum_removal_skips_harmonics_at_or_above_nyquist() {
 
     assert_eq!(hum.notches.iter().map(Vec::len).collect::<Vec<_>>(), vec![9, 9]);
 }
+
+#[test]
+fn hum_removal_on_a_selection_settles_before_the_selection_starts() {
+    let signal: Vec<f32> = sine(50.0, 0.5, RATE as usize * 4).map(|v| v as f32).collect();
+    let selection = RATE as usize * 2..RATE as usize * 5 / 2;
+    let span = Span::between(selection.start as u64, selection.end as u64);
+
+    let (out, _) = apply(&session(vec![signal.clone()]), span, &mut HumRemoval::default()).unwrap();
+
+    let drop = level(&signal[selection.clone()], 50.0) - level(&rendered(&out, 0)[selection], 50.0);
+    println!("50 Hz hum on a 0.5 s selection dropped {drop:.1} dB");
+    assert!(drop >= 30.0, "dropped {drop} dB");
+}
