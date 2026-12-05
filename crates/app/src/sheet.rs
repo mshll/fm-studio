@@ -258,8 +258,11 @@ pub struct Recipe {
 }
 
 impl Recipe {
-    pub fn apply(&self, mut session: Session) -> io::Result<Session> {
+    pub fn apply(&self, mut session: Session, cancel: &AtomicBool) -> io::Result<Session> {
         for step in &self.steps {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
             if step.kind == Kind::NoiseReduction
                 && let Some(print) = self.print.as_ref().filter(|p| p.rate() != session.rate)
             {
@@ -576,7 +579,7 @@ pub fn run_batch_sheet(s: &mut State) {
     let shared = s.shared.clone();
     std::thread::spawn(move || {
         let mut process = |session: Session| {
-            catch_unwind(AssertUnwindSafe(|| recipe.apply(session)))
+            catch_unwind(AssertUnwindSafe(|| recipe.apply(session, &cancel)))
                 .unwrap_or_else(|_| Err(io::Error::other("an effect stopped unexpectedly")))
         };
         let mut moved = |p: BatchProgress| {
