@@ -163,7 +163,13 @@ fn from_db(db: Option<f32>) -> f32 {
 }
 
 fn points_json(envelope: &Envelope) -> Vec<PointJson> {
-    envelope.points.iter().map(|p| PointJson { pos: p.pos, value: p.value }).collect()
+    envelope.points.iter().filter(|p| p.value.is_finite()).map(|p| PointJson { pos: p.pos, value: p.value }).collect()
+}
+
+fn finite_settings(settings: &EffectSettings) -> EffectSettings {
+    let defaults = EffectSettings::of(settings.kind).values;
+    let value = |(i, v): (usize, &f32)| if v.is_finite() { *v } else { defaults.get(i).copied().unwrap_or(0.0) };
+    EffectSettings { values: settings.values.iter().enumerate().map(value).collect(), ..settings.clone() }
 }
 
 fn rack_json(rack: &Rack) -> Vec<SlotJson> {
@@ -171,9 +177,13 @@ fn rack_json(rack: &Rack) -> Vec<SlotJson> {
         .iter()
         .map(|s| SlotJson {
             id: s.id,
-            effect: s.settings.clone(),
+            effect: finite_settings(&s.settings),
             bypass: s.bypass,
-            print: s.print.as_ref().map(|p| PrintJson { rate: p.rate(), power: p.power().to_vec() }),
+            print: s
+                .print
+                .as_ref()
+                .filter(|p| p.power().iter().flatten().all(|v| v.is_finite()))
+                .map(|p| PrintJson { rate: p.rate(), power: p.power().to_vec() }),
         })
         .collect()
 }
@@ -267,7 +277,7 @@ pub fn write_session(
         tracks.push(TrackJson {
             name: track.name.clone(),
             gain_db: to_db(track.gain),
-            pan: track.pan,
+            pan: if track.pan.is_finite() { track.pan } else { 0.0 },
             mute: track.mute,
             solo: track.solo,
             armed: track.armed,
