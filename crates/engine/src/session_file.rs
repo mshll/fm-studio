@@ -11,8 +11,8 @@ use std::sync::Arc;
 const FORMAT: &str = "fm-studio-session";
 const VERSION: u32 = 1;
 const MAX_CHANNELS: usize = 32;
-const MAX_RATE: u32 = 768_000;
-const MAX_FRAMES: u64 = 1 << 40;
+pub(crate) const MAX_RATE: u32 = 768_000;
+pub(crate) const MAX_FRAMES: u64 = 1 << 40;
 
 #[derive(Debug)]
 pub enum SessionError {
@@ -80,6 +80,8 @@ struct ClipV1 {
     at: u64,
     fade_in: FadeV1,
     fade_out: FadeV1,
+    #[serde(default = "unity_db")]
+    gain_db: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,6 +146,7 @@ pub fn save_session(session: &Session, path: &Path) -> Result<(), SessionError> 
                 at: clip.at,
                 fade_in: clip.fade_in.into(),
                 fade_out: clip.fade_out.into(),
+                gain_db: to_db(clip.gain),
             });
         }
         tracks.push(TrackV1 {
@@ -278,6 +281,7 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
                 at: c.at,
                 fade_in: c.fade_in.into(),
                 fade_out: c.fade_out.into(),
+                gain: from_db(c.gain_db),
             })
         })
         .collect::<Result<Vec<Clip>, SessionError>>()?;

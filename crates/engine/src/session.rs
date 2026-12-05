@@ -19,16 +19,17 @@ pub struct Clip {
     pub at: u64,
     pub fade_in: Fade,
     pub fade_out: Fade,
+    pub gain: f32,
 }
 
 impl Clip {
     pub fn whole(source: Arc<Peaks>, at: u64) -> Clip {
         let len = source.data().frames() as u64;
-        Clip { source: Some(source), offset: 0, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE }
+        Clip { source: Some(source), offset: 0, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE, gain: 1.0 }
     }
 
     pub fn silence(len: u64, at: u64) -> Clip {
-        Clip { source: None, offset: 0, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE }
+        Clip { source: None, offset: 0, len, at, fade_in: Fade::NONE, fade_out: Fade::NONE, gain: 1.0 }
     }
 
     pub fn end(&self) -> u64 {
@@ -77,7 +78,7 @@ impl Track {
             let to = (c.offset + c.end().min(b) - c.at) as usize;
             let within = c.offset as usize..(c.offset + c.len) as usize;
             let ch = channel % source.data().channels.len();
-            source.rounded(ch, from..to, within, level).map_or(p, |q| p.merge(q))
+            source.rounded(ch, from..to, within, level).map_or(p, |q| p.merge(Peak { min: q.min * c.gain, max: q.max * c.gain }))
         })
     }
 }

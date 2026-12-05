@@ -219,3 +219,30 @@ fn logarithmic_and_s_curve_fades_follow_their_formulas() {
 fn overlapping_fades_multiply_and_are_clamped_to_the_clip() {
     assert_eq!(faded(3, fade(3, FadeShape::Linear), fade(30, FadeShape::Linear)), vec![0.0, 0.25, 0.0]);
 }
+
+#[test]
+fn clip_gain_scales_the_clip_with_its_fade() {
+    let mut track = Track::new("a");
+    let mut clip = Clip::whole(source(vec![1.0; 4]), 0);
+    clip.gain = 0.5;
+    clip.fade_in = fade(2, FadeShape::Linear);
+    track.clips.push(clip);
+    let mut out = vec![9.0; 4];
+
+    render(&Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 }, 0, &mut out, 1);
+
+    assert_close(out, &[0.0, 0.5, 0.5, 0.5]);
+}
+
+#[test]
+fn a_split_keeps_clip_gain() {
+    let mut track = Track::new("a");
+    track.clips.push(Clip { gain: 0.25, ..Clip::whole(source(vec![1.0; 4]), 0) });
+    let mut session = Session { rate: 48_000, channels: 1, tracks: vec![track], master: 1.0 };
+    session.place(0, Clip::silence(1, 1));
+    let mut out = vec![9.0; 4];
+
+    render(&session, 0, &mut out, 1);
+
+    assert_eq!(out, vec![0.25, 0.0, 0.25, 0.25]);
+}
