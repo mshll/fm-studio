@@ -3,7 +3,7 @@ use std::path::Path;
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS, RegDisposition};
 
-pub const EXTENSIONS: [&str; 7] = ["wav", "mp3", "flac", "ogg", "m4a", "aif", "aiff"];
+pub const EXTENSIONS: [&str; 8] = ["wav", "mp3", "flac", "ogg", "m4a", "aif", "aiff", "sesx"];
 pub const PROG_ID: &str = "FMStudio.Audio";
 const APPLICATIONS: &str = "Applications";
 const APP_KEY: &str = r"Applications\fm-studio.exe";

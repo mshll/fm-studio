@@ -1133,7 +1133,7 @@ fn ask(name: &str) -> Answer {
 }
 
 pub fn is_session(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fmsession"))
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fmsession") || e.eq_ignore_ascii_case("sesx"))
 }
 
 pub fn concerns(action: &Pending) -> (bool, bool) {

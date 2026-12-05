@@ -53,7 +53,7 @@ pub fn open_dialog(tx: &mut Tx) {
         title: "Open".into(),
         filters: vec![(
             "Audio and sessions".into(),
-            ["wav", "mp3", "flac", "ogg", "m4a", "aac", "aif", "aiff", "fmsession"].map(String::from).to_vec(),
+            ["wav", "mp3", "flac", "ogg", "m4a", "aac", "aif", "aiff", "fmsession", "sesx"].map(String::from).to_vec(),
         )],
         ..FileDialogOptions::default()
     };
