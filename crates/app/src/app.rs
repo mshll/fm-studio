@@ -133,6 +133,7 @@ pub struct Measured {
 pub enum Announce {
     Autosaved,
     BackedUp,
+    Landed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,6 +395,14 @@ impl State {
             Some(Announce::BackedUp) => {
                 let rate = u64::from(self.rec.rate().unwrap_or(1));
                 settled && self.rec.recorded() >= rate * 3 / 2
+            }
+            Some(Announce::Landed) => {
+                let rate = u64::from(self.rec.rate().unwrap_or(1));
+                let landing = self.rec.recorded() >= rate * 3 / 2;
+                if landing {
+                    self.finish_record();
+                }
+                landing
             }
             None => false,
         };
