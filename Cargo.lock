@@ -1279,6 +1279,8 @@ dependencies = [
  "fm-studio-engine",
  "log",
  "rune",
+ "serde",
+ "serde_json",
  "velopack",
  "winreg",
  "winresource",
