@@ -1,4 +1,4 @@
-"""Render the FM Studio icon to crates/app/assets/fm-studio.ico.
+"""Render the FM Studio icon to crates/app/assets/fm-studio.{ico,icns,png}.
 
 Run from the repo root:
 
@@ -20,8 +20,12 @@ ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[3]
 MASTER = ROOT / "fm-studio.svg"
 ICO = ROOT.parent / "fm-studio.ico"
+ICNS = ROOT.parent / "fm-studio.icns"
+PNG = ROOT.parent / "fm-studio.png"
 
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+ICNS_SIZES = [32, 64, 128, 256, 512, 1024]
+PNG_SIZE = 512
 
 
 def variants(master: Path) -> dict[int, Path]:
@@ -94,9 +98,22 @@ def write_ico(master: Path, out: Path) -> None:
     out.write_bytes(head + entries + b"".join(d for _, d in blobs))
 
 
+def write_icns(master: Path, out: Path) -> None:
+    top, *rest = (render(master, s) for s in reversed(ICNS_SIZES))
+    top.save(out, format="ICNS", append_images=rest)
+
+
+def write_png(master: Path, out: Path) -> None:
+    render(master, PNG_SIZE).save(out, format="PNG", optimize=True)
+
+
 def main() -> None:
     write_ico(MASTER, ICO)
     print("ico", ICO.relative_to(REPO))
+    write_icns(MASTER, ICNS)
+    print("icns", ICNS.relative_to(REPO))
+    write_png(MASTER, PNG)
+    print("png", PNG.relative_to(REPO))
 
 
 if __name__ == "__main__":
