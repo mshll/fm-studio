@@ -318,6 +318,7 @@ impl Multi {
         self.preview = None;
         self.gesture = None;
         self.point = None;
+        self.rack = self.rack.filter(|&r| self.session().is_some_and(|s| s.rack(r).is_some()));
         self.selection = (!span.is_empty()).then_some(span);
         self.cursor = span.start;
         self.reselect(picked);

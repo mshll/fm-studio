@@ -1150,6 +1150,21 @@ fn each_rack_change_is_one_undo_step() {
 }
 
 #[test]
+fn undo_that_removes_the_racks_track_closes_the_rack() {
+    let mut m = multi(session(1));
+    m.add_track();
+    m.rack = Some(RackTarget::Track(1));
+
+    m.undo();
+    assert_eq!(m.rack, None);
+
+    m.rack = Some(RackTarget::Track(0));
+    m.redo();
+    m.undo();
+    assert_eq!(m.rack, Some(RackTarget::Track(0)));
+}
+
+#[test]
 fn moving_a_slot_to_its_own_place_adds_no_undo_step() {
     let mut m = multi(session(1));
     let id = m.insert_effect(RackTarget::Master, 0, Values::of(Kind::Amplify), None).unwrap_or_default();
