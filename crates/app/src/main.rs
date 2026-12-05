@@ -5,7 +5,10 @@ mod app;
 #[cfg(windows)]
 mod assoc;
 mod dialog;
+mod dialog_view;
 mod editor;
+mod fx;
+mod handles;
 mod keys;
 mod multi;
 mod multi_view;
@@ -50,7 +53,9 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let changed = s.poll(tx);
-    multi::poll(s) || changed
+    let multi = multi::poll(s);
+    multi::finish(s, tx);
+    multi || changed
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -62,6 +67,9 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.dialog.is_some() {
+        return false;
+    }
     let Some(command) = keys::command(e) else {
         return handle_plain_key(s, e, tx);
     };
@@ -70,9 +78,11 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match command {
         Command::Open => view::open_dialog(tx),
-        Command::NewFile => multi::new_session(s),
-        Command::SelectAll => s.select_all(),
+        Command::NewFile if s.mode == Mode::Multitrack => s.request(Pending::NewSession, tx),
+        Command::NewFile => s.request(Pending::NewFile, tx),
         Command::Split => return false,
+        _ if s.rec.is_recording() => return false,
+        Command::SelectAll => s.select_all(),
         _ if s.doc.is_none() => return false,
         Command::Cut => s.cut(),
         Command::Copy => s.copy(),
@@ -88,15 +98,17 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn handle_plain_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    let space = matches!(&e.key, Key::Text(t) if t == " ");
     match &e.key {
+        _ if e.mods.cmd || e.mods.ctrl || e.mods.alt => return false,
+        _ if space && (e.mods.shift || s.rec.is_recording()) => s.toggle_record(tx),
+        _ if s.rec.is_recording() => return false,
         Key::Text(t) if t == "8" => s.set_mode(Mode::Waveform),
         Key::Text(t) if t == "9" => s.set_mode(Mode::Multitrack),
-        Key::Escape if s.dialog.is_some() => s.dialog = None,
         _ if s.mode == Mode::Multitrack && multi::on_key(s, e) => {}
         _ if s.doc.is_none() && s.mode == Mode::Waveform => return false,
-        Key::Text(t) if t == " " && e.mods.shift => s.toggle_record(tx),
-        Key::Text(t) if t == " " => s.toggle_play(),
-        Key::Text(t) if t.eq_ignore_ascii_case("p") && e.mods.shift => {}
+        _ if space => s.toggle_play(),
+        Key::Text(t) if t.eq_ignore_ascii_case("p") && e.mods.shift && s.mode == Mode::Waveform => s.capture_noise_print(),
         _ if s.mode == Mode::Multitrack => return false,
         Key::Text(t) if t == "=" => s.zoom(0.5),
         Key::Text(t) if t == "-" => s.zoom(2.0),

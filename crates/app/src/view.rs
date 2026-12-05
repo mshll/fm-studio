@@ -1,9 +1,14 @@
 use crate::app::{Doc, Mode, Pending, State, file_name};
-use crate::multi_view;
+use crate::dialog::{self, Kind};
 use crate::editor::timecode;
-use crate::theme;
+use crate::handles::{self, Edge};
+use crate::record::{self, METER_W, Target};
 use crate::wave::{self, WaveView};
-use rune::{Cx, El, FileDialogOptions, KeyPlatform, Keybind, LineCap, Phase, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo, row, text};
+use crate::{dialog_view, multi, multi_view, theme};
+use rune::{
+    Cx, El, FileDialogOptions, KeyPlatform, Keybind, LineCap, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas,
+    canvas_with, col, el, memo, row, text,
+};
 use std::sync::Arc;
 
 const TICK_STEPS: [f64; 22] = [
@@ -11,30 +16,36 @@ const TICK_STEPS: [f64; 22] = [
     600.0, 900.0, 1800.0, 3600.0,
 ];
 const MIN_TICK_GAP: f64 = 90.0;
-const TOOLBAR_ZOOM_MIN_W: f32 = 880.0;
-const TOOLBAR_TIME_MIN_W: f32 = 760.0;
+const TOOLBAR_INPUT_MIN_W: f32 = 1180.0;
+const TOOLBAR_ZOOM_MIN_W: f32 = 1060.0;
+const TOOLBAR_MULTI_ZOOM_MIN_W: f32 = 1400.0;
+const TOOLBAR_TIME_MIN_W: f32 = 960.0;
+const TOOLBAR_VIEWS_MIN_W: f32 = 820.0;
+const TOOLBAR_DELETE_MIN_W: f32 = 700.0;
 const STATUS_UPDATE_NOTE_MIN_W: f32 = 760.0;
 const STATUS_UPDATE_SELECTION_BUTTON_MIN_W: f32 = 960.0;
 const STATUS_UPDATE_SELECTION_NOTE_MIN_W: f32 = 1100.0;
 
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     s.sync_live();
-    col()
+    let page = col()
+        .key("page")
         .w_full()
         .h_full()
         .fill(theme::GROUND)
-        .child(match s.mode {
-            Mode::Waveform => toolbar(s),
-            Mode::Multitrack => toolbar(s).child(multi_view::toolbar(s)),
-        })
-        .child(hairline())
-        .child(ruler(s))
-        .child(match s.mode {
-            Mode::Waveform => body(s),
-            Mode::Multitrack => multi_view::body(s),
-        })
-        .child(hairline())
-        .child(status(s))
+        .on_layout(|s: &mut State, rect: [f32; 4]| s.window_w = rect[2])
+        .child(toolbar(s))
+        .child(hairline());
+    let page = match s.mode {
+        Mode::Waveform => page.child(ruler(s)).child(body(s)),
+        Mode::Multitrack => page.child(multi_view::body(s)),
+    }
+    .child(hairline())
+    .child(status(s));
+    match &s.dialog {
+        Some(d) => el().w_full().h_full().child(page).child(dialog_view::view(s, d)),
+        None => page,
+    }
 }
 
 pub fn open_dialog(tx: &mut Tx) {
@@ -61,7 +72,7 @@ fn hairline() -> El {
     el().w_full().h(1.0).fill(theme::HAIRLINE)
 }
 
-fn button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+pub(crate) fn button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let b = el()
         .key(key)
         .role("button")
@@ -84,56 +95,265 @@ fn button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx
         .child(text(label).font(theme::LABEL).color(theme::INK))
 }
 
-fn group(children: impl IntoIterator<Item = El>) -> El {
+pub(crate) fn group(children: impl IntoIterator<Item = El>) -> El {
     children.into_iter().fold(row().gap(4.0).items_center(), El::child)
 }
 
 fn toolbar(s: &State) -> El {
-    let playing = s.playhead.is_some();
-    let bar = row().w_full().h(theme::BAR_H).px(12.0).gap(12.0).items_center();
-    let open = button("open", "Open", true, |_, tx| open_dialog(tx));
-    let Some(doc) = &s.doc else { return bar.child(open) };
-    let selected = s.can_edit_selection();
-    let width = s.viewport.width;
-    let mut transport = vec![button("play", if playing { "Stop" } else { "Play" }, true, |s, _| s.toggle_play())];
-    if width >= TOOLBAR_TIME_MIN_W {
-        transport.push(
-            text(timecode(s.marker(), doc.rate()))
+    let width = s.window_w;
+    let recording = s.rec.is_recording();
+    let mut bar = row().key("toolbar").w_full().h(theme::BAR_H).px(12.0).gap(12.0).items_center();
+    let open = button("open", "Open", !recording, |_, tx| open_dialog(tx));
+    bar = match s.mode {
+        Mode::Waveform => bar.child(group([open, button("save", "Save", s.can_save(), |s, tx| s.save(tx))]).key("file")),
+        Mode::Multitrack => bar.child(open),
+    };
+    if width >= TOOLBAR_VIEWS_MIN_W {
+        bar = bar.child(views(s));
+    }
+    bar = bar.child(transport(s, width));
+    if width >= TOOLBAR_INPUT_MIN_W {
+        bar = bar.child(input_meter(s));
+    }
+    bar = match s.mode {
+        Mode::Waveform if s.doc.is_some() => bar.child(edit_groups(s, width)),
+        Mode::Waveform => bar,
+        Mode::Multitrack => bar
+            .child(group([
+                button("undo", "Undo", s.multi.can_undo() && !recording, |s, _| multi::undo(s)),
+                button("redo", "Redo", s.multi.can_redo() && !recording, |s, _| multi::redo(s)),
+            ])
+            .key("history"))
+            .child(multi_view::toolbar(s).key("multi-tools")),
+    };
+    let zoom_min = match s.mode {
+        Mode::Waveform => TOOLBAR_ZOOM_MIN_W,
+        Mode::Multitrack => TOOLBAR_MULTI_ZOOM_MIN_W,
+    };
+    if width < zoom_min || (s.mode == Mode::Waveform && s.doc.is_none()) {
+        return bar;
+    }
+    bar.child(el().key("spacer").grow(1.0)).child(group([
+        button("zoom-out", "−", true, |s, _| zoom(s, 2.0)),
+        button("zoom-in", "+", true, |s, _| zoom(s, 0.5)),
+        button("zoom-fit", "Fit", true, |s, _| match s.mode {
+            Mode::Waveform => {
+                let frames = s.frames();
+                s.viewport.fit(frames);
+            }
+            Mode::Multitrack => s.multi.fit(),
+        }),
+    ])
+    .key("zoom"))
+}
+
+fn zoom(s: &mut State, factor: f64) {
+    match s.mode {
+        Mode::Waveform => s.zoom(factor),
+        Mode::Multitrack => {
+            let marker = s.marker();
+            s.multi.zoom(factor, marker);
+        }
+    }
+}
+
+fn views(s: &State) -> El {
+    let recording = s.rec.is_recording();
+    let segment = |key: &str, label: &str, mode: Mode| {
+        let on = s.mode == mode;
+        let b = el()
+            .key(key)
+            .role("radio")
+            .label(label)
+            .checked(on)
+            .h(24.0)
+            .px(10.0)
+            .items_center()
+            .radius(theme::RADIUS - 2.0)
+            .child(text(label.to_string()).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }));
+        match (on, recording) {
+            (true, _) => b.fill(theme::CONTROL_PRESS),
+            (false, true) => b.disabled(true),
+            (false, false) => b
+                .focusable(true)
+                .hover_fill(theme::CONTROL_HOVER)
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    s.set_mode(mode);
+                    s.sync_title(tx);
+                }),
+        }
+    };
+    row()
+        .key("views")
+        .role("radiogroup")
+        .label("View")
+        .h(28.0)
+        .padding(2.0)
+        .gap(2.0)
+        .items_center()
+        .radius(theme::RADIUS)
+        .fill(theme::CONTROL)
+        .child(segment("view-wave", "Waveform", Mode::Waveform))
+        .child(segment("view-multi", "Multitrack", Mode::Multitrack))
+}
+
+fn transport(s: &State, width: f32) -> El {
+    let recording = s.rec.is_recording();
+    let running = s.playhead.is_some();
+    let can_play = match s.mode {
+        Mode::Waveform => s.doc.is_some(),
+        Mode::Multitrack => s.multi.session().is_some(),
+    };
+    let rate = match s.mode {
+        Mode::Waveform => s.doc.as_ref().map(Doc::rate),
+        Mode::Multitrack => s.multi.session().map(|x| x.rate),
+    };
+    let mut items = vec![
+        button("play", if running { "Stop" } else { "Play" }, can_play || recording, |s, _| s.toggle_play()),
+        record_button(s),
+    ];
+    if let Some(rate) = rate.filter(|_| width >= TOOLBAR_TIME_MIN_W) {
+        items.push(
+            text(timecode(s.marker(), rate))
                 .live_text(&s.live_time)
                 .min_w(150.0)
+                .pl(6.0)
                 .font(theme::TIME)
-                .color(if playing { theme::PLAYHEAD } else { theme::INK }),
+                .color(if running || recording { theme::PLAYHEAD } else { theme::INK }),
         );
     }
-    let bar = bar
-        .child(group([open, button("save", "Save", s.can_save(), |s, tx| s.save(tx))]))
-        .child(group(transport))
+    group(items).key("transport")
+}
+
+fn record_button(s: &State) -> El {
+    let recording = s.rec.is_recording();
+    let enabled = recording
+        || match s.mode {
+            Mode::Waveform => s.opening.is_none() && !s.fx.busy(),
+            Mode::Multitrack => s.multi.session().is_some(),
+        };
+    let dot = el().w(8.0).h(8.0).radius(4.0).fill(if enabled { theme::RECORD } else { theme::INK_DIM });
+    let label = text("Record").font(theme::LABEL).color(if enabled { theme::INK } else { theme::INK_DIM });
+    let b = el()
+        .key("record")
+        .role("button")
+        .label("Record")
+        .checked(recording)
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .items_center()
+        .radius(theme::RADIUS)
+        .fill(if recording { theme::RECORD_ACTIVE } else { theme::CONTROL })
+        .child(dot)
+        .child(label);
+    if !enabled {
+        return b.disabled(true);
+    }
+    b.focusable(true)
+        .hover_fill(if recording { theme::RECORD_ACTIVE } else { theme::CONTROL_HOVER })
+        .press_fill(theme::CONTROL_PRESS)
+        .on_press_tx(|s: &mut State, tx: &mut Tx| s.toggle_record(tx))
+}
+
+fn input_meter(s: &State) -> El {
+    let picker = el()
+        .key("input")
+        .role("button")
+        .label("Input")
+        .a11y_value(s.rec.shown_name(s.audio).to_string())
+        .w(METER_W + 12.0)
+        .h(16.0)
+        .gap(4.0)
+        .items_center()
+        .radius(4.0)
+        .hover_fill(theme::CONTROL_HOVER)
+        .focusable(true)
+        .child(text(s.rec.shown_name(s.audio).to_string()).font(theme::SMALL).color(theme::INK_DIM).truncate())
+        .child(text("▾").font(theme::SMALL).color(theme::INK_DIM))
+        .on_press_tx(|s: &mut State, tx: &mut Tx| {
+            let menu = input_menu(s);
+            tx.popup_menu(menu, "input", |s: &mut State, picked, tx| match picked {
+                Some("meter") => s.meter_input(),
+                Some(id) => {
+                    s.rec.choose(s.audio, id);
+                    s.sync_title(tx);
+                }
+                None => {}
+            });
+        });
+    let bars = col().gap(2.0).child(meter_bar(s, 0)).child(meter_bar(s, 1));
+    let clip = el().w(6.0).h(8.0).radius(1.0).fill(theme::METER_TRACK).child(
+        el().w(6.0).h(8.0).radius(1.0).fill(theme::RECORD).live_opacity(&s.rec.clip),
+    );
+    col()
+        .key("input-meter")
+        .label("Input level")
+        .range_value(f64::from(s.rec.meter()[0]), 0.0, 1.0)
+        .gap(3.0)
+        .child(picker)
+        .child(row().gap(4.0).items_center().child(bars).child(clip))
+}
+
+fn input_menu(s: &State) -> PopupMenu {
+    let recording = s.rec.is_recording();
+    let current = record::item_id(s.rec.shown_name(s.audio));
+    let items = record::inputs(s.audio).into_iter().map(|(_, name)| {
+        let id = record::item_id(&name);
+        PopupItem::new(id.clone(), name).checked(id == current).enabled(!recording)
+    });
+    PopupMenu::new()
+        .items(items)
+        .separator()
+        .item(PopupItem::new("meter", "Meter input").checked(s.rec.is_open()).enabled(!recording))
+}
+
+fn meter_bar(s: &State, c: usize) -> El {
+    let warn_x = METER_W * record::meter_frac(10f32.powf(record::WARN_DB / 20.0));
+    el().w(METER_W)
+        .h(3.0)
+        .clip_soft(0.0)
+        .child(el().w(warn_x).h(3.0).fill(theme::WAVE).absolute(0.0, 0.0))
+        .child(el().w(METER_W - warn_x).h(3.0).fill(theme::METER_WARN).absolute(warn_x, 0.0))
+        .child(el().w(METER_W).h(3.0).fill(theme::METER_TRACK).origin(1.0, 0.5).live_w_frac(&s.rec.cover[c]).absolute(0.0, 0.0))
+        .child(el().w(1.0).h(3.0).fill(theme::INK).absolute(0.0, 0.0).live_offset(&s.rec.hold[c]))
+}
+
+fn edit_groups(s: &State, width: f32) -> El {
+    let selected = s.can_edit_selection();
+    let mut clipboard = vec![
+        button("cut", "Cut", selected, |s, _| s.cut()),
+        button("copy", "Copy", selected, |s, _| s.copy()),
+        button("paste", "Paste", s.can_paste(), |s, _| s.paste()),
+    ];
+    if width >= TOOLBAR_DELETE_MIN_W {
+        clipboard.push(button("delete", "Delete", selected, |s, _| s.delete()));
+    }
+    row()
+        .key("edit")
+        .gap(12.0)
+        .items_center()
         .child(group([
             button("undo", "Undo", s.can_undo(), |s, _| s.undo()),
             button("redo", "Redo", s.can_redo(), |s, _| s.redo()),
         ]))
-        .child(group([
-            button("cut", "Cut", selected, |s, _| s.cut()),
-            button("copy", "Copy", selected, |s, _| s.copy()),
-            button("paste", "Paste", s.can_paste(), |s, _| s.paste()),
-            button("delete", "Delete", selected, |s, _| s.delete()),
-            button("silence", "Silence", selected, |s, _| s.silence()),
-        ]));
-    if width < TOOLBAR_ZOOM_MIN_W {
-        return bar;
-    }
-    bar.child(el().grow(1.0)).child(group([
-        button("zoom-out", "−", true, |s, _| s.zoom(2.0)),
-        button("zoom-in", "+", true, |s, _| s.zoom(0.5)),
-        button("zoom-fit", "Fit", true, |s, _| {
-            let frames = s.frames();
-            s.viewport.fit(frames);
-        }),
-    ]))
+        .child(group(clipboard))
+        .child(effects_button(s))
+}
+
+fn effects_button(s: &State) -> El {
+    button("effects", "Effects", s.can_apply_effect(), |s, tx| {
+        tx.popup_menu(dialog::menu(s.noise_print.is_some()), "effects", |s: &mut State, picked, tx| {
+            if let Some(kind) = picked.and_then(Kind::from_id) {
+                s.run_effect(kind);
+                s.sync_title(tx);
+            }
+        });
+    })
 }
 
 fn ruler(s: &State) -> El {
-    let mut r = el().w_full().h(theme::RULER_H).clip_soft(0.0);
+    let mut r = el().key("ruler").w_full().h(theme::RULER_H).clip_soft(0.0);
     let Some(doc) = &s.doc else { return r };
     let rate = f64::from(doc.rate());
     let v = &s.viewport;
@@ -212,11 +432,27 @@ fn waveform(s: &State, doc: &Doc) -> El {
         canvas_with(move |size, scale| wave::shape(&wave, size, scale)).w_full().h_full()
     });
     let marker = el().key("marker").w(1.0).h_full().fill(theme::PLAYHEAD).absolute(0.0, 0.0).live_offset(&s.live_marker);
-    el().key("wave-canvas")
-        .w_full()
-        .h_full()
-        .child(lanes)
-        .child(marker)
+    let mut area = el().key("wave-canvas").w_full().h_full().child(lanes);
+    if let Some(Target::Wave { at, .. }) = &s.rec.target {
+        let columns = wave::live_columns(&s.rec.live, *at, v, v.width.ceil().max(1.0) as usize);
+        let (at, viewport, channels) = (*at, v.clone(), session.channels);
+        area = area.child(
+            canvas_with(move |size, _| wave::live_shape(&columns, at, &viewport, channels, size))
+                .w_full()
+                .h_full()
+                .absolute(0.0, 0.0),
+        );
+    }
+    if let Some(drag) = s.fade_drag {
+        let (frames, viewport) = (doc.frames(), v.clone());
+        area = area.child(
+            canvas_with(move |size, _| wave::fade_shape(&drag, frames, &viewport, size)).w_full().h_full().absolute(0.0, 0.0),
+        );
+    }
+    if s.can_apply_effect() {
+        area = area.child(fade_handle(s, Edge::In)).child(fade_handle(s, Edge::Out));
+    }
+    area.child(marker)
         .on_drag(|s: &mut State, d: &mut rune::Drag, _| match d.phase {
             Phase::Down => s.press_at(d.x),
             Phase::Move => s.drag_to(d.x),
@@ -240,37 +476,74 @@ fn waveform(s: &State, doc: &Doc) -> El {
         })
 }
 
+fn fade_handle(s: &State, edge: Edge) -> El {
+    let v = &s.viewport;
+    let left = match edge {
+        Edge::In => v.x_of(0.0),
+        Edge::Out => v.x_of(s.frames() as f64) - handles::SIZE,
+    };
+    let (key, label) = match edge {
+        Edge::In => ("fade-in-handle", "Fade in"),
+        Edge::Out => ("fade-out-handle", "Fade out"),
+    };
+    if left < -handles::SIZE || left > v.width {
+        return el();
+    }
+    el().key(key)
+        .role("slider")
+        .label(label)
+        .w(handles::SIZE)
+        .h(handles::SIZE)
+        .fill(theme::HANDLE)
+        .hover_fill(theme::INK)
+        .absolute(left, 0.0)
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, _| match d.phase {
+            Phase::Down | Phase::Move => s.fade_handle(edge, left + d.x, d.dy),
+            Phase::Up => s.release_fade_handle(d.cancelled()),
+        })
+}
+
 fn status(s: &State) -> El {
-    let mut bar = row().w_full().h(theme::STATUS_H).px(12.0).gap(20.0).items_center();
-    let Some(doc) = &s.doc else { return with_update(s, bar.child(el().grow(1.0))) };
-    let rate = doc.rate();
+    let mut bar = row().key("status").w_full().h(theme::STATUS_H).px(12.0).gap(20.0).items_center();
     let fact = |label: &str, value: String| {
         row().gap(6.0).child(text(label.to_string()).font(theme::NUM).color(theme::INK_DIM)).child(text(value).font(theme::NUM).color(theme::INK))
     };
-    bar = bar.child(text(doc.name.clone()).font(theme::NUM).color(theme::INK).truncate());
-    if let Some(sel) = s.selection {
-        bar = bar
-            .child(fact("Start", timecode(sel.start, rate)))
-            .child(fact("End", timecode(sel.end, rate)))
-            .child(fact("Duration", timecode(sel.len(), rate)));
-    }
-    bar = bar.child(el().grow(1.0));
-    let channels = match doc.session().channels {
-        1 => "Mono".to_string(),
-        2 => "Stereo".to_string(),
-        n => format!("{n} ch"),
+    let (name, session, selection) = match s.mode {
+        Mode::Waveform => (s.doc.as_ref().map(|d| d.name.clone()), s.doc.as_ref().map(Doc::session), s.selection),
+        Mode::Multitrack => (s.multi.name(), s.multi.session(), s.multi.selection),
     };
-    bar = bar
-        .child(text(format!("{} Hz", rate)).font(theme::NUM).color(theme::INK_DIM))
-        .child(text(channels).font(theme::NUM).color(theme::INK_DIM))
-        .child(text(timecode(doc.frames(), rate)).font(theme::NUM).color(theme::INK_DIM));
-    if let Some(p) = &s.player {
-        bar = bar.child(text(p.device.clone()).font(theme::NUM).color(theme::INK_DIM).truncate());
+    if let (Some(name), Some(session)) = (name, session) {
+        let rate = session.rate;
+        bar = bar.child(text(name).font(theme::NUM).color(theme::INK).truncate());
+        if let Some(sel) = selection {
+            bar = bar
+                .child(fact("Start", timecode(sel.start, rate)))
+                .child(fact("End", timecode(sel.end, rate)))
+                .child(fact("Duration", timecode(sel.len(), rate)));
+        }
+        bar = bar.child(el().grow(1.0));
+        let channels = match session.channels {
+            1 => "Mono".to_string(),
+            2 => "Stereo".to_string(),
+            n => format!("{n} ch"),
+        };
+        bar = bar
+            .child(text(format!("{} Hz", rate)).font(theme::NUM).color(theme::INK_DIM))
+            .child(text(channels).font(theme::NUM).color(theme::INK_DIM))
+            .child(text(timecode(session.frames(), rate)).font(theme::NUM).color(theme::INK_DIM));
+        if let Some(p) = &s.player {
+            bar = bar.child(text(p.device.clone()).font(theme::NUM).color(theme::INK_DIM).truncate());
+        }
+    } else {
+        bar = bar.child(el().grow(1.0));
     }
     if s.saving {
         bar = bar.child(text("Saving…").font(theme::NUM).color(theme::INK_DIM));
     }
-    if let Some(e) = &s.error {
+    if let Some(name) = &s.fx.running {
+        bar = bar.child(text(format!("Applying {name}…")).font(theme::NUM).color(theme::INK_DIM));
+    }
+    if let Some(e) = s.error.as_ref().filter(|_| s.mode == Mode::Multitrack || s.doc.is_some()) {
         bar = bar.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).truncate());
     }
     with_update(s, bar)
