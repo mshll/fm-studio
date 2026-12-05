@@ -287,7 +287,7 @@ fn track(t: TrackV1, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
             {
                 return Err(SessionError::Parse(format!("a clip on \"{}\" lies outside its source", t.name)));
             }
-            if [&c.fade_in, &c.fade_out].iter().any(|f| f.len > 0 && f.skip >= f.len) {
+            if [&c.fade_in, &c.fade_out].iter().any(|f| f.len > MAX_FRAMES || (f.skip > 0 && f.skip >= f.len)) {
                 return Err(SessionError::Parse(format!("a fade on \"{}\" skips its whole curve", t.name)));
             }
             Ok(Clip {
