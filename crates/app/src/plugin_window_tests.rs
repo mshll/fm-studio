@@ -84,6 +84,18 @@ fn closing_the_session_closes_its_windows() {
 }
 
 #[test]
+fn another_session_closes_the_windows_even_when_its_slot_ids_repeat() {
+    let (mut s, slot) = loaded("same-ids");
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    let same = fm_studio_engine::Session::clone(s.multi.session().expect("a session"));
+
+    s.multi.set_session(same, None);
+
+    assert!(poll(&mut s));
+    assert!(s.plugin_windows.slots().is_empty());
+}
+
+#[test]
 fn without_a_data_folder_user_presets_cannot_be_saved() {
     let (mut s, slot) = loaded("no-data");
     s.data_dir = None;

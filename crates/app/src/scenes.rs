@@ -333,21 +333,25 @@ fn mixing_rack_plugins(s: &mut State) {
 
 fn plugin_window(s: &mut State) {
     mixing_rack_plugins(s);
-    let Some(session) = s.multi.session().cloned() else { return };
-    let reverb = session.tracks[0].rack.slots.iter().find(|x| x.plugin.as_ref().is_some_and(|p| p.info.name == "Room Reverb"));
-    let Some(id) = reverb.map(|x| x.id) else { return };
-    plugin_window::open(s, id, format!("Room Reverb - {}", session.tracks[0].name), false);
+    open_reverb(s, false);
 }
 
 fn plugin_window_save(s: &mut State) {
-    plugin_window(s);
-    let Some(&id) = s.plugin_windows.slots().first() else { return };
-    let Some(mut session) = s.multi.session().map(|x| Session::clone(x)) else { return };
-    if let Some(slot) = session.slot_mut(RackTarget::Track(0), id) {
-        slot.bypass = true;
+    mixing_rack_plugins(s);
+    if let Some(id) = open_reverb(s, true) {
+        plugin_window::start_naming(s, id);
     }
+}
+
+fn open_reverb(s: &mut State, bypass: bool) -> Option<u64> {
+    let mut session = Session::clone(s.multi.session()?);
+    let target = RackTarget::Track(0);
+    let id = session.rack(target)?.slots.iter().find(|x| x.plugin.as_ref().is_some_and(|p| p.info.name == "Room Reverb"))?.id;
+    session.slot_mut(target, id)?.bypass = bypass;
+    let title = format!("Room Reverb - {}", session.tracks[0].name);
     s.multi.set_session(session, None);
-    plugin_window::start_naming(s, id);
+    plugin_window::open(s, id, title, false);
+    Some(id)
 }
 
 fn preferences_plugins(s: &mut State) {

@@ -44,6 +44,7 @@ pub struct Windows {
 
 struct Window {
     slot: u64,
+    generation: u64,
     handle: Option<WindowHandle>,
     attached: bool,
     report: bool,
@@ -81,19 +82,21 @@ pub fn open(s: &mut State, slot: u64, title: String, report: bool) {
     }
     let shared = s.shared.clone();
     let spec = SharedWindowSpec::new(format!("{KEY}{slot}"), title, (MIN_W, HEADER_H), view)
-        .options(WindowOptions { visible: false, ..WindowOptions::default() })
+        .options(WindowOptions { visible: cfg!(not(target_os = "windows")), ..WindowOptions::default() })
         .color_scheme(ColorScheme::Dark)
         .on_created(move |_| shared.wake())
         .on_close(on_close)
         .on_placement(on_placement);
     let handle = APP.with(|cell| cell.get().map(|app| app.open_shared_window(spec)));
-    s.plugin_windows.open.push(Window { slot, handle, attached: false, report, scale: 1.0, editor: None, resizable: false, naming: None });
+    let generation = s.multi.generation();
+    s.plugin_windows.open.push(Window { slot, generation, handle, attached: false, report, scale: 1.0, editor: None, resizable: false, naming: None });
 }
 
 pub fn poll(s: &mut State) -> bool {
     let mut closed = false;
     for slot in s.plugin_windows.slots() {
-        if target(s, slot).is_none() || failed(s, slot) {
+        let replaced = s.plugin_windows.get(slot).is_some_and(|w| w.generation != s.multi.generation());
+        if replaced || target(s, slot).is_none() || failed(s, slot) {
             close(s, slot);
             closed = true;
             continue;
@@ -155,28 +158,28 @@ fn attach(s: &mut State, slot: u64) {
     {
         log::debug!("plugin windows: the title bar colours were not applied");
     }
-    let top = physical(HEADER_H, scale);
-    let Some(control) = control(s, slot) else { return };
-    let opened = parent.filter(|_| control.has_editor()).map(|handle| control.open_editor(EditorParent { handle, top }));
-    let resizable = control.editor_resizable();
-    let info = control.info().clone();
-    let editor = match opened {
-        Some(Ok(size)) => Some(size).filter(|&(w, h)| w > 0 && h > 0),
-        Some(Err(e)) => {
-            let report = s.plugin_windows.get(slot).is_some_and(|w| w.report);
-            plugins::opened(s, &info, e, report);
-            None
-        }
-        None => None,
-    };
+    let (editor, resizable) = parent.map_or((None, false), |parent| open_editor(s, slot, EditorParent { handle: parent, top: physical(HEADER_H, scale) }));
     let Some(w) = s.plugin_windows.get_mut(slot) else { return };
     w.attached = true;
     w.scale = scale;
     w.editor = editor;
-    w.resizable = resizable && editor.is_some();
+    w.resizable = resizable;
     fit(w, &handle);
     handle.show();
     handle.focus();
+}
+
+fn open_editor(s: &mut State, slot: u64, parent: EditorParent) -> (Option<(i32, i32)>, bool) {
+    let Some(control) = control(s, slot).filter(|c| c.has_editor()) else { return (None, false) };
+    let (opened, resizable, info) = (control.open_editor(parent), control.editor_resizable(), control.info().clone());
+    match opened {
+        Ok(size) => (Some(size).filter(|&(w, h)| w > 0 && h > 0), resizable),
+        Err(e) => {
+            let report = s.plugin_windows.get(slot).is_some_and(|w| w.report);
+            plugins::opened(s, &info, e, report);
+            (None, false)
+        }
+    }
 }
 
 fn physical(logical: f32, scale: f64) -> i32 {
@@ -211,11 +214,11 @@ fn follow_editor(s: &mut State, slot: u64) {
 
 fn on_placement(s: &mut State, placement: WindowPlacement, tx: &mut Tx) -> bool {
     let Some(slot) = tx.window_key().and_then(slot_of) else { return false };
-    let Some(w) = s.plugin_windows.get_mut(slot).filter(|w| w.resizable) else { return false };
+    let Some(w) = s.plugin_windows.get_mut(slot) else { return false };
+    w.scale = placement.scale;
     let (width, height) = placement.content_size;
     let offered = (width as i32, height as i32 - physical(HEADER_H, placement.scale));
-    w.scale = placement.scale;
-    if w.editor == Some(offered) {
+    if !w.resizable || placement.minimized || offered.0 <= 0 || offered.1 <= 0 || w.editor == Some(offered) {
         return false;
     }
     let Some(applied) = control(s, slot).and_then(|c| c.resize_editor(offered.0, offered.1)) else { return false };
@@ -355,7 +358,7 @@ pub fn menu(s: &mut State, slot: u64) -> Option<PopupMenu> {
 pub fn pick(s: &mut State, slot: u64, id: &str, tx: &mut Tx) {
     if id == SAVE {
         start_naming(s, slot);
-        tx.focus(NAME_FIELD, true);
+        tx.focus_when_shown(NAME_FIELD, true);
     } else if let Some(index) = id.strip_prefix(FACTORY).and_then(|i| i.parse().ok()) {
         let Some(control) = control(s, slot) else { return };
         let (name, loaded) = (control.info().name.clone(), control.load_factory_preset(index));
