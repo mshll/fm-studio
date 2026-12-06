@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 const TEMPO: f64 = 120.0;
 const NAME: &[u8] = b"FM Studio\0";
 const VERSION: isize = 1;
-const CAN_DO: [&[u8]; 2] = [b"sizeWindow", b"sendVstTimeInfo"];
+const CAN_DO: [&[u8]; 4] = [b"sizeWindow", b"sendVstTimeInfo", b"shellCategory", b"startStopProcess"];
 
 thread_local! {
     static ENTERING: Cell<*const Shared> = const { Cell::new(ptr::null()) };
