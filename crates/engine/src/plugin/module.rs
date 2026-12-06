@@ -154,7 +154,12 @@ pub(super) fn enter_com() {
 impl Loaded {
     #[cfg(target_os = "windows")]
     fn enter(_bundle: &Path, binary: &Path) -> Result<Loaded, PluginError> {
-        let library = unsafe { Library::new(binary) }.map_err(load_error)?;
+        use libloading::os::windows::{self, LOAD_WITH_ALTERED_SEARCH_PATH};
+        let binary = std::path::absolute(binary).map_err(load_error)?;
+        // SAFETY: loading runs the plugin's start-up code; the altered search path lets it find DLLs beside it.
+        let library = Library::from(
+            unsafe { windows::Library::load_with_flags(&binary, LOAD_WITH_ALTERED_SEARCH_PATH) }.map_err(load_error)?,
+        );
         let started = match unsafe { library.get::<unsafe extern "system" fn() -> bool>(b"InitDll") } {
             Ok(init) => unsafe { init() },
             Err(_) => true,
