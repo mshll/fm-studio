@@ -9,6 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 const RATE: u32 = 48_000;
 const MAX_BLOCK: usize = 256;
@@ -332,6 +334,36 @@ fn a_size_the_effect_asks_for_is_reported_once_and_wakes_the_host() {
     assert_eq!(parent.placed(), Some((0, 0, 300, 200)));
     assert_eq!(woken.load(Ordering::Relaxed), 1);
     assert!(!control.take_edited());
+}
+
+fn pump() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+    // SAFETY: MSG is a plain C struct; PeekMessageW fills it before DispatchMessageW reads it.
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+        unsafe { DispatchMessageW(&msg) };
+    }
+}
+
+#[test]
+fn a_size_the_effect_asks_for_off_the_window_thread_never_waits_for_the_window_thread() {
+    let dir = Dir::new("editor-request-off-thread");
+    let file = install(&dir.0, "Window");
+    let library = unsafe { libloading::Library::new(&file) }.expect("the test effect opens");
+    let (_fx, mut control) = open(&file, WINDOWED_ID, 2);
+    let parent = Parent::new();
+    control.open_editor(parent.at(0)).expect("the window opens");
+    let size_window = unsafe { library.get::<unsafe extern "system" fn(i32, i32) -> isize>(b"FMStudioTestSizeWindow") };
+    let size_window = *size_window.expect("the test effect asks for sizes");
+    let (sent, answered) = mpsc::channel();
+
+    std::thread::spawn(move || sent.send(unsafe { size_window(300, 200) }));
+    let answer = answered.recv_timeout(Duration::from_secs(10));
+    pump();
+
+    assert_eq!(answer, Ok(1));
+    assert_eq!(control.take_editor_resized(), Some((300, 200)));
+    assert_eq!(parent.placed(), Some((0, 0, 300, 200)));
 }
 
 #[test]
