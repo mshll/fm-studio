@@ -16,6 +16,15 @@ impl Fixture {
         Fixture { effect, shared }
     }
 
+    fn woken(&self) -> Arc<AtomicUsize> {
+        let woken = Arc::new(AtomicUsize::new(0));
+        let counter = woken.clone();
+        self.shared.set_waker(Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+        woken
+    }
+
     fn call(&mut self, opcode: i32, index: i32, value: isize, data: *mut c_void) -> isize {
         unsafe { callback(&mut *self.effect, opcode, index, value, data, 0.0) }
     }
@@ -106,7 +115,51 @@ fn an_edit_while_a_state_is_restored_is_not_an_edit() {
         counter.fetch_add(1, Ordering::Relaxed);
     }));
 
-    restoring(|| fixture.call(host_op::UPDATE_DISPLAY, 0, 0, ptr::null_mut()));
+    restoring(|| fixture.call(host_op::AUTOMATE, 0, 0, ptr::null_mut()));
+
+    assert!(!fixture.shared.take_edited());
+    assert_eq!(woken.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_knob_drag_marks_one_edit_when_it_ends() {
+    let mut fixture = Fixture::new();
+    let woken = fixture.woken();
+
+    fixture.call(host_op::BEGIN_EDIT, 0, 0, ptr::null_mut());
+    for _ in 0..3 {
+        fixture.call(host_op::AUTOMATE, 0, 0, ptr::null_mut());
+    }
+    let during = fixture.shared.take_edited();
+    fixture.call(host_op::END_EDIT, 0, 0, ptr::null_mut());
+
+    assert!(!during);
+    assert!(fixture.shared.take_edited());
+    assert_eq!(woken.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn nested_edits_mark_one_edit_when_the_outer_one_ends() {
+    let mut fixture = Fixture::new();
+    let woken = fixture.woken();
+
+    fixture.call(host_op::BEGIN_EDIT, 0, 0, ptr::null_mut());
+    fixture.call(host_op::BEGIN_EDIT, 1, 0, ptr::null_mut());
+    fixture.call(host_op::END_EDIT, 1, 0, ptr::null_mut());
+    let inner = fixture.shared.take_edited();
+    fixture.call(host_op::END_EDIT, 0, 0, ptr::null_mut());
+
+    assert!(!inner);
+    assert!(fixture.shared.take_edited());
+    assert_eq!(woken.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn an_update_display_request_is_not_an_edit() {
+    let mut fixture = Fixture::new();
+    let woken = fixture.woken();
+
+    assert_eq!(fixture.call(host_op::UPDATE_DISPLAY, 0, 0, ptr::null_mut()), 1);
 
     assert!(!fixture.shared.take_edited());
     assert_eq!(woken.load(Ordering::Relaxed), 0);

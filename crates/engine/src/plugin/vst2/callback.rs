@@ -6,7 +6,7 @@ use std::cell::{Cell, UnsafeCell};
 use std::ffi::{CStr, c_void};
 use std::ptr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 const TEMPO: f64 = 120.0;
 const NAME: &[u8] = b"FM Studio\0";
@@ -33,6 +33,7 @@ pub(super) struct Shared {
     time: UnsafeCell<TimeInfo>,
     latency: AtomicU64,
     edited: AtomicBool,
+    edit_depth: AtomicU32,
     waker: Mutex<Option<Waker>>,
     window: AtomicPtr<c_void>,
 }
@@ -67,6 +68,7 @@ impl Shared {
             time: UnsafeCell::new(time),
             latency: AtomicU64::new(0),
             edited: AtomicBool::new(false),
+            edit_depth: AtomicU32::new(0),
             waker: Mutex::new(None),
             window: AtomicPtr::new(ptr::null_mut()),
         })
@@ -144,10 +146,23 @@ impl Shared {
             host_op::RATE => self.rate as isize,
             host_op::BLOCK => self.block,
             host_op::PROCESS_LEVEL => self.level,
-            host_op::AUTOMATE | host_op::BEGIN_EDIT | host_op::END_EDIT | host_op::UPDATE_DISPLAY => {
-                self.mark_edited();
+            host_op::AUTOMATE => {
+                if self.edit_depth.load(Ordering::Acquire) == 0 {
+                    self.mark_edited();
+                }
                 1
             }
+            host_op::BEGIN_EDIT => {
+                self.edit_depth.fetch_add(1, Ordering::AcqRel);
+                1
+            }
+            host_op::END_EDIT => {
+                if self.edit_depth.update(Ordering::AcqRel, Ordering::Acquire, |d| d.saturating_sub(1)) <= 1 {
+                    self.mark_edited();
+                }
+                1
+            }
+            host_op::UPDATE_DISPLAY => 1,
             host_op::IO_CHANGED if !effect.is_null() => {
                 self.refresh_latency(effect);
                 1

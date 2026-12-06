@@ -179,7 +179,7 @@ unsafe extern "C" fn dispatcher(
             let mut bytes = [0u8; 4];
             unsafe { ptr::copy_nonoverlapping(data.cast::<u8>(), bytes.as_mut_ptr(), 4) };
             plugin.gain = f32::from_le_bytes(bytes);
-            unsafe { (plugin.host)(effect, host_op::UPDATE_DISPLAY, 0, 0, ptr::null_mut(), 0.0) };
+            unsafe { (plugin.host)(effect, host_op::AUTOMATE, 0, 0, ptr::null_mut(), 0.0) };
             1
         }
         op::CATEGORY => plugin.kind.category(),
