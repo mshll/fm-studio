@@ -1,0 +1,149 @@
+use super::*;
+use crate::app::AudioMode;
+use crate::test_plugin;
+use fm_studio_engine::scan_bundle;
+
+const NAME: &str = "FM Studio Test Filter";
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fm-studio-plugin-window-{}-{name}", std::process::id()));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("clear old test files");
+    }
+    std::fs::create_dir_all(&dir).expect("test folder");
+    dir
+}
+
+fn loaded(name: &str) -> (State, u64) {
+    let bundle = test_plugin::install(&temp(name));
+    let mut s = State::new();
+    s.audio = AudioMode::Simulated;
+    multi::new_session(&mut s);
+    let info = scan_bundle(&bundle).expect("scanned").remove(0);
+    plugins::insert(&mut s, RackTarget::Master, info);
+    let slot = s.multi.session().and_then(|x| x.master_rack.slots.first()).map(|x| x.id).expect("inserted");
+    assert!(control(&mut s, slot).is_some(), "the plugin is live");
+    (s, slot)
+}
+
+fn bypassed(s: &State, slot: u64) -> bool {
+    s.multi.session().and_then(|x| x.master_rack.slots.iter().find(|x| x.id == slot)).is_some_and(|x| x.bypass)
+}
+
+fn extension(s: &mut State, slot: u64) -> &'static str {
+    control(s, slot).expect("live").info().format().preset_extension()
+}
+
+#[test]
+fn the_power_button_and_the_rack_checkbox_flip_one_bypass_each_as_one_undo_step() {
+    let (mut s, slot) = loaded("power");
+
+    toggle(&mut s, slot);
+    assert!(bypassed(&s, slot));
+    multi::rack_edit(&mut s, |m| m.toggle_bypass(RackTarget::Master, slot));
+    assert!(!bypassed(&s, slot));
+
+    s.multi.undo();
+    assert!(bypassed(&s, slot));
+    s.multi.undo();
+    assert!(!bypassed(&s, slot));
+    assert!(target(&s, slot).is_some(), "the plugin stays in the rack");
+}
+
+#[test]
+fn opening_a_plugin_window_twice_keeps_one() {
+    let (mut s, slot) = loaded("twice");
+
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+
+    assert_eq!(s.plugin_windows.slots(), vec![slot]);
+}
+
+#[test]
+fn removing_the_slot_closes_its_window() {
+    let (mut s, slot) = loaded("remove");
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    assert!(!poll(&mut s));
+
+    multi::rack_edit(&mut s, |m| m.remove_effect(RackTarget::Master, slot));
+
+    assert!(poll(&mut s));
+    assert!(s.plugin_windows.slots().is_empty());
+}
+
+#[test]
+fn closing_the_session_closes_its_windows() {
+    let (mut s, slot) = loaded("session");
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+
+    multi::new_session(&mut s);
+
+    assert!(poll(&mut s));
+    assert!(s.plugin_windows.slots().is_empty());
+}
+
+#[test]
+fn without_a_data_folder_user_presets_cannot_be_saved() {
+    let (mut s, slot) = loaded("no-data");
+    s.data_dir = None;
+
+    let menu = menu(&mut s, slot).expect("a menu");
+
+    assert_eq!(menu.find(SAVE).map(PopupItem::is_enabled), Some(false));
+}
+
+#[test]
+fn the_menu_lists_user_presets_of_this_format_to_load_and_delete() {
+    let (mut s, slot) = loaded("menu");
+    let data = temp("menu-data");
+    s.data_dir = Some(data.clone());
+    let ext = extension(&mut s, slot);
+    let folder = presets::folder(&data, NAME);
+    presets::save(&folder, "Warm", ext, b"x").expect("saved");
+    presets::save(&folder, "Other format", "other", b"x").expect("saved");
+
+    let menu = menu(&mut s, slot).expect("a menu");
+
+    assert_eq!(menu.find(SAVE).map(PopupItem::is_enabled), Some(true));
+    assert_eq!(menu.find("user:Warm").map(PopupItem::title), Some("Warm"));
+    assert!(menu.find("delete:Warm").is_some());
+    assert!(menu.find("user:Other format").is_none());
+}
+
+#[test]
+fn deleting_a_user_preset_asks_first_and_removes_only_its_file() {
+    let (mut s, slot) = loaded("delete");
+    let data = temp("delete-data");
+    s.data_dir = Some(data.clone());
+    let ext = extension(&mut s, slot);
+    let folder = presets::folder(&data, NAME);
+    presets::save(&folder, "Warm", ext, b"x").expect("saved");
+    presets::save(&folder, "Bright", ext, b"x").expect("saved");
+
+    delete(&mut s, slot, "Warm", |question, _| {
+        assert_eq!(question, "Delete Warm?");
+        false
+    });
+    assert_eq!(presets::list(&folder, ext), vec!["Bright".to_string(), "Warm".to_string()]);
+    delete(&mut s, slot, "Warm", |_, _| true);
+
+    assert_eq!(presets::list(&folder, ext), vec!["Bright".to_string()]);
+    assert_eq!(s.error, None);
+}
+
+#[test]
+fn a_preset_that_cannot_be_read_is_reported_with_the_plugin_name() {
+    let (mut s, slot) = loaded("unreadable");
+    s.data_dir = Some(temp("unreadable-data"));
+
+    load(&mut s, slot, "Missing");
+
+    assert!(s.error.as_deref().is_some_and(|e| e.starts_with(&format!("{}: ", NAME))), "{:?}", s.error);
+}
+
+#[test]
+fn window_keys_name_their_slot() {
+    assert_eq!(slot_of("plugin-42"), Some(42));
+    assert_eq!(slot_of("main"), None);
+}

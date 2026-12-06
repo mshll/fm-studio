@@ -1,8 +1,9 @@
 use crate::app::{Mode, Shared, State};
 use crate::multi;
+use crate::plugin_window;
 use crate::settings::{DATA_DIR_ENV, write_atomic};
 use fm_studio_engine::{
-    EditorParent, Player, PluginControl, PluginError, PluginEvent, PluginInfo, PluginSlot, PluginState, Precheck, RackTarget, Session, find_bundles,
+    Player, PluginControl, PluginError, PluginEvent, PluginInfo, PluginSlot, PluginState, Precheck, RackTarget, Session, find_bundles,
     precheck, scan_bundle,
 };
 use rune::{MessageDialog, MessageResult, PopupItem};
@@ -62,7 +63,7 @@ struct Stored {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
-    Live { editor: bool },
+    Live,
     Failed(String),
 }
 
@@ -487,7 +488,9 @@ pub fn insert(s: &mut State, target: RackTarget, info: PluginInfo) {
     }
     s.multi.commit(next);
     multi::sync_player(s);
-    open_window(s, target, id, false);
+    if s.player.as_mut().and_then(|p| p.plugin(id)).is_some_and(|c| c.has_editor()) {
+        open_window(s, target, id, false);
+    }
 }
 
 pub fn open_window(s: &mut State, target: RackTarget, id: u64, report: bool) {
@@ -507,21 +510,16 @@ pub fn open_window(s: &mut State, target: RackTarget, id: u64, report: bool) {
     if s.player.as_mut().and_then(|p| p.plugin(id)).is_none() {
         multi::sync_player(s);
     }
-    let Some(control) = s.player.as_mut().and_then(|p| p.plugin(id)) else { return };
-    if !control.has_editor() {
-        return;
+    if s.player.as_mut().and_then(|p| p.plugin(id)).is_some() {
+        plugin_window::open(s, id, format!("{} - {place}", info.name), report);
     }
-    let _ = place;
-    let result = control.open_editor(EditorParent { handle: 0, top: 0 }).map(|_| ());
-    opened(s, id, &info, result, report);
 }
 
-fn opened(s: &mut State, slot: u64, info: &PluginInfo, result: Result<(), PluginError>, report: bool) {
-    match result {
-        Ok(()) => {}
-        Err(PluginError::NoEditor) => s.plugins.mark(slot, &info.path, Status::Live { editor: false }),
-        Err(e) if report => s.error = Some(format!("{}: {e}", info.name)),
-        Err(e) => log::info!("{}: {e}", info.name),
+pub fn opened(s: &mut State, info: &PluginInfo, error: PluginError, report: bool) {
+    match error {
+        PluginError::NoEditor => {}
+        e if report => s.error = Some(format!("{}: {e}", info.name)),
+        e => log::info!("{}: {e}", info.name),
     }
 }
 
@@ -538,8 +536,8 @@ fn take_events(s: &mut State, session: &Session) -> (Vec<Loaded>, bool) {
                 let empty = session.slots().find(|(_, x)| x.id == slot).and_then(|(_, x)| x.plugin.as_ref()).is_some_and(|p| p.state == PluginState::default());
                 let state = if empty { read_state(control) } else { None };
                 control.take_edited();
-                let (bundle, editor) = (control.info().path.clone(), control.has_editor());
-                s.plugins.mark(slot, &bundle, Status::Live { editor });
+                let bundle = control.info().path.clone();
+                s.plugins.mark(slot, &bundle, Status::Live);
                 loaded.push(Loaded { slot, latency, state });
             }
             PluginEvent::Failed { slot, name, error } => {

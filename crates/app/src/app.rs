@@ -4,6 +4,7 @@ use crate::fx::{self, Done, Fx, Job, Outcome, Work};
 use crate::handles::{self, Edge, FadeDrag};
 use crate::markers_ui::MarkerUi;
 use crate::multi::{self, Multi};
+use crate::plugin_window;
 use crate::plugins::{self, Plugins};
 use crate::record::{Rec, Target, meter_frac};
 use crate::spectral::Spectral;
@@ -187,6 +188,7 @@ pub struct State {
     pub spectral: Spectral,
     pub sheets: Sheets,
     pub plugins: Plugins,
+    pub plugin_windows: plugin_window::Windows,
     pub window_w: f32,
     pub spare_edit: TextEdit,
     pub settings: Settings,
@@ -243,6 +245,7 @@ impl State {
             fade_drag: None,
             sheets: Sheets::default(),
             plugins: Plugins::new(Arc::new(plugins::scan_child)),
+            plugin_windows: plugin_window::Windows::default(),
             window_w: 0.0,
             spare_edit: TextEdit::new(""),
             settings: Settings::default(),

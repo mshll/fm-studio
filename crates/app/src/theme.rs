@@ -6,12 +6,14 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color {
     Color { r: SRGB[r as usize], g: SRGB[g as usize], b: SRGB[b as usize], a }
 }
 
-pub const GROUND: Color = rgba(0x17, 0x18, 0x1b, 1.0);
+pub const GROUND_SRGB: [u8; 3] = [0x17, 0x18, 0x1b];
+pub const GROUND: Color = rgba(GROUND_SRGB[0], GROUND_SRGB[1], GROUND_SRGB[2], 1.0);
 const LANE_SRGB: [u8; 3] = [0x0f, 0x10, 0x12];
 
 pub const LANE: Color = rgba(LANE_SRGB[0], LANE_SRGB[1], LANE_SRGB[2], 1.0);
 pub const HAIRLINE: Color = rgba(0x2c, 0x2e, 0x33, 1.0);
-pub const INK: Color = rgba(0xe6, 0xe7, 0xea, 1.0);
+pub const INK_SRGB: [u8; 3] = [0xe6, 0xe7, 0xea];
+pub const INK: Color = rgba(INK_SRGB[0], INK_SRGB[1], INK_SRGB[2], 1.0);
 pub const INK_DIM: Color = rgba(0x9a, 0x9d, 0xa5, 1.0);
 pub const CONTROL: Color = rgba(0x26, 0x28, 0x2d, 1.0);
 pub const CONTROL_HOVER: Color = rgba(0x30, 0x33, 0x39, 1.0);
