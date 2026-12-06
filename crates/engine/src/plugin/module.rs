@@ -33,7 +33,7 @@ fn load_error(e: impl std::fmt::Display) -> PluginError {
     PluginError::Load(format!("the plugin could not be loaded ({e})"))
 }
 
-fn binary(bundle: &Path) -> PathBuf {
+pub(super) fn binary(bundle: &Path) -> PathBuf {
     let name = bundle.file_stem().unwrap_or_default();
     let file = |extension: &str| {
         let mut file = name.to_os_string();
