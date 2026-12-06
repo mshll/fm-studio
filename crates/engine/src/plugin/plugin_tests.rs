@@ -339,6 +339,12 @@ pub(crate) fn report_latency(control: &PluginControl, latency: u32) {
     }
 }
 
+pub(crate) fn shown_bypass(control: &PluginControl) -> f64 {
+    let ControlKind::Vst3(vst3) = &*control.kind else { panic!("the test filter is a VST3 plugin") };
+    let id = vst3.special.bypass.expect("the test filter has a bypass parameter");
+    unsafe { vst3.instance.controller.as_ref().expect("the test filter has controls").getParamNormalized(id) }
+}
+
 #[test]
 fn a_latency_change_the_plugin_reports_reaches_the_control() {
     let dir = Dir::new("restart-latency");
