@@ -501,9 +501,20 @@ impl Instance {
 
     fn reported_latency(&self) -> u64 {
         if self.handler.take_latency_changed() {
-            self.refresh_latency();
+            self.restart();
         }
         self.latency()
+    }
+
+    fn restart(&self) {
+        let _claim = self.feed.wait();
+        unsafe {
+            logged("setProcessing", self.processor.setProcessing(0));
+            logged("setActive", self.component.setActive(0));
+            logged("setActive", self.component.setActive(1));
+            logged("setProcessing", self.processor.setProcessing(1));
+        }
+        self.refresh_latency();
     }
 
     fn state(&self) -> Result<PluginState, PluginError> {

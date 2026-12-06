@@ -41,6 +41,7 @@ const NO_INPUT: &str = "464D53747564696F546573744E6F496E";
 const TIMED: &str = "464D53747564696F5465737443747874";
 const DOUBLE: &str = "464D53747564696F5465737444626C36";
 const SIDECHAIN: &str = "464D53747564696F5465737453696465";
+const SETTLING: &str = "464D53747564696F546573745374746C";
 #[cfg(target_os = "windows")]
 const WINDOWED: &str = "464D53747564696F5465737457696E64";
 
@@ -268,6 +269,19 @@ fn a_latency_change_the_plugin_reports_reaches_the_control() {
     report_latency(&control, 64);
 
     assert_eq!(control.latency(), 64);
+}
+
+#[test]
+fn a_reported_latency_change_is_read_after_the_plugin_restarts() {
+    let dir = Dir::new("settling-latency");
+    let plugin = Plugin::load(&install(&dir.0), SETTLING, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
+    let (mut fx, control) = plugin.expect("the test plugin loads").split();
+    let input = signal(2, 300);
+
+    report_latency(&control, 64);
+
+    assert_eq!((control.latency(), fx.latency()), (64, 64));
+    assert_eq!(run(&mut fx, &input, 100)[0], filtered(&input[0], 0.25));
 }
 
 #[test]
