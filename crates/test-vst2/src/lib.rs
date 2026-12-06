@@ -6,6 +6,8 @@ pub mod abi;
 use abi::{AEffect, HostCallback, MAGIC, flag, host_op, op, precision};
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread::{self, ThreadId};
 
 const GAIN: i32 = i32::from_be_bytes(*b"FMsG");
 const WIDE: i32 = i32::from_be_bytes(*b"FMsW");
@@ -21,6 +23,8 @@ const SYNTH_CATEGORY: isize = 2;
 const SHELL_CATEGORY: isize = 10;
 const MODULE_FROM_ADDRESS: u32 = 0x4;
 const MODULE_UNCHANGED_REFCOUNT: u32 = 0x2;
+
+static OFF_THREAD_POWER: AtomicU32 = AtomicU32::new(0);
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -120,6 +124,7 @@ struct Plugin {
     powered: bool,
     chunk: [u8; 4],
     shell_next: usize,
+    opener: ThreadId,
 }
 
 fn plugin<'a>(effect: *mut AEffect) -> &'a mut Plugin {
@@ -155,6 +160,9 @@ unsafe extern "C" fn dispatcher(
         }
         op::GET_PROGRAM => plugin.program as isize,
         op::POWER => {
+            if thread::current().id() != plugin.opener {
+                OFF_THREAD_POWER.fetch_add(1, Ordering::AcqRel);
+            }
             plugin.powered = value != 0;
             0
         }
@@ -252,6 +260,11 @@ unsafe extern "C" fn process_wide(effect: *mut AEffect, inputs: *mut *mut f64, o
     }
 }
 
+#[unsafe(export_name = "FMStudioTestOffThreadPower")]
+extern "system" fn off_thread_power() -> u32 {
+    OFF_THREAD_POWER.load(Ordering::Acquire)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn VSTPluginMain(host: HostCallback) -> *mut AEffect {
     let current = unsafe { host(ptr::null_mut(), host_op::CURRENT_ID, 0, 0, ptr::null_mut(), 0.0) } as i32;
@@ -291,6 +304,7 @@ pub extern "C" fn VSTPluginMain(host: HostCallback) -> *mut AEffect {
         powered: false,
         chunk: [0; 4],
         shell_next: 0,
+        opener: thread::current().id(),
     });
     Box::into_raw(plugin).cast::<AEffect>()
 }

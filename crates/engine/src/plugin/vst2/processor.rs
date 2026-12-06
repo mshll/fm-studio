@@ -1,6 +1,6 @@
 use super::super::PluginInfo;
 use super::super::channels::{drain, feed};
-use super::abi::{Process, ProcessWide, precision};
+use super::abi::{Process, ProcessWide, op, precision};
 use super::callback::processing;
 use super::effect::Effect;
 use crate::Planar;
@@ -129,8 +129,11 @@ impl Processor {
 
     pub(in super::super) fn reset(&mut self) {
         let Some(_claim) = self.instance.claim() else { return };
-        self.instance.effect.suspend();
-        self.instance.effect.resume();
+        let effect = &self.instance.effect;
+        processing(|| {
+            effect.call(op::STOP);
+            effect.call(op::START);
+        });
         self.position = 0;
     }
 
