@@ -513,7 +513,9 @@ fn a_rack_structure_or_latency_change_while_playing_refills_aligned() {
     player.play(0);
     pulled(&mut pull);
 
-    for (generation, next) in [(2, limited(&session, false)), (3, limited(&session, true)), (4, limited(&session, false))] {
+    let mut longer = limited(&session, false);
+    longer.tracks[0].rack.slots[0].settings.values[2] = 15.0;
+    for (generation, next) in [(2, limited(&session, false)), (3, longer), (4, session.clone())] {
         let next = Arc::new(next);
         player.set_session(next.clone());
         let at = player.position();
@@ -566,33 +568,25 @@ fn a_loop_wrap_keeps_the_rack_running_as_if_the_span_were_played_back_to_back() 
 }
 
 #[test]
-fn a_bypassed_slot_latency_change_neither_rebuilds_nor_refills_until_it_is_switched_back_on() {
-    let bypassed = limited(&session(), true);
+fn toggling_a_slot_bypass_while_playing_neither_rebuilds_nor_refills() {
+    let dry = session();
+    let on = limited(&dry, false);
     let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
-    player.set_session(Arc::new(bypassed.clone()));
+    player.set_session(Arc::new(on.clone()));
     player.play(0);
     pulled(&mut pull);
     let built = pull.callback.mixer.racks.tracks.as_ptr();
-    let mut longer = bypassed;
-    longer.tracks[0].rack.slots[0].settings.values[2] = 15.0;
 
-    player.set_session(Arc::new(longer.clone()));
-    let mut out = vec![9.0; STEP * CHANNELS];
-    pull.fill(&mut out);
+    player.set_session(Arc::new(limited(&dry, true)));
+    pulled(&mut pull);
+    let at = player.position();
+    let off = pulled(&mut pull);
+    player.set_session(Arc::new(on));
+    pulled(&mut pull);
 
-    assert_eq!(bits(&out), bits(&offline(&session(), STEP as u64)));
+    assert_eq!(bits(&off), bits(&offline(&dry, at)));
     assert_eq!(pull.callback.mixer.racks.tracks.as_ptr(), built);
     assert_eq!(player.generation, 1);
-
-    longer.tracks[0].rack.slots[0].bypass = false;
-    let on = Arc::new(longer);
-    player.set_session(on.clone());
-    let at = player.position();
-    let mut want = vec![0.0; STEP * CHANNELS];
-    crate::Renderer::new(&on, at, CHANNELS).expect("renders").render(&mut want);
-
-    assert_eq!(bits(&pulled(&mut pull)), bits(&want));
-    assert_eq!(player.generation, 2);
 }
 
 #[test]
