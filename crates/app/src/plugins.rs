@@ -666,26 +666,37 @@ pub fn scan_child(bundle: &Path) -> Result<Vec<PluginInfo>, String> {
 }
 
 fn watch(command: &mut Command, timeout: Duration, children: &Mutex<Children>) -> Result<Vec<PluginInfo>, String> {
-    let child = {
-        let mut list = lock(children);
-        if list.stopped {
-            return Err(STOPPED.into());
-        }
-        let child = Arc::new(Mutex::new(command.spawn().map_err(|e| e.to_string())?));
-        list.running.push(child.clone());
-        child
-    };
-    let out = lock(&child).stdout.take();
+    let child = spawn(command, children)?;
+    hear(&child, timeout, children)
+}
+
+fn spawn(command: &mut Command, children: &Mutex<Children>) -> Result<Arc<Mutex<Child>>, String> {
+    let mut list = lock(children);
+    if list.stopped {
+        return Err(STOPPED.into());
+    }
+    let child = Arc::new(Mutex::new(command.spawn().map_err(|e| e.to_string())?));
+    list.running.push(child.clone());
+    Ok(child)
+}
+
+fn hear(child: &Arc<Mutex<Child>>, timeout: Duration, children: &Mutex<Children>) -> Result<Vec<PluginInfo>, String> {
+    let out = lock(child).stdout.take();
     let heard = out.map_or_else(|| Err(CRASHED.to_string()), |out| listen(out, timeout));
-    lock(children).running.retain(|c| !Arc::ptr_eq(c, &child));
-    let mut child = lock(&child);
+    let stopped = {
+        let mut list = lock(children);
+        let before = list.running.len();
+        list.running.retain(|c| !Arc::ptr_eq(c, child));
+        list.running.len() == before
+    };
+    let mut child = lock(child);
     if let Err(e) = child.kill() {
         log::debug!("plugins: the scan had already stopped: {e}");
     }
     if let Err(e) = child.wait() {
         log::warn!("plugins: a scan could not be waited for: {e}");
     }
-    heard
+    if stopped { Err(STOPPED.into()) } else { heard }
 }
 
 fn listen(out: ChildStdout, timeout: Duration) -> Result<Vec<PluginInfo>, String> {
@@ -706,14 +717,22 @@ pub fn stop_scans() {
     stop(&CHILDREN);
 }
 
+pub fn resume_scans() {
+    resume(&CHILDREN);
+}
+
 fn stop(children: &Mutex<Children>) {
     let mut list = lock(children);
     list.stopped = true;
-    for child in &list.running {
-        if let Err(e) = lock(child).kill() {
+    for child in list.running.drain(..) {
+        if let Err(e) = lock(&child).kill() {
             log::debug!("plugins: the scan had already stopped: {e}");
         }
     }
+}
+
+fn resume(children: &Mutex<Children>) {
+    lock(children).stopped = false;
 }
 
 pub fn answer(mut out: impl BufRead) -> Result<Vec<PluginInfo>, String> {

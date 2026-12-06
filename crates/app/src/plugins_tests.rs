@@ -694,3 +694,15 @@ fn quitting_stops_running_scans_and_refuses_new_ones() {
     assert!(!lock(&running).wait().expect("waited").success());
     assert_eq!(watch(&mut piped(shell_command(SILENT)), Duration::from_secs(30), &children), Err(STOPPED.to_string()));
 }
+
+#[test]
+fn a_scan_stopped_while_it_runs_is_reported_as_stopped_not_as_a_crash() {
+    let children = children();
+    let child = spawn(&mut piped(shell_command(SILENT)), &children).expect("spawned");
+
+    stop(&children);
+    resume(&children);
+
+    assert_eq!(hear(&child, Duration::from_secs(30), &children), Err(STOPPED.to_string()));
+    assert_eq!(watch(&mut piped(shell_command(ANSWER_THEN_HELPER)), Duration::from_secs(30), &children), Ok(Vec::new()));
+}

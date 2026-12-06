@@ -999,7 +999,10 @@ impl State {
         sheet::stop_work(self);
         plugins::stop_scans();
         self.stop();
-        let Some(update) = &self.update else { return };
+        let Some(update) = &self.update else {
+            plugins::resume_scans();
+            return;
+        };
         let file = self.opening.as_deref().or(self.doc.as_ref().map(|d| d.path.as_path())).filter(|p| p.is_file());
         if let Some(r) = self.recovery.take() {
             r.close();
@@ -1010,6 +1013,7 @@ impl State {
         crate::crash::quit();
         if let Err(e) = update.restart(file) {
             self.error = Some(format!("The update could not start: {e}"));
+            plugins::resume_scans();
             self.recovery = self.data_dir.as_deref().and_then(|dir| Recovery::claim(dir).ok());
         }
     }
