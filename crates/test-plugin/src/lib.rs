@@ -679,6 +679,12 @@ struct View {
     frame: Cell<*mut IPlugFrame>,
 }
 
+impl Drop for View {
+    fn drop(&mut self) {
+        record(b'v');
+    }
+}
+
 impl Class for View {
     type Interfaces = (IPlugView, IPlugViewContentScaleSupport);
 }
