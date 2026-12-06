@@ -40,6 +40,7 @@ const MONO_TO_STEREO: &str = "464D53747564696F546573744D325374";
 const NO_INPUT: &str = "464D53747564696F546573744E6F496E";
 const TIMED: &str = "464D53747564696F5465737443747874";
 const DOUBLE: &str = "464D53747564696F5465737444626C36";
+const SIDECHAIN: &str = "464D53747564696F5465737453696465";
 #[cfg(target_os = "windows")]
 const WINDOWED: &str = "464D53747564696F5465737457696E64";
 
@@ -467,6 +468,22 @@ fn a_plugin_that_takes_only_64_bit_audio_runs() {
 }
 
 #[test]
+fn a_plugin_with_a_sidechain_and_an_aux_output_gets_silent_buffers_for_both() {
+    let dir = Dir::new("sidechain");
+    let bundle = install(&dir.0);
+    for channels in [1, 2] {
+        let plugin = Plugin::load(&bundle, SIDECHAIN, ProcessMode::Offline, RATE, channels, MAX_BLOCK);
+        let (mut fx, _control) = plugin.expect("the test plugin loads").split();
+        let input = signal(channels, 600);
+
+        let output = run(&mut fx, &input, 100);
+
+        let expected: Vec<_> = input.iter().map(|x| filtered(x, 0.25)).collect();
+        assert_eq!(output, expected, "{channels} channels");
+    }
+}
+
+#[test]
 fn teardown_releases_the_connection_and_controller_before_the_component_stops() {
     let dir = Dir::new("teardown");
     let bundle = install(&dir.0);
@@ -523,7 +540,7 @@ fn a_plugin_window_hears_the_size_it_asks_for_while_attaching() {
 fn processing_does_not_allocate_on_the_calling_thread() {
     let dir = Dir::new("alloc");
     let bundle = install(&dir.0);
-    for class in [CLASS_ID, MONO_ONLY, NO_INPUT, DOUBLE] {
+    for class in [CLASS_ID, MONO_ONLY, NO_INPUT, DOUBLE, SIDECHAIN] {
         let plugin = Plugin::load(&bundle, class, ProcessMode::Offline, RATE, 2, MAX_BLOCK).expect("the test plugin loads");
         let (mut fx, mut control) = plugin.split();
         let mut planar = Planar::new(2, MAX_BLOCK);
