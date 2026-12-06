@@ -504,8 +504,11 @@ impl IEditControllerTrait for Controller {
         }
     }
 
-    unsafe fn setState(&self, _state: *mut IBStream) -> tresult {
-        kResultOk
+    unsafe fn setState(&self, state: *mut IBStream) -> tresult {
+        let Some(stream) = (unsafe { ComRef::from_raw(state) }) else { return kInvalidArgument };
+        let (mut byte, mut read) = (0u8, 0);
+        let result = unsafe { stream.read((&raw mut byte).cast(), 1, &mut read) };
+        if result == kResultOk && read == 0 { kResultOk } else { kResultFalse }
     }
 
     unsafe fn getState(&self, _state: *mut IBStream) -> tresult {

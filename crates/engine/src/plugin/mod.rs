@@ -540,17 +540,23 @@ impl Instance {
     }
 
     fn set_state(&self, state: &PluginState) -> Result<(), PluginError> {
+        self.apply(state).map_err(|(error, _)| error)
+    }
+
+    fn apply(&self, state: &PluginState) -> Result<(), (PluginError, bool)> {
         let restored = self.restore(state);
         self.restores.fetch_add(1, Ordering::Release);
+        self.refresh_latency();
         restored
     }
 
-    fn restore(&self, state: &PluginState) -> Result<(), PluginError> {
+    fn restore(&self, state: &PluginState) -> Result<(), (PluginError, bool)> {
         self.handler.discard();
-        if !state.component.is_empty() {
+        let component = !state.component.is_empty();
+        if component {
             let stream = Stream::new(state.component.clone());
             if unsafe { self.component.setState(raw::<_, IBStream>(&stream)) } != kResultOk {
-                return Err(state_error("restored"));
+                return Err((state_error("restored"), false));
             }
             if let Some(c) = &self.controller {
                 let stream = Stream::new(state.component.clone());
@@ -562,10 +568,9 @@ impl Instance {
         {
             let stream = Stream::new(state.controller.clone());
             if unsafe { c.setState(raw::<_, IBStream>(&stream)) } != kResultOk {
-                return Err(state_error("restored"));
+                return Err((state_error("restored"), component));
             }
         }
-        self.refresh_latency();
         Ok(())
     }
 }
