@@ -83,7 +83,7 @@ fn scan_lists_the_test_effect() {
 }
 
 #[test]
-fn scan_lists_the_effects_of_a_shell_and_leaves_out_its_instruments() {
+fn scan_lists_the_effects_of_a_shell_and_leaves_out_its_instruments_and_unusable_effects() {
     let dir = Dir::new("shell");
     let file = install(&dir.0, "Test Shell");
 
@@ -101,6 +101,15 @@ fn scan_leaves_out_an_instrument() {
     let file = install(&dir.0, "Test Synth");
 
     assert_eq!(scan(&file), Ok(Vec::new()));
+}
+
+#[test]
+fn scan_refuses_an_effect_that_would_fail_to_load() {
+    let dir = Dir::new("unusable");
+    let refused = |name: &str| scan(&install(&dir.0, name)).err().map(|e| e.to_string());
+
+    assert_eq!(refused("Test Silent"), Some("the plugin could not be set up (the effect has no audio output)".into()));
+    assert_eq!(refused("Test Idle"), Some("the plugin could not be set up (the effect cannot process audio)".into()));
 }
 
 #[test]
