@@ -791,7 +791,7 @@ impl Player {
         let latency = loaded.latency();
         let (processor, mut control) = loaded.split();
         control.set_bypass(bypass);
-        let shared = SharedPlugin::new(Fitted::new(processor, width, MAX_BLOCK), control.has_bypass());
+        let shared = SharedPlugin::new(Fitted::new(processor, width, MAX_BLOCK));
         self.plugins.push(LivePlugin { slot, info: info.clone(), rate, width, control, shared, bypass });
         self.events.push(PluginEvent::Loaded { slot, latency });
         true

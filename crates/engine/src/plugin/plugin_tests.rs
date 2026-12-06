@@ -143,10 +143,10 @@ pub(crate) fn counted(control: &mut PluginControl) -> Arc<AtomicUsize> {
     woken
 }
 
-struct Dir(PathBuf);
+pub(crate) struct Dir(pub(crate) PathBuf);
 
 impl Dir {
-    fn new(name: &str) -> Dir {
+    pub(crate) fn new(name: &str) -> Dir {
         let path = std::env::temp_dir().join(format!("fm-studio-plugin-{name}-{}", std::process::id()));
         if path.exists() {
             fs::remove_dir_all(&path).expect("stale folder removed");
@@ -740,8 +740,12 @@ fn bypass_passes_the_input_through_unchanged_without_marking_an_edit() {
     let input = signal(2, 600);
 
     control.set_bypass(true);
+    let controlled = run(&mut fx, &input, 100);
+    fx.set_bypass(true);
 
     assert!(control.has_bypass());
+    assert!(fx.has_bypass());
+    assert_eq!(controlled[0], filtered(&input[0], 0.25));
     assert_eq!(run(&mut fx, &input, 100), input);
     assert!(!control.take_edited());
 }
@@ -797,11 +801,13 @@ fn a_preset_keeps_the_bypass_the_host_set() {
     let plugin = load(&install(&dir.0), 2);
     let (mut fx, mut control) = plugin.split();
     let saved = control.save_preset().expect("the preset saves");
+    let input = signal(2, 300);
     control.set_bypass(true);
+    fx.set_bypass(true);
+    run(&mut fx, &input, 100);
 
     control.load_preset(&saved).expect("the preset loads");
 
-    let input = signal(2, 300);
     assert_eq!(run(&mut fx, &input, 100), input);
 }
 
@@ -830,7 +836,8 @@ fn processing_does_not_allocate_on_the_calling_thread() {
         control.set_parameter(0, 0.5);
 
         let before = ALLOCATIONS.with(Cell::get);
-        for _ in 0..100 {
+        for i in 0..100 {
+            fx.set_bypass(i % 3 == 0);
             fx.process(&mut planar);
         }
         fx.reset();

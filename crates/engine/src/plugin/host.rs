@@ -588,16 +588,21 @@ impl Changes {
 
     pub(super) fn drain(&self, consumer: &mut Consumer<Change>, epoch: &AtomicU32) {
         while let Ok(&(id, value, stamp)) = consumer.peek() {
-            if stamp == epoch.load(Ordering::Acquire) {
-                let Some(slot) = self.slot(id) else { return };
-                let queue = &self.queues[slot];
-                queue.points[0].set((0, value));
-                queue.count.set(1);
+            if stamp == epoch.load(Ordering::Acquire) && !self.set(id, value) {
+                return;
             }
             if consumer.pop().is_err() {
                 return;
             }
         }
+    }
+
+    pub(super) fn set(&self, id: ParamID, value: ParamValue) -> bool {
+        let Some(slot) = self.slot(id) else { return false };
+        let queue = &self.queues[slot];
+        queue.points[0].set((0, value));
+        queue.count.set(1);
+        true
     }
 
     fn slot(&self, id: ParamID) -> Option<usize> {

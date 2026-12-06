@@ -196,6 +196,10 @@ pub(super) struct Vst3Processor {
     context: ProcessContext,
     channels: usize,
     max_block: usize,
+    bypass: Option<ParamID>,
+    bypassed: bool,
+    injected: Option<bool>,
+    restores: u32,
     instance: Arc<Instance>,
 }
 
@@ -225,6 +229,7 @@ impl Vst3Processor {
     pub(super) fn new(
         instance: Arc<Instance>,
         layout: &Layout,
+        bypass: Option<ParamID>,
         rate: u32,
         channels: usize,
         max_block: usize,
@@ -250,6 +255,10 @@ impl Vst3Processor {
             context,
             channels,
             max_block,
+            bypass,
+            bypassed: false,
+            injected: None,
+            restores: 0,
             instance,
         }
     }
@@ -259,6 +268,10 @@ impl Vst3Processor {
         let Some(mut inbox) = self.instance.feed.claim() else { return };
         let Inbox { consumer, changes, outgoing, events } = &mut *inbox;
         changes.drain(consumer, self.instance.handler.epoch());
+        let restores = self.instance.restores.load(Ordering::Acquire);
+        let stale = self.injected != Some(self.bypassed) || restores != self.restores;
+        let injected = stale
+            && self.bypass.is_some_and(|id| changes.set(id, if self.bypassed { 1.0 } else { 0.0 }));
         channels::feed(block, start, frames, &mut self.inputs.buffers);
         convert(&self.inputs, &mut self.wide_inputs, frames, f64::from);
         let double = self.instance.double();
@@ -293,6 +306,10 @@ impl Vst3Processor {
         changes.clear();
         outgoing.clear();
         drop(inbox);
+        if injected {
+            self.injected = Some(self.bypassed);
+            self.restores = restores;
+        }
         self.context.projectTimeSamples += frames as i64;
         self.context.continousTimeSamples += frames as i64;
         convert(&self.wide_outputs, &mut self.outputs, frames, |sample| sample as f32);
@@ -315,6 +332,14 @@ impl RackEffect for Vst3Processor {
             self.instance.processor.setProcessing(0);
             self.instance.processor.setProcessing(1);
         }
+    }
+
+    fn has_bypass(&self) -> bool {
+        self.bypass.is_some()
+    }
+
+    fn set_bypass(&mut self, bypassed: bool) {
+        self.bypassed = bypassed;
     }
 
     fn process(&mut self, block: &mut Planar) {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{AudioData, Peaks, Player, Pull, Renderer, Span, render_all};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 const RATE: u32 = 48_000;
 const FRAMES: usize = 24_000;
@@ -321,9 +321,12 @@ fn toggling_bypass_crossfades_over_10_ms_with_no_step_above_the_larger_of_the_dr
     assert_eq!(bits(&got[(on + fade) * 2..]), bits(&wet[(on + fade) * 2..]));
 }
 
-struct Halve;
+struct Switch {
+    bypassed: bool,
+    flips: Arc<AtomicUsize>,
+}
 
-impl RackEffect for Halve {
+impl RackEffect for Switch {
     fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
 
     fn latency(&self) -> u64 {
@@ -335,30 +338,129 @@ impl RackEffect for Halve {
     fn reset(&mut self) {}
 
     fn process(&mut self, block: &mut Planar) {
+        let gain = if self.bypassed { 1_000.0 } else { 0.5 };
         for c in 0..block.channels() {
-            block.channel_mut(c).iter_mut().for_each(|v| *v *= 0.5);
+            block.channel_mut(c).iter_mut().for_each(|v| *v *= gain);
         }
     }
 
-    fn bypasses_itself(&self) -> bool {
+    fn has_bypass(&self) -> bool {
         true
+    }
+
+    fn set_bypass(&mut self, bypassed: bool) {
+        if bypassed != self.bypassed {
+            self.flips.fetch_add(1, Ordering::Relaxed);
+        }
+        self.bypassed = bypassed;
     }
 }
 
 #[test]
-fn an_effect_that_bypasses_itself_always_processes_and_is_never_crossfaded() {
+fn an_effect_with_its_own_bypass_switches_it_only_while_the_slot_outputs_fully_dry() {
     let input = interleaved(&signal(0x2545_f491_4f6c_dd1d, FRAMES), &signal(0x9e37_79b9_7f4a_7c15, FRAMES));
-    let rack = one_slot(EffectSettings::of(EffectKind::Plugin), true);
-    let mut halved = LiveRack::new(&rack, RATE, 2, 512, &mut |_| Some(Box::new(Halve)));
+    let rack = one_slot(EffectSettings::of(EffectKind::Plugin), false);
+    let flips = Arc::new(AtomicUsize::new(0));
+    let switch = Switch { bypassed: false, flips: flips.clone() };
+    let mut effect: Option<Box<dyn RackEffect>> = Some(Box::new(switch));
+    let mut switched = LiveRack::new(&rack, RATE, 2, 512, &mut |_| effect.take());
+    let chunk = 3_000;
 
     let mut got = input.clone();
-    for (i, chunk) in got.chunks_mut(3_000 * 2).enumerate() {
-        halved.update(&bypassed(&rack, i % 2 == 0));
-        halved.process(chunk, 2);
+    for (i, block) in got.chunks_mut(chunk * 2).enumerate() {
+        switched.update(&bypassed(&rack, i % 2 == 0));
+        switched.process(block, 2);
     }
 
-    let want: Vec<f32> = input.iter().map(|v| v * 0.5).collect();
-    assert_eq!(bits(&got), bits(&want));
+    assert_eq!(flips.load(Ordering::Relaxed), FRAMES / chunk);
+    assert!(got.iter().all(|v| v.abs() < 1.0), "the effect's own bypass was heard");
+    for (i, (got, input)) in got.chunks(chunk * 2).zip(input.chunks(chunk * 2)).enumerate() {
+        let settled = (RATE as usize / 50 + RATE as usize / 100 + 512) * 2;
+        let want: Vec<f32> = input[settled..].iter().map(|v| if i % 2 == 0 { *v } else { v * 0.5 }).collect();
+        assert_eq!(bits(&got[settled..]), bits(&want), "chunk {i}");
+    }
+}
+
+fn filter(bundle: &std::path::Path) -> Box<dyn RackEffect> {
+    let loaded = crate::Plugin::load(bundle, crate::plugin::test_plugin::CLASS_ID, crate::ProcessMode::Offline, RATE, 2, 512);
+    let (processor, _) = loaded.expect("the test plugin loads").split();
+    Box::new(Fitted::new(processor, 2, 512))
+}
+
+fn plugged(rack: &Rack, effect: Box<dyn RackEffect>) -> LiveRack {
+    let mut effect = Some(effect);
+    LiveRack::new(rack, RATE, 2, 512, &mut |_| effect.take())
+}
+
+fn tone() -> Vec<f32> {
+    let tone: Vec<f32> = (0..FRAMES).map(|i| 0.5 * (std::f32::consts::TAU * 1_000.0 * i as f32 / RATE as f32).sin()).collect();
+    interleaved(&tone, &tone)
+}
+
+#[test]
+fn toggling_a_plugin_slot_stays_click_free_where_switching_its_bypass_parameter_clicks() {
+    let dir = crate::plugin::tests::Dir::new("rack-click");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let (fade, hold) = (RATE as usize / 100, RATE as usize / 50);
+    let dry = tone();
+    let rack = one_slot(EffectSettings::of(EffectKind::Plugin), false);
+    let wet = processed(&mut plugged(&rack, filter(&bundle)), &dry);
+    let (off, on) = (4_800, 12_000);
+    let mut toggled = plugged(&rack, filter(&bundle));
+    let mut direct = filter(&bundle);
+
+    let mut got = dry.clone();
+    toggled.process(&mut got[..off * 2], 2);
+    toggled.update(&bypassed(&rack, true));
+    toggled.process(&mut got[off * 2..on * 2], 2);
+    toggled.update(&bypassed(&rack, false));
+    toggled.process(&mut got[on * 2..], 2);
+    let mut switched = dry.clone();
+    let mut planar = Planar::new(2, 480);
+    for (i, block) in switched.chunks_mut(480 * 2).enumerate() {
+        direct.set_bypass((off..on).contains(&(i * 480)));
+        planar.load(block, 2);
+        direct.process(&mut planar);
+        planar.store(block, 2);
+    }
+
+    for (at, window) in [(off, off..=off + fade + 512), (on, on..=on + hold + fade)] {
+        let bound = max_step(&dry, window.clone()).max(max_step(&wet, window.clone()));
+        let step = max_step(&got, window.clone());
+        let parameter = max_step(&switched, window);
+        println!("toggle at {at}: max step {step:e}, bound {bound:e}, the bypass parameter {parameter:e}");
+        assert!(step <= bound, "toggle at {at}: max step {step} exceeds the larger dry or wet step {bound}");
+        assert!(parameter > bound, "toggle at {at}: switching the bypass parameter stays within {bound}");
+    }
+    assert_eq!(bits(&got[..off * 2]), bits(&wet[..off * 2]));
+    assert_eq!(bits(&got[(off + fade) * 2..on * 2]), bits(&dry[(off + fade) * 2..on * 2]));
+    assert_eq!(bits(&got[on * 2..(on + hold) * 2]), bits(&dry[on * 2..(on + hold) * 2]));
+    assert_eq!(bits(&got[(on + hold + fade) * 2..]), bits(&wet[(on + hold + fade) * 2..]));
+}
+
+#[test]
+fn a_state_saved_with_the_plugin_bypassed_plays_wet_once_restored_with_power_on() {
+    let dir = crate::plugin::tests::Dir::new("rack-restore");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let dry = tone();
+    let on = one_slot(EffectSettings::of(EffectKind::Plugin), false);
+    let wet = processed(&mut plugged(&on, filter(&bundle)), &dry);
+    let loaded = crate::Plugin::load(&bundle, crate::plugin::test_plugin::CLASS_ID, crate::ProcessMode::Offline, RATE, 2, 512);
+    let (processor, mut control) = loaded.expect("the test plugin loads").split();
+    let off = one_slot(EffectSettings::of(EffectKind::Plugin), true);
+    let mut rack = plugged(&off, Box::new(Fitted::new(processor, 2, 512)));
+    let (saved, restored) = (4_800, 12_000);
+
+    let mut got = dry.clone();
+    rack.process(&mut got[..saved * 2], 2);
+    let state = control.state().expect("the state reads");
+    rack.update(&bypassed(&on, false));
+    rack.process(&mut got[saved * 2..restored * 2], 2);
+    control.set_state(&state).expect("the state restores");
+    rack.process(&mut got[restored * 2..], 2);
+
+    assert_eq!(state.component.last(), Some(&1), "the saved state holds the plugin's bypass");
+    assert_eq!(bits(&got[restored * 2..]), bits(&wet[restored * 2..]));
 }
 
 #[test]

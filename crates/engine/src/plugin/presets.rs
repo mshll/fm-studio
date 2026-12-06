@@ -1,4 +1,4 @@
-use super::{ControlKind, PluginControl, PluginError, PluginFormat, Vst3Control, vstpreset};
+use super::{ControlKind, PluginControl, PluginError, PluginFormat, Vst3Control, logged, vstpreset};
 use vst3::ComPtr;
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::{int32, kResultOk};
@@ -92,8 +92,8 @@ impl Special {
 impl Vst3Control {
     fn set_bypass(&mut self, bypassed: bool) {
         self.bypassed = Some(bypassed);
-        if let Some(id) = self.special.bypass {
-            self.set_parameter(id, if bypassed { 1.0 } else { 0.0 });
+        if let (Some(id), Some(c)) = (self.special.bypass, &self.instance.controller) {
+            logged("setParamNormalized", unsafe { c.setParamNormalized(id, if bypassed { 1.0 } else { 0.0 }) });
         }
     }
 

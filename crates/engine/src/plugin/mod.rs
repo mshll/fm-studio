@@ -22,7 +22,7 @@ use std::fs;
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use crate::{EffectSettings, Planar, RackEffect};
 use vst3::Steinberg::Vst::*;
@@ -319,6 +319,7 @@ struct Layout {
 struct Instance {
     info: PluginInfo,
     latency: AtomicU64,
+    restores: AtomicU32,
     active: bool,
     processing: bool,
     separate: bool,
@@ -364,6 +365,7 @@ impl Instance {
         let mut instance = Instance {
             info,
             latency: AtomicU64::new(0),
+            restores: AtomicU32::new(0),
             active: false,
             processing: false,
             separate: false,
@@ -538,6 +540,12 @@ impl Instance {
     }
 
     fn set_state(&self, state: &PluginState) -> Result<(), PluginError> {
+        let restored = self.restore(state);
+        self.restores.fetch_add(1, Ordering::Release);
+        restored
+    }
+
+    fn restore(&self, state: &PluginState) -> Result<(), PluginError> {
         self.handler.discard();
         if !state.component.is_empty() {
             let stream = Stream::new(state.component.clone());
@@ -660,7 +668,7 @@ fn load_vst3(
     instance.start(mode, rate, max_block)?;
     let special = presets::Special::scan(instance.controller.as_ref());
     let instance = Arc::new(instance);
-    let processor = Vst3Processor::new(instance.clone(), &layout, rate, channels, max_block);
+    let processor = Vst3Processor::new(instance.clone(), &layout, special.bypass, rate, channels, max_block);
     Ok((processor, Vst3Control { editor: None, special, bypassed: None, instance }))
 }
 
@@ -702,6 +710,19 @@ impl RackEffect for PluginProcessor {
         match &mut *self.0 {
             ProcessorKind::Vst3(p) => p.process(block),
             ProcessorKind::Vst2(p) => p.process(block),
+        }
+    }
+
+    fn has_bypass(&self) -> bool {
+        match &*self.0 {
+            ProcessorKind::Vst3(p) => p.has_bypass(),
+            ProcessorKind::Vst2(_) => false,
+        }
+    }
+
+    fn set_bypass(&mut self, bypassed: bool) {
+        if let ProcessorKind::Vst3(p) = &mut *self.0 {
+            p.set_bypass(bypassed);
         }
     }
 }

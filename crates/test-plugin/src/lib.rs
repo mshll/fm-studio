@@ -67,7 +67,7 @@ fn width(arrangement: SpeakerArrangement) -> i32 {
     arrangement.count_ones() as i32
 }
 
-unsafe fn read_state(stream: *mut IBStream) -> Option<(f64, u32)> {
+unsafe fn read_state(stream: *mut IBStream) -> Option<(f64, u32, bool)> {
     let stream = unsafe { ComRef::from_raw(stream) }?;
     let mut amount = [0u8; 8];
     let mut read = 0;
@@ -75,14 +75,14 @@ unsafe fn read_state(stream: *mut IBStream) -> Option<(f64, u32)> {
     if result != kResultOk || read != 8 {
         return None;
     }
-    let mut latency = [0u8; 5];
-    let result = unsafe { stream.read(latency.as_mut_ptr().cast(), 5, &mut read) };
-    let latency = match (result == kResultOk, read) {
-        (true, 0) => 0,
-        (true, 4) => u32::from_le_bytes([latency[0], latency[1], latency[2], latency[3]]),
+    let mut rest = [0u8; 6];
+    let result = unsafe { stream.read(rest.as_mut_ptr().cast(), 6, &mut read) };
+    let (latency, bypass) = match (result == kResultOk, read) {
+        (true, 0) => (0, false),
+        (true, 4 | 5) => (u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]), read == 5 && rest[4] != 0),
         _ => return None,
     };
-    Some((f64::from_le_bytes(amount).clamp(0.0, 1.0), latency))
+    Some((f64::from_le_bytes(amount).clamp(0.0, 1.0), latency, bypass))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -326,9 +326,10 @@ impl IComponentTrait for Filter {
 
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
         match unsafe { read_state(state) } {
-            Some((amount, latency)) => {
+            Some((amount, latency, bypass)) => {
                 self.amount.set(amount);
                 self.latency.set(latency);
+                self.bypass.set(bypass);
                 kResultOk
             }
             None => kResultFalse,
@@ -338,8 +339,11 @@ impl IComponentTrait for Filter {
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
         let Some(stream) = (unsafe { ComRef::from_raw(state) }) else { return kInvalidArgument };
         let mut bytes = self.amount.get().to_le_bytes().to_vec();
-        if self.latency.get() > 0 {
+        if self.latency.get() > 0 || self.bypass.get() {
             bytes.extend(self.latency.get().to_le_bytes());
+        }
+        if self.bypass.get() {
+            bytes.push(1);
         }
         let size = bytes.len() as i32;
         let mut written = 0;
@@ -491,8 +495,9 @@ impl IPluginBaseTrait for Controller {
 impl IEditControllerTrait for Controller {
     unsafe fn setComponentState(&self, state: *mut IBStream) -> tresult {
         match unsafe { read_state(state) } {
-            Some((amount, _)) => {
+            Some((amount, _, bypass)) => {
                 self.amount.set(amount);
+                self.bypass.set(f64::from(u8::from(bypass)));
                 kResultOk
             }
             None => kResultFalse,

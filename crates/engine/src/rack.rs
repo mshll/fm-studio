@@ -38,9 +38,10 @@ pub trait RackEffect: Send {
     fn set(&mut self, settings: &EffectSettings);
     fn reset(&mut self);
     fn process(&mut self, block: &mut Planar);
-    fn bypasses_itself(&self) -> bool {
+    fn has_bypass(&self) -> bool {
         false
     }
+    fn set_bypass(&mut self, _bypassed: bool) {}
 }
 
 struct Adapter<E> {
@@ -138,22 +139,30 @@ impl RackEffect for Fitted {
             start += n;
         }
     }
+
+    fn has_bypass(&self) -> bool {
+        self.processor.has_bypass()
+    }
+
+    fn set_bypass(&mut self, bypassed: bool) {
+        self.processor.set_bypass(bypassed);
+    }
 }
 
 pub(crate) struct SharedPlugin {
     effect: UnsafeCell<Fitted>,
     busy: AtomicBool,
     latency: AtomicU64,
-    bypasses_itself: bool,
+    has_bypass: bool,
 }
 
 // SAFETY: `effect` is only reached through `with`, which holds the `busy` claim for the whole access.
 unsafe impl Sync for SharedPlugin {}
 
 impl SharedPlugin {
-    pub(crate) fn new(effect: Fitted, bypasses_itself: bool) -> Arc<SharedPlugin> {
-        let latency = AtomicU64::new(effect.latency());
-        Arc::new(SharedPlugin { effect: UnsafeCell::new(effect), busy: AtomicBool::new(false), latency, bypasses_itself })
+    pub(crate) fn new(effect: Fitted) -> Arc<SharedPlugin> {
+        let (latency, has_bypass) = (AtomicU64::new(effect.latency()), effect.has_bypass());
+        Arc::new(SharedPlugin { effect: UnsafeCell::new(effect), busy: AtomicBool::new(false), latency, has_bypass })
     }
 
     pub(crate) fn latency(&self) -> u64 {
@@ -197,8 +206,12 @@ impl RackEffect for Claim {
         self.0.with(|effect| effect.process(block));
     }
 
-    fn bypasses_itself(&self) -> bool {
-        self.0.bypasses_itself
+    fn has_bypass(&self) -> bool {
+        self.0.has_bypass
+    }
+
+    fn set_bypass(&mut self, bypassed: bool) {
+        self.0.with(|effect| effect.set_bypass(bypassed));
     }
 }
 
@@ -298,6 +311,8 @@ struct Instance {
     version: u64,
     delay: Delay,
     wet: usize,
+    hold: usize,
+    plugin_bypassed: bool,
 }
 
 impl Instance {
@@ -305,20 +320,41 @@ impl Instance {
         if self.bypass { 0 } else { fade }
     }
 
+    fn settle(&mut self, fade: usize) {
+        self.wet = self.target(fade);
+        self.hold = 0;
+        self.plugin_bypassed = self.bypass;
+    }
+
+    fn switch_plugin(&mut self, hold: usize) {
+        if self.bypass {
+            self.hold = 0;
+            self.plugin_bypassed |= self.wet == 0;
+        } else if self.plugin_bypassed {
+            self.plugin_bypassed = false;
+            self.hold = if self.effect.has_bypass() { hold } else { 0 };
+        }
+        self.effect.set_bypass(self.plugin_bypassed);
+    }
+
     fn blend(&mut self, block: &mut Planar, dry: &Planar, fade: usize) {
         let target = self.target(fade);
         if self.wet == target && !self.bypass {
             return;
         }
-        let mut wet = self.wet;
+        let (mut wet, mut hold) = (self.wet, self.hold);
         for c in 0..block.channels() {
-            wet = self.wet;
+            (wet, hold) = (self.wet, self.hold);
             for (w, &d) in block.channel_mut(c).iter_mut().zip(dry.channel(c)) {
-                wet = match wet.cmp(&target) {
-                    std::cmp::Ordering::Less => wet + 1,
-                    std::cmp::Ordering::Greater => wet - 1,
-                    std::cmp::Ordering::Equal => wet,
-                };
+                if hold > 0 {
+                    hold -= 1;
+                } else {
+                    wet = match wet.cmp(&target) {
+                        std::cmp::Ordering::Less => wet + 1,
+                        std::cmp::Ordering::Greater => wet - 1,
+                        std::cmp::Ordering::Equal => wet,
+                    };
+                }
                 if wet == 0 {
                     *w = d;
                 } else if wet < fade {
@@ -327,6 +363,7 @@ impl Instance {
             }
         }
         self.wet = wet;
+        self.hold = hold;
     }
 }
 
@@ -336,11 +373,12 @@ pub(crate) struct LiveRack {
     dry: Planar,
     max_block: usize,
     fade: usize,
+    hold: usize,
 }
 
 impl LiveRack {
     fn new(rack: &Rack, rate: u32, channels: usize, max_block: usize, plugins: Plugins<'_>) -> LiveRack {
-        let fade = (rate / 100).max(1) as usize;
+        let (fade, hold) = ((rate / 100).max(1) as usize, (rate / 50) as usize);
         let slots: Vec<Instance> = rack
             .slots
             .iter()
@@ -351,12 +389,14 @@ impl LiveRack {
                     build(s, rate, channels, max_block)?
                 };
                 let delay = Delay::new(channels, effect.latency() as usize);
-                let wet = if s.bypass { 0 } else { fade };
-                Some(Instance { id: s.id, effect, bypass: s.bypass, version: 0, delay, wet })
+                let mut slot =
+                    Instance { id: s.id, effect, bypass: s.bypass, version: 0, delay, wet: 0, hold: 0, plugin_bypassed: false };
+                slot.settle(fade);
+                Some(slot)
             })
             .collect();
         let frames = if slots.is_empty() { 0 } else { max_block };
-        LiveRack { slots, planar: Planar::new(channels, frames), dry: Planar::new(channels, frames), max_block, fade }
+        LiveRack { slots, planar: Planar::new(channels, frames), dry: Planar::new(channels, frames), max_block, fade, hold }
     }
 
     pub(crate) fn latency(&self) -> u64 {
@@ -367,7 +407,7 @@ impl LiveRack {
         for slot in &mut self.slots {
             slot.effect.reset();
             slot.delay.clear();
-            slot.wet = slot.target(self.fade);
+            slot.settle(self.fade);
         }
     }
 
@@ -389,10 +429,7 @@ impl LiveRack {
         for chunk in interleaved.chunks_mut(self.max_block * stride) {
             self.planar.load(chunk, stride);
             for slot in &mut self.slots {
-                if slot.effect.bypasses_itself() {
-                    slot.effect.process(&mut self.planar);
-                    continue;
-                }
+                slot.switch_plugin(self.hold);
                 slot.delay.run(&self.planar, &mut self.dry);
                 slot.effect.process(&mut self.planar);
                 slot.blend(&mut self.planar, &self.dry, self.fade);

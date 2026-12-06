@@ -298,8 +298,7 @@ fn offline_plugin(slot: &Slot, rate: u32, width: usize) -> Result<Option<Box<dyn
     let info = &plugin.info;
     let loaded = Plugin::load(&info.path, &info.class_id, ProcessMode::Offline, rate, width, RENDER_BLOCK)
         .and_then(|mut p| p.set_state(&plugin.state).map(|()| p));
-    let (processor, mut control) = loaded.map_err(|error| ExportError::Plugin { name: info.name.clone(), error })?.split();
-    control.set_bypass(false);
+    let (processor, _) = loaded.map_err(|error| ExportError::Plugin { name: info.name.clone(), error })?.split();
     Ok(Some(Box::new(Fitted::new(processor, width, RENDER_BLOCK))))
 }
 
