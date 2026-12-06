@@ -30,7 +30,21 @@ pub(super) fn raw<C: Class, I: Interface>(object: &ComWrapper<C>) -> *mut I {
 pub(super) struct HostApp;
 
 impl Class for HostApp {
-    type Interfaces = (IHostApplication,);
+    type Interfaces = (IHostApplication, IPlugInterfaceSupport);
+}
+
+impl IPlugInterfaceSupportTrait for HostApp {
+    unsafe fn isPlugInterfaceSupported(&self, iid: *const TUID) -> tresult {
+        guard(kInternalError, || {
+            if iid.is_null() {
+                return kInvalidArgument;
+            }
+            let iid = guid(unsafe { &*iid });
+            let used = [IComponent::IID, IAudioProcessor::IID, IEditController::IID, IConnectionPoint::IID];
+            let viewed = [IPlugView::IID];
+            if used.contains(&iid) || super::editor::SUPPORTED && viewed.contains(&iid) { kResultTrue } else { kResultFalse }
+        })
+    }
 }
 
 impl IHostApplicationTrait for HostApp {

@@ -119,6 +119,18 @@ fn a_short_string_buffer_gets_a_terminated_prefix() {
 }
 
 #[test]
+fn the_host_says_which_plugin_interfaces_it_uses() {
+    let host = ComWrapper::new(HostApp);
+    let support: ComPtr<IPlugInterfaceSupport> = host.to_com_ptr().expect("the host answers interface questions");
+    let asks = |iid: [u8; 16]| unsafe { support.isPlugInterfaceSupported(&iid.map(|b| c_char::from_ne_bytes(b.to_ne_bytes()))) };
+
+    let used = [IComponent::IID, IAudioProcessor::IID, IEditController::IID, IConnectionPoint::IID].map(asks);
+
+    assert_eq!(used, [kResultTrue; 4]);
+    assert_eq!(asks(IMidiMapping::IID), kResultFalse);
+}
+
+#[test]
 fn the_host_creates_nothing_else() {
     let (result, obj) = create(IComponentHandler::IID);
 
