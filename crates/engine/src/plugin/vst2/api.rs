@@ -13,17 +13,35 @@ fn scan_effect(path: &Path, shell_id: i32) -> Result<Effect, PluginError> {
     Effect::open(path, Shared::new(SCAN_RATE, SCAN_BLOCK, ProcessMode::Offline, shell_id))
 }
 
+fn usable(effect: &Effect) -> Result<Method, PluginError> {
+    if effect.outputs() == 0 {
+        return Err(setup("the effect has no audio output"));
+    }
+    Method::of(effect).ok_or_else(|| setup("the effect cannot process audio"))
+}
+
 pub(in super::super) fn scan(path: &Path) -> Result<Vec<PluginInfo>, PluginError> {
     let effect = scan_effect(path, 0)?;
     if !effect.is_shell() {
-        return Ok(if effect.is_instrument() { Vec::new() } else { vec![effect.info(path, "")] });
+        if effect.is_instrument() {
+            return Ok(Vec::new());
+        }
+        usable(&effect)?;
+        return Ok(vec![effect.info(path, "")]);
     }
     let found = effect.shell_plugins().into_iter().filter_map(|(id, name)| match scan_effect(path, id) {
         Ok(sub) if sub.unique_id() != id => {
             log::warn!("{}: the plugin did not open its effect {name}", path.display());
             None
         }
-        Ok(sub) => (!sub.is_instrument()).then(|| sub.info(path, &name)),
+        Ok(sub) if sub.is_instrument() => None,
+        Ok(sub) => match usable(&sub) {
+            Ok(_) => Some(sub.info(path, &name)),
+            Err(e) => {
+                log::warn!("{}: the effect {name} is unusable: {e}", path.display());
+                None
+            }
+        },
         Err(e) => {
             log::warn!("{}: the effect {name} could not be opened: {e}", path.display());
             None
@@ -45,10 +63,7 @@ pub(in super::super) fn load(
     if effect.unique_id() != id {
         return Err(PluginError::NoClass(class_id.into()));
     }
-    if effect.outputs() == 0 {
-        return Err(setup("the effect has no audio output"));
-    }
-    let method = Method::of(&effect).ok_or_else(|| setup("the effect cannot process audio"))?;
+    let method = usable(&effect)?;
     effect.start(rate, max_block, method.precision());
     let info = effect.info(path, "");
     let instance = Arc::new(Instance::new(effect, info));

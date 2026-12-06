@@ -14,7 +14,10 @@ const WIDE: i32 = i32::from_be_bytes(*b"FMsW");
 const LEGACY: i32 = i32::from_be_bytes(*b"FMsL");
 const SYNTH: i32 = i32::from_be_bytes(*b"FMsS");
 const SHELL: i32 = i32::from_be_bytes(*b"FMsH");
-const SHELL_PLUGINS: [(i32, &str); 2] = [(GAIN, "FM Studio Test Gain"), (SYNTH, "FM Studio Test Synth")];
+const SILENT: i32 = i32::from_be_bytes(*b"FMsO");
+const IDLE: i32 = i32::from_be_bytes(*b"FMsP");
+const SHELL_PLUGINS: [(i32, &str); 3] =
+    [(GAIN, "FM Studio Test Gain"), (SYNTH, "FM Studio Test Synth"), (SILENT, "FM Studio Test Silent")];
 const DEFAULT_GAIN: f32 = 0.25;
 const DELAY: i32 = 32;
 const VERSION: isize = 0x0001_0203;
@@ -39,6 +42,8 @@ enum Kind {
     Legacy,
     Synth,
     Shell,
+    Silent,
+    Idle,
 }
 
 impl Kind {
@@ -49,6 +54,8 @@ impl Kind {
             Kind::Legacy => LEGACY,
             Kind::Synth => SYNTH,
             Kind::Shell => SHELL,
+            Kind::Silent => SILENT,
+            Kind::Idle => IDLE,
         }
     }
 
@@ -59,12 +66,15 @@ impl Kind {
             Kind::Legacy => "FM Studio Test Legacy Gain",
             Kind::Synth => "FM Studio Test Synth",
             Kind::Shell => "FM Studio Test Shell",
+            Kind::Silent => "FM Studio Test Silent",
+            Kind::Idle => "FM Studio Test Idle",
         }
     }
 
     fn channels(self) -> (i32, i32) {
         match self {
-            Kind::Gain | Kind::Wide => (2, 2),
+            Kind::Gain | Kind::Wide | Kind::Idle => (2, 2),
+            Kind::Silent => (2, 0),
             Kind::Legacy => (1, 1),
             Kind::Synth => (0, 2),
             Kind::Shell => (0, 0),
@@ -74,8 +84,9 @@ impl Kind {
     fn flags(self) -> i32 {
         match self {
             Kind::Gain => flag::REPLACING | flag::CHUNKS,
+            Kind::Silent => flag::REPLACING,
             Kind::Wide => flag::WIDE_REPLACING,
-            Kind::Legacy | Kind::Shell => 0,
+            Kind::Legacy | Kind::Shell | Kind::Idle => 0,
             Kind::Synth => flag::REPLACING | flag::INSTRUMENT,
         }
     }
@@ -84,18 +95,25 @@ impl Kind {
         match self {
             Kind::Synth => SYNTH_CATEGORY,
             Kind::Shell => SHELL_CATEGORY,
-            Kind::Gain | Kind::Wide | Kind::Legacy => EFFECT_CATEGORY,
+            Kind::Gain | Kind::Wide | Kind::Legacy | Kind::Silent | Kind::Idle => EFFECT_CATEGORY,
         }
     }
 
     fn from_id(id: i32) -> Option<Kind> {
-        [Kind::Gain, Kind::Wide, Kind::Legacy, Kind::Synth].into_iter().find(|kind| kind.id() == id)
+        [Kind::Gain, Kind::Wide, Kind::Legacy, Kind::Synth, Kind::Silent].into_iter().find(|kind| kind.id() == id)
     }
 
     fn from_file() -> Kind {
         let name = module_file();
-        [("Shell", Kind::Shell), ("Wide", Kind::Wide), ("Legacy", Kind::Legacy), ("Synth", Kind::Synth)]
-            .into_iter()
+        [
+            ("Shell", Kind::Shell),
+            ("Wide", Kind::Wide),
+            ("Legacy", Kind::Legacy),
+            ("Synth", Kind::Synth),
+            ("Silent", Kind::Silent),
+            ("Idle", Kind::Idle),
+        ]
+        .into_iter()
             .find(|(word, _)| name.contains(word))
             .map_or(Kind::Gain, |(_, kind)| kind)
     }
@@ -271,11 +289,12 @@ pub extern "C" fn VSTPluginMain(host: HostCallback) -> *mut AEffect {
     let kind = Kind::from_id(current).unwrap_or_else(Kind::from_file);
     let (inputs, outputs) = kind.channels();
     let wide = kind == Kind::Wide;
+    let processes = kind != Kind::Idle;
     let plugin = Box::new(Plugin {
         effect: AEffect {
             magic: MAGIC,
             dispatcher: Some(dispatcher),
-            process: Some(process_accumulating),
+            process: if processes { Some(process_accumulating) } else { None },
             set_parameter: Some(set_parameter),
             get_parameter: Some(get_parameter),
             programs: 1,
@@ -292,7 +311,7 @@ pub extern "C" fn VSTPluginMain(host: HostCallback) -> *mut AEffect {
             _user: ptr::null_mut(),
             unique_id: kind.id(),
             version: 1,
-            process_replacing: if wide { None } else { Some(process_replacing) },
+            process_replacing: if wide || !processes { None } else { Some(process_replacing) },
             process_wide: if wide { Some(process_wide) } else { None },
             _future: [0; 56],
         },
