@@ -112,3 +112,46 @@ fn an_unknown_audio_system_uses_the_system_host_and_keeps_the_rest() {
     assert_eq!(Settings::load(&dir), Settings { latency_ms: -25, audio_host: AudioHost::System, ..Settings::default() });
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
+
+#[test]
+fn without_stored_plugin_folders_the_default_folders_apply() {
+    let settings = Settings::default();
+
+    assert_eq!(settings.plugin_folders, None);
+    assert_eq!(settings.plugin_folders(), default_plugin_dirs());
+}
+
+#[test]
+fn stored_plugin_folders_replace_the_defaults_and_survive_a_save() {
+    let dir = temp("plugin-folders");
+    let folders = vec![PathBuf::from("D:/Plugins/VST3"), PathBuf::from("D:/Plugins/VST2")];
+    Settings { plugin_folders: Some(folders.clone()), ..Settings::default() }.save(&dir).expect("save");
+
+    let loaded = Settings::load(&dir);
+
+    assert_eq!(loaded.plugin_folders(), folders);
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn the_default_folders_are_not_written_to_the_file() {
+    let dir = temp("plugin-folders-default");
+    Settings::default().save(&dir).expect("save");
+
+    let written: Value = serde_json::from_slice(&std::fs::read(dir.join("settings.json")).expect("read")).expect("json");
+
+    assert!(written.get("plugin_folders").is_none());
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn damaged_plugin_folders_use_the_defaults_and_keep_the_rest() {
+    let dir = temp("plugin-folders-damaged");
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("settings.json"), br#"{"latency_ms": -25, "plugin_folders": [1, 2]}"#).expect("write");
+
+    let loaded = Settings::load(&dir);
+
+    assert_eq!((loaded.latency_ms, loaded.plugin_folders), (-25, None));
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
