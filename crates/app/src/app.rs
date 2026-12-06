@@ -429,7 +429,7 @@ impl State {
             }
             Some(Announce::Landed) => {
                 let rate = u64::from(self.rec.rate().unwrap_or(1));
-                let landing = self.rec.recorded() >= rate * 3 / 2;
+                let landing = settled && self.rec.recorded() >= rate * 3 / 2;
                 if landing {
                     self.finish_record();
                 }
