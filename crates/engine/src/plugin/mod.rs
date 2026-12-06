@@ -2,10 +2,12 @@ mod channels;
 mod editor;
 mod host;
 mod module;
+mod presets;
 mod processor;
 #[cfg(test)]
 pub(crate) mod test_plugin;
 mod vst2;
+mod vstpreset;
 #[cfg(target_os = "windows")]
 mod window;
 
@@ -80,6 +82,12 @@ pub enum Precheck {
     Scan,
     Skip,
     Unusable(PluginError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorParent {
+    pub handle: isize,
+    pub top: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -650,9 +658,10 @@ fn load_vst3(
     let mut instance = Instance::open(bundle, class_id)?;
     let layout = instance.arrange(channels)?;
     instance.start(mode, rate, max_block)?;
+    let special = presets::Special::scan(instance.controller.as_ref());
     let instance = Arc::new(instance);
     let processor = Vst3Processor::new(instance.clone(), &layout, rate, channels, max_block);
-    Ok((processor, Vst3Control { editor: None, instance }))
+    Ok((processor, Vst3Control { editor: None, special, bypassed: None, instance }))
 }
 
 enum ProcessorKind {
@@ -779,10 +788,38 @@ impl PluginControl {
         }
     }
 
-    pub fn open_editor(&mut self, title: &str) -> Result<(), PluginError> {
+    pub fn open_editor(&mut self, parent: EditorParent) -> Result<(i32, i32), PluginError> {
         match &mut *self.kind {
-            ControlKind::Vst3(c) => c.open_editor(title),
-            ControlKind::Vst2(c) => c.open_editor(title),
+            ControlKind::Vst3(c) => c.open_editor(parent),
+            ControlKind::Vst2(c) => c.open_editor(parent),
+        }
+    }
+
+    pub fn editor_size(&self) -> Option<(i32, i32)> {
+        match &*self.kind {
+            ControlKind::Vst3(c) => c.editor.as_ref()?.size(),
+            ControlKind::Vst2(c) => c.editor_size(),
+        }
+    }
+
+    pub fn editor_resizable(&self) -> bool {
+        match &*self.kind {
+            ControlKind::Vst3(c) => c.editor.as_ref().is_some_and(editor::Editor::resizable),
+            ControlKind::Vst2(_) => false,
+        }
+    }
+
+    pub fn resize_editor(&mut self, width: i32, height: i32) -> Option<(i32, i32)> {
+        match &mut *self.kind {
+            ControlKind::Vst3(c) => c.editor.as_ref()?.resize(width, height),
+            ControlKind::Vst2(c) => c.editor_size(),
+        }
+    }
+
+    pub fn take_editor_resized(&self) -> Option<(i32, i32)> {
+        match &*self.kind {
+            ControlKind::Vst3(c) => c.editor.as_ref()?.take_resized(),
+            ControlKind::Vst2(c) => c.take_editor_resized(),
         }
     }
 
@@ -795,7 +832,7 @@ impl PluginControl {
 
     pub fn editor_open(&self) -> bool {
         match &*self.kind {
-            ControlKind::Vst3(c) => c.editor_open(),
+            ControlKind::Vst3(c) => c.editor.as_ref().is_some_and(editor::Editor::is_open),
             ControlKind::Vst2(c) => c.editor_open(),
         }
     }
@@ -804,6 +841,8 @@ impl PluginControl {
 struct Vst3Control {
     // WARNING: `editor` must drop before `instance` so the view is removed before the controller terminates.
     editor: Option<editor::Editor>,
+    special: presets::Special,
+    bypassed: Option<bool>,
     instance: Arc<Instance>,
 }
 
@@ -820,17 +859,15 @@ impl Vst3Control {
         self.instance.handler.push(id, normalized);
     }
 
-    fn open_editor(&mut self, title: &str) -> Result<(), PluginError> {
-        if self.editor_open() {
-            return Ok(());
+    fn open_editor(&mut self, parent: EditorParent) -> Result<(i32, i32), PluginError> {
+        if let Some(size) = self.editor.as_ref().and_then(editor::Editor::size) {
+            return Ok(size);
         }
         let controller = self.instance.controller.as_ref().ok_or(PluginError::NoEditor)?;
-        self.editor = Some(editor::Editor::open(controller, title)?);
-        Ok(())
-    }
-
-    fn editor_open(&self) -> bool {
-        self.editor.as_ref().is_some_and(editor::Editor::is_open)
+        let handler = self.instance.handler.clone();
+        let (editor, size) = editor::Editor::open(controller, parent, Box::new(move || handler.wake()))?;
+        self.editor = Some(editor);
+        Ok(size)
     }
 }
 

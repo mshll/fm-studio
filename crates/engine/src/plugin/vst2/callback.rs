@@ -1,5 +1,5 @@
 use super::super::host::guard;
-use super::super::window::resize_client;
+use super::super::window::request;
 use super::super::{ProcessMode, Waker};
 use super::abi::{AEffect, ENGLISH, HOST_VERSION, TimeInfo, host_op, level, time};
 use std::cell::{Cell, UnsafeCell};
@@ -118,7 +118,7 @@ impl Shared {
         }
     }
 
-    fn mark_edited(&self) {
+    pub(super) fn mark_edited(&self) {
         match QUIET.get() {
             Quiet::Restoring => return,
             Quiet::Processing => {
@@ -127,6 +127,10 @@ impl Shared {
             }
             Quiet::No => self.edited.store(true, Ordering::Release),
         }
+        self.wake();
+    }
+
+    pub(super) fn wake(&self) {
         let wake = match self.waker.lock() {
             Ok(waker) => waker.clone(),
             Err(e) => {
@@ -169,7 +173,7 @@ impl Shared {
             }
             host_op::SIZE_WINDOW => {
                 let height = i32::try_from(value).unwrap_or(0);
-                isize::from(resize_client(self.window.load(Ordering::Acquire), index, height))
+                isize::from(request(self.window.load(Ordering::Acquire), index, height))
             }
             _ => 0,
         }

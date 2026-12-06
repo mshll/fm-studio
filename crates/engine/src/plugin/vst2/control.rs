@@ -1,7 +1,9 @@
-use super::super::window::{Guest, Window, resize_client};
-use super::super::{PluginError, PluginInfo, PluginState, Waker, state_error};
+use super::super::presets::missing;
+use super::super::window::{Guest, Window, window_error};
+use super::super::{EditorParent, PluginError, PluginInfo, PluginState, Waker, state_error};
 use super::abi::{flag, op};
 use super::callback::restoring;
+use super::fxp::{Content, Program};
 use super::processor::Instance;
 use super::state::{Saved, decode, encode};
 use std::ptr;
@@ -49,7 +51,7 @@ impl Control {
     pub(in super::super) fn state(&mut self) -> Result<PluginState, PluginError> {
         let effect = &self.instance.effect;
         let saved = if effect.has(flag::CHUNKS) {
-            Saved::Chunk(effect.chunk().ok_or_else(|| state_error("read"))?)
+            Saved::Chunk(effect.chunk(false).ok_or_else(|| state_error("read"))?)
         } else {
             Saved::Parameters {
                 program: effect.program(),
@@ -70,7 +72,7 @@ impl Control {
         }
         let _claim = self.instance.wait();
         restoring(|| match saved {
-            Saved::Chunk(chunk) => effect.set_chunk(&chunk),
+            Saved::Chunk(chunk) => effect.set_chunk(&chunk, false),
             Saved::Parameters { program, values } => {
                 if (0..effect.programs()).contains(&program) {
                     effect.set_program(program);
@@ -105,27 +107,40 @@ impl Control {
         self.instance.effect.has(flag::EDITOR)
     }
 
-    pub(in super::super) fn open_editor(&mut self, title: &str) -> Result<(), PluginError> {
-        if self.editor_open() {
-            return Ok(());
+    pub(in super::super) fn open_editor(&mut self, parent: EditorParent) -> Result<(i32, i32), PluginError> {
+        if let Some(size) = self.editor_size() {
+            return Ok(size);
         }
         if !self.has_editor() {
             return Err(PluginError::NoEditor);
         }
         let effect = &self.instance.effect;
         let size = effect.editor_size().unwrap_or(EDITOR_SIZE);
-        let window = Window::create(title, size.0, size.1, false, Box::new(View { instance: self.instance.clone() }))?;
+        let view = View { instance: self.instance.clone() };
+        let waker = self.instance.clone();
+        let wake = Box::new(move || waker.effect.shared().wake());
+        let window = Window::create(parent, size.0, size.1, Box::new(view), wake)?;
         effect.shared().set_window(window.hwnd());
         effect.dispatch(op::VENDOR_SPECIFIC, SCALE_REQUEST.0, SCALE_REQUEST.1, ptr::null_mut(), window.scale() as f32);
         effect.dispatch(op::EDITOR_OPEN, 0, 0, window.hwnd(), 0.0);
         if let Some((width, height)) = effect.editor_size().filter(|&opened| opened != size)
-            && !resize_client(window.hwnd(), width, height)
+            && !window.resize(width, height)
         {
             log::warn!("{}: the plugin window could not take the size the plugin asked for", self.instance.info.name);
         }
         window.show();
+        window.take_requested();
+        let opened = window.size().ok_or_else(|| window_error("the plugin closed it while opening"))?;
         self.editor = Some(window);
-        Ok(())
+        Ok(opened)
+    }
+
+    pub(in super::super) fn editor_size(&self) -> Option<(i32, i32)> {
+        self.editor.as_ref()?.size()
+    }
+
+    pub(in super::super) fn take_editor_resized(&self) -> Option<(i32, i32)> {
+        self.editor.as_ref()?.take_requested()
     }
 
     pub(in super::super) fn close_editor(&mut self) {
@@ -134,5 +149,64 @@ impl Control {
 
     pub(in super::super) fn editor_open(&self) -> bool {
         self.editor.as_ref().is_some_and(Window::is_open)
+    }
+
+    pub(in super::super) fn factory_presets(&self) -> Vec<String> {
+        let effect = &self.instance.effect;
+        if effect.programs() < 2 {
+            return Vec::new();
+        }
+        (0..effect.programs()).map(|i| effect.program_name_at(i).unwrap_or_else(|| format!("Program {}", i + 1))).collect()
+    }
+
+    fn loaded(&self, apply: impl FnOnce()) {
+        let effect = &self.instance.effect;
+        {
+            let _claim = self.instance.wait();
+            restoring(apply);
+        }
+        effect.shared().refresh_latency(effect.raw());
+        effect.shared().mark_edited();
+    }
+
+    pub(in super::super) fn load_factory_preset(&mut self, index: usize) -> Result<(), PluginError> {
+        let effect = &self.instance.effect;
+        let program = i32::try_from(index).ok().filter(|&p| p < effect.programs()).ok_or_else(missing)?;
+        self.loaded(|| effect.set_program(program));
+        Ok(())
+    }
+
+    pub(in super::super) fn save_preset(&mut self) -> Result<Vec<u8>, PluginError> {
+        let effect = &self.instance.effect;
+        let content = if effect.has(flag::CHUNKS) {
+            Content::Chunk(effect.chunk(true).ok_or_else(|| state_error("read"))?)
+        } else {
+            Content::Parameters((0..effect.parameters()).map(|i| effect.parameter(i)).collect())
+        };
+        let program = Program {
+            id: effect.unique_id(),
+            version: effect.version(),
+            parameters: effect.parameters(),
+            name: effect.program_name(),
+            content,
+        };
+        Ok(program.encode())
+    }
+
+    pub(in super::super) fn load_preset(&mut self, bytes: &[u8]) -> Result<(), PluginError> {
+        let effect = &self.instance.effect;
+        let program = Program::decode(bytes, effect.unique_id())?;
+        if matches!(program.content, Content::Chunk(_)) && !effect.has(flag::CHUNKS) {
+            return Err(state_error("restored (they belong to another version of the plugin)"));
+        }
+        self.loaded(|| match program.content {
+            Content::Chunk(chunk) => effect.set_chunk(&chunk, true),
+            Content::Parameters(values) => {
+                for (index, value) in (0..effect.parameters()).zip(values) {
+                    effect.set_parameter(index, value);
+                }
+            }
+        });
+        Ok(())
     }
 }

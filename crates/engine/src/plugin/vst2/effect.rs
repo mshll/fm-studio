@@ -188,16 +188,20 @@ impl Effect {
             .into_iter()
             .find(|name| !name.is_empty())
             .unwrap_or_else(stem);
-        let version = match self.call(op::VENDOR_VERSION) as i32 {
-            0 => self.fields().version,
-            version => version,
-        };
+        let version = self.version();
         PluginInfo {
             path: path.to_path_buf(),
             class_id: class_id(self.unique_id()),
             name,
             vendor: self.text(op::VENDOR),
             version: version_text(version),
+        }
+    }
+
+    pub(super) fn version(&self) -> i32 {
+        match self.call(op::VENDOR_VERSION) as i32 {
+            0 => self.fields().version,
+            version => version,
         }
     }
 
@@ -220,18 +224,18 @@ impl Effect {
         self.dispatch(op::POWER, 0, 0, ptr::null_mut(), 0.0);
     }
 
-    pub(super) fn chunk(&self) -> Option<Vec<u8>> {
+    pub(super) fn chunk(&self, program: bool) -> Option<Vec<u8>> {
         let mut data: *mut c_void = ptr::null_mut();
-        let size = self.dispatch(op::GET_CHUNK, 0, 0, (&raw mut data).cast(), 0.0);
+        let size = self.dispatch(op::GET_CHUNK, i32::from(program), 0, (&raw mut data).cast(), 0.0);
         let size = usize::try_from(size).ok().filter(|&size| size > 0 && !data.is_null())?;
         // SAFETY: the plugin returned a buffer of `size` bytes that stays valid until its next call.
         Some(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec())
     }
 
-    pub(super) fn set_chunk(&self, bytes: &[u8]) {
+    pub(super) fn set_chunk(&self, bytes: &[u8], program: bool) {
         let mut copy = bytes.to_vec();
         let size = isize::try_from(copy.len()).unwrap_or(isize::MAX);
-        self.dispatch(op::SET_CHUNK, 0, size, copy.as_mut_ptr().cast(), 0.0);
+        self.dispatch(op::SET_CHUNK, i32::from(program), size, copy.as_mut_ptr().cast(), 0.0);
     }
 
     pub(super) fn program(&self) -> i32 {
@@ -240,6 +244,16 @@ impl Effect {
 
     pub(super) fn set_program(&self, program: i32) {
         self.dispatch(op::SET_PROGRAM, 0, program as isize, ptr::null_mut(), 0.0);
+    }
+
+    pub(super) fn program_name(&self) -> String {
+        self.text(op::GET_PROGRAM_NAME)
+    }
+
+    pub(super) fn program_name_at(&self, index: i32) -> Option<String> {
+        let mut buffer = [0u8; TEXT];
+        let found = self.dispatch(op::GET_PROGRAM_NAME_INDEXED, index, -1, buffer.as_mut_ptr().cast(), 0.0) != 0;
+        Some(text(&buffer)).filter(|name| found && !name.is_empty())
     }
 
     pub(super) fn editor_size(&self) -> Option<(i32, i32)> {

@@ -337,8 +337,12 @@ impl Handler {
         }
     }
 
-    fn mark_edited(&self) {
+    pub(super) fn mark_edited(&self) {
         self.edited.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    pub(super) fn wake(&self) {
         let wake = match self.waker.lock() {
             Ok(waker) => waker.clone(),
             Err(e) => {

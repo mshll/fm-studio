@@ -1,0 +1,165 @@
+use super::{ControlKind, PluginControl, PluginError, PluginFormat, Vst3Control, vstpreset};
+use vst3::ComPtr;
+use vst3::Steinberg::Vst::*;
+use vst3::Steinberg::{int32, kResultOk};
+
+impl PluginFormat {
+    pub fn preset_extension(self) -> &'static str {
+        match self {
+            PluginFormat::Vst3 => "vstpreset",
+            PluginFormat::Vst2 => "fxp",
+        }
+    }
+}
+
+pub(super) fn damaged() -> PluginError {
+    PluginError::State("the preset file is damaged".into())
+}
+
+pub(super) fn foreign() -> PluginError {
+    PluginError::State("the preset belongs to another plugin".into())
+}
+
+pub(super) fn missing() -> PluginError {
+    PluginError::State("the plugin has no such preset".into())
+}
+
+pub(super) struct Programs {
+    parameter: ParamID,
+    names: Vec<String>,
+}
+
+pub(super) struct Special {
+    pub(super) bypass: Option<ParamID>,
+    pub(super) programs: Option<Programs>,
+}
+
+fn wide(text: &[TChar]) -> String {
+    let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+    String::from_utf16_lossy(&text[..end])
+}
+
+fn program_names(controller: &ComPtr<IEditController>) -> Vec<String> {
+    let Some(units) = controller.cast::<IUnitInfo>() else { return Vec::new() };
+    let list = (0..unsafe { units.getUnitCount() }).find_map(|i| {
+        // SAFETY: UnitInfo is a plain C struct of integers and a UTF-16 array.
+        let mut unit: UnitInfo = unsafe { std::mem::zeroed() };
+        let found = unsafe { units.getUnitInfo(i, &mut unit) } == kResultOk && unit.id == kRootUnitId;
+        found.then_some(unit.programListId)
+    });
+    let Some(list) = list.filter(|&id| id != kNoProgramListId) else { return Vec::new() };
+    let count = (0..unsafe { units.getProgramListCount() }).find_map(|i| {
+        // SAFETY: ProgramListInfo is a plain C struct of integers and a UTF-16 array.
+        let mut info: ProgramListInfo = unsafe { std::mem::zeroed() };
+        let found = unsafe { units.getProgramListInfo(i, &mut info) } == kResultOk && info.id == list;
+        found.then_some(info.programCount)
+    });
+    (0..count.unwrap_or(0))
+        .map(|i| {
+            let mut name: String128 = [0; 128];
+            let named = unsafe { units.getProgramName(list, i, &mut name) } == kResultOk;
+            Some(wide(&name)).filter(|name| named && !name.is_empty()).unwrap_or_else(|| format!("Program {}", i + 1))
+        })
+        .collect()
+}
+
+impl Special {
+    pub(super) fn scan(controller: Option<&ComPtr<IEditController>>) -> Special {
+        let mut special = Special { bypass: None, programs: None };
+        let Some(controller) = controller else { return special };
+        let flags = |info: &ParameterInfo, flag: ParameterInfo_::ParameterFlags| info.flags & flag as int32 != 0;
+        for i in 0..unsafe { controller.getParameterCount() } {
+            // SAFETY: ParameterInfo is a plain C struct of integers, floats and UTF-16 arrays.
+            let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+            if unsafe { controller.getParameterInfo(i, &mut info) } != kResultOk {
+                continue;
+            }
+            if special.bypass.is_none() && flags(&info, ParameterInfo_::ParameterFlags_::kIsBypass) {
+                special.bypass = Some(info.id);
+            }
+            if special.programs.is_none()
+                && info.unitId == kRootUnitId
+                && flags(&info, ParameterInfo_::ParameterFlags_::kIsProgramChange)
+            {
+                let names = program_names(controller);
+                special.programs = (names.len() >= 2).then_some(Programs { parameter: info.id, names });
+            }
+        }
+        special
+    }
+}
+
+impl Vst3Control {
+    fn set_bypass(&mut self, bypassed: bool) {
+        self.bypassed = Some(bypassed);
+        if let Some(id) = self.special.bypass {
+            self.set_parameter(id, if bypassed { 1.0 } else { 0.0 });
+        }
+    }
+
+    fn load_factory_preset(&mut self, index: usize) -> Result<(), PluginError> {
+        let programs = self.special.programs.as_ref().filter(|p| index < p.names.len()).ok_or_else(missing)?;
+        let (id, value) = (programs.parameter, index as f64 / (programs.names.len() - 1) as f64);
+        self.set_parameter(id, value);
+        self.instance.handler.mark_edited();
+        Ok(())
+    }
+
+    fn save_preset(&mut self) -> Result<Vec<u8>, PluginError> {
+        let state = self.state()?;
+        Ok(vstpreset::encode(&self.instance.info.class_id, &state))
+    }
+
+    fn load_preset(&mut self, bytes: &[u8]) -> Result<(), PluginError> {
+        let state = vstpreset::decode(bytes, &self.instance.info.class_id)?;
+        self.instance.set_state(&state)?;
+        if let Some(bypassed) = self.bypassed {
+            self.set_bypass(bypassed);
+        }
+        self.instance.handler.mark_edited();
+        Ok(())
+    }
+}
+
+impl PluginControl {
+    pub fn has_bypass(&self) -> bool {
+        match &*self.kind {
+            ControlKind::Vst3(c) => c.special.bypass.is_some(),
+            ControlKind::Vst2(_) => false,
+        }
+    }
+
+    pub fn set_bypass(&mut self, bypassed: bool) {
+        if let ControlKind::Vst3(c) = &mut *self.kind {
+            c.set_bypass(bypassed);
+        }
+    }
+
+    pub fn factory_presets(&self) -> Vec<String> {
+        match &*self.kind {
+            ControlKind::Vst3(c) => c.special.programs.as_ref().map(|p| p.names.clone()).unwrap_or_default(),
+            ControlKind::Vst2(c) => c.factory_presets(),
+        }
+    }
+
+    pub fn load_factory_preset(&mut self, index: usize) -> Result<(), PluginError> {
+        match &mut *self.kind {
+            ControlKind::Vst3(c) => c.load_factory_preset(index),
+            ControlKind::Vst2(c) => c.load_factory_preset(index),
+        }
+    }
+
+    pub fn save_preset(&mut self) -> Result<Vec<u8>, PluginError> {
+        match &mut *self.kind {
+            ControlKind::Vst3(c) => c.save_preset(),
+            ControlKind::Vst2(c) => c.save_preset(),
+        }
+    }
+
+    pub fn load_preset(&mut self, bytes: &[u8]) -> Result<(), PluginError> {
+        match &mut *self.kind {
+            ControlKind::Vst3(c) => c.load_preset(bytes),
+            ControlKind::Vst2(c) => c.load_preset(bytes),
+        }
+    }
+}

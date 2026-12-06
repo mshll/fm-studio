@@ -9,6 +9,8 @@ mod control;
 #[cfg(target_os = "windows")]
 mod effect;
 #[cfg(target_os = "windows")]
+mod fxp;
+#[cfg(target_os = "windows")]
 mod pe;
 #[cfg(target_os = "windows")]
 mod processor;
@@ -36,7 +38,7 @@ mod tests;
 
 #[cfg(not(target_os = "windows"))]
 mod unsupported {
-    use super::super::{PluginError, PluginInfo, PluginState, Precheck, ProcessMode, Waker};
+    use super::super::{EditorParent, PluginError, PluginInfo, PluginState, Precheck, ProcessMode, Waker};
     use crate::Planar;
     use std::path::Path;
 
@@ -114,7 +116,15 @@ mod unsupported {
             match *self {}
         }
 
-        pub(in super::super) fn open_editor(&mut self, _title: &str) -> Result<(), PluginError> {
+        pub(in super::super) fn open_editor(&mut self, _parent: EditorParent) -> Result<(i32, i32), PluginError> {
+            match *self {}
+        }
+
+        pub(in super::super) fn editor_size(&self) -> Option<(i32, i32)> {
+            match *self {}
+        }
+
+        pub(in super::super) fn take_editor_resized(&self) -> Option<(i32, i32)> {
             match *self {}
         }
 
@@ -123,6 +133,22 @@ mod unsupported {
         }
 
         pub(in super::super) fn editor_open(&self) -> bool {
+            match *self {}
+        }
+
+        pub(in super::super) fn factory_presets(&self) -> Vec<String> {
+            match *self {}
+        }
+
+        pub(in super::super) fn load_factory_preset(&mut self, _index: usize) -> Result<(), PluginError> {
+            match *self {}
+        }
+
+        pub(in super::super) fn save_preset(&mut self) -> Result<Vec<u8>, PluginError> {
+            match *self {}
+        }
+
+        pub(in super::super) fn load_preset(&mut self, _bytes: &[u8]) -> Result<(), PluginError> {
             match *self {}
         }
     }

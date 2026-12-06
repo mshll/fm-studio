@@ -2,7 +2,7 @@ use crate::app::{Mode, Shared, State};
 use crate::multi;
 use crate::settings::{DATA_DIR_ENV, write_atomic};
 use fm_studio_engine::{
-    Player, PluginControl, PluginError, PluginEvent, PluginInfo, PluginSlot, PluginState, Precheck, RackTarget, Session, find_bundles,
+    EditorParent, Player, PluginControl, PluginError, PluginEvent, PluginInfo, PluginSlot, PluginState, Precheck, RackTarget, Session, find_bundles,
     precheck, scan_bundle,
 };
 use rune::{MessageDialog, MessageResult, PopupItem};
@@ -511,7 +511,8 @@ pub fn open_window(s: &mut State, target: RackTarget, id: u64, report: bool) {
     if !control.has_editor() {
         return;
     }
-    let result = control.open_editor(&format!("{} - {place}", info.name));
+    let _ = place;
+    let result = control.open_editor(EditorParent { handle: 0, top: 0 }).map(|_| ());
     opened(s, id, &info, result, report);
 }
 

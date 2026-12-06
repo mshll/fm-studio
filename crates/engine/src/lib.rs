@@ -51,7 +51,7 @@ pub use mix::{Renderer, render, render_all};
 pub use peaks::{Peak, PeakBuilder, Peaks};
 pub use player::{CallbackStats, Output, Player, PlayerError, PluginEvent, Pull};
 pub use plugin::{
-    Plugin, PluginControl, PluginError, PluginFormat, PluginInfo, PluginProcessor, PluginState, Precheck, ProcessMode,
+    EditorParent, Plugin, PluginControl, PluginError, PluginFormat, PluginInfo, PluginProcessor, PluginState, Precheck, ProcessMode,
     default_plugin_dirs, find_bundles, precheck, scan_bundle,
 };
 pub use rack::{PluginSlot, Rack, RackEffect, RackTarget, Slot, build};
