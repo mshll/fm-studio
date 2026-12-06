@@ -803,8 +803,7 @@ impl Vst3Control {
         if self.editor_open() {
             return Ok(());
         }
-        let controller =
-            self.instance.controller.as_ref().ok_or_else(|| PluginError::Editor("the plugin has no window".into()))?;
+        let controller = self.instance.controller.as_ref().ok_or(PluginError::NoEditor)?;
         self.editor = Some(editor::Editor::open(controller, title)?);
         Ok(())
     }

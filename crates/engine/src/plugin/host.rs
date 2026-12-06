@@ -41,7 +41,7 @@ impl IPlugInterfaceSupportTrait for HostApp {
             }
             let iid = guid(unsafe { &*iid });
             let used = [IComponent::IID, IAudioProcessor::IID, IEditController::IID, IConnectionPoint::IID];
-            let viewed = [IPlugView::IID];
+            let viewed = [IPlugView::IID, IPlugViewContentScaleSupport::IID];
             if used.contains(&iid) || super::editor::SUPPORTED && viewed.contains(&iid) { kResultTrue } else { kResultFalse }
         })
     }
