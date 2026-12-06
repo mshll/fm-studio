@@ -3,7 +3,8 @@ use std::fmt::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HMODULE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HMODULE, HWND, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute};
 use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, WriteFile};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, LPTOP_LEVEL_EXCEPTION_FILTER, SetUnhandledExceptionFilter,
@@ -82,4 +83,13 @@ fn write_report(bytes: &[u8]) {
         WriteFile(file, bytes.as_ptr(), u32::try_from(bytes.len()).unwrap_or(0), &mut written, std::ptr::null_mut());
         CloseHandle(file);
     }
+}
+
+pub fn caption_colors(window: isize, caption: [u8; 3], text: [u8; 3]) -> bool {
+    let hwnd: HWND = std::ptr::with_exposed_provenance_mut(window.cast_unsigned());
+    [(DWMWA_CAPTION_COLOR, caption), (DWMWA_TEXT_COLOR, text)].into_iter().all(|(attribute, [r, g, b])| {
+        let color = u32::from_le_bytes([r, g, b, 0]);
+        // SAFETY: DWM reads a COLORREF of the given size; a closed window or an older Windows only returns an error.
+        unsafe { DwmSetWindowAttribute(hwnd, attribute as u32, (&raw const color).cast(), size_of::<u32>() as u32) >= 0 }
+    })
 }
