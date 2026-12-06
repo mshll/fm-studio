@@ -313,6 +313,7 @@ struct Instance {
     processing: bool,
     separate: bool,
     mode: int32,
+    sample_size: int32,
     feed: Feed,
     // WARNING: `drop` releases `points`, then `controller`, before the component stops; the rest drop in field order, all before `_module` unloads the plugin code.
     points: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
@@ -357,6 +358,7 @@ impl Instance {
             processing: false,
             separate: false,
             mode: process_mode(ProcessMode::Realtime),
+            sample_size: SymbolicSampleSizes_::kSample32 as int32,
             feed: Feed::new(consumer),
             processor,
             controller: None,
@@ -450,13 +452,15 @@ impl Instance {
     }
 
     fn start(&mut self, mode: ProcessMode, rate: u32, max_block: usize) -> Result<(), PluginError> {
-        if unsafe { self.processor.canProcessSampleSize(SymbolicSampleSizes_::kSample32 as int32) } != kResultTrue {
-            return Err(setup("the effect does not support 32-bit audio"));
-        }
+        self.sample_size = [SymbolicSampleSizes_::kSample32, SymbolicSampleSizes_::kSample64]
+            .into_iter()
+            .map(|size| size as int32)
+            .find(|&size| unsafe { self.processor.canProcessSampleSize(size) } == kResultTrue)
+            .ok_or_else(|| setup("the effect takes neither 32-bit nor 64-bit audio"))?;
         self.mode = process_mode(mode);
         let mut process_setup = ProcessSetup {
             processMode: self.mode,
-            symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
+            symbolicSampleSize: self.sample_size,
             maxSamplesPerBlock: i32::try_from(max_block).map_err(|_| setup("the block size is too large"))?,
             sampleRate: f64::from(rate),
         };
@@ -475,6 +479,10 @@ impl Instance {
 
     fn latency(&self) -> u64 {
         self.latency.load(Ordering::Relaxed)
+    }
+
+    fn double(&self) -> bool {
+        self.sample_size == SymbolicSampleSizes_::kSample64 as int32
     }
 
     fn refresh_latency(&self) {

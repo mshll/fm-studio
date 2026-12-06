@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use vst3::ComWrapper;
 use vst3::Steinberg::Vst::*;
-use vst3::Steinberg::int32;
 
 const TEMPO: f64 = 120.0;
 const TRANSPORT: u32 = (ProcessContext_::StatesAndFlags_::kPlaying
@@ -78,7 +77,7 @@ impl Instance {
             changes.drain(consumer, self.handler.epoch());
             let mut data = ProcessData {
                 processMode: self.mode,
-                symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
+                symbolicSampleSize: self.sample_size,
                 numSamples: 0,
                 numInputs: 0,
                 numOutputs: 0,
@@ -101,11 +100,37 @@ impl Instance {
     }
 }
 
+struct Lanes<T> {
+    buffers: Vec<Vec<T>>,
+    pointers: Vec<*mut T>,
+}
+
+impl<T: Copy + Default> Lanes<T> {
+    fn new(width: usize, frames: usize) -> Lanes<T> {
+        Lanes { buffers: vec![vec![T::default(); frames]; width], pointers: vec![ptr::null_mut(); width] }
+    }
+
+    fn point(&mut self) -> *mut *mut T {
+        for (pointer, buffer) in self.pointers.iter_mut().zip(&mut self.buffers) {
+            *pointer = buffer.as_mut_ptr();
+        }
+        self.pointers.as_mut_ptr()
+    }
+}
+
+fn convert<A: Copy, B>(from: &Lanes<A>, to: &mut Lanes<B>, frames: usize, cast: impl Fn(A) -> B) {
+    for (to, from) in to.buffers.iter_mut().zip(&from.buffers) {
+        for (t, &f) in to[..frames].iter_mut().zip(&from[..frames]) {
+            *t = cast(f);
+        }
+    }
+}
+
 pub(super) struct Vst3Processor {
-    inputs: Vec<Vec<f32>>,
-    outputs: Vec<Vec<f32>>,
-    input_channels: Vec<*mut f32>,
-    output_channels: Vec<*mut f32>,
+    inputs: Lanes<f32>,
+    outputs: Lanes<f32>,
+    wide_inputs: Lanes<f64>,
+    wide_outputs: Lanes<f64>,
     input_buses: Vec<AudioBusBuffers>,
     output_buses: Vec<AudioBusBuffers>,
     context: ProcessContext,
@@ -126,13 +151,13 @@ fn buses(count: usize) -> Vec<AudioBusBuffers> {
     vec![empty; count]
 }
 
-fn point(pointers: &mut [*mut f32], buffers: &mut [Vec<f32>], bus: Option<&mut AudioBusBuffers>) {
-    for (pointer, buffer) in pointers.iter_mut().zip(buffers.iter_mut()) {
-        *pointer = buffer.as_mut_ptr();
-    }
-    if let Some(bus) = bus {
-        bus.numChannels = buffers.len() as i32;
-        bus.__field0.channelBuffers32 = pointers.as_mut_ptr();
+fn attach(bus: Option<&mut AudioBusBuffers>, lanes: &mut Lanes<f32>, wide: &mut Lanes<f64>, double: bool) {
+    let Some(bus) = bus else { return };
+    bus.numChannels = lanes.buffers.len() as i32;
+    if double {
+        bus.__field0.channelBuffers64 = wide.point();
+    } else {
+        bus.__field0.channelBuffers32 = lanes.point();
     }
 }
 
@@ -151,11 +176,12 @@ impl Vst3Processor {
         context.tempo = TEMPO;
         context.timeSigNumerator = 4;
         context.timeSigDenominator = 4;
+        let wide = |width: usize| Lanes::new(if instance.double() { width } else { 0 }, max_block);
         Vst3Processor {
-            inputs: vec![vec![0.0; max_block]; layout.inputs],
-            outputs: vec![vec![0.0; max_block]; layout.outputs],
-            input_channels: vec![ptr::null_mut(); layout.inputs],
-            output_channels: vec![ptr::null_mut(); layout.outputs],
+            inputs: Lanes::new(layout.inputs, max_block),
+            outputs: Lanes::new(layout.outputs, max_block),
+            wide_inputs: wide(layout.inputs),
+            wide_outputs: wide(layout.outputs),
             input_buses: buses(layout.input_buses),
             output_buses: buses(layout.output_buses),
             context,
@@ -170,13 +196,15 @@ impl Vst3Processor {
         let Some(mut inbox) = self.instance.feed.claim() else { return };
         let Inbox { consumer, changes, outgoing, events } = &mut *inbox;
         changes.drain(consumer, self.instance.handler.epoch());
-        channels::feed(block, start, frames, &mut self.inputs);
-        point(&mut self.input_channels, &mut self.inputs, self.input_buses.first_mut());
-        point(&mut self.output_channels, &mut self.outputs, self.output_buses.first_mut());
+        channels::feed(block, start, frames, &mut self.inputs.buffers);
+        convert(&self.inputs, &mut self.wide_inputs, frames, f64::from);
+        let double = self.instance.double();
+        attach(self.input_buses.first_mut(), &mut self.inputs, &mut self.wide_inputs, double);
+        attach(self.output_buses.first_mut(), &mut self.outputs, &mut self.wide_outputs, double);
         self.context.projectTimeMusic = self.context.projectTimeSamples as f64 / self.context.sampleRate * TEMPO / 60.0;
         let mut data = ProcessData {
             processMode: self.instance.mode,
-            symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
+            symbolicSampleSize: self.instance.sample_size,
             numSamples: frames as i32,
             numInputs: self.input_buses.len() as i32,
             numOutputs: self.output_buses.len() as i32,
@@ -195,7 +223,8 @@ impl Vst3Processor {
         drop(inbox);
         self.context.projectTimeSamples += frames as i64;
         self.context.continousTimeSamples += frames as i64;
-        channels::drain(&self.outputs, frames, block, start);
+        convert(&self.wide_outputs, &mut self.outputs, frames, |sample| sample as f32);
+        channels::drain(&self.outputs.buffers, frames, block, start);
     }
 }
 

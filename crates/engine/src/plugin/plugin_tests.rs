@@ -39,6 +39,7 @@ const MONO_ONLY: &str = "464D53747564696F546573744D6F6E6F";
 const MONO_TO_STEREO: &str = "464D53747564696F546573744D325374";
 const NO_INPUT: &str = "464D53747564696F546573744E6F496E";
 const TIMED: &str = "464D53747564696F5465737443747874";
+const DOUBLE: &str = "464D53747564696F5465737444626C36";
 
 struct Probe(libloading::Library);
 
@@ -409,6 +410,29 @@ fn plugins_hear_a_playing_transport_and_get_event_lists() {
     assert_eq!(output[0], filtered(&input[0], 0.25));
 }
 
+fn filtered_wide(input: &[f32], amount: f64) -> Vec<f32> {
+    let mut y = 0.0f64;
+    input
+        .iter()
+        .map(|&x| {
+            y += amount * (f64::from(x) - y);
+            y as f32
+        })
+        .collect()
+}
+
+#[test]
+fn a_plugin_that_takes_only_64_bit_audio_runs() {
+    let dir = Dir::new("double");
+    let plugin = Plugin::load(&install(&dir.0), DOUBLE, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
+    let (mut fx, _control) = plugin.expect("the test plugin loads").split();
+    let input = signal(2, 600);
+
+    let output = run(&mut fx, &input, 100);
+
+    assert_eq!(output, vec![filtered_wide(&input[0], 0.25), filtered_wide(&input[1], 0.25)]);
+}
+
 #[test]
 fn teardown_releases_the_connection_and_controller_before_the_component_stops() {
     let dir = Dir::new("teardown");
@@ -436,7 +460,7 @@ fn a_plugin_without_a_window_refuses_to_open_one() {
 fn processing_does_not_allocate_on_the_calling_thread() {
     let dir = Dir::new("alloc");
     let bundle = install(&dir.0);
-    for class in [CLASS_ID, MONO_ONLY, NO_INPUT] {
+    for class in [CLASS_ID, MONO_ONLY, NO_INPUT, DOUBLE] {
         let plugin = Plugin::load(&bundle, class, ProcessMode::Offline, RATE, 2, MAX_BLOCK).expect("the test plugin loads");
         let (mut fx, mut control) = plugin.split();
         let mut planar = Planar::new(2, MAX_BLOCK);
