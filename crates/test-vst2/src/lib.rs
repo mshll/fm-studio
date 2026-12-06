@@ -3,10 +3,10 @@
 #[path = "../../engine/src/plugin/vst2/abi.rs"]
 pub mod abi;
 
-use abi::{AEffect, HostCallback, MAGIC, flag, host_op, op, precision};
+use abi::{AEffect, HostCallback, MAGIC, Rect, flag, host_op, op, precision};
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::thread::{self, ThreadId};
 
 const GAIN: i32 = i32::from_be_bytes(*b"FMsG");
@@ -16,9 +16,12 @@ const SYNTH: i32 = i32::from_be_bytes(*b"FMsS");
 const SHELL: i32 = i32::from_be_bytes(*b"FMsH");
 const SILENT: i32 = i32::from_be_bytes(*b"FMsO");
 const IDLE: i32 = i32::from_be_bytes(*b"FMsP");
+const WINDOWED: i32 = i32::from_be_bytes(*b"FMsE");
 const SHELL_PLUGINS: [(i32, &str); 3] =
     [(GAIN, "FM Studio Test Gain"), (SYNTH, "FM Studio Test Synth"), (SILENT, "FM Studio Test Silent")];
 const DEFAULT_GAIN: f32 = 0.25;
+const PROGRAMS: [(&str, f32); 3] = [("Default", DEFAULT_GAIN), ("Quiet", 0.1), ("Loud", 0.75)];
+const EDITOR_RECT: Rect = Rect { top: 0, left: 0, bottom: 120, right: 240 };
 const DELAY: i32 = 32;
 const VERSION: isize = 0x0001_0203;
 const EFFECT_CATEGORY: isize = 1;
@@ -28,6 +31,7 @@ const MODULE_FROM_ADDRESS: u32 = 0x4;
 const MODULE_UNCHANGED_REFCOUNT: u32 = 0x2;
 
 static OFF_THREAD_POWER: AtomicU32 = AtomicU32::new(0);
+static EDITOR: AtomicPtr<AEffect> = AtomicPtr::new(ptr::null_mut());
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -44,6 +48,7 @@ enum Kind {
     Shell,
     Silent,
     Idle,
+    Windowed,
 }
 
 impl Kind {
@@ -56,6 +61,7 @@ impl Kind {
             Kind::Shell => SHELL,
             Kind::Silent => SILENT,
             Kind::Idle => IDLE,
+            Kind::Windowed => WINDOWED,
         }
     }
 
@@ -68,12 +74,13 @@ impl Kind {
             Kind::Shell => "FM Studio Test Shell",
             Kind::Silent => "FM Studio Test Silent",
             Kind::Idle => "FM Studio Test Idle",
+            Kind::Windowed => "FM Studio Test Windowed",
         }
     }
 
     fn channels(self) -> (i32, i32) {
         match self {
-            Kind::Gain | Kind::Wide | Kind::Idle => (2, 2),
+            Kind::Gain | Kind::Wide | Kind::Idle | Kind::Windowed => (2, 2),
             Kind::Silent => (2, 0),
             Kind::Legacy => (1, 1),
             Kind::Synth => (0, 2),
@@ -88,6 +95,7 @@ impl Kind {
             Kind::Wide => flag::WIDE_REPLACING,
             Kind::Legacy | Kind::Shell | Kind::Idle => 0,
             Kind::Synth => flag::REPLACING | flag::INSTRUMENT,
+            Kind::Windowed => flag::REPLACING | flag::EDITOR,
         }
     }
 
@@ -95,7 +103,7 @@ impl Kind {
         match self {
             Kind::Synth => SYNTH_CATEGORY,
             Kind::Shell => SHELL_CATEGORY,
-            Kind::Gain | Kind::Wide | Kind::Legacy | Kind::Silent | Kind::Idle => EFFECT_CATEGORY,
+            Kind::Gain | Kind::Wide | Kind::Legacy | Kind::Silent | Kind::Idle | Kind::Windowed => EFFECT_CATEGORY,
         }
     }
 
@@ -112,6 +120,7 @@ impl Kind {
             ("Synth", Kind::Synth),
             ("Silent", Kind::Silent),
             ("Idle", Kind::Idle),
+            ("Window", Kind::Windowed),
         ]
         .into_iter()
             .find(|(word, _)| name.contains(word))
@@ -141,6 +150,7 @@ struct Plugin {
     precision: isize,
     powered: bool,
     chunk: [u8; 4],
+    rect: Rect,
     shell_next: usize,
     opener: ThreadId,
 }
@@ -161,7 +171,7 @@ fn write_text(data: *mut c_void, text: &str) -> isize {
 unsafe extern "C" fn dispatcher(
     effect: *mut AEffect,
     opcode: i32,
-    _index: i32,
+    index: i32,
     value: isize,
     data: *mut c_void,
     _opt: f32,
@@ -173,10 +183,30 @@ unsafe extern "C" fn dispatcher(
             1
         }
         op::SET_PROGRAM => {
-            plugin.program = value as i32;
+            if let Some(&(_, gain)) = usize::try_from(value).ok().and_then(|p| PROGRAMS.get(p)) {
+                plugin.program = value as i32;
+                plugin.gain = gain;
+            }
             0
         }
         op::GET_PROGRAM => plugin.program as isize,
+        op::GET_PROGRAM_NAME => write_text(data, PROGRAMS[plugin.program as usize].0),
+        op::GET_PROGRAM_NAME_INDEXED => match usize::try_from(index).ok().and_then(|p| PROGRAMS.get(p)) {
+            Some((name, _)) => write_text(data, name),
+            None => 0,
+        },
+        op::EDITOR_RECT if plugin.kind == Kind::Windowed => {
+            unsafe { *data.cast::<*mut Rect>() = &mut plugin.rect };
+            1
+        }
+        op::EDITOR_OPEN if plugin.kind == Kind::Windowed => {
+            EDITOR.store(effect, Ordering::Release);
+            1
+        }
+        op::EDITOR_CLOSE if plugin.kind == Kind::Windowed => {
+            EDITOR.store(ptr::null_mut(), Ordering::Release);
+            1
+        }
         op::POWER => {
             if thread::current().id() != plugin.opener {
                 OFF_THREAD_POWER.fetch_add(1, Ordering::AcqRel);
@@ -283,6 +313,15 @@ extern "system" fn off_thread_power() -> u32 {
     OFF_THREAD_POWER.load(Ordering::Acquire)
 }
 
+#[unsafe(export_name = "FMStudioTestSizeWindow")]
+extern "system" fn size_window(width: i32, height: i32) -> isize {
+    let effect = EDITOR.load(Ordering::Acquire);
+    if effect.is_null() {
+        return 0;
+    }
+    unsafe { (plugin(effect).host)(effect, host_op::SIZE_WINDOW, width, height as isize, ptr::null_mut(), 0.0) }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn VSTPluginMain(host: HostCallback) -> *mut AEffect {
     let current = unsafe { host(ptr::null_mut(), host_op::CURRENT_ID, 0, 0, ptr::null_mut(), 0.0) } as i32;
@@ -297,7 +336,7 @@ pub extern "C" fn VSTPluginMain(host: HostCallback) -> *mut AEffect {
             process: if processes { Some(process_accumulating) } else { None },
             set_parameter: Some(set_parameter),
             get_parameter: Some(get_parameter),
-            programs: 1,
+            programs: PROGRAMS.len() as i32,
             parameters: 1,
             inputs,
             outputs,
@@ -322,6 +361,7 @@ pub extern "C" fn VSTPluginMain(host: HostCallback) -> *mut AEffect {
         precision: precision::SINGLE,
         powered: false,
         chunk: [0; 4],
+        rect: EDITOR_RECT,
         shell_next: 0,
         opener: thread::current().id(),
     });
