@@ -421,6 +421,7 @@ pub fn pick(s: &mut State, slot: u64, id: &str, tx: &mut Tx) {
 fn report<E: Display>(s: &mut State, plugin: &str, result: Result<(), E>) -> bool {
     if let Err(e) = &result {
         s.plugins.notice = Some(format!("{plugin}: {e}"));
+        s.shared.wake();
     }
     result.is_ok()
 }
