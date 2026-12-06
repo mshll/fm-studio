@@ -49,7 +49,7 @@ fn init() -> State {
     let found = s.launch();
     s.offer_recovery(&found);
     if !plugins::isolated() {
-        plugins::start_listing(&mut s, fm_studio_engine::plugin_dirs());
+        plugins::start_listing(&mut s, fm_studio_engine::default_plugin_dirs());
     }
     if let Some(path) = rune::extra_args().first() {
         s.open_at_launch(path.into());

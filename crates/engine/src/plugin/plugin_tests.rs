@@ -98,7 +98,7 @@ fn amount_state(amount: f64) -> PluginState {
 }
 
 #[test]
-fn find_bundles_lists_bundle_folders_without_entering_them() {
+fn find_bundles_lists_bundle_folders_and_windows_libraries_without_entering_bundles() {
     let dir = Dir::new("find");
     let nested = dir.0.join("Vendor").join("Effect.vst3");
     fs::create_dir_all(nested.join("Contents").join("x86_64-win")).unwrap();
@@ -111,7 +111,8 @@ fn find_bundles_lists_bundle_folders_without_entering_them() {
 
     let found = find_bundles(&[dir.0.clone(), dir.0.join("missing"), dir.0.clone()]);
 
-    assert_eq!(found, vec![top, nested]);
+    let library = cfg!(target_os = "windows").then(|| dir.0.join("Effect.dll"));
+    assert_eq!(found, [Some(top), library, Some(nested)].into_iter().flatten().collect::<Vec<_>>());
 }
 
 #[test]
@@ -263,7 +264,8 @@ fn a_plugin_edit_reaches_the_state_without_processing() {
     let dir = Dir::new("edit-state");
     let plugin = load(&install(&dir.0), 2);
     let (_fx, mut control) = plugin.split();
-    let handler = control.instance.handler.to_com_ptr::<IComponentHandler>().unwrap();
+    let ControlKind::Vst3(vst3) = &control.kind else { panic!("the test filter is a VST3 plugin") };
+    let handler = vst3.instance.handler.to_com_ptr::<IComponentHandler>().unwrap();
 
     unsafe { handler.performEdit(0, 0.7) };
 
