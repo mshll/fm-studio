@@ -26,6 +26,7 @@ pub(super) fn missing() -> PluginError {
 
 pub(super) struct Programs {
     parameter: ParamID,
+    steps: int32,
     names: Vec<String>,
 }
 
@@ -82,7 +83,8 @@ impl Special {
                 && flags(&info, ParameterInfo_::ParameterFlags_::kIsProgramChange)
             {
                 let names = program_names(controller);
-                special.programs = (names.len() >= 2).then_some(Programs { parameter: info.id, names });
+                special.programs =
+                    (names.len() >= 2).then_some(Programs { parameter: info.id, steps: info.stepCount, names });
             }
         }
         special
@@ -99,7 +101,8 @@ impl Vst3Control {
 
     fn load_factory_preset(&mut self, index: usize) -> Result<(), PluginError> {
         let programs = self.special.programs.as_ref().filter(|p| index < p.names.len()).ok_or_else(missing)?;
-        let (id, value) = (programs.parameter, index as f64 / (programs.names.len() - 1) as f64);
+        let steps = if programs.steps > 0 { f64::from(programs.steps) } else { (programs.names.len() - 1) as f64 };
+        let (id, value) = (programs.parameter, (index as f64 / steps).min(1.0));
         self.set_parameter(id, value);
         self.instance.handler.mark_edited();
         Ok(())

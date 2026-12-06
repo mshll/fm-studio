@@ -19,6 +19,7 @@ const PROGRAM: ParamID = 2;
 const DEFAULT_AMOUNT: f64 = 0.25;
 const PROGRAMS: [(&str, f64); 3] = [("Default", DEFAULT_AMOUNT), ("Smooth", 0.1), ("Open", 0.75)];
 const PROGRAM_LIST: ProgramListID = 1;
+const PROGRAM_STEPS: i32 = 4;
 const MIN_VIEW: (i32, i32) = (200, 150);
 
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -59,8 +60,8 @@ fn is(value: i32, constant: impl Into<i64>) -> bool {
 }
 
 fn program_amount(value: f64) -> f64 {
-    let last = PROGRAMS.len() - 1;
-    PROGRAMS[((value.clamp(0.0, 1.0) * last as f64).round() as usize).min(last)].1
+    let step = (value.clamp(0.0, 1.0) * f64::from(PROGRAM_STEPS)).round() as usize;
+    PROGRAMS[step.min(PROGRAMS.len() - 1)].1
 }
 
 fn width(arrangement: SpeakerArrangement) -> i32 {
@@ -524,7 +525,7 @@ impl IEditControllerTrait for Controller {
         let (id, title, steps, default, flags) = match param_index {
             0 => (AMOUNT, "Amount", 0, DEFAULT_AMOUNT, kCanAutomate),
             1 => (BYPASS, "Bypass", 1, 0.0, kCanAutomate | kIsBypass),
-            2 => (PROGRAM, "Program", PROGRAMS.len() as i32 - 1, 0.0, kIsProgramChange | kIsList),
+            2 => (PROGRAM, "Program", PROGRAM_STEPS, 0.0, kIsProgramChange | kIsList),
             _ => return kInvalidArgument,
         };
         let info = unsafe { &mut *info };
