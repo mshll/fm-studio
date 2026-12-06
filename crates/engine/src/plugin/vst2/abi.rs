@@ -50,6 +50,7 @@ pub mod op {
     pub const CLOSE: i32 = 1;
     pub const SET_PROGRAM: i32 = 2;
     pub const GET_PROGRAM: i32 = 3;
+    pub const GET_PROGRAM_NAME: i32 = 5;
     pub const SET_RATE: i32 = 10;
     pub const SET_BLOCK: i32 = 11;
     pub const POWER: i32 = 12;
@@ -59,6 +60,7 @@ pub mod op {
     pub const EDITOR_IDLE: i32 = 19;
     pub const GET_CHUNK: i32 = 23;
     pub const SET_CHUNK: i32 = 24;
+    pub const GET_PROGRAM_NAME_INDEXED: i32 = 29;
     pub const CATEGORY: i32 = 35;
     pub const EFFECT_NAME: i32 = 45;
     pub const VENDOR: i32 = 47;

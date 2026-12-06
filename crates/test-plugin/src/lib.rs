@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::time::Duration;
 
 use vst3::Steinberg::Vst::*;
@@ -14,11 +14,17 @@ use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
 const NAME: &str = "FM Studio Test Filter";
 const VENDOR: &str = "FM Studio";
 const AMOUNT: ParamID = 0;
+const BYPASS: ParamID = 1;
+const PROGRAM: ParamID = 2;
 const DEFAULT_AMOUNT: f64 = 0.25;
+const PROGRAMS: [(&str, f64); 3] = [("Default", DEFAULT_AMOUNT), ("Smooth", 0.1), ("Open", 0.75)];
+const PROGRAM_LIST: ProgramListID = 1;
+const MIN_VIEW: (i32, i32) = (200, 150);
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static OVERLAPS: AtomicU32 = AtomicU32::new(0);
 static EVENTS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+static FRAME: AtomicPtr<IPlugFrame> = AtomicPtr::new(ptr::null_mut());
 
 fn record(event: u8) {
     if let Ok(mut events) = EVENTS.lock() {
@@ -50,6 +56,11 @@ fn copy_wstring(src: &str, dst: &mut [TChar]) {
 
 fn is(value: i32, constant: impl Into<i64>) -> bool {
     i64::from(value) == constant.into()
+}
+
+fn program_amount(value: f64) -> f64 {
+    let last = PROGRAMS.len() - 1;
+    PROGRAMS[((value.clamp(0.0, 1.0) * last as f64).round() as usize).min(last)].1
 }
 
 fn width(arrangement: SpeakerArrangement) -> i32 {
@@ -135,6 +146,7 @@ impl Kind {
 struct Filter {
     kind: Kind,
     amount: Cell<f64>,
+    bypass: Cell<bool>,
     latency: Cell<u32>,
     applied_latency: Cell<u32>,
     input: Cell<Option<SpeakerArrangement>>,
@@ -153,6 +165,7 @@ impl Filter {
         Filter {
             kind,
             amount: Cell::new(DEFAULT_AMOUNT),
+            bypass: Cell::new(false),
             latency: Cell::new(0),
             applied_latency: Cell::new(0),
             input: Cell::new(input),
@@ -230,7 +243,7 @@ impl Filter {
             for i in 0..data.numSamples as usize {
                 let sample = x.map_or(1.0, |x| unsafe { *x.add(i) });
                 y += a * (sample - y);
-                unsafe { *out.add(i) = if silent { 0.0 } else { y } };
+                unsafe { *out.add(i) = if silent { 0.0 } else if self.bypass.get() { sample } else { y } };
             }
             memory.set(y);
         }
@@ -247,7 +260,7 @@ impl Filter {
             for i in 0..data.numSamples as usize {
                 let sample = x.map_or(1.0, |x| unsafe { *x.add(i) });
                 y += a * (sample - y);
-                unsafe { *out.add(i) = y };
+                unsafe { *out.add(i) = if self.bypass.get() { sample } else { y } };
             }
             memory.set(y);
         }
@@ -389,12 +402,15 @@ impl IAudioProcessorTrait for Filter {
             for index in 0..unsafe { changes.getParameterCount() } {
                 let Some(queue) = (unsafe { ComRef::from_raw(changes.getParameterData(index)) }) else { continue };
                 let points = unsafe { queue.getPointCount() };
-                if unsafe { queue.getParameterId() } != AMOUNT || points < 1 {
+                let (mut offset, mut value) = (0, 0.0);
+                if points < 1 || unsafe { queue.getPoint(points - 1, &mut offset, &mut value) } != kResultTrue {
                     continue;
                 }
-                let (mut offset, mut value) = (0, 0.0);
-                if unsafe { queue.getPoint(points - 1, &mut offset, &mut value) } == kResultTrue {
-                    self.amount.set(value.clamp(0.0, 1.0));
+                match unsafe { queue.getParameterId() } {
+                    AMOUNT => self.amount.set(value.clamp(0.0, 1.0)),
+                    BYPASS => self.bypass.set(value >= 0.5),
+                    PROGRAM => self.amount.set(program_amount(value)),
+                    _ => {}
                 }
             }
         }
@@ -439,11 +455,13 @@ impl IConnectionPointTrait for Filter {
 
 struct Controller {
     amount: Cell<f64>,
+    bypass: Cell<f64>,
+    program: Cell<f64>,
     windowed: bool,
 }
 
 impl Class for Controller {
-    type Interfaces = (IEditController, IConnectionPoint);
+    type Interfaces = (IEditController, IConnectionPoint, IUnitInfo);
 }
 
 impl Controller {
@@ -490,27 +508,31 @@ impl IEditControllerTrait for Controller {
     }
 
     unsafe fn getParameterCount(&self) -> i32 {
-        1
+        3
     }
 
     unsafe fn getParameterInfo(&self, param_index: i32, info: *mut ParameterInfo) -> tresult {
-        if param_index != 0 {
-            return kInvalidArgument;
-        }
+        use ParameterInfo_::ParameterFlags_::{kCanAutomate, kIsBypass, kIsList, kIsProgramChange};
+        let (id, title, steps, default, flags) = match param_index {
+            0 => (AMOUNT, "Amount", 0, DEFAULT_AMOUNT, kCanAutomate),
+            1 => (BYPASS, "Bypass", 1, 0.0, kCanAutomate | kIsBypass),
+            2 => (PROGRAM, "Program", PROGRAMS.len() as i32 - 1, 0.0, kIsProgramChange | kIsList),
+            _ => return kInvalidArgument,
+        };
         let info = unsafe { &mut *info };
-        info.id = AMOUNT;
-        copy_wstring("Amount", &mut info.title);
-        copy_wstring("Amount", &mut info.shortTitle);
+        info.id = id;
+        copy_wstring(title, &mut info.title);
+        copy_wstring(title, &mut info.shortTitle);
         copy_wstring("", &mut info.units);
-        info.stepCount = 0;
-        info.defaultNormalizedValue = DEFAULT_AMOUNT;
-        info.unitId = 0;
-        info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as int32;
+        info.stepCount = steps;
+        info.defaultNormalizedValue = default;
+        info.unitId = kRootUnitId;
+        info.flags = flags as int32;
         kResultOk
     }
 
     unsafe fn getParamStringByValue(&self, id: u32, value_normalized: f64, string: *mut String128) -> tresult {
-        if id != AMOUNT {
+        if id > PROGRAM {
             return kInvalidArgument;
         }
         copy_wstring(&format!("{value_normalized:.2}"), unsafe { &mut *string });
@@ -530,14 +552,25 @@ impl IEditControllerTrait for Controller {
     }
 
     unsafe fn getParamNormalized(&self, id: u32) -> f64 {
-        if id == AMOUNT { self.amount.get() } else { 0.0 }
+        match id {
+            AMOUNT => self.amount.get(),
+            BYPASS => self.bypass.get(),
+            PROGRAM => self.program.get(),
+            _ => 0.0,
+        }
     }
 
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
-        if id != AMOUNT {
-            return kInvalidArgument;
+        let value = value.clamp(0.0, 1.0);
+        match id {
+            AMOUNT => self.amount.set(value),
+            BYPASS => self.bypass.set(value),
+            PROGRAM => {
+                self.program.set(value);
+                self.amount.set(program_amount(value));
+            }
+            _ => return kInvalidArgument,
         }
-        self.amount.set(value.clamp(0.0, 1.0));
         kResultOk
     }
 
@@ -566,6 +599,74 @@ impl IConnectionPointTrait for Controller {
 
     unsafe fn notify(&self, _message: *mut IMessage) -> tresult {
         kResultOk
+    }
+}
+
+impl IUnitInfoTrait for Controller {
+    unsafe fn getUnitCount(&self) -> i32 {
+        1
+    }
+
+    unsafe fn getUnitInfo(&self, unit_index: i32, info: *mut UnitInfo) -> tresult {
+        if unit_index != 0 {
+            return kInvalidArgument;
+        }
+        let info = unsafe { &mut *info };
+        info.id = kRootUnitId;
+        info.parentUnitId = kNoParentUnitId;
+        copy_wstring("Root", &mut info.name);
+        info.programListId = PROGRAM_LIST;
+        kResultOk
+    }
+
+    unsafe fn getProgramListCount(&self) -> i32 {
+        1
+    }
+
+    unsafe fn getProgramListInfo(&self, list_index: i32, info: *mut ProgramListInfo) -> tresult {
+        if list_index != 0 {
+            return kInvalidArgument;
+        }
+        let info = unsafe { &mut *info };
+        info.id = PROGRAM_LIST;
+        copy_wstring("Programs", &mut info.name);
+        info.programCount = PROGRAMS.len() as i32;
+        kResultOk
+    }
+
+    unsafe fn getProgramName(&self, list_id: ProgramListID, program_index: i32, name: *mut String128) -> tresult {
+        let program = usize::try_from(program_index).ok().and_then(|i| PROGRAMS.get(i));
+        let Some((program, _)) = program.filter(|_| list_id == PROGRAM_LIST) else { return kInvalidArgument };
+        copy_wstring(program, unsafe { &mut *name });
+        kResultOk
+    }
+
+    unsafe fn getProgramInfo(&self, _list_id: ProgramListID, _index: i32, _id: vst3::Steinberg::Vst::CString, _value: *mut String128) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn hasProgramPitchNames(&self, _list_id: ProgramListID, _index: i32) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn getProgramPitchName(&self, _list_id: ProgramListID, _index: i32, _pitch: i16, _name: *mut String128) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getSelectedUnit(&self) -> UnitID {
+        kRootUnitId
+    }
+
+    unsafe fn selectUnit(&self, _unit_id: UnitID) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn getUnitByBus(&self, _type: MediaType, _dir: BusDirection, _bus: i32, _channel: i32, _unit_id: *mut UnitID) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn setUnitProgramData(&self, _list_or_unit_id: i32, _index: i32, _data: *mut IBStream) -> tresult {
+        kNotImplemented
     }
 }
 
@@ -625,15 +726,19 @@ impl IPlugViewTrait for View {
 
     unsafe fn setFrame(&self, frame: *mut IPlugFrame) -> tresult {
         self.frame.set(frame);
+        FRAME.store(frame, Ordering::Release);
         kResultOk
     }
 
     unsafe fn canResize(&self) -> tresult {
-        kResultFalse
+        kResultTrue
     }
 
-    unsafe fn checkSizeConstraint(&self, _rect: *mut ViewRect) -> tresult {
-        kResultOk
+    unsafe fn checkSizeConstraint(&self, rect: *mut ViewRect) -> tresult {
+        let rect = unsafe { &mut *rect };
+        rect.right = rect.right.max(rect.left + MIN_VIEW.0);
+        rect.bottom = rect.bottom.max(rect.top + MIN_VIEW.1);
+        kResultTrue
     }
 }
 
@@ -696,7 +801,13 @@ impl IPluginFactoryTrait for Factory {
             ComWrapper::new(Filter::new(*kind)).to_com_ptr::<FUnknown>()
         } else if cid == Controller::CID || cid == Controller::WINDOWED {
             let windowed = cid == Controller::WINDOWED;
-            ComWrapper::new(Controller { amount: Cell::new(DEFAULT_AMOUNT), windowed }).to_com_ptr::<FUnknown>()
+            let controller = Controller {
+                amount: Cell::new(DEFAULT_AMOUNT),
+                bypass: Cell::new(0.0),
+                program: Cell::new(0.0),
+                windowed,
+            };
+            ComWrapper::new(controller).to_com_ptr::<FUnknown>()
         } else {
             None
         };
@@ -736,6 +847,13 @@ extern "system" fn events(buffer: *mut u8, capacity: usize) -> usize {
         unsafe { ptr::copy_nonoverlapping(events.as_ptr(), buffer, n) };
     }
     n
+}
+
+#[unsafe(export_name = "FMStudioTestResizeView")]
+extern "system" fn resize_view(width: i32, height: i32) -> tresult {
+    let Some(frame) = (unsafe { ComRef::from_raw(FRAME.load(Ordering::Acquire)) }) else { return kResultFalse };
+    let mut size = ViewRect { left: 0, top: 0, right: width, bottom: height };
+    unsafe { frame.resizeView(ptr::null_mut(), &mut size) }
 }
 
 #[cfg(target_os = "windows")]
