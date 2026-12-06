@@ -291,8 +291,7 @@ fn max_step(v: &[f32], frames: std::ops::RangeInclusive<usize>) -> f32 {
 #[test]
 fn toggling_bypass_crossfades_over_10_ms_with_no_step_above_the_larger_of_the_dry_and_wet_steps() {
     let fade = RATE as usize / 100;
-    let tone: Vec<f32> = (0..FRAMES).map(|i| 0.5 * (std::f32::consts::TAU * 1_000.0 * i as f32 / RATE as f32).sin()).collect();
-    let dry = interleaved(&tone, &tone);
+    let dry = tone();
     let mut quieter = settings(EffectKind::Amplify);
     quieter.values = vec![-12.0];
     let rack = one_slot(quieter, false);
