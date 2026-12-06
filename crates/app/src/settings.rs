@@ -1,4 +1,4 @@
-use fm_studio_engine::{AudioHost, Chain};
+use fm_studio_engine::{AudioHost, Chain, default_plugin_dirs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsString;
@@ -16,6 +16,7 @@ pub struct Settings {
     pub latency_ms: i32,
     pub audio_host: AudioHost,
     pub favorites: Vec<Favorite>,
+    pub plugin_folders: Option<Vec<PathBuf>>,
     unreadable: Vec<Value>,
 }
 
@@ -25,6 +26,8 @@ struct Stored {
     latency_ms: i32,
     audio_host: Option<Value>,
     favorites: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_folders: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,7 +59,10 @@ impl Settings {
                 AudioHost::default()
             })
         });
-        let mut settings = Settings { latency_ms: clamp_latency(stored.latency_ms), audio_host, ..Settings::default() };
+        let plugin_folders = stored.plugin_folders.and_then(|raw| {
+            Vec::<PathBuf>::deserialize(&raw).map_err(|e| log::warn!("settings: the plugin folders could not be read ({e}); using the defaults")).ok()
+        });
+        let mut settings = Settings { latency_ms: clamp_latency(stored.latency_ms), audio_host, plugin_folders, ..Settings::default() };
         for raw in stored.favorites {
             match Favorite::deserialize(&raw) {
                 Ok(favorite) => settings.favorites.push(favorite),
@@ -76,9 +82,14 @@ impl Settings {
             latency_ms: self.latency_ms,
             audio_host: Some(serde_json::to_value(self.audio_host).map_err(io::Error::other)?),
             favorites: readable.into_iter().chain(self.unreadable.iter().cloned()).collect(),
+            plugin_folders: self.plugin_folders.as_ref().map(serde_json::to_value).transpose().map_err(io::Error::other)?,
         };
         let json = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
         write_atomic(&dir.join(FILE), &json)
+    }
+
+    pub fn plugin_folders(&self) -> Vec<PathBuf> {
+        self.plugin_folders.clone().unwrap_or_else(default_plugin_dirs)
     }
 }
 
