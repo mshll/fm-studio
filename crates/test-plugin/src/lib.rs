@@ -3,6 +3,9 @@
 use std::cell::Cell;
 use std::ffi::{c_char, c_void};
 use std::ptr;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
 
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
@@ -12,6 +15,26 @@ const NAME: &str = "FM Studio Test Filter";
 const VENDOR: &str = "FM Studio";
 const AMOUNT: ParamID = 0;
 const DEFAULT_AMOUNT: f64 = 0.25;
+
+static BUSY: AtomicBool = AtomicBool::new(false);
+static OVERLAPS: AtomicU32 = AtomicU32::new(0);
+static EVENTS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+fn record(event: u8) {
+    if let Ok(mut events) = EVENTS.lock() {
+        events.push(event);
+    }
+}
+
+fn lifecycle_step(slow: bool) {
+    if BUSY.swap(true, Ordering::AcqRel) {
+        OVERLAPS.fetch_add(1, Ordering::AcqRel);
+    }
+    if slow {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    BUSY.store(false, Ordering::Release);
+}
 
 fn copy_cstring(src: &str, dst: &mut [c_char]) {
     for (d, s) in dst.iter_mut().zip(src.bytes().chain([0])) {
@@ -27,6 +50,10 @@ fn copy_wstring(src: &str, dst: &mut [TChar]) {
 
 fn is(value: i32, constant: impl Into<i64>) -> bool {
     i64::from(value) == constant.into()
+}
+
+fn width(arrangement: SpeakerArrangement) -> i32 {
+    arrangement.count_ones() as i32
 }
 
 unsafe fn read_state(stream: *mut IBStream) -> Option<(f64, u32)> {
@@ -47,11 +74,62 @@ unsafe fn read_state(stream: *mut IBStream) -> Option<(f64, u32)> {
     Some((f64::from_le_bytes(amount).clamp(0.0, 1.0), latency))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Filter,
+    Lifecycle,
+    FixedStereo,
+    MonoOnly,
+    MonoToStereo,
+    NoInput,
+    Timed,
+    Double,
+    Windowed,
+}
+
+const fn class(tag: u32) -> TUID {
+    uid(0x464D5374, 0x7564696F, 0x54657374, tag)
+}
+
+const COMPONENTS: [(TUID, Kind); 9] = [
+    (class(0x46696C74), Kind::Filter),
+    (class(0x4C696665), Kind::Lifecycle),
+    (class(0x46697832), Kind::FixedStereo),
+    (class(0x4D6F6E6F), Kind::MonoOnly),
+    (class(0x4D325374), Kind::MonoToStereo),
+    (class(0x4E6F496E), Kind::NoInput),
+    (class(0x43747874), Kind::Timed),
+    (class(0x44626C36), Kind::Double),
+    (class(0x57696E64), Kind::Windowed),
+];
+
+impl Kind {
+    fn flexible(self) -> bool {
+        matches!(self, Kind::Filter | Kind::Lifecycle | Kind::Timed | Kind::Double | Kind::Windowed)
+    }
+
+    fn layout(self) -> (Option<SpeakerArrangement>, SpeakerArrangement) {
+        match self {
+            Kind::MonoOnly => (Some(SpeakerArr::kMono), SpeakerArr::kMono),
+            Kind::MonoToStereo => (Some(SpeakerArr::kMono), SpeakerArr::kStereo),
+            Kind::NoInput => (None, SpeakerArr::kStereo),
+            _ => (Some(SpeakerArr::kStereo), SpeakerArr::kStereo),
+        }
+    }
+
+    fn sample_size(self) -> SymbolicSampleSizes {
+        if self == Kind::Double { SymbolicSampleSizes_::kSample64 } else { SymbolicSampleSizes_::kSample32 }
+    }
+}
+
 struct Filter {
+    kind: Kind,
     amount: Cell<f64>,
     latency: Cell<u32>,
-    arrangement: Cell<SpeakerArrangement>,
+    input: Cell<Option<SpeakerArrangement>>,
+    output: Cell<SpeakerArrangement>,
     memory: [Cell<f32>; 2],
+    wide: [Cell<f64>; 2],
 }
 
 impl Class for Filter {
@@ -59,26 +137,96 @@ impl Class for Filter {
 }
 
 impl Filter {
-    const CID: TUID = uid(0x464D5374, 0x7564696F, 0x54657374, 0x46696C74);
+    fn new(kind: Kind) -> Filter {
+        let (input, output) = kind.layout();
+        Filter {
+            kind,
+            amount: Cell::new(DEFAULT_AMOUNT),
+            latency: Cell::new(0),
+            input: Cell::new(input),
+            output: Cell::new(output),
+            memory: [Cell::new(0.0), Cell::new(0.0)],
+            wide: [Cell::new(0.0), Cell::new(0.0)],
+        }
+    }
 
-    fn channels(&self) -> usize {
-        if self.arrangement.get() == SpeakerArr::kMono { 1 } else { 2 }
+    fn arrangement(&self, dir: BusDirection) -> Option<SpeakerArrangement> {
+        if is(dir, BusDirections_::kInput) { self.input.get() } else { Some(self.output.get()) }
+    }
+
+    fn accepts(&self, input: SpeakerArrangement, output: SpeakerArrangement) -> bool {
+        match self.kind {
+            _ if self.kind.flexible() => input == output && (input == SpeakerArr::kMono || input == SpeakerArr::kStereo),
+            Kind::MonoOnly => input == SpeakerArr::kMono && output == SpeakerArr::kMono,
+            _ => false,
+        }
+    }
+
+    unsafe fn in_time(data: &ProcessData) -> bool {
+        let Some(context) = (unsafe { data.processContext.as_ref() }) else { return false };
+        let needed = (ProcessContext_::StatesAndFlags_::kPlaying
+            | ProcessContext_::StatesAndFlags_::kTempoValid
+            | ProcessContext_::StatesAndFlags_::kTimeSigValid) as u32;
+        let events = unsafe { ComRef::from_raw(data.inputEvents) };
+        context.state & needed == needed
+            && context.tempo > 0.0
+            && context.timeSigNumerator > 0
+            && !data.outputEvents.is_null()
+            && events.is_some_and(|e| unsafe { e.getEventCount() } == 0)
+    }
+
+    unsafe fn process32(&self, data: &ProcessData, outputs: usize, silent: bool) {
+        let output = unsafe { &*data.outputs };
+        let inputs = if data.numInputs > 0 { unsafe { (*data.inputs).numChannels.clamp(0, 2) as usize } } else { 0 };
+        let a = self.amount.get() as f32;
+        for (c, memory) in self.memory.iter().enumerate().take(outputs) {
+            // SAFETY: the host gives the arranged buffers of `numSamples` each; raw access allows in-place buffers.
+            let out = unsafe { *output.__field0.channelBuffers32.add(c) };
+            let x = (inputs > 0).then(|| unsafe { *(*data.inputs).__field0.channelBuffers32.add(c.min(inputs - 1)) });
+            let mut y = memory.get();
+            for i in 0..data.numSamples as usize {
+                let sample = x.map_or(1.0, |x| unsafe { *x.add(i) });
+                y += a * (sample - y);
+                unsafe { *out.add(i) = if silent { 0.0 } else { y } };
+            }
+            memory.set(y);
+        }
+    }
+
+    unsafe fn process64(&self, data: &ProcessData, outputs: usize) {
+        let output = unsafe { &*data.outputs };
+        let inputs = if data.numInputs > 0 { unsafe { (*data.inputs).numChannels.clamp(0, 2) as usize } } else { 0 };
+        let a = self.amount.get();
+        for (c, memory) in self.wide.iter().enumerate().take(outputs) {
+            let out = unsafe { *output.__field0.channelBuffers64.add(c) };
+            let x = (inputs > 0).then(|| unsafe { *(*data.inputs).__field0.channelBuffers64.add(c.min(inputs - 1)) });
+            let mut y = memory.get();
+            for i in 0..data.numSamples as usize {
+                let sample = x.map_or(1.0, |x| unsafe { *x.add(i) });
+                y += a * (sample - y);
+                unsafe { *out.add(i) = y };
+            }
+            memory.set(y);
+        }
     }
 }
 
 impl IPluginBaseTrait for Filter {
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
+        lifecycle_step(self.kind == Kind::Lifecycle);
         kResultOk
     }
 
     unsafe fn terminate(&self) -> tresult {
+        lifecycle_step(self.kind == Kind::Lifecycle);
+        record(b't');
         kResultOk
     }
 }
 
 impl IComponentTrait for Filter {
     unsafe fn getControllerClassId(&self, class_id: *mut TUID) -> tresult {
-        unsafe { *class_id = Controller::CID };
+        unsafe { *class_id = if self.kind == Kind::Windowed { Controller::WINDOWED } else { Controller::CID } };
         kResultOk
     }
 
@@ -86,18 +234,19 @@ impl IComponentTrait for Filter {
         kResultOk
     }
 
-    unsafe fn getBusCount(&self, media_type: MediaType, _dir: BusDirection) -> i32 {
-        i32::from(is(media_type, MediaTypes_::kAudio))
+    unsafe fn getBusCount(&self, media_type: MediaType, dir: BusDirection) -> i32 {
+        i32::from(is(media_type, MediaTypes_::kAudio) && self.arrangement(dir).is_some())
     }
 
     unsafe fn getBusInfo(&self, media_type: MediaType, dir: BusDirection, index: i32, bus: *mut BusInfo) -> tresult {
+        let Some(arrangement) = self.arrangement(dir) else { return kInvalidArgument };
         if !is(media_type, MediaTypes_::kAudio) || index != 0 {
             return kInvalidArgument;
         }
         let bus = unsafe { &mut *bus };
         bus.mediaType = media_type;
         bus.direction = dir;
-        bus.channelCount = if self.channels() == 1 { 1 } else { 2 };
+        bus.channelCount = width(arrangement);
         copy_wstring(if is(dir, BusDirections_::kInput) { "Input" } else { "Output" }, &mut bus.name);
         bus.busType = BusTypes_::kMain as BusType;
         bus.flags = BusInfo_::BusFlags_::kDefaultActive as uint32;
@@ -152,36 +301,39 @@ impl IAudioProcessorTrait for Filter {
             return kResultFalse;
         }
         let (input, output) = unsafe { (*inputs, *outputs) };
-        if input != output || (input != SpeakerArr::kMono && input != SpeakerArr::kStereo) {
+        if !self.accepts(input, output) {
             return kResultFalse;
         }
-        self.arrangement.set(input);
+        self.input.set(Some(input));
+        self.output.set(output);
         kResultTrue
     }
 
-    unsafe fn getBusArrangement(&self, _dir: BusDirection, index: i32, arr: *mut SpeakerArrangement) -> tresult {
+    unsafe fn getBusArrangement(&self, dir: BusDirection, index: i32, arr: *mut SpeakerArrangement) -> tresult {
+        let Some(arrangement) = self.arrangement(dir) else { return kInvalidArgument };
         if index != 0 {
             return kInvalidArgument;
         }
-        unsafe { *arr = self.arrangement.get() };
+        unsafe { *arr = arrangement };
         kResultOk
     }
 
     unsafe fn canProcessSampleSize(&self, symbolic_sample_size: i32) -> tresult {
-        if is(symbolic_sample_size, SymbolicSampleSizes_::kSample32) { kResultTrue } else { kResultFalse }
+        if is(symbolic_sample_size, self.kind.sample_size()) { kResultTrue } else { kResultFalse }
     }
 
     unsafe fn getLatencySamples(&self) -> u32 {
         self.latency.get()
     }
 
-    unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
-        kResultOk
+    unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
+        if is(unsafe { (*setup).symbolicSampleSize }, self.kind.sample_size()) { kResultOk } else { kResultFalse }
     }
 
     unsafe fn setProcessing(&self, state: TBool) -> tresult {
         if state == 0 {
             self.memory.iter().for_each(|m| m.set(0.0));
+            self.wide.iter().for_each(|m| m.set(0.0));
         }
         kResultOk
     }
@@ -201,22 +353,18 @@ impl IAudioProcessorTrait for Filter {
                 }
             }
         }
-        if data.numInputs < 1 || data.numOutputs < 1 || data.numSamples < 1 {
+        if data.numOutputs < 1 || data.numSamples < 1 {
             return kResultOk;
         }
-        let (input, output) = unsafe { (&*data.inputs, &*data.outputs) };
-        let channels = input.numChannels.min(output.numChannels).clamp(0, 2) as usize;
-        let a = self.amount.get() as f32;
-        for (c, memory) in self.memory.iter().enumerate().take(channels) {
-            // SAFETY: the host gives `channels` buffers of `numSamples` each; raw access allows in-place buffers.
-            let (x, out) =
-                unsafe { (*input.__field0.channelBuffers32.add(c), *output.__field0.channelBuffers32.add(c)) };
-            let mut y = memory.get();
-            for i in 0..data.numSamples as usize {
-                y += a * (unsafe { *x.add(i) } - y);
-                unsafe { *out.add(i) = y };
-            }
-            memory.set(y);
+        if !is(data.symbolicSampleSize, self.kind.sample_size()) {
+            return kInvalidArgument;
+        }
+        let outputs = unsafe { (*data.outputs).numChannels.clamp(0, 2) as usize };
+        if self.kind == Kind::Double {
+            unsafe { self.process64(data, outputs) };
+        } else {
+            let silent = self.kind == Kind::Timed && !unsafe { Filter::in_time(data) };
+            unsafe { self.process32(data, outputs, silent) };
         }
         kResultOk
     }
@@ -232,6 +380,7 @@ impl IConnectionPointTrait for Filter {
     }
 
     unsafe fn disconnect(&self, _other: *mut IConnectionPoint) -> tresult {
+        record(b'd');
         kResultOk
     }
 
@@ -242,6 +391,7 @@ impl IConnectionPointTrait for Filter {
 
 struct Controller {
     amount: Cell<f64>,
+    windowed: bool,
 }
 
 impl Class for Controller {
@@ -249,15 +399,25 @@ impl Class for Controller {
 }
 
 impl Controller {
-    const CID: TUID = uid(0x464D5374, 0x7564696F, 0x54657374, 0x4374726C);
+    const CID: TUID = class(0x4374726C);
+    const WINDOWED: TUID = class(0x5643746C);
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        record(b'~');
+    }
 }
 
 impl IPluginBaseTrait for Controller {
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
+        lifecycle_step(false);
         kResultOk
     }
 
     unsafe fn terminate(&self) -> tresult {
+        lifecycle_step(false);
+        record(b'T');
         kResultOk
     }
 }
@@ -338,7 +498,10 @@ impl IEditControllerTrait for Controller {
     }
 
     unsafe fn createView(&self, _name: FIDString) -> *mut IPlugView {
-        ptr::null_mut()
+        if !self.windowed {
+            return ptr::null_mut();
+        }
+        ComWrapper::new(View).to_com_ptr::<IPlugView>().map_or(ptr::null_mut(), ComPtr::into_raw)
     }
 }
 
@@ -348,10 +511,77 @@ impl IConnectionPointTrait for Controller {
     }
 
     unsafe fn disconnect(&self, _other: *mut IConnectionPoint) -> tresult {
+        record(b'D');
         kResultOk
     }
 
     unsafe fn notify(&self, _message: *mut IMessage) -> tresult {
+        kResultOk
+    }
+}
+
+struct View;
+
+impl Class for View {
+    type Interfaces = (IPlugView, IPlugViewContentScaleSupport);
+}
+
+impl IPlugViewTrait for View {
+    unsafe fn isPlatformTypeSupported(&self, _type: FIDString) -> tresult {
+        kResultTrue
+    }
+
+    unsafe fn attached(&self, _parent: *mut c_void, _type: FIDString) -> tresult {
+        record(b'a');
+        kResultOk
+    }
+
+    unsafe fn removed(&self) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn onWheel(&self, _distance: f32) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn onKeyDown(&self, _key: char16, _key_code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn onKeyUp(&self, _key: char16, _key_code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn getSize(&self, size: *mut ViewRect) -> tresult {
+        record(b'g');
+        unsafe { *size = ViewRect { left: 0, top: 0, right: 320, bottom: 200 } };
+        kResultOk
+    }
+
+    unsafe fn onSize(&self, _new_size: *mut ViewRect) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn onFocus(&self, _state: TBool) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn setFrame(&self, _frame: *mut IPlugFrame) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn canResize(&self) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn checkSizeConstraint(&self, _rect: *mut ViewRect) -> tresult {
+        kResultOk
+    }
+}
+
+impl IPlugViewContentScaleSupportTrait for View {
+    unsafe fn setContentScaleFactor(&self, factor: IPlugViewContentScaleSupport_::ScaleFactor) -> tresult {
+        record(if factor > 0.0 { b's' } else { b'0' });
         kResultOk
     }
 }
@@ -362,12 +592,20 @@ impl Class for Factory {
     type Interfaces = (IPluginFactory2,);
 }
 
-fn class_info(index: i32) -> Option<(TUID, &'static str)> {
-    match index {
-        0 => Some((Filter::CID, "Audio Module Class")),
-        1 => Some((Controller::CID, "Component Controller Class")),
-        _ => None,
+struct Listed {
+    cid: TUID,
+    category: &'static str,
+    sub: &'static str,
+}
+
+fn class_info(index: i32) -> Option<Listed> {
+    let index = usize::try_from(index).ok()?;
+    if let Some((cid, kind)) = COMPONENTS.get(index) {
+        let sub = if *kind == Kind::Filter { "Fx" } else { "Test" };
+        return Some(Listed { cid: *cid, category: "Audio Module Class", sub });
     }
+    let controller = [Controller::CID, Controller::WINDOWED].get(index - COMPONENTS.len())?;
+    Some(Listed { cid: *controller, category: "Component Controller Class", sub: "" })
 }
 
 impl IPluginFactoryTrait for Factory {
@@ -381,32 +619,28 @@ impl IPluginFactoryTrait for Factory {
     }
 
     unsafe fn countClasses(&self) -> i32 {
-        2
+        COMPONENTS.len() as i32 + 2
     }
 
     unsafe fn getClassInfo(&self, index: i32, info: *mut PClassInfo) -> tresult {
-        let Some((cid, category)) = class_info(index) else { return kInvalidArgument };
+        let Some(listed) = class_info(index) else { return kInvalidArgument };
         let info = unsafe { &mut *info };
-        info.cid = cid;
+        info.cid = listed.cid;
         info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as int32;
-        copy_cstring(category, &mut info.category);
+        copy_cstring(listed.category, &mut info.category);
         copy_cstring(NAME, &mut info.name);
         kResultOk
     }
 
     unsafe fn createInstance(&self, cid: FIDString, iid: FIDString, obj: *mut *mut c_void) -> tresult {
-        let instance = match unsafe { *cid.cast::<TUID>() } {
-            Filter::CID => ComWrapper::new(Filter {
-                amount: Cell::new(DEFAULT_AMOUNT),
-                latency: Cell::new(0),
-                arrangement: Cell::new(SpeakerArr::kStereo),
-                memory: [Cell::new(0.0), Cell::new(0.0)],
-            })
-            .to_com_ptr::<FUnknown>(),
-            Controller::CID => {
-                ComWrapper::new(Controller { amount: Cell::new(DEFAULT_AMOUNT) }).to_com_ptr::<FUnknown>()
-            }
-            _ => None,
+        let cid = unsafe { *cid.cast::<TUID>() };
+        let instance = if let Some((_, kind)) = COMPONENTS.iter().find(|(c, _)| *c == cid) {
+            ComWrapper::new(Filter::new(*kind)).to_com_ptr::<FUnknown>()
+        } else if cid == Controller::CID || cid == Controller::WINDOWED {
+            let windowed = cid == Controller::WINDOWED;
+            ComWrapper::new(Controller { amount: Cell::new(DEFAULT_AMOUNT), windowed }).to_com_ptr::<FUnknown>()
+        } else {
+            None
         };
         let Some(instance) = instance else { return kInvalidArgument };
         let ptr = instance.as_ptr();
@@ -416,19 +650,34 @@ impl IPluginFactoryTrait for Factory {
 
 impl IPluginFactory2Trait for Factory {
     unsafe fn getClassInfo2(&self, index: i32, info: *mut PClassInfo2) -> tresult {
-        let Some((cid, category)) = class_info(index) else { return kInvalidArgument };
+        let Some(listed) = class_info(index) else { return kInvalidArgument };
         let info = unsafe { &mut *info };
-        info.cid = cid;
+        info.cid = listed.cid;
         info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as int32;
-        copy_cstring(category, &mut info.category);
+        copy_cstring(listed.category, &mut info.category);
         copy_cstring(NAME, &mut info.name);
         info.classFlags = 0;
-        copy_cstring("Fx", &mut info.subCategories);
+        copy_cstring(listed.sub, &mut info.subCategories);
         copy_cstring(VENDOR, &mut info.vendor);
         copy_cstring(env!("CARGO_PKG_VERSION"), &mut info.version);
         copy_cstring("VST 3.8.0", &mut info.sdkVersion);
         kResultOk
     }
+}
+
+#[unsafe(export_name = "FMStudioTestOverlaps")]
+extern "system" fn overlaps() -> u32 {
+    OVERLAPS.load(Ordering::Acquire)
+}
+
+#[unsafe(export_name = "FMStudioTestEvents")]
+extern "system" fn events(buffer: *mut u8, capacity: usize) -> usize {
+    let Ok(events) = EVENTS.lock() else { return 0 };
+    let n = events.len().min(capacity);
+    if n > 0 {
+        unsafe { ptr::copy_nonoverlapping(events.as_ptr(), buffer, n) };
+    }
+    n
 }
 
 #[cfg(target_os = "windows")]
