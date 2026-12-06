@@ -3,6 +3,7 @@ use super::*;
 use crate::{Planar, RackEffect};
 use std::alloc::{GlobalAlloc, Layout as AllocLayout, System};
 use std::cell::Cell;
+use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
 thread_local! {
@@ -57,12 +58,89 @@ impl Probe {
         unsafe { read.expect("the test plugin reports overlaps")() }
     }
 
+    #[cfg(target_os = "windows")]
+    fn resize_view(&self, width: i32, height: i32) -> tresult {
+        let resize = unsafe { self.0.get::<unsafe extern "system" fn(i32, i32) -> tresult>(b"FMStudioTestResizeView") };
+        unsafe { resize.expect("the test plugin resizes its view")(width, height) }
+    }
+
     fn events(&self) -> Vec<u8> {
         let read = unsafe { self.0.get::<unsafe extern "system" fn(*mut u8, usize) -> usize>(b"FMStudioTestEvents") };
         let mut events = [0u8; 256];
         let n = unsafe { read.expect("the test plugin reports events")(events.as_mut_ptr(), events.len()) };
         events[..n].to_vec()
     }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) struct Parent(windows_sys::Win32::Foundation::HWND);
+
+#[cfg(target_os = "windows")]
+impl Parent {
+    pub(crate) fn new() -> Parent {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_OVERLAPPEDWINDOW};
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                ptr::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                800,
+                600,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null(), "the host window opens");
+        Parent(hwnd)
+    }
+
+    pub(crate) fn at(&self, top: i32) -> EditorParent {
+        EditorParent { handle: self.0 as isize, top }
+    }
+
+    pub(crate) fn placed(&self) -> Option<(i32, i32, i32, i32)> {
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetClientRect, GetWindowRect};
+        let child = unsafe { FindWindowExW(self.0, ptr::null_mut(), windows_sys::w!("FMStudioPluginEditor"), ptr::null()) };
+        if child.is_null() {
+            return None;
+        }
+        let (mut outer, mut inner) = (RECT { left: 0, top: 0, right: 0, bottom: 0 }, RECT { left: 0, top: 0, right: 0, bottom: 0 });
+        unsafe { GetWindowRect(child, &mut outer) };
+        unsafe { GetClientRect(child, &mut inner) };
+        let mut corner = POINT { x: outer.left, y: outer.top };
+        unsafe { ScreenToClient(self.0, &mut corner) };
+        Some((corner.x, corner.y, inner.right, inner.bottom))
+    }
+
+    pub(crate) fn close(&self) {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for Parent {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, IsWindow};
+        if unsafe { IsWindow(self.0) } != 0 {
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+}
+
+pub(crate) fn counted(control: &mut PluginControl) -> Arc<AtomicUsize> {
+    let woken = Arc::new(AtomicUsize::new(0));
+    let counter = woken.clone();
+    control.set_edit_waker(Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }));
+    woken
 }
 
 struct Dir(PathBuf);
@@ -514,22 +592,29 @@ fn a_plugin_without_a_window_refuses_to_open_one() {
     let plugin = load(&install(&dir.0), 2);
     let (_fx, mut control) = plugin.split();
 
-    let opened = control.open_editor("Test Filter");
+    let opened = control.open_editor(EditorParent { handle: 0, top: 0 });
 
     assert_eq!(opened, Err(PluginError::NoEditor));
     assert!(!control.editor_open());
 }
 
 #[cfg(target_os = "windows")]
-#[test]
-fn a_plugin_window_learns_the_screen_scale_before_it_is_sized_and_attached() {
-    let dir = Dir::new("editor-scale");
+fn windowed(dir: &Dir) -> (PluginProcessor, PluginControl, Probe) {
     let bundle = install(&dir.0);
     let probe = Probe::open(&bundle);
     let plugin = Plugin::load(&bundle, WINDOWED, ProcessMode::Realtime, RATE, 2, MAX_BLOCK);
-    let (_fx, mut control) = plugin.expect("the test plugin loads").split();
+    let (fx, control) = plugin.expect("the test plugin loads").split();
+    (fx, control, probe)
+}
 
-    let opened = control.open_editor("Test Filter");
+#[cfg(target_os = "windows")]
+#[test]
+fn a_plugin_window_learns_the_screen_scale_before_it_is_sized_and_attached() {
+    let dir = Dir::new("editor-scale");
+    let (_fx, mut control, probe) = windowed(&dir);
+    let parent = Parent::new();
+
+    let opened = control.open_editor(parent.at(0)).map(|_| ());
 
     assert_eq!(opened, Ok(()));
     assert!(control.editor_open());
@@ -540,14 +625,198 @@ fn a_plugin_window_learns_the_screen_scale_before_it_is_sized_and_attached() {
 #[test]
 fn a_plugin_window_hears_the_size_it_asks_for_while_attaching() {
     let dir = Dir::new("editor-resize");
-    let bundle = install(&dir.0);
-    let probe = Probe::open(&bundle);
-    let plugin = Plugin::load(&bundle, WINDOWED, ProcessMode::Realtime, RATE, 2, MAX_BLOCK);
-    let (_fx, mut control) = plugin.expect("the test plugin loads").split();
+    let (_fx, mut control, probe) = windowed(&dir);
+    let parent = Parent::new();
 
-    control.open_editor("Test Filter").expect("the window opens");
+    let opened = control.open_editor(parent.at(0));
 
+    assert_eq!(opened, Ok((360, 240)));
     assert_eq!(probe.events()[..5], *b"sgaor");
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn a_plugin_window_sits_inside_the_host_below_the_header() {
+    let dir = Dir::new("editor-placed");
+    let (_fx, mut control, _probe) = windowed(&dir);
+    let parent = Parent::new();
+
+    control.open_editor(parent.at(40)).expect("the window opens");
+
+    assert_eq!(parent.placed(), Some((0, 40, 360, 240)));
+    assert_eq!(control.editor_size(), Some((360, 240)));
+    assert_eq!(control.open_editor(parent.at(40)), Ok((360, 240)));
+    assert_eq!(control.take_editor_resized(), None);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn a_size_the_plugin_asks_for_is_reported_once_and_wakes_the_host() {
+    let dir = Dir::new("editor-request");
+    let (_fx, mut control, probe) = windowed(&dir);
+    let parent = Parent::new();
+    control.open_editor(parent.at(0)).expect("the window opens");
+    let woken = counted(&mut control);
+
+    let answer = probe.resize_view(500, 400);
+
+    assert_eq!(answer, kResultTrue);
+    assert_eq!(control.take_editor_resized(), Some((500, 400)));
+    assert_eq!(control.take_editor_resized(), None);
+    assert_eq!(parent.placed(), Some((0, 0, 500, 400)));
+    assert_eq!(woken.load(Ordering::Relaxed), 1);
+    assert!(!control.take_edited());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn the_host_resizes_a_plugin_window_within_the_size_the_plugin_allows() {
+    let dir = Dir::new("editor-host-resize");
+    let (_fx, mut control, probe) = windowed(&dir);
+    let parent = Parent::new();
+    control.open_editor(parent.at(0)).expect("the window opens");
+    let heard = probe.events().len();
+
+    let applied = control.resize_editor(100, 300);
+
+    assert!(control.editor_resizable());
+    assert_eq!(applied, Some((200, 300)));
+    assert_eq!(parent.placed(), Some((0, 0, 200, 300)));
+    assert_eq!(probe.events()[heard..], *b"o");
+    assert_eq!(control.take_editor_resized(), None);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn a_missing_host_window_is_refused() {
+    let dir = Dir::new("editor-no-host");
+    let (_fx, mut control, _probe) = windowed(&dir);
+    let closed = Parent::new();
+    closed.close();
+
+    for parent in [EditorParent { handle: 0, top: 0 }, closed.at(0)] {
+        let opened = control.open_editor(parent);
+
+        assert!(matches!(opened, Err(PluginError::Editor(_))), "{parent:?} gave {opened:?}");
+        assert!(!control.editor_open());
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn closing_the_host_window_closes_the_plugin_window() {
+    let dir = Dir::new("editor-host-closed");
+    let (_fx, mut control, _probe) = windowed(&dir);
+    let parent = Parent::new();
+    control.open_editor(parent.at(0)).expect("the window opens");
+
+    parent.close();
+
+    assert!(!control.editor_open());
+    assert_eq!(control.editor_size(), None);
+    assert_eq!(control.resize_editor(300, 300), None);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn closing_the_plugin_window_leaves_the_host_window() {
+    let dir = Dir::new("editor-close");
+    let (_fx, mut control, _probe) = windowed(&dir);
+    let parent = Parent::new();
+    control.open_editor(parent.at(0)).expect("the window opens");
+
+    control.close_editor();
+
+    assert!(!control.editor_open());
+    assert_eq!(parent.placed(), None);
+    assert_ne!(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(parent.0) }, 0);
+}
+
+#[test]
+fn bypass_passes_the_input_through_unchanged_without_marking_an_edit() {
+    let dir = Dir::new("bypass");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, mut control) = plugin.split();
+    let input = signal(2, 600);
+
+    control.set_bypass(true);
+
+    assert!(control.has_bypass());
+    assert_eq!(run(&mut fx, &input, 100), input);
+    assert!(!control.take_edited());
+}
+
+#[test]
+fn each_factory_preset_changes_the_output_and_marks_an_edit() {
+    let dir = Dir::new("factory");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, mut control) = plugin.split();
+    let woken = counted(&mut control);
+    let input = signal(2, 300);
+    control.set_parameter(0, 0.9);
+
+    assert_eq!(control.factory_presets(), ["Default", "Smooth", "Open"]);
+    for (index, amount) in [0.25, 0.1, 0.75].into_iter().enumerate() {
+        assert_eq!(control.load_factory_preset(index), Ok(()));
+        assert!(control.take_edited());
+        fx.reset();
+        assert_eq!(run(&mut fx, &input, 100)[0], filtered(&input[0], amount), "preset {index}");
+        assert_eq!(control.state(), Ok(amount_state(amount)), "preset {index}");
+    }
+    assert_eq!(woken.load(Ordering::Relaxed), 3);
+    assert!(matches!(control.load_factory_preset(3), Err(PluginError::State(_))));
+}
+
+#[test]
+fn a_saved_preset_brings_back_the_settings() {
+    let dir = Dir::new("preset");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, mut control) = plugin.split();
+    let input = signal(2, 300);
+    control.set_parameter(0, 0.6);
+    let saved = control.save_preset().expect("the preset saves");
+    fx.reset();
+    let before = run(&mut fx, &input, 100);
+    control.set_parameter(0, 0.1);
+    let woken = counted(&mut control);
+
+    let loaded = control.load_preset(&saved);
+
+    assert_eq!(loaded, Ok(()));
+    assert!(control.take_edited());
+    assert_eq!(woken.load(Ordering::Relaxed), 1);
+    assert_eq!(control.state(), Ok(amount_state(0.6)));
+    fx.reset();
+    assert_eq!(run(&mut fx, &input, 100), before);
+    assert_eq!(&saved[..4], b"VST3");
+}
+
+#[test]
+fn a_preset_keeps_the_bypass_the_host_set() {
+    let dir = Dir::new("preset-bypass");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, mut control) = plugin.split();
+    let saved = control.save_preset().expect("the preset saves");
+    control.set_bypass(true);
+
+    control.load_preset(&saved).expect("the preset loads");
+
+    let input = signal(2, 300);
+    assert_eq!(run(&mut fx, &input, 100), input);
+}
+
+#[test]
+fn a_damaged_or_foreign_preset_is_refused() {
+    let dir = Dir::new("preset-refused");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, mut control) = plugin.split();
+    let foreign = vstpreset::encode("00000000000000000000000000000000", &amount_state(0.9));
+
+    assert_eq!(control.load_preset(&foreign), Err(presets::foreign()));
+    assert_eq!(control.load_preset(b"not a preset"), Err(presets::damaged()));
+    assert!(!control.take_edited());
+    let input = signal(2, 300);
+    assert_eq!(run(&mut fx, &input, 100)[0], filtered(&input[0], 0.25));
 }
 
 #[test]

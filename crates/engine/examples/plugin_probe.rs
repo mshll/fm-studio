@@ -75,8 +75,9 @@ fn rack(info: &PluginInfo, rate: u32, channels: usize, editor: bool) -> String {
     }
     let exported = early.unwrap_or_else(spawn_export);
     let mut window = String::new();
+    let mut host = None;
     if editor {
-        window = open_editor(&mut player, id, &info.name);
+        (window, host) = open_editor(&mut player, id, &info.name);
     }
     player.play(0);
     let mut out = vec![0.0; PULL * 2];
@@ -95,7 +96,7 @@ fn rack(info: &PluginInfo, rate: u32, channels: usize, editor: bool) -> String {
         pump();
     }
     if editor {
-        window.push_str(&close_editor(&mut player, id));
+        window.push_str(&close_editor(&mut player, id, host));
     }
     let (finite, rms) = stats(&all);
     let live_dry = {
@@ -164,24 +165,69 @@ fn pump() {
 fn pump() {}
 
 #[cfg(target_os = "windows")]
-fn open_editor(player: &mut Player, id: u64, name: &str) -> String {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, FindWindowW, GetClientRect};
-    let Some(control) = player.plugin(id) else { return "FAIL(no live plugin)".into() };
-    if !control.has_editor() {
-        return "none".into();
+struct Host(windows_sys::Win32::Foundation::HWND);
+
+#[cfg(target_os = "windows")]
+impl Drop for Host {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
     }
-    if let Err(e) = control.open_editor(name) {
-        return format!("FAIL({e})");
+}
+
+#[cfg(target_os = "windows")]
+const HOST_STYLE: windows_sys::Win32::UI::WindowsAndMessaging::WINDOW_STYLE =
+    windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
+
+#[cfg(target_os = "windows")]
+fn fit(host: &Host, (width, height): (i32, i32)) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{AdjustWindowRectEx, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos};
+    let mut frame = RECT { left: 0, top: 0, right: width, bottom: height };
+    unsafe { AdjustWindowRectEx(&mut frame, HOST_STYLE, 0, 0) };
+    let (w, h) = (frame.right - frame.left, frame.bottom - frame.top);
+    unsafe { SetWindowPos(host.0, std::ptr::null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER) };
+}
+
+#[cfg(target_os = "windows")]
+fn open_editor(player: &mut Player, id: u64, name: &str) -> (String, Option<Host>) {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CW_USEDEFAULT, CreateWindowExW, EnumChildWindows, GetClientRect, WS_VISIBLE};
+    let Some(control) = player.plugin(id) else { return ("FAIL(no live plugin)".into(), None) };
+    if !control.has_editor() {
+        return ("none".into(), None);
+    }
+    let title: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            windows_sys::w!("STATIC"),
+            title.as_ptr(),
+            HOST_STYLE | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            400,
+            300,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return ("FAIL(no host window)".into(), None);
+    }
+    let host = Host(hwnd);
+    match control.open_editor(fm_studio_engine::EditorParent { handle: hwnd as isize, top: 0 }) {
+        Ok(size) => fit(&host, size),
+        Err(e) => return (format!("FAIL({e})"), Some(host)),
     }
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(1500) {
         pump();
+        if let Some(size) = player.plugin(id).and_then(|c| c.take_editor_resized()) {
+            fit(&host, size);
+        }
         std::thread::sleep(Duration::from_millis(10));
-    }
-    let hwnd = unsafe { FindWindowW(windows_sys::w!("FMStudioPluginEditor"), std::ptr::null()) };
-    if hwnd.is_null() {
-        return "FAIL(no window)".into();
     }
     unsafe extern "system" fn count(_child: HWND, n: LPARAM) -> i32 {
         unsafe { *(n as *mut usize) += 1 };
@@ -195,7 +241,7 @@ fn open_editor(player: &mut Player, id: u64, name: &str) -> String {
         shot(hwnd, &Path::new(&dir).join(format!("{}.bmp", name.replace(|c: char| !c.is_alphanumeric(), "_"))));
     }
     let open = player.plugin(id).is_some_and(|c| c.editor_open());
-    format!("open={open} {}x{} children={children}", rect.right, rect.bottom)
+    (format!("open={open} {}x{} children={children}", rect.right, rect.bottom), Some(host))
 }
 
 #[cfg(target_os = "windows")]
@@ -254,21 +300,25 @@ fn shot(hwnd: windows_sys::Win32::Foundation::HWND, path: &Path) {
 }
 
 #[cfg(target_os = "windows")]
-fn close_editor(player: &mut Player, id: u64) -> String {
+fn close_editor(player: &mut Player, id: u64, host: Option<Host>) -> String {
     let Some(control) = player.plugin(id) else { return String::new() };
     let still = control.editor_open();
     control.close_editor();
+    drop(host);
     pump();
     if still { String::new() } else { " closed-early".into() }
 }
 
 #[cfg(not(target_os = "windows"))]
-fn open_editor(_player: &mut Player, _id: u64, _name: &str) -> String {
-    "unsupported".into()
+type Host = ();
+
+#[cfg(not(target_os = "windows"))]
+fn open_editor(_player: &mut Player, _id: u64, _name: &str) -> (String, Option<Host>) {
+    ("unsupported".into(), None)
 }
 
 #[cfg(not(target_os = "windows"))]
-fn close_editor(_player: &mut Player, _id: u64) -> String {
+fn close_editor(_player: &mut Player, _id: u64, _host: Option<Host>) -> String {
     String::new()
 }
 

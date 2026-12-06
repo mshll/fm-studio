@@ -6,7 +6,7 @@ pub(super) use unsupported::{Editor, SUPPORTED};
 
 #[cfg(not(target_os = "windows"))]
 mod unsupported {
-    use super::super::PluginError;
+    use super::super::{EditorParent, PluginError};
     use vst3::ComPtr;
     use vst3::Steinberg::Vst::{IEditController, IEditControllerTrait, ViewType};
 
@@ -15,9 +15,29 @@ mod unsupported {
     pub(in super::super) struct Editor;
 
     impl Editor {
-        pub(in super::super) fn open(controller: &ComPtr<IEditController>, _title: &str) -> Result<Editor, PluginError> {
+        pub(in super::super) fn open(
+            controller: &ComPtr<IEditController>,
+            _parent: EditorParent,
+            _wake: Box<dyn Fn()>,
+        ) -> Result<(Editor, (i32, i32)), PluginError> {
             unsafe { ComPtr::from_raw(controller.createView(ViewType::kEditor)) }.ok_or(PluginError::NoEditor)?;
             Err(PluginError::Editor("plugin windows are not supported on this system".into()))
+        }
+
+        pub(in super::super) fn size(&self) -> Option<(i32, i32)> {
+            None
+        }
+
+        pub(in super::super) fn resizable(&self) -> bool {
+            false
+        }
+
+        pub(in super::super) fn resize(&self, _width: i32, _height: i32) -> Option<(i32, i32)> {
+            None
+        }
+
+        pub(in super::super) fn take_resized(&self) -> Option<(i32, i32)> {
+            None
         }
 
         pub(in super::super) fn is_open(&self) -> bool {
@@ -28,10 +48,9 @@ mod unsupported {
 
 #[cfg(target_os = "windows")]
 mod win32 {
-    use super::super::PluginError;
     use super::super::host::{guard, raw};
-    use super::super::logged;
-    use super::super::window::{Guest, Window, resize_client, window_error};
+    use super::super::window::{Guest, Window, request, window_error};
+    use super::super::{EditorParent, PluginError, logged};
     use std::cell::Cell;
     use std::ptr;
     use std::rc::Rc;
@@ -58,7 +77,7 @@ mod win32 {
                     return kInvalidArgument;
                 }
                 let size = unsafe { *new_size };
-                if resize_client(hwnd, size.right - size.left, size.bottom - size.top) { kResultTrue } else { kResultFalse }
+                if request(hwnd, size.right - size.left, size.bottom - size.top) { kResultTrue } else { kResultFalse }
             })
         }
     }
@@ -92,10 +111,16 @@ mod win32 {
 
     pub(in super::super) struct Editor {
         window: Window,
+        view: ComPtr<IPlugView>,
+        resizable: bool,
     }
 
     impl Editor {
-        pub(in super::super) fn open(controller: &ComPtr<IEditController>, title: &str) -> Result<Editor, PluginError> {
+        pub(in super::super) fn open(
+            controller: &ComPtr<IEditController>,
+            parent: EditorParent,
+            wake: Box<dyn Fn()>,
+        ) -> Result<(Editor, (i32, i32)), PluginError> {
             super::super::module::enter_com();
             let view = unsafe { ComPtr::from_raw(controller.createView(ViewType::kEditor)) }
                 .ok_or(PluginError::NoEditor)?;
@@ -108,7 +133,7 @@ mod win32 {
             let (attached, sizing) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
             let guest =
                 View { view: view.clone(), frame: frame.clone(), attached: attached.clone(), sizing: sizing.clone() };
-            let window = Window::create(title, size.right, size.bottom, resizable, Box::new(guest))?;
+            let window = Window::create(parent, size.right, size.bottom, Box::new(guest), wake)?;
             frame.hwnd.set(window.hwnd());
             logged("setFrame", unsafe { view.setFrame(raw::<_, IPlugFrame>(&frame)) });
             if let Some(scaled) = view.cast::<IPlugViewContentScaleSupport>() {
@@ -118,7 +143,7 @@ mod win32 {
                 log::debug!("plugin view gave no size, using {}x{}", size.right, size.bottom);
             }
             sizing.set(true);
-            let sized = resize_client(window.hwnd(), size.right - size.left, size.bottom - size.top);
+            let sized = window.resize(size.right - size.left, size.bottom - size.top);
             sizing.set(false);
             if !sized {
                 log::warn!("could not size the plugin window");
@@ -128,12 +153,37 @@ mod win32 {
             }
             attached.set(true);
             window.show();
-            Ok(Editor { window })
+            window.take_requested();
+            let opened = window.size().ok_or_else(|| window_error("the plugin closed it while opening"))?;
+            Ok((Editor { window, view, resizable }, opened))
+        }
+
+        pub(in super::super) fn size(&self) -> Option<(i32, i32)> {
+            self.window.size()
+        }
+
+        pub(in super::super) fn resizable(&self) -> bool {
+            self.resizable && self.window.is_open()
+        }
+
+        pub(in super::super) fn resize(&self, width: i32, height: i32) -> Option<(i32, i32)> {
+            if !self.resizable() {
+                return self.size();
+            }
+            let mut size = ViewRect { left: 0, top: 0, right: width, bottom: height };
+            logged("checkSizeConstraint", unsafe { self.view.checkSizeConstraint(&mut size) });
+            if !self.window.resize(size.right - size.left, size.bottom - size.top) {
+                log::warn!("could not resize the plugin window");
+            }
+            self.size()
+        }
+
+        pub(in super::super) fn take_resized(&self) -> Option<(i32, i32)> {
+            self.window.take_requested()
         }
 
         pub(in super::super) fn is_open(&self) -> bool {
             self.window.is_open()
         }
     }
-
 }

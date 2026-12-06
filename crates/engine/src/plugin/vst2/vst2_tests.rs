@@ -1,6 +1,7 @@
-use super::super::tests::ALLOCATIONS;
-use super::super::{Plugin, PluginError, PluginInfo, PluginState, Precheck, ProcessMode};
-use super::test_effect::{GAIN_ID, LEGACY_ID, WIDE_ID, install};
+use super::super::presets::{damaged, foreign};
+use super::super::tests::{ALLOCATIONS, Parent};
+use super::super::{EditorParent, Plugin, PluginError, PluginInfo, PluginState, Precheck, ProcessMode};
+use super::test_effect::{GAIN_ID, LEGACY_ID, WIDE_ID, WINDOWED_ID, install};
 use super::{Control, Processor, load, precheck, scan};
 use crate::{Planar, RackEffect};
 use std::cell::Cell;
@@ -61,6 +62,15 @@ fn run(fx: &mut Processor, input: &[Vec<f32>], block: usize) -> Vec<Vec<f32>> {
         }
     }
     output
+}
+
+fn counted(control: &mut Control) -> Arc<AtomicUsize> {
+    let woken = Arc::new(AtomicUsize::new(0));
+    let counter = woken.clone();
+    control.set_edit_waker(Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }));
+    woken
 }
 
 #[test]
@@ -285,8 +295,110 @@ fn an_effect_without_an_editor_says_so() {
     let (_fx, mut control) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
 
     assert!(!control.has_editor());
-    assert_eq!(control.open_editor("Gain"), Err(PluginError::NoEditor));
+    assert_eq!(control.open_editor(EditorParent { handle: 0, top: 0 }), Err(PluginError::NoEditor));
     assert!(!control.editor_open());
+}
+
+#[test]
+fn an_effect_window_sits_inside_the_host_below_the_header_at_its_size() {
+    let dir = Dir::new("editor-placed");
+    let (_fx, mut control) = open(&install(&dir.0, "Window"), WINDOWED_ID, 2);
+    let parent = Parent::new();
+
+    let opened = control.open_editor(parent.at(30));
+
+    assert_eq!(opened, Ok((240, 120)));
+    assert_eq!(parent.placed(), Some((0, 30, 240, 120)));
+    assert_eq!(control.editor_size(), Some((240, 120)));
+    assert_eq!(control.take_editor_resized(), None);
+}
+
+#[test]
+fn a_size_the_effect_asks_for_is_reported_once_and_wakes_the_host() {
+    let dir = Dir::new("editor-request");
+    let file = install(&dir.0, "Window");
+    let library = unsafe { libloading::Library::new(&file) }.expect("the test effect opens");
+    let (_fx, mut control) = open(&file, WINDOWED_ID, 2);
+    let parent = Parent::new();
+    control.open_editor(parent.at(0)).expect("the window opens");
+    let woken = counted(&mut control);
+    let size_window = unsafe { library.get::<unsafe extern "system" fn(i32, i32) -> isize>(b"FMStudioTestSizeWindow") };
+
+    let answer = unsafe { size_window.expect("the test effect asks for sizes")(300, 200) };
+
+    assert_eq!(answer, 1);
+    assert_eq!(control.take_editor_resized(), Some((300, 200)));
+    assert_eq!(control.take_editor_resized(), None);
+    assert_eq!(parent.placed(), Some((0, 0, 300, 200)));
+    assert_eq!(woken.load(Ordering::Relaxed), 1);
+    assert!(!control.take_edited());
+}
+
+#[test]
+fn closing_the_host_window_closes_the_effect_window() {
+    let dir = Dir::new("editor-host-closed");
+    let (_fx, mut control) = open(&install(&dir.0, "Window"), WINDOWED_ID, 2);
+    let parent = Parent::new();
+    control.open_editor(parent.at(0)).expect("the window opens");
+
+    parent.close();
+
+    assert!(!control.editor_open());
+    assert_eq!(control.editor_size(), None);
+}
+
+#[test]
+fn each_program_changes_the_output_and_marks_an_edit() {
+    let dir = Dir::new("programs");
+    let (mut fx, mut control) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
+    let woken = counted(&mut control);
+    let input = signal(2, 300);
+    control.set_parameter(0, 0.9);
+
+    assert_eq!(control.factory_presets(), ["Default", "Quiet", "Loud"]);
+    for (index, gain) in [0.25, 0.1, 0.75].into_iter().enumerate() {
+        assert_eq!(control.load_factory_preset(index), Ok(()));
+        assert!(control.take_edited());
+        assert_eq!(run(&mut fx, &input, 100)[0], gained(&input[0], gain), "program {index}");
+    }
+    assert_eq!(woken.load(Ordering::Relaxed), 3);
+    assert!(matches!(control.load_factory_preset(3), Err(PluginError::State(_))));
+}
+
+#[test]
+fn a_saved_program_brings_back_the_settings_as_a_chunk_or_as_parameters() {
+    let dir = Dir::new("preset");
+    for (name, id, magic) in [("Gain", GAIN_ID, b"FPCh"), ("Legacy Gain", LEGACY_ID, b"FxCk")] {
+        let (mut fx, mut control) = open(&install(&dir.0, name), id, 1);
+        let input = signal(1, 300);
+        control.set_parameter(0, 0.6);
+        let saved = control.save_preset().expect("the preset saves");
+        let before = run(&mut fx, &input, 100);
+        control.set_parameter(0, 0.1);
+        let woken = counted(&mut control);
+
+        let loaded = control.load_preset(&saved);
+
+        assert_eq!(loaded, Ok(()), "{name}");
+        assert!(control.take_edited(), "{name}");
+        assert_eq!(woken.load(Ordering::Relaxed), 1, "{name}");
+        assert_eq!(run(&mut fx, &input, 100), before, "{name}");
+        assert_eq!(&saved[8..12], magic, "{name}");
+    }
+}
+
+#[test]
+fn a_damaged_or_foreign_program_is_refused() {
+    let dir = Dir::new("preset-refused");
+    let (_a, mut gain) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
+    let (mut fx, mut legacy) = open(&install(&dir.0, "Legacy Gain"), LEGACY_ID, 1);
+    let saved = gain.save_preset().expect("the preset saves");
+
+    assert_eq!(legacy.load_preset(&saved), Err(foreign()));
+    assert_eq!(legacy.load_preset(b"CcnK"), Err(damaged()));
+    assert!(!legacy.take_edited());
+    let input = signal(1, 300);
+    assert_eq!(run(&mut fx, &input, 100)[0], gained(&input[0], 0.25));
 }
 
 #[test]
