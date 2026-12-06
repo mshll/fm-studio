@@ -7,7 +7,7 @@ use crate::theme;
 use fm_studio_engine::{EditorParent, PluginControl, PluginInfo, RackTarget};
 use rune::raw_window_handle::RawWindowHandle;
 use rune::{
-    AppHandle, ColorScheme, Cx, El, Key, KeyEvent, MessageButton, MessageDialog, MessageResult, PopupItem, PopupMenu, SharedWindowSpec, TextEdit,
+    AppHandle, Chrome, ColorScheme, Cx, El, Key, KeyEvent, MessageButton, MessageDialog, MessageResult, PopupItem, PopupMenu, SharedWindowSpec, TextEdit,
     Tx, WindowHandle, WindowOptions, WindowPlacement, canvas, col, el, row, text, text_input,
 };
 use std::cell::OnceCell;
@@ -83,6 +83,7 @@ pub fn open(s: &mut State, slot: u64, title: String, report: bool) {
     let shared = s.shared.clone();
     let spec = SharedWindowSpec::new(format!("{KEY}{slot}"), title, (MIN_W, HEADER_H), view)
         .options(WindowOptions { visible: cfg!(not(target_os = "windows")), ..WindowOptions::default() })
+        .chrome(Chrome { full_size_content: false, ..Chrome::DEFAULT })
         .color_scheme(ColorScheme::Dark)
         .on_created(move |_| shared.wake())
         .on_close(on_close)
