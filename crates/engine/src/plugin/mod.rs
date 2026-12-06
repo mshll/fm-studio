@@ -179,7 +179,7 @@ fn collect(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
 
 pub fn precheck(path: &Path) -> Precheck {
     match PluginFormat::of(path) {
-        PluginFormat::Vst3 => Precheck::Scan,
+        PluginFormat::Vst3 => module::precheck(path),
         PluginFormat::Vst2 => vst2::precheck(path),
     }
 }

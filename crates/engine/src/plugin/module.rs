@@ -1,6 +1,8 @@
-use super::PluginError;
+use super::{PluginError, Precheck};
 use libloading::Library;
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use vst3::ComPtr;
@@ -33,25 +35,63 @@ fn load_error(e: impl std::fmt::Display) -> PluginError {
     PluginError::Load(format!("the plugin could not be loaded ({e})"))
 }
 
-pub(super) fn binary(bundle: &Path) -> PathBuf {
-    let name = bundle.file_stem().unwrap_or_default();
-    let file = |extension: &str| {
-        let mut file = name.to_os_string();
-        file.push(extension);
-        file
-    };
+const NO_VERSION: &str = "the plugin has no version for this computer";
+
+fn native_extension() -> Option<&'static str> {
     if cfg!(target_os = "windows") {
-        if bundle.is_file() {
-            return bundle.to_path_buf();
-        }
-        let arch = if cfg!(target_arch = "aarch64") { "arm64-win" } else { "x86_64-win" };
-        bundle.join("Contents").join(arch).join(file(".vst3"))
+        Some("vst3")
     } else if cfg!(target_os = "macos") {
-        bundle.join("Contents").join("MacOS").join(name)
+        None
     } else {
-        let arch = format!("{}-linux", std::env::consts::ARCH);
-        bundle.join("Contents").join(arch).join(file(".so"))
+        Some("so")
     }
+}
+
+fn native_folder() -> String {
+    if cfg!(target_os = "windows") {
+        (if cfg!(target_arch = "aarch64") { "arm64-win" } else { "x86_64-win" }).into()
+    } else if cfg!(target_os = "macos") {
+        "MacOS".into()
+    } else {
+        format!("{}-linux", std::env::consts::ARCH)
+    }
+}
+
+fn binary_name(stem: &OsStr) -> OsString {
+    let mut name = stem.to_os_string();
+    if let Some(extension) = native_extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    name
+}
+
+pub(super) fn binary(bundle: &Path) -> Option<PathBuf> {
+    if cfg!(target_os = "windows") && bundle.is_file() {
+        return Some(bundle.to_path_buf());
+    }
+    let folder = bundle.join("Contents").join(native_folder());
+    let named = folder.join(binary_name(bundle.file_stem()?));
+    if named.is_file() {
+        return Some(named);
+    }
+    let native = |path: &PathBuf| {
+        path.is_file() && native_extension().is_none_or(|e| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e)))
+    };
+    let mut found = fs::read_dir(&folder).ok()?.filter_map(|entry| entry.ok().map(|e| e.path())).filter(native);
+    let only = found.next()?;
+    found.next().is_none().then_some(only)
+}
+
+pub(super) fn precheck(bundle: &Path) -> Precheck {
+    if !bundle.exists() || binary(bundle).is_some() {
+        return Precheck::Scan;
+    }
+    let contents = bundle.join("Contents");
+    let only_32_bit =
+        cfg!(target_os = "windows") && contents.join("x86-win").is_dir() && !contents.join(native_folder()).is_dir();
+    let reason = if only_32_bit { "the plugin has only a 32-bit version" } else { NO_VERSION };
+    Precheck::Unusable(PluginError::Unsupported(reason.into()))
 }
 
 impl Module {
@@ -66,10 +106,7 @@ impl Module {
             *users += 1;
             return Ok(Module { bundle: bundle.to_path_buf(), loaded: loaded.clone() });
         }
-        let binary = binary(bundle);
-        if !binary.is_file() {
-            return Err(PluginError::Load("the plugin has no version for this computer".into()));
-        }
+        let binary = binary(bundle).ok_or_else(|| PluginError::Load(NO_VERSION.into()))?;
         let loaded = Arc::new(Loaded::enter(bundle, &binary)?);
         open.insert(bundle.to_path_buf(), (loaded.clone(), 1));
         Ok(Module { bundle: bundle.to_path_buf(), loaded })
