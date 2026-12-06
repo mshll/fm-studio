@@ -1336,6 +1336,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fm-studio-test-vst2"
+version = "0.6.1"
+
+[[package]]
 name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
