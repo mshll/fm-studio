@@ -379,3 +379,19 @@ fn processing_toggling_and_resetting_a_rack_does_not_allocate() {
 
     assert_eq!(after, before);
 }
+
+#[test]
+fn a_reset_jumps_a_bypass_toggle_to_its_end() {
+    let input = interleaved(&signal(0x2545_f491_4f6c_dd1d, FRAMES), &signal(0x9e37_79b9_7f4a_7c15, FRAMES));
+    let rack = one_slot(settings(EffectKind::Limiter), false);
+    let mut toggled = live(&rack);
+    processed(&mut toggled, &input);
+    toggled.update(&bypassed(&rack, true));
+
+    toggled.reset();
+    let got = processed(&mut toggled, &input);
+
+    let mut want = vec![0.0; 336 * 2];
+    want.extend_from_slice(&input[..input.len() - 336 * 2]);
+    assert_eq!(bits(&got), bits(&want));
+}
