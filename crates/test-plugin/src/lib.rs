@@ -501,7 +501,8 @@ impl IEditControllerTrait for Controller {
         if !self.windowed {
             return ptr::null_mut();
         }
-        ComWrapper::new(View).to_com_ptr::<IPlugView>().map_or(ptr::null_mut(), ComPtr::into_raw)
+        let view = View { frame: Cell::new(ptr::null_mut()) };
+        ComWrapper::new(view).to_com_ptr::<IPlugView>().map_or(ptr::null_mut(), ComPtr::into_raw)
     }
 }
 
@@ -520,7 +521,9 @@ impl IConnectionPointTrait for Controller {
     }
 }
 
-struct View;
+struct View {
+    frame: Cell<*mut IPlugFrame>,
+}
 
 impl Class for View {
     type Interfaces = (IPlugView, IPlugViewContentScaleSupport);
@@ -533,6 +536,11 @@ impl IPlugViewTrait for View {
 
     unsafe fn attached(&self, _parent: *mut c_void, _type: FIDString) -> tresult {
         record(b'a');
+        if let Some(frame) = unsafe { ComRef::from_raw(self.frame.get()) } {
+            let mut size = ViewRect { left: 0, top: 0, right: 360, bottom: 240 };
+            unsafe { frame.resizeView(ptr::null_mut(), &mut size) };
+            record(b'r');
+        }
         kResultOk
     }
 
@@ -559,6 +567,7 @@ impl IPlugViewTrait for View {
     }
 
     unsafe fn onSize(&self, _new_size: *mut ViewRect) -> tresult {
+        record(b'o');
         kResultOk
     }
 
@@ -566,7 +575,8 @@ impl IPlugViewTrait for View {
         kResultOk
     }
 
-    unsafe fn setFrame(&self, _frame: *mut IPlugFrame) -> tresult {
+    unsafe fn setFrame(&self, frame: *mut IPlugFrame) -> tresult {
+        self.frame.set(frame);
         kResultOk
     }
 

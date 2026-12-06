@@ -67,11 +67,12 @@ mod win32 {
         view: ComPtr<IPlugView>,
         frame: ComWrapper<Frame>,
         attached: Rc<Cell<bool>>,
+        sizing: Rc<Cell<bool>>,
     }
 
     impl Guest for View {
         fn resized(&self, width: i32, height: i32) {
-            if !self.attached.get() {
+            if self.sizing.get() {
                 return;
             }
             let mut size = ViewRect { left: 0, top: 0, right: width, bottom: height };
@@ -104,8 +105,9 @@ mod win32 {
             let mut size = ViewRect { left: 0, top: 0, right: 400, bottom: 300 };
             let resizable = unsafe { view.canResize() } == kResultTrue;
             let frame = ComWrapper::new(Frame { hwnd: Cell::new(ptr::null_mut()) });
-            let attached = Rc::new(Cell::new(false));
-            let guest = View { view: view.clone(), frame: frame.clone(), attached: attached.clone() };
+            let (attached, sizing) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+            let guest =
+                View { view: view.clone(), frame: frame.clone(), attached: attached.clone(), sizing: sizing.clone() };
             let window = Window::create(title, size.right, size.bottom, resizable, Box::new(guest))?;
             frame.hwnd.set(window.hwnd());
             logged("setFrame", unsafe { view.setFrame(raw::<_, IPlugFrame>(&frame)) });
@@ -115,7 +117,10 @@ mod win32 {
             if unsafe { view.getSize(&mut size) } != kResultOk {
                 log::debug!("plugin view gave no size, using {}x{}", size.right, size.bottom);
             }
-            if !resize_client(window.hwnd(), size.right - size.left, size.bottom - size.top) {
+            sizing.set(true);
+            let sized = resize_client(window.hwnd(), size.right - size.left, size.bottom - size.top);
+            sizing.set(false);
+            if !sized {
                 log::warn!("could not size the plugin window");
             }
             if unsafe { view.attached(window.hwnd().cast(), kPlatformTypeHWND) } != kResultOk {

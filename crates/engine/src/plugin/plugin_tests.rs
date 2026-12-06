@@ -502,7 +502,21 @@ fn a_plugin_window_learns_the_screen_scale_before_it_is_sized_and_attached() {
 
     assert_eq!(opened, Ok(()));
     assert!(control.editor_open());
-    assert_eq!(probe.events(), b"sga");
+    assert_eq!(probe.events()[..3], *b"sga");
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn a_plugin_window_hears_the_size_it_asks_for_while_attaching() {
+    let dir = Dir::new("editor-resize");
+    let bundle = install(&dir.0);
+    let probe = Probe::open(&bundle);
+    let plugin = Plugin::load(&bundle, WINDOWED, ProcessMode::Realtime, RATE, 2, MAX_BLOCK);
+    let (_fx, mut control) = plugin.expect("the test plugin loads").split();
+
+    control.open_editor("Test Filter").expect("the window opens");
+
+    assert_eq!(probe.events()[..5], *b"sgaor");
 }
 
 #[test]
