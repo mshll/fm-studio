@@ -17,7 +17,9 @@ mod marker_view;
 mod markers_ui;
 mod multi;
 mod multi_view;
+mod plugin_window;
 mod plugins;
+mod presets;
 mod record;
 mod recovery;
 mod scenes;
@@ -76,11 +78,12 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let changed = s.poll(tx);
     let multi = multi::poll(s);
     let plugins = plugins::poll(s);
+    let windows = plugin_window::poll(s);
     let sheets = sheet::poll(s);
     multi::finish(s, tx);
     s.autosave();
     let spectral = s.spectral.poll();
-    multi || plugins || sheets || changed || spectral
+    multi || plugins || windows || sheets || changed || spectral
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -213,6 +216,7 @@ fn main() {
     .on_quit(|_: &mut State, _: &mut Tx| crash::quit())
     .on_open_files(on_open_files);
     let window = app.handle();
+    plugin_window::connect(app.handle());
     app.on_open_args(move |s: &mut State, launch: LaunchArgs, tx: &mut Tx| {
         window.open();
         if let Some(path) = app::launch_path(launch.args(), launch.cwd()).filter(|p| p.is_file()) {

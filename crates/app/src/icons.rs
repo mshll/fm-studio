@@ -13,6 +13,7 @@ pub enum Glyph {
     ZoomOut,
     Fit,
     Spectral,
+    Power,
 }
 
 // Adapted from Howl (MIT, Copyright (c) 2026 Ryan Vogel): apps/howl/src/wave.rs
@@ -30,6 +31,7 @@ pub fn glyph(kind: Glyph, color: Color) -> Shape {
         Glyph::ZoomOut => stroke(s, "M3.5 8 H12.5"),
         Glyph::Fit => stroke(s, "M2.5 3.5 V12.5 M13.5 3.5 V12.5 M5.5 8 H10.5 M7 6.5 L5.5 8 L7 9.5 M9 6.5 L10.5 8 L9 9.5"),
         Glyph::Spectral => bar(bar(bar(bar(s, 2.5, 4.0), 5.5, 6.5), 8.5, 9.0), 11.5, 11.0),
+        Glyph::Power => stroke(s, "M8 2 V7.5 M4.8 4.2 A5 5 0 1 0 11.2 4.2"),
     }
     .view_box(SIZE, SIZE)
 }

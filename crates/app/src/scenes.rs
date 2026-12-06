@@ -3,6 +3,7 @@ use crate::dialog::{Dialog, Kind, Values};
 use crate::favorites;
 use crate::multi::envelope_edit::Line;
 use crate::multi::{PointRef, Stats};
+use crate::plugin_window;
 use crate::plugins::{self, Entry, Status};
 use crate::sheet;
 use crate::recovery;
@@ -26,6 +27,8 @@ pub const SCENES: &[Scene] = &[
     ("mixing", mixing),
     ("mixing-rack", mixing_rack),
     ("mixing-rack-plugins", mixing_rack_plugins),
+    ("plugin-window", plugin_window),
+    ("plugin-window-save", plugin_window_save),
     ("mixing-envelope", mixing_envelope),
     ("markers-wave", markers_wave),
     ("favorites", favorites_sheet),
@@ -319,13 +322,32 @@ fn mixing_rack_plugins(s: &mut State) {
     let ids = [plugin("Room Reverb"), plugin("De-Esser")].map(|p| (p.info.path.clone(), session.insert_plugin(target, 2, p)));
     s.multi.set_session(session, None);
     let [(reverb, Some(reverb_id)), (esser, Some(esser_id))] = ids else { return };
-    s.plugins.mark(reverb_id, &reverb, Status::Live { editor: true });
+    s.plugins.mark(reverb_id, &reverb, Status::Live);
     s.plugins.mark(esser_id, &esser, plugins::failed(&PluginError::Missing(esser.clone())));
     s.multi.rack = Some(target);
     s.multi.viewport.width = 798.0;
     s.multi.fit();
     s.multi.selected = Some((0, 0));
     s.multi.cursor = frames(4.0);
+}
+
+fn plugin_window(s: &mut State) {
+    mixing_rack_plugins(s);
+    let Some(session) = s.multi.session().cloned() else { return };
+    let reverb = session.tracks[0].rack.slots.iter().find(|x| x.plugin.as_ref().is_some_and(|p| p.info.name == "Room Reverb"));
+    let Some(id) = reverb.map(|x| x.id) else { return };
+    plugin_window::open(s, id, format!("Room Reverb - {}", session.tracks[0].name), false);
+}
+
+fn plugin_window_save(s: &mut State) {
+    plugin_window(s);
+    let Some(&id) = s.plugin_windows.slots().first() else { return };
+    let Some(mut session) = s.multi.session().map(|x| Session::clone(x)) else { return };
+    if let Some(slot) = session.slot_mut(RackTarget::Track(0), id) {
+        slot.bypass = true;
+    }
+    s.multi.set_session(session, None);
+    plugin_window::start_naming(s, id);
 }
 
 fn preferences_plugins(s: &mut State) {

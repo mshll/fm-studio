@@ -57,22 +57,20 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
 
 struct Face {
     name: String,
-    help: Option<String>,
+    help: String,
     runs: bool,
-    opens: bool,
 }
 
 fn face(s: &State, slot: &Slot, rate: u32) -> Face {
     let Some(plugin) = slot.plugin.as_ref() else {
         let runs = multi::slot_runs(slot, rate);
         let help = if runs { "Edit the effect" } else { multi::STALE_PRINT };
-        return Face { name: slot.settings.kind.name().to_string(), help: Some(help.to_string()), runs, opens: true };
+        return Face { name: slot.settings.kind.name().to_string(), help: help.to_string(), runs };
     };
     let name = plugin.info.name.clone();
     match s.plugins.status(slot.id, &plugin.info.path) {
-        Some(Status::Failed(why)) => Face { name, help: Some(why.clone()), runs: false, opens: true },
-        Some(Status::Live { editor: false }) => Face { name, help: None, runs: true, opens: false },
-        _ => Face { name, help: Some("Edit the effect".to_string()), runs: true, opens: true },
+        Some(Status::Failed(why)) => Face { name, help: why.clone(), runs: false },
+        _ => Face { name, help: "Edit the effect".to_string(), runs: true },
     }
 }
 
@@ -93,21 +91,22 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face)
         .on_press_tx(change(move |m| m.toggle_bypass(target, id)))
         .child(el().w(CHECK).h(CHECK).radius(3.0).border(1.0, theme::INK_DIM).fill(if on { theme::WAVE } else { theme::LANE }));
     let ink = if on && face.runs { theme::INK } else { theme::INK_DIM };
-    let name = el().key(format!("rack-slot-{i}")).label(face.name.clone()).grow(1.0).min_w(0.0).h(ROW_H).px(6.0).items_center().radius(4.0);
-    let name = match face.help {
-        Some(help) => name.help(help),
-        None => name,
-    };
-    let name = if face.opens {
-        name.role("button")
-            .focusable(true)
-            .keyboard_focus_only()
-            .hover_fill(theme::CONTROL_HOVER)
-            .on_press(move |s: &mut State| multi::edit_effect(s, target, id))
-    } else {
-        name
-    };
-    let name = name.child(text(face.name).font(theme::LABEL).color(ink).truncate());
+    let name = el()
+        .key(format!("rack-slot-{i}"))
+        .label(face.name.clone())
+        .help(face.help)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(ROW_H)
+        .px(6.0)
+        .items_center()
+        .radius(4.0)
+        .role("button")
+        .focusable(true)
+        .keyboard_focus_only()
+        .hover_fill(theme::CONTROL_HOVER)
+        .on_press(move |s: &mut State| multi::edit_effect(s, target, id))
+        .child(text(face.name).font(theme::LABEL).color(ink).truncate());
     row()
         .key(format!("rack-row-{i}"))
         .w_full()

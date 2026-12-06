@@ -105,7 +105,7 @@ fn a_scan_lists_each_effect_and_picking_one_inserts_and_loads_it_in_one_undo_ste
     let p = plugin(&s, 0);
     assert_eq!((p.info.name.as_str(), p.info.class_id.as_str(), p.latency), (NAME, CLASS_ID, 0));
     assert_eq!(p.state, amount(0.25));
-    assert!(matches!(s.plugins.status(slot, &bundle), Some(Status::Live { .. })));
+    assert!(matches!(s.plugins.status(slot, &bundle), Some(Status::Live)));
     s.multi.undo();
     assert!(master(&s).is_empty());
     assert!(!s.multi.can_undo());
@@ -334,24 +334,21 @@ fn a_scan_may_take_a_minute() {
 }
 
 #[test]
-fn an_effect_without_a_window_stops_offering_one_and_says_nothing() {
+fn an_effect_without_a_window_says_nothing() {
     let mut s = ready("no-editor");
-    let slot = master(&s)[0].id;
     let info = plugin(&s, 0).info;
 
-    opened(&mut s, slot, &info, Err(PluginError::NoEditor), true);
+    opened(&mut s, &info, PluginError::NoEditor, true);
 
-    assert_eq!(s.plugins.status(slot, &info.path), Some(&Status::Live { editor: false }));
     assert_eq!(s.error, None);
 }
 
 #[test]
 fn a_window_that_fails_to_open_is_reported_when_asked() {
     let mut s = ready("editor-error");
-    let slot = master(&s)[0].id;
     let info = plugin(&s, 0).info;
 
-    opened(&mut s, slot, &info, Err(PluginError::Editor("the plugin window could not be opened".into())), true);
+    opened(&mut s, &info, PluginError::Editor("the plugin window could not be opened".into()), true);
 
     assert_eq!(s.error, Some(format!("{NAME}: the plugin window could not be opened")));
 }
@@ -457,17 +454,14 @@ fn flushing_during_a_mixer_drag_leaves_the_drag_and_the_session_alone() {
 }
 
 #[test]
-fn pressing_a_plugin_slot_opens_its_window_or_says_why_it_could_not() {
+fn pressing_a_plugin_slot_opens_its_window() {
     let mut s = ready("window");
     let slot = master(&s)[0].id;
-    let bundle = plugin(&s, 0).info.path;
-    assert_eq!(s.error, None);
 
     multi::edit_effect(&mut s, RackTarget::Master, slot);
 
-    let open = control(&mut s, slot).editor_open();
-    let windowless = s.plugins.status(slot, &bundle) == Some(&Status::Live { editor: false });
-    assert!(open || windowless || s.error.as_deref().is_some_and(|e| e.starts_with(NAME)), "{:?}", s.error);
+    assert_eq!(s.plugin_windows.slots(), vec![slot]);
+    assert_eq!(s.error, None);
 }
 
 #[test]
@@ -513,8 +507,8 @@ fn picking_a_blocked_plugin_again_unblocks_it_everywhere() {
     pick_first(&mut s);
 
     assert!(s.plugins.blocked.is_empty());
-    assert!(matches!(s.plugins.status(first, &bundle), Some(Status::Live { .. })));
-    assert!(matches!(s.plugins.status(master(&s)[1].id, &bundle), Some(Status::Live { .. })));
+    assert!(matches!(s.plugins.status(first, &bundle), Some(Status::Live)));
+    assert!(matches!(s.plugins.status(master(&s)[1].id, &bundle), Some(Status::Live)));
     let mut cached = Plugins::new(in_process());
     cached.load(&data);
     assert!(cached.blocked.is_empty());
@@ -541,7 +535,7 @@ fn pressing_a_blocked_slot_unblocks_and_loads_it_in_place() {
 
     multi::edit_effect(&mut s, RackTarget::Master, slot);
 
-    assert!(matches!(s.plugins.status(slot, &bundle), Some(Status::Live { .. })));
+    assert!(matches!(s.plugins.status(slot, &bundle), Some(Status::Live)));
     assert_eq!(master(&s).len(), 1);
     assert!(s.plugins.blocked.is_empty());
     let mut cached = Plugins::new(in_process());
@@ -568,7 +562,7 @@ fn pressing_a_slot_whose_plugin_failed_tries_again_and_says_so_each_time() {
     test_plugin::install(&root);
     multi::edit_effect(&mut s, RackTarget::Master, slot);
 
-    assert!(matches!(s.plugins.status(slot, &info.path), Some(Status::Live { .. })));
+    assert!(matches!(s.plugins.status(slot, &info.path), Some(Status::Live)));
 }
 
 #[test]
