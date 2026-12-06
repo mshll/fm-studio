@@ -137,13 +137,13 @@ fn a_user_preset_whose_file_name_would_be_cleaned_still_loads_and_deletes() {
     assert!(menu(&mut s, slot).expect("a menu").find(&id(USER)).is_some());
 
     load(&mut s, slot, &file);
-    assert_eq!(s.error, None);
+    assert_eq!(s.plugins.notice, None);
     delete(&mut s, slot, &file, |question, _| {
         assert_eq!(question, "Delete Vocal - Clean ?");
         true
     });
 
-    assert_eq!(s.error, None);
+    assert_eq!(s.plugins.notice, None);
     assert!(!file.exists());
 }
 
@@ -166,7 +166,7 @@ fn deleting_a_user_preset_asks_first_and_removes_only_its_file() {
     delete(&mut s, slot, &warm, |_, _| true);
 
     assert_eq!(names(), vec!["Bright".to_string()]);
-    assert_eq!(s.error, None);
+    assert_eq!(s.plugins.notice, None);
 }
 
 #[test]
@@ -177,7 +177,35 @@ fn a_preset_that_cannot_be_read_is_reported_with_the_plugin_name() {
 
     load(&mut s, slot, &data.join("Missing.vstpreset"));
 
-    assert!(s.error.as_deref().is_some_and(|e| e.starts_with(&format!("{}: ", NAME))), "{:?}", s.error);
+    assert!(s.plugins.notice.as_deref().is_some_and(|e| e.starts_with(&format!("{}: ", NAME))), "{:?}", s.plugins.notice);
+}
+
+#[test]
+fn a_failed_save_is_shown_and_keeps_the_typed_name() {
+    let (mut s, slot) = loaded("failed-save");
+    let blocked = temp("failed-save-data").join("a file");
+    std::fs::write(&blocked, b"x").expect("write");
+    s.data_dir = Some(blocked);
+    start_naming(&mut s, slot);
+    naming(&mut s, slot).text = "Warm".into();
+
+    save_as(&mut s, slot, |_, _| true);
+
+    assert!(s.plugins.notice.as_deref().is_some_and(|e| e.starts_with(&format!("{}: ", NAME))), "{:?}", s.plugins.notice);
+    assert_eq!(s.plugin_windows.get(slot).and_then(|w| w.naming.as_ref()).map(|e| e.text.as_str()), Some("Warm"));
+}
+
+#[test]
+fn a_saved_preset_leaves_naming() {
+    let (mut s, slot) = loaded("saved");
+    s.data_dir = Some(temp("saved-data"));
+    start_naming(&mut s, slot);
+    naming(&mut s, slot).text = "Warm".into();
+
+    save_as(&mut s, slot, |_, _| true);
+
+    assert_eq!(s.plugins.notice, None);
+    assert!(s.plugin_windows.get(slot).is_some_and(|w| w.naming.is_none()));
 }
 
 #[test]

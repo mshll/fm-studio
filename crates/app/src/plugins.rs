@@ -119,7 +119,7 @@ pub struct Plugins {
     run: Arc<AtomicU64>,
     scanning: bool,
     statuses: Vec<(u64, PathBuf, Status)>,
-    notice: Option<String>,
+    pub notice: Option<String>,
     inbox: Arc<Mutex<Vec<Arrival>>>,
     jobs: Vec<JoinHandle<()>>,
 }
