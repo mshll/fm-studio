@@ -233,6 +233,28 @@ impl Plugins {
     fn take_arrivals(&self) -> Vec<Arrival> {
         std::mem::take(&mut *lock(&self.inbox))
     }
+
+    fn absorb(&mut self, arrivals: Vec<Arrival>) -> bool {
+        let current = self.run.load(Ordering::Relaxed);
+        let mut changed = false;
+        for arrival in arrivals {
+            match arrival {
+                Arrival::Listed { run, known } if run == current => {
+                    known.iter().for_each(warn_failed);
+                    self.entries = known;
+                    changed = true;
+                }
+                Arrival::Scanned { run, entry } if run == current => {
+                    warn_failed(&entry);
+                    self.remember(entry);
+                    changed = true;
+                }
+                Arrival::Done { run } if run == current => self.scanning = false,
+                Arrival::Listed { .. } | Arrival::Scanned { .. } | Arrival::Done { .. } => {}
+            }
+        }
+        changed
+    }
 }
 
 pub fn failed(error: &impl Display) -> Status {
@@ -369,23 +391,9 @@ fn work(queue: &Mutex<VecDeque<Job>>, scanner: &Scanner, run: u64, current: &Ato
 }
 
 pub fn arrive(s: &mut State) {
-    let p = &mut s.plugins;
-    let current = p.run.load(Ordering::Relaxed);
-    for arrival in p.take_arrivals() {
-        match arrival {
-            Arrival::Listed { run, known } if run == current => {
-                known.iter().for_each(warn_failed);
-                p.entries = known;
-                p.save();
-            }
-            Arrival::Scanned { run, entry } if run == current => {
-                warn_failed(&entry);
-                p.remember(entry);
-                p.save();
-            }
-            Arrival::Done { run } if run == current => p.scanning = false,
-            Arrival::Listed { .. } | Arrival::Scanned { .. } | Arrival::Done { .. } => {}
-        }
+    let arrivals = s.plugins.take_arrivals();
+    if s.plugins.absorb(arrivals) {
+        s.plugins.save();
     }
 }
 

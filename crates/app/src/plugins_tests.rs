@@ -298,6 +298,36 @@ fn a_newer_scan_replaces_the_results_of_an_older_one() {
 }
 
 #[test]
+fn a_batch_of_scan_results_is_written_once() {
+    let data = temp("batch-data");
+    let mut s = shell(in_process(), &data);
+    let run = s.plugins.run.load(Ordering::Relaxed);
+    let bundles = ["C:/VST3/A.vst3", "C:/VST3/B.vst3", "C:/VST3/C.vst3"];
+    let mut arrivals = vec![Arrival::Listed { run, known: Vec::new() }];
+    arrivals.extend(bundles.iter().map(|b| Arrival::Scanned { run, entry: entry(b, vec![info(b, b, "1")], None) }));
+
+    assert!(s.plugins.absorb(arrivals));
+
+    assert!(!data.join(CACHE).exists());
+    s.plugins.save();
+    let mut cached = Plugins::new(in_process());
+    cached.load(&data);
+    assert_eq!(cached.entries.len(), 3);
+}
+
+#[test]
+fn results_of_an_older_scan_change_nothing() {
+    let mut s = shell(in_process(), &temp("stale-batch-data"));
+    let run = s.plugins.run.load(Ordering::Relaxed) + 1;
+    let path = "C:/VST3/A.vst3";
+
+    let changed = s.plugins.absorb(vec![Arrival::Scanned { run, entry: entry(path, Vec::new(), None) }, Arrival::Done { run }]);
+
+    assert!(!changed);
+    assert!(s.plugins.entries.is_empty());
+}
+
+#[test]
 fn a_scan_may_take_a_minute() {
     assert_eq!(SCAN_TIMEOUT, Duration::from_secs(60));
     assert!(TIMED_OUT.ends_with("within 60 seconds"));
