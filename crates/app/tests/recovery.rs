@@ -126,6 +126,11 @@ fn a_take_that_landed_right_before_a_crash_comes_back() {
     let data = data_dir("landed");
     let folder = crash(&data, "crash-landed");
 
+    let session = load_session(&folder.join("waveform.fmsession")).expect("autosaved waveform");
+    assert_eq!(session.frames(), 3 * 48_000);
+    let names: Vec<String> = std::fs::read_dir(&folder).expect("folder").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().any(|n| n.starts_with("take-") && n.ends_with(".json")), "a landed take record in {names:?}");
+
     let fields = recover(&data, &folder);
     let frames: usize = value(&fields, "wave_frames").parse().expect("frames");
     assert!(frames >= 4 * 48_000, "{frames} frames: the 3 s file lacks the take recorded at its end");
