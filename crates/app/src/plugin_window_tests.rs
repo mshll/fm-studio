@@ -2,6 +2,7 @@ use super::*;
 use crate::app::AudioMode;
 use crate::test_plugin;
 use fm_studio_engine::scan_bundle;
+use rune::Mods;
 
 const NAME: &str = "FM Studio Test Filter";
 
@@ -212,4 +213,31 @@ fn a_saved_preset_leaves_naming() {
 fn window_keys_name_their_slot() {
     assert_eq!(slot_of("plugin-42"), Some(42));
     assert_eq!(slot_of("main"), None);
+}
+
+#[test]
+fn app_shortcuts_work_while_the_plugin_window_has_focus() {
+    let (mut s, slot) = loaded("keys");
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    toggle(&mut s, slot);
+    let undo = KeyEvent { key: Key::Command('z'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } };
+    let mut rt = rune::Runtime::new(s, view, (MIN_W, HEADER_H), rune::Env::new(true, 1.0));
+
+    let mut handled = false;
+    rt.update(|s, tx| handled = on_key(s, &undo, tx));
+
+    assert!(handled);
+    assert!(!bypassed(&rt.state, slot));
+}
+
+#[test]
+fn typing_a_preset_name_counts_as_typing() {
+    let (mut s, slot) = loaded("typing");
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    start_naming(&mut s, slot);
+    assert!(!crate::keys::typing(&s));
+
+    naming(&mut s, slot).focused = true;
+
+    assert!(crate::keys::typing(&s));
 }
