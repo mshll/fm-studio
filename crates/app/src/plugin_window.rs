@@ -86,6 +86,7 @@ pub fn open(s: &mut State, slot: u64, title: String, report: bool) {
         .chrome(Chrome { full_size_content: false, ..Chrome::DEFAULT })
         .color_scheme(ColorScheme::Dark)
         .on_created(move |_| shared.wake())
+        .on_key(on_key)
         .on_close(on_close)
         .on_placement(on_placement);
     let handle = APP.with(|cell| cell.get().map(|app| app.open_shared_window(spec)));
@@ -116,6 +117,22 @@ fn close(s: &mut State, slot: u64) {
     if let Some(handle) = w.handle {
         handle.close();
     }
+}
+
+fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    let handled = crate::handle_key(s, e, tx);
+    if handled {
+        APP.with(|cell| {
+            if let Some(app) = cell.get() {
+                app.update(|s: &mut State, tx: &mut Tx| s.sync_title(tx));
+            }
+        });
+    }
+    handled
+}
+
+pub fn is_naming(s: &State) -> bool {
+    s.plugin_windows.open.iter().any(|w| w.naming.as_ref().is_some_and(|e| e.focused))
 }
 
 fn on_close(s: &mut State, tx: &mut Tx) {
