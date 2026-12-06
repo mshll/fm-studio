@@ -112,12 +112,14 @@ impl Vst3Control {
 
     fn load_preset(&mut self, bytes: &[u8]) -> Result<(), PluginError> {
         let state = vstpreset::decode(bytes, &self.instance.info.class_id)?;
-        self.instance.set_state(&state)?;
-        if let Some(bypassed) = self.bypassed {
-            self.set_bypass(bypassed);
+        let applied = self.instance.apply(&state);
+        if let Ok(()) | Err((_, true)) = applied {
+            if let Some(bypassed) = self.bypassed {
+                self.set_bypass(bypassed);
+            }
+            self.instance.handler.mark_edited();
         }
-        self.instance.handler.mark_edited();
-        Ok(())
+        applied.map_err(|(error, _)| error)
     }
 }
 

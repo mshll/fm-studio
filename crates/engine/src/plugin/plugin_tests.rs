@@ -847,6 +847,22 @@ fn a_preset_keeps_the_bypass_the_host_set() {
 }
 
 #[test]
+fn a_preset_whose_controller_settings_are_refused_still_marks_the_applied_sound_as_an_edit() {
+    let dir = Dir::new("preset-partial");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, mut control) = plugin.split();
+    let input = signal(2, 300);
+    let partial = PluginState { controller: b"refused".to_vec(), ..amount_state(0.6) };
+    let preset = vstpreset::encode(CLASS_ID, &partial);
+
+    let loaded = control.load_preset(&preset);
+
+    assert!(matches!(loaded, Err(PluginError::State(_))));
+    assert!(control.take_edited());
+    assert_eq!(run(&mut fx, &input, 100)[0], filtered(&input[0], 0.6));
+}
+
+#[test]
 fn a_damaged_or_foreign_preset_is_refused() {
     let dir = Dir::new("preset-refused");
     let plugin = load(&install(&dir.0), 2);
