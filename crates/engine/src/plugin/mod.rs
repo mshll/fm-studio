@@ -313,10 +313,10 @@ struct Instance {
     separate: bool,
     mode: int32,
     feed: Feed,
-    // WARNING: fields drop in this order; every COM pointer must be released before `_module` unloads the plugin code.
-    processor: ComPtr<IAudioProcessor>,
-    controller: Option<ComPtr<IEditController>>,
+    // WARNING: `drop` releases `points`, then `controller`, before the component stops; the rest drop in field order, all before `_module` unloads the plugin code.
     points: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
+    controller: Option<ComPtr<IEditController>>,
+    processor: ComPtr<IAudioProcessor>,
     component: ComPtr<IComponent>,
     handler: ComWrapper<Handler>,
     host: ComWrapper<HostApp>,
@@ -526,12 +526,12 @@ impl Drop for Instance {
             if self.active {
                 logged("setActive", self.component.setActive(0));
             }
-            if let Some((a, b)) = &self.points {
+            if let Some((a, b)) = self.points.take() {
                 logged("disconnect", a.disconnect(b.as_ptr()));
                 logged("disconnect", b.disconnect(a.as_ptr()));
             }
-            if self.separate
-                && let Some(controller) = &self.controller
+            if let Some(controller) = self.controller.take()
+                && self.separate
             {
                 logged("terminate", controller.terminate());
             }
