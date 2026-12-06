@@ -17,10 +17,11 @@ use serde::{Deserialize, Serialize};
 use std::ffi::c_char;
 use std::fmt;
 use std::fs;
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use crate::{EffectSettings, Planar, RackEffect};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
@@ -30,6 +31,15 @@ use processor::Vst3Processor;
 
 const RING: usize = 1024;
 const MAX_DEPTH: usize = 8;
+
+static LIFECYCLE: Mutex<()> = Mutex::new(());
+
+fn lifecycle() -> MutexGuard<'static, ()> {
+    LIFECYCLE.lock().unwrap_or_else(|e| {
+        log::error!("a plugin start or shutdown was interrupted: {e}");
+        e.into_inner()
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginInfo {
@@ -554,6 +564,7 @@ impl Plugin {
         if !(1..=2).contains(&channels) || max_block == 0 || rate == 0 {
             return Err(setup("unsupported channel count, block size or sample rate"));
         }
+        let _lifecycle = lifecycle();
         let (processor, control) = match PluginFormat::of(bundle) {
             PluginFormat::Vst3 => {
                 let (processor, control) = load_vst3(bundle, class_id, mode, rate, channels, max_block)?;
@@ -564,7 +575,10 @@ impl Plugin {
                 (ProcessorKind::Vst2(processor), ControlKind::Vst2(control))
             }
         };
-        Ok(Plugin { processor: PluginProcessor(processor), control: PluginControl { kind: control, last: None } })
+        Ok(Plugin {
+            processor: PluginProcessor(ManuallyDrop::new(processor)),
+            control: PluginControl { kind: ManuallyDrop::new(control), last: None },
+        })
     }
 
     pub fn info(&self) -> &PluginInfo {
@@ -609,13 +623,21 @@ enum ProcessorKind {
     Vst2(vst2::Processor),
 }
 
-pub struct PluginProcessor(ProcessorKind);
+pub struct PluginProcessor(ManuallyDrop<ProcessorKind>);
+
+impl Drop for PluginProcessor {
+    fn drop(&mut self) {
+        let _lifecycle = lifecycle();
+        // SAFETY: the value is dropped once, here, and never used again.
+        unsafe { ManuallyDrop::drop(&mut self.0) };
+    }
+}
 
 impl RackEffect for PluginProcessor {
     fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
 
     fn latency(&self) -> u64 {
-        match &self.0 {
+        match &*self.0 {
             ProcessorKind::Vst3(p) => p.latency(),
             ProcessorKind::Vst2(p) => p.latency(),
         }
@@ -624,14 +646,14 @@ impl RackEffect for PluginProcessor {
     fn set(&mut self, _settings: &EffectSettings) {}
 
     fn reset(&mut self) {
-        match &mut self.0 {
+        match &mut *self.0 {
             ProcessorKind::Vst3(p) => p.reset(),
             ProcessorKind::Vst2(p) => p.reset(),
         }
     }
 
     fn process(&mut self, block: &mut Planar) {
-        match &mut self.0 {
+        match &mut *self.0 {
             ProcessorKind::Vst3(p) => p.process(block),
             ProcessorKind::Vst2(p) => p.process(block),
         }
@@ -644,27 +666,35 @@ enum ControlKind {
 }
 
 pub struct PluginControl {
-    kind: ControlKind,
+    kind: ManuallyDrop<ControlKind>,
     last: Option<PluginState>,
+}
+
+impl Drop for PluginControl {
+    fn drop(&mut self) {
+        let _lifecycle = lifecycle();
+        // SAFETY: the value is dropped once, here, and never used again.
+        unsafe { ManuallyDrop::drop(&mut self.kind) };
+    }
 }
 
 impl PluginControl {
     pub fn info(&self) -> &PluginInfo {
-        match &self.kind {
+        match &*self.kind {
             ControlKind::Vst3(c) => &c.instance.info,
             ControlKind::Vst2(c) => c.info(),
         }
     }
 
     pub fn latency(&self) -> u64 {
-        match &self.kind {
+        match &*self.kind {
             ControlKind::Vst3(c) => c.instance.latency(),
             ControlKind::Vst2(c) => c.latency(),
         }
     }
 
     pub fn state(&mut self) -> Result<PluginState, PluginError> {
-        let state = match &mut self.kind {
+        let state = match &mut *self.kind {
             ControlKind::Vst3(c) => c.state()?,
             ControlKind::Vst2(c) => c.state()?,
         };
@@ -674,7 +704,7 @@ impl PluginControl {
 
     pub fn set_state(&mut self, state: &PluginState) -> Result<(), PluginError> {
         self.last = Some(state.clone());
-        match &mut self.kind {
+        match &mut *self.kind {
             ControlKind::Vst3(c) => c.instance.set_state(state),
             ControlKind::Vst2(c) => c.set_state(state),
         }
@@ -685,49 +715,49 @@ impl PluginControl {
     }
 
     pub fn set_parameter(&mut self, id: u32, normalized: f64) {
-        match &mut self.kind {
+        match &mut *self.kind {
             ControlKind::Vst3(c) => c.set_parameter(id, normalized),
             ControlKind::Vst2(c) => c.set_parameter(id, normalized),
         }
     }
 
     pub fn take_edited(&self) -> bool {
-        match &self.kind {
+        match &*self.kind {
             ControlKind::Vst3(c) => c.instance.handler.take_edited(),
             ControlKind::Vst2(c) => c.take_edited(),
         }
     }
 
     pub fn set_edit_waker(&mut self, wake: Waker) {
-        match &mut self.kind {
+        match &mut *self.kind {
             ControlKind::Vst3(c) => c.instance.handler.set_waker(wake),
             ControlKind::Vst2(c) => c.set_edit_waker(wake),
         }
     }
 
     pub fn has_editor(&self) -> bool {
-        match &self.kind {
+        match &*self.kind {
             ControlKind::Vst3(c) => editor::SUPPORTED && c.instance.controller.is_some(),
             ControlKind::Vst2(c) => c.has_editor(),
         }
     }
 
     pub fn open_editor(&mut self, title: &str) -> Result<(), PluginError> {
-        match &mut self.kind {
+        match &mut *self.kind {
             ControlKind::Vst3(c) => c.open_editor(title),
             ControlKind::Vst2(c) => c.open_editor(title),
         }
     }
 
     pub fn close_editor(&mut self) {
-        match &mut self.kind {
+        match &mut *self.kind {
             ControlKind::Vst3(c) => c.editor = None,
             ControlKind::Vst2(c) => c.close_editor(),
         }
     }
 
     pub fn editor_open(&self) -> bool {
-        match &self.kind {
+        match &*self.kind {
             ControlKind::Vst3(c) => c.editor_open(),
             ControlKind::Vst2(c) => c.editor_open(),
         }

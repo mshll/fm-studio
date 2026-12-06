@@ -33,6 +33,27 @@ static ALLOCATOR: Counting = Counting;
 
 const RATE: u32 = 48_000;
 const MAX_BLOCK: usize = 256;
+const LIFECYCLE: &str = "464D53747564696F546573744C696665";
+
+struct Probe(libloading::Library);
+
+impl Probe {
+    fn open(bundle: &Path) -> Probe {
+        Probe(unsafe { libloading::Library::new(module::binary(bundle)) }.expect("the test plugin opens"))
+    }
+
+    fn overlaps(&self) -> u32 {
+        let read = unsafe { self.0.get::<unsafe extern "system" fn() -> u32>(b"FMStudioTestOverlaps") };
+        unsafe { read.expect("the test plugin reports overlaps")() }
+    }
+
+    fn events(&self) -> Vec<u8> {
+        let read = unsafe { self.0.get::<unsafe extern "system" fn(*mut u8, usize) -> usize>(b"FMStudioTestEvents") };
+        let mut events = [0u8; 256];
+        let n = unsafe { read.expect("the test plugin reports events")(events.as_mut_ptr(), events.len()) };
+        events[..n].to_vec()
+    }
+}
 
 struct Dir(PathBuf);
 
@@ -264,7 +285,7 @@ fn a_plugin_edit_reaches_the_state_without_processing() {
     let dir = Dir::new("edit-state");
     let plugin = load(&install(&dir.0), 2);
     let (_fx, mut control) = plugin.split();
-    let ControlKind::Vst3(vst3) = &control.kind else { panic!("the test filter is a VST3 plugin") };
+    let ControlKind::Vst3(vst3) = &*control.kind else { panic!("the test filter is a VST3 plugin") };
     let handler = vst3.instance.handler.to_com_ptr::<IComponentHandler>().unwrap();
 
     unsafe { handler.performEdit(0, 0.7) };
@@ -316,6 +337,28 @@ fn a_missing_bundle_or_unknown_class_is_reported() {
     assert_eq!(gone, Some(PluginError::Missing(missing)));
     assert_eq!(wrong, Some(PluginError::NoClass(unknown.into())));
     assert_eq!(garbled, Some(PluginError::NoClass("not a class".into())));
+}
+
+#[test]
+fn instances_never_start_or_stop_at_the_same_time() {
+    let dir = Dir::new("lifecycle");
+    let bundle = install(&dir.0);
+    let probe = Probe::open(&bundle);
+    let cycle = |bundle: PathBuf| {
+        move || {
+            for _ in 0..20 {
+                let plugin = Plugin::load(&bundle, LIFECYCLE, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
+                let (fx, control) = plugin.expect("the test plugin loads").split();
+                drop(control);
+                drop(fx);
+            }
+        }
+    };
+
+    let threads: Vec<_> = (0..2).map(|_| std::thread::spawn(cycle(bundle.clone()))).collect();
+    threads.into_iter().for_each(|t| t.join().expect("the loading thread finishes"));
+
+    assert_eq!(probe.overlaps(), 0);
 }
 
 #[test]
