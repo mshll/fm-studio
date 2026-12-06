@@ -13,14 +13,14 @@ pub fn install_crash_handler(report: PathBuf) {
     unix::install(report);
 }
 
+#[cfg(windows)]
 pub fn set_caption_colors(window: isize, caption: [u8; 3], text: [u8; 3]) -> bool {
-    #[cfg(windows)]
-    return windows::caption_colors(window, caption, text);
-    #[cfg(not(windows))]
-    {
-        let _ = (window, caption, text);
-        true
-    }
+    windows::caption_colors(window, caption, text)
+}
+
+#[cfg(not(windows))]
+pub fn set_caption_colors(_window: isize, _caption: [u8; 3], _text: [u8; 3]) -> bool {
+    true
 }
 
 struct Text {
