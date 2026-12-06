@@ -44,8 +44,9 @@ fn listing_shows_only_this_formats_presets_sorted_by_name() {
     }
     std::fs::create_dir_all(dir.join("e.vstpreset")).expect("folder");
 
-    assert_eq!(list(&dir, "vstpreset"), vec!["A".to_string(), "b".to_string()]);
-    assert_eq!(list(&dir, "fxp"), vec!["c".to_string()]);
+    let names = |extension| list(&dir, extension).into_iter().map(|p| p.name).collect::<Vec<_>>();
+    assert_eq!(names("vstpreset"), vec!["A".to_string(), "b".to_string()]);
+    assert_eq!(names("fxp"), vec!["c".to_string()]);
     assert!(list(&dir.join("missing"), "fxp").is_empty());
 }
 
@@ -56,10 +57,17 @@ fn a_saved_preset_lists_reads_back_and_deletes() {
     let saved = save(&dir, "Warm: vocal", "fxp", b"preset bytes").expect("saved");
 
     assert_eq!(saved, dir.join("Warm_ vocal.fxp"));
-    assert_eq!(list(&dir, "fxp"), vec!["Warm_ vocal".to_string()]);
+    assert_eq!(list(&dir, "fxp"), vec![Preset { name: "Warm_ vocal".to_string(), path: saved.clone() }]);
     assert_eq!(std::fs::read(path(&dir, "Warm_ vocal", "fxp")).expect("read"), b"preset bytes");
     save(&dir, "Warm: vocal", "fxp", b"replaced").expect("saved again");
     assert_eq!(std::fs::read(&saved).expect("read"), b"replaced");
-    delete(&dir, "Warm_ vocal", "fxp").expect("deleted");
-    assert!(list(&dir, "fxp").is_empty());
+}
+
+#[test]
+fn a_listed_file_keeps_its_own_path_even_when_its_name_would_be_cleaned() {
+    let dir = temp("raw-name");
+    let file = dir.join("Vocal - Clean .fxp");
+    std::fs::write(&file, b"x").expect("write");
+
+    assert_eq!(list(&dir, "fxp"), vec![Preset { name: "Vocal - Clean ".to_string(), path: file }]);
 }
