@@ -24,6 +24,7 @@ pub const ITEM: &str = "plugin:";
 const SCANNING_ITEM: &str = "plugin-scanning";
 const SCANNING: &str = "Scanning plugins…";
 const CACHE: &str = "plugins.json";
+const CACHE_VERSION: u32 = 1;
 const MARKER: &str = "plugin-loading.txt";
 const ANSWER: &str = "fm-studio-scan-answer";
 const SCAN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -54,6 +55,7 @@ pub struct Entry {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Stored {
+    version: u32,
     bundles: Vec<Entry>,
     blocked: Vec<PathBuf>,
 }
@@ -151,7 +153,11 @@ impl Plugins {
                 Stored::default()
             }
         };
-        self.entries = stored.bundles;
+        if stored.version == CACHE_VERSION {
+            self.entries = stored.bundles;
+        } else {
+            log::info!("plugins: {} is from an older FM Studio; scanning again", path.display());
+        }
         self.blocked = stored.blocked;
         let marker = dir.join(MARKER);
         let crashed = match std::fs::read_to_string(&marker) {
@@ -178,7 +184,7 @@ impl Plugins {
 
     fn save(&self) {
         let Some(dir) = &self.dir else { return };
-        let stored = Stored { bundles: self.entries.clone(), blocked: self.blocked.clone() };
+        let stored = Stored { version: CACHE_VERSION, bundles: self.entries.clone(), blocked: self.blocked.clone() };
         let written = serde_json::to_vec_pretty(&stored)
             .map_err(io::Error::other)
             .and_then(|json| std::fs::create_dir_all(dir).and_then(|()| write_atomic(&dir.join(CACHE), &json)));

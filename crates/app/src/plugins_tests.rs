@@ -202,6 +202,49 @@ fn a_cached_bundle_is_not_scanned_again_until_its_files_change_or_the_user_scans
     assert_eq!(s.plugins.entry(&bundle).map(|e| e.modified), Some(modified(&bundle)));
 }
 
+fn cache_with_failure(data: &Path, bundle: &Path, version: Option<u32>) {
+    let mut stored = serde_json::json!({
+        "bundles": [{ "path": bundle, "modified": modified(bundle), "plugins": [], "failed": CRASHED }],
+        "blocked": ["C:/VST3/Crashy.vst3"],
+    });
+    if let Some(version) = version {
+        stored["version"] = version.into();
+    }
+    std::fs::write(data.join(CACHE), serde_json::to_vec(&stored).expect("json")).expect("cache");
+}
+
+#[test]
+fn failures_cached_by_an_older_release_are_scanned_again_once() {
+    let root = temp("old-cache");
+    let data = temp("old-cache-data");
+    let bundle = test_plugin::install(&root);
+    cache_with_failure(&data, &bundle, None);
+    let count = Arc::new(AtomicUsize::new(0));
+    let mut s = shell(counting(count.clone()), &data);
+
+    scanned(&mut s, &root, false);
+
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert!(s.plugins.failures().is_empty());
+    assert_eq!(titles(&s), vec![(NAME.to_string(), true)]);
+    assert_eq!(s.plugins.blocked, vec![PathBuf::from("C:/VST3/Crashy.vst3")]);
+}
+
+#[test]
+fn failures_cached_by_this_release_are_not_retried_at_launch() {
+    let root = temp("new-cache");
+    let data = temp("new-cache-data");
+    let bundle = test_plugin::install(&root);
+    cache_with_failure(&data, &bundle, Some(CACHE_VERSION));
+    let count = Arc::new(AtomicUsize::new(0));
+    let mut s = shell(counting(count.clone()), &data);
+
+    scanned(&mut s, &root, false);
+
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    assert_eq!(s.plugins.failures(), vec![(stem(&bundle), CRASHED.to_string())]);
+}
+
 #[test]
 fn a_bundle_that_fails_to_scan_is_left_out_of_the_menu_and_listed_with_its_reason() {
     let root = temp("broken");
