@@ -296,6 +296,9 @@ impl Handler {
     }
 
     pub(super) fn push(&self, id: ParamID, value: f64) {
+        if self.bypass.get() == Some(&id) {
+            return;
+        }
         let mut outbox = self.outbox();
         let epoch = self.epoch.load(Ordering::Relaxed);
         outbox.resend(epoch);
@@ -369,9 +372,7 @@ impl IComponentHandlerTrait for Handler {
 
     unsafe fn performEdit(&self, id: ParamID, value_normalized: ParamValue) -> tresult {
         guard(kInternalError, || {
-            if self.bypass.get() != Some(&id) {
-                self.push(id, value_normalized);
-            }
+            self.push(id, value_normalized);
             kResultOk
         })
     }

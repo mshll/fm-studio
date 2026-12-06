@@ -774,7 +774,7 @@ fn bypass_passes_the_input_through_unchanged_without_marking_an_edit() {
 }
 
 #[test]
-fn a_bypass_the_plugin_window_sets_never_reaches_the_processor() {
+fn a_bypass_set_outside_the_rack_never_reaches_the_processor() {
     let dir = Dir::new("window-bypass");
     let plugin = load(&install(&dir.0), 2);
     let (mut fx, mut control) = plugin.split();
@@ -783,6 +783,7 @@ fn a_bypass_the_plugin_window_sets_never_reaches_the_processor() {
     let input = signal(2, 600);
 
     unsafe { handler.performEdit(1, 1.0) };
+    control.set_parameter(1, 1.0);
     assert_eq!(control.state(), Ok(amount_state(0.25)));
     assert_eq!(run(&mut fx, &input, 100)[0], filtered(&input[0], 0.25));
     fx.set_bypass(true);
