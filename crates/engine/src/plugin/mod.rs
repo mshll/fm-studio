@@ -1,9 +1,13 @@
+mod channels;
 mod editor;
 mod host;
 mod module;
 mod processor;
 #[cfg(test)]
 pub(crate) mod test_plugin;
+mod vst2;
+#[cfg(target_os = "windows")]
+mod window;
 
 use host::{Handler, HostApp, Stream, Waker, raw};
 use module::Module;
@@ -17,11 +21,12 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use crate::{EffectSettings, Planar, RackEffect};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper, Interface};
 
-pub use processor::PluginProcessor;
+use processor::Vst3Processor;
 
 const RING: usize = 1024;
 const MAX_DEPTH: usize = 8;
@@ -33,6 +38,38 @@ pub struct PluginInfo {
     pub name: String,
     pub vendor: String,
     pub version: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginFormat {
+    Vst3,
+    Vst2,
+}
+
+impl PluginFormat {
+    pub fn of(path: &Path) -> PluginFormat {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vst3")) { PluginFormat::Vst3 } else { PluginFormat::Vst2 }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PluginFormat::Vst3 => "VST3",
+            PluginFormat::Vst2 => "VST2",
+        }
+    }
+}
+
+impl PluginInfo {
+    pub fn format(&self) -> PluginFormat {
+        PluginFormat::of(&self.path)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Precheck {
+    Scan,
+    Skip,
+    Unusable(PluginError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -49,6 +86,8 @@ pub enum PluginError {
     Setup(String),
     State(String),
     Editor(String),
+    NoEditor,
+    Unsupported(String),
 }
 
 impl fmt::Display for PluginError {
@@ -56,9 +95,12 @@ impl fmt::Display for PluginError {
         match self {
             PluginError::Missing(_) => f.write_str("the plugin file is missing"),
             PluginError::NoClass(_) => f.write_str("the plugin no longer has this effect"),
-            PluginError::Load(e) | PluginError::Setup(e) | PluginError::State(e) | PluginError::Editor(e) => {
-                f.write_str(e)
-            }
+            PluginError::NoEditor => f.write_str("the effect has no window of its own"),
+            PluginError::Load(e)
+            | PluginError::Setup(e)
+            | PluginError::State(e)
+            | PluginError::Editor(e)
+            | PluginError::Unsupported(e) => f.write_str(e),
         }
     }
 }
@@ -71,22 +113,20 @@ pub enum ProcessMode {
     Offline,
 }
 
-pub fn plugin_dirs() -> Vec<PathBuf> {
+pub fn default_plugin_dirs() -> Vec<PathBuf> {
     let env = |key: &str| std::env::var_os(key).map(PathBuf::from);
     let dirs = if cfg!(target_os = "windows") {
-        [
+        vec![
             env("COMMONPROGRAMFILES").map(|p| p.join("VST3")),
             env("LOCALAPPDATA").map(|p| p.join("Programs").join("Common").join("VST3")),
-            None,
+            env("PROGRAMFILES").map(|p| p.join("VSTPlugins")),
+            env("PROGRAMFILES").map(|p| p.join("Steinberg").join("VSTPlugins")),
+            env("COMMONPROGRAMFILES").map(|p| p.join("VST2")),
         ]
     } else if cfg!(target_os = "macos") {
-        [
-            Some(PathBuf::from("/Library/Audio/Plug-Ins/VST3")),
-            env("HOME").map(|h| h.join("Library/Audio/Plug-Ins/VST3")),
-            None,
-        ]
+        vec![Some(PathBuf::from("/Library/Audio/Plug-Ins/VST3")), env("HOME").map(|h| h.join("Library/Audio/Plug-Ins/VST3"))]
     } else {
-        [env("HOME").map(|h| h.join(".vst3")), Some("/usr/lib/vst3".into()), Some("/usr/local/lib/vst3".into())]
+        vec![env("HOME").map(|h| h.join(".vst3")), Some("/usr/lib/vst3".into()), Some("/usr/local/lib/vst3".into())]
     };
     dirs.into_iter().flatten().collect()
 }
@@ -118,7 +158,8 @@ fn collect(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
             }
         };
         let bundle = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vst3"));
-        if bundle && (path.is_dir() || cfg!(target_os = "windows") && path.is_file()) {
+        let library = cfg!(target_os = "windows") && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
+        if bundle && (path.is_dir() || cfg!(target_os = "windows") && path.is_file()) || library && path.is_file() {
             found.push(path);
         } else if !bundle && depth > 0 && path.is_dir() {
             collect(&path, depth - 1, found);
@@ -126,7 +167,21 @@ fn collect(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     }
 }
 
+pub fn precheck(path: &Path) -> Precheck {
+    match PluginFormat::of(path) {
+        PluginFormat::Vst3 => Precheck::Scan,
+        PluginFormat::Vst2 => vst2::precheck(path),
+    }
+}
+
 pub fn scan_bundle(bundle: &Path) -> Result<Vec<PluginInfo>, PluginError> {
+    match PluginFormat::of(bundle) {
+        PluginFormat::Vst3 => scan_vst3(bundle),
+        PluginFormat::Vst2 => vst2::scan(bundle),
+    }
+}
+
+fn scan_vst3(bundle: &Path) -> Result<Vec<PluginInfo>, PluginError> {
     let module = Module::open(bundle)?;
     let factory = module.factory()?;
     Ok(audio_classes(&factory, bundle).into_iter().filter(|c| c.effect).map(|c| c.info).collect())
@@ -499,12 +554,17 @@ impl Plugin {
         if !(1..=2).contains(&channels) || max_block == 0 || rate == 0 {
             return Err(setup("unsupported channel count, block size or sample rate"));
         }
-        let mut instance = Instance::open(bundle, class_id)?;
-        let layout = instance.arrange(channels)?;
-        instance.start(mode, rate, max_block)?;
-        let instance = Arc::new(instance);
-        let processor = PluginProcessor::new(instance.clone(), &layout, rate, channels, max_block);
-        Ok(Plugin { processor, control: PluginControl { editor: None, instance, last: None } })
+        let (processor, control) = match PluginFormat::of(bundle) {
+            PluginFormat::Vst3 => {
+                let (processor, control) = load_vst3(bundle, class_id, mode, rate, channels, max_block)?;
+                (ProcessorKind::Vst3(processor), ControlKind::Vst3(control))
+            }
+            PluginFormat::Vst2 => {
+                let (processor, control) = vst2::load(bundle, class_id, mode, rate, channels, max_block)?;
+                (ProcessorKind::Vst2(processor), ControlKind::Vst2(control))
+            }
+        };
+        Ok(Plugin { processor: PluginProcessor(processor), control: PluginControl { kind: control, last: None } })
     }
 
     pub fn info(&self) -> &PluginInfo {
@@ -528,32 +588,96 @@ impl Plugin {
     }
 }
 
+fn load_vst3(
+    bundle: &Path,
+    class_id: &str,
+    mode: ProcessMode,
+    rate: u32,
+    channels: usize,
+    max_block: usize,
+) -> Result<(Vst3Processor, Vst3Control), PluginError> {
+    let mut instance = Instance::open(bundle, class_id)?;
+    let layout = instance.arrange(channels)?;
+    instance.start(mode, rate, max_block)?;
+    let instance = Arc::new(instance);
+    let processor = Vst3Processor::new(instance.clone(), &layout, rate, channels, max_block);
+    Ok((processor, Vst3Control { editor: None, instance }))
+}
+
+enum ProcessorKind {
+    Vst3(Vst3Processor),
+    Vst2(vst2::Processor),
+}
+
+pub struct PluginProcessor(ProcessorKind);
+
+impl RackEffect for PluginProcessor {
+    fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
+
+    fn latency(&self) -> u64 {
+        match &self.0 {
+            ProcessorKind::Vst3(p) => p.latency(),
+            ProcessorKind::Vst2(p) => p.latency(),
+        }
+    }
+
+    fn set(&mut self, _settings: &EffectSettings) {}
+
+    fn reset(&mut self) {
+        match &mut self.0 {
+            ProcessorKind::Vst3(p) => p.reset(),
+            ProcessorKind::Vst2(p) => p.reset(),
+        }
+    }
+
+    fn process(&mut self, block: &mut Planar) {
+        match &mut self.0 {
+            ProcessorKind::Vst3(p) => p.process(block),
+            ProcessorKind::Vst2(p) => p.process(block),
+        }
+    }
+}
+
+enum ControlKind {
+    Vst3(Vst3Control),
+    Vst2(vst2::Control),
+}
+
 pub struct PluginControl {
-    // WARNING: `editor` must drop before `instance` so the view is removed before the controller terminates.
-    editor: Option<editor::Editor>,
-    instance: Arc<Instance>,
+    kind: ControlKind,
     last: Option<PluginState>,
 }
 
 impl PluginControl {
     pub fn info(&self) -> &PluginInfo {
-        &self.instance.info
+        match &self.kind {
+            ControlKind::Vst3(c) => &c.instance.info,
+            ControlKind::Vst2(c) => c.info(),
+        }
     }
 
     pub fn latency(&self) -> u64 {
-        self.instance.latency()
+        match &self.kind {
+            ControlKind::Vst3(c) => c.instance.latency(),
+            ControlKind::Vst2(c) => c.latency(),
+        }
     }
 
     pub fn state(&mut self) -> Result<PluginState, PluginError> {
-        self.instance.flush();
-        let state = self.instance.state()?;
+        let state = match &mut self.kind {
+            ControlKind::Vst3(c) => c.state()?,
+            ControlKind::Vst2(c) => c.state()?,
+        };
         self.last = Some(state.clone());
         Ok(state)
     }
 
     pub fn set_state(&mut self, state: &PluginState) -> Result<(), PluginError> {
         self.last = Some(state.clone());
-        self.instance.set_state(state)
+        match &mut self.kind {
+            ControlKind::Vst3(c) => c.instance.set_state(state),
+            ControlKind::Vst2(c) => c.set_state(state),
+        }
     }
 
     pub(crate) fn last_state(&self) -> Option<&PluginState> {
@@ -561,25 +685,75 @@ impl PluginControl {
     }
 
     pub fn set_parameter(&mut self, id: u32, normalized: f64) {
+        match &mut self.kind {
+            ControlKind::Vst3(c) => c.set_parameter(id, normalized),
+            ControlKind::Vst2(c) => c.set_parameter(id, normalized),
+        }
+    }
+
+    pub fn take_edited(&self) -> bool {
+        match &self.kind {
+            ControlKind::Vst3(c) => c.instance.handler.take_edited(),
+            ControlKind::Vst2(c) => c.take_edited(),
+        }
+    }
+
+    pub fn set_edit_waker(&mut self, wake: Waker) {
+        match &mut self.kind {
+            ControlKind::Vst3(c) => c.instance.handler.set_waker(wake),
+            ControlKind::Vst2(c) => c.set_edit_waker(wake),
+        }
+    }
+
+    pub fn has_editor(&self) -> bool {
+        match &self.kind {
+            ControlKind::Vst3(c) => editor::SUPPORTED && c.instance.controller.is_some(),
+            ControlKind::Vst2(c) => c.has_editor(),
+        }
+    }
+
+    pub fn open_editor(&mut self, title: &str) -> Result<(), PluginError> {
+        match &mut self.kind {
+            ControlKind::Vst3(c) => c.open_editor(title),
+            ControlKind::Vst2(c) => c.open_editor(title),
+        }
+    }
+
+    pub fn close_editor(&mut self) {
+        match &mut self.kind {
+            ControlKind::Vst3(c) => c.editor = None,
+            ControlKind::Vst2(c) => c.close_editor(),
+        }
+    }
+
+    pub fn editor_open(&self) -> bool {
+        match &self.kind {
+            ControlKind::Vst3(c) => c.editor_open(),
+            ControlKind::Vst2(c) => c.editor_open(),
+        }
+    }
+}
+
+struct Vst3Control {
+    // WARNING: `editor` must drop before `instance` so the view is removed before the controller terminates.
+    editor: Option<editor::Editor>,
+    instance: Arc<Instance>,
+}
+
+impl Vst3Control {
+    fn state(&mut self) -> Result<PluginState, PluginError> {
+        self.instance.flush();
+        self.instance.state()
+    }
+
+    fn set_parameter(&mut self, id: u32, normalized: f64) {
         if let Some(c) = &self.instance.controller {
             logged("setParamNormalized", unsafe { c.setParamNormalized(id, normalized) });
         }
         self.instance.handler.push(id, normalized);
     }
 
-    pub fn take_edited(&self) -> bool {
-        self.instance.handler.take_edited()
-    }
-
-    pub fn set_edit_waker(&mut self, wake: Waker) {
-        self.instance.handler.set_waker(wake);
-    }
-
-    pub fn has_editor(&self) -> bool {
-        editor::SUPPORTED && self.instance.controller.is_some()
-    }
-
-    pub fn open_editor(&mut self, title: &str) -> Result<(), PluginError> {
+    fn open_editor(&mut self, title: &str) -> Result<(), PluginError> {
         if self.editor_open() {
             return Ok(());
         }
@@ -589,11 +763,7 @@ impl PluginControl {
         Ok(())
     }
 
-    pub fn close_editor(&mut self) {
-        self.editor = None;
-    }
-
-    pub fn editor_open(&self) -> bool {
+    fn editor_open(&self) -> bool {
         self.editor.as_ref().is_some_and(editor::Editor::is_open)
     }
 }

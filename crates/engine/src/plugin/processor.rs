@@ -91,7 +91,7 @@ impl Instance {
     }
 }
 
-pub struct PluginProcessor {
+pub(super) struct Vst3Processor {
     inputs: Vec<Vec<f32>>,
     mixdown: Vec<Vec<f32>>,
     input_channels: [*mut f32; 2],
@@ -106,7 +106,7 @@ pub struct PluginProcessor {
 }
 
 // SAFETY: the raw pointers point into this value's own buffers or the block being processed, and VST3 allows the audio processor on a thread other than the one that loaded it.
-unsafe impl Send for PluginProcessor {}
+unsafe impl Send for Vst3Processor {}
 
 fn buses(count: usize) -> Vec<AudioBusBuffers> {
     let empty = AudioBusBuffers {
@@ -117,19 +117,19 @@ fn buses(count: usize) -> Vec<AudioBusBuffers> {
     vec![empty; count]
 }
 
-impl PluginProcessor {
+impl Vst3Processor {
     pub(super) fn new(
         instance: Arc<Instance>,
         layout: &Layout,
         rate: u32,
         channels: usize,
         max_block: usize,
-    ) -> PluginProcessor {
+    ) -> Vst3Processor {
         // SAFETY: ProcessContext is a plain C struct of numbers; all zero is a valid "nothing known" context.
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
         context.sampleRate = f64::from(rate);
         let mixdown = if layout.channels > channels { vec![vec![0.0; max_block]; layout.channels] } else { Vec::new() };
-        PluginProcessor {
+        Vst3Processor {
             inputs: vec![vec![0.0; max_block]; if layout.inputs > 0 { layout.channels } else { 0 }],
             mixdown,
             input_channels: [ptr::null_mut(); 2],
@@ -201,7 +201,7 @@ impl PluginProcessor {
     }
 }
 
-impl RackEffect for PluginProcessor {
+impl RackEffect for Vst3Processor {
     fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
 
     fn latency(&self) -> u64 {
