@@ -31,7 +31,13 @@ pub fn path(folder: &Path, name: &str, extension: &str) -> PathBuf {
     folder.join(format!("{}.{extension}", file_name(name)))
 }
 
-pub fn list(folder: &Path, extension: &str) -> Vec<String> {
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preset {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+pub fn list(folder: &Path, extension: &str) -> Vec<Preset> {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
@@ -40,14 +46,14 @@ pub fn list(folder: &Path, extension: &str) -> Vec<String> {
             return Vec::new();
         }
     };
-    let mut names: Vec<String> = entries
+    let mut presets: Vec<Preset> = entries
         .filter_map(|e| e.map_err(|err| log::warn!("presets: {}: {err}", folder.display())).ok())
         .map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case(extension)))
-        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .filter_map(|path| Some(Preset { name: path.file_stem()?.to_string_lossy().into_owned(), path }))
         .collect();
-    names.sort_by_key(|n| n.to_lowercase());
-    names
+    presets.sort_by_key(|p| p.name.to_lowercase());
+    presets
 }
 
 pub fn save(folder: &Path, name: &str, extension: &str, bytes: &[u8]) -> io::Result<PathBuf> {
@@ -55,10 +61,6 @@ pub fn save(folder: &Path, name: &str, extension: &str, bytes: &[u8]) -> io::Res
     std::fs::create_dir_all(folder)?;
     write_atomic(&path, bytes)?;
     Ok(path)
-}
-
-pub fn delete(folder: &Path, name: &str, extension: &str) -> io::Result<()> {
-    std::fs::remove_file(path(folder, name, extension))
 }
 
 #[cfg(test)]

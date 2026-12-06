@@ -112,15 +112,39 @@ fn the_menu_lists_user_presets_of_this_format_to_load_and_delete() {
     s.data_dir = Some(data.clone());
     let ext = extension(&mut s, slot);
     let folder = presets::folder(&data, NAME);
-    presets::save(&folder, "Warm", ext, b"x").expect("saved");
-    presets::save(&folder, "Other format", "other", b"x").expect("saved");
+    let warm = presets::save(&folder, "Warm", ext, b"x").expect("saved");
+    let other = presets::save(&folder, "Other format", "other", b"x").expect("saved");
 
     let menu = menu(&mut s, slot).expect("a menu");
 
     assert_eq!(menu.find(SAVE).map(PopupItem::is_enabled), Some(true));
-    assert_eq!(menu.find("user:Warm").map(PopupItem::title), Some("Warm"));
-    assert!(menu.find("delete:Warm").is_some());
-    assert!(menu.find("user:Other format").is_none());
+    assert_eq!(menu.find(&format!("user:{}", warm.display())).map(PopupItem::title), Some("Warm"));
+    assert!(menu.find(&format!("delete:{}", warm.display())).is_some());
+    assert!(menu.find(&format!("user:{}", other.display())).is_none());
+}
+
+#[test]
+fn a_user_preset_whose_file_name_would_be_cleaned_still_loads_and_deletes() {
+    let (mut s, slot) = loaded("raw-name");
+    let data = temp("raw-name-data");
+    s.data_dir = Some(data.clone());
+    let ext = extension(&mut s, slot);
+    let folder = presets::folder(&data, NAME);
+    std::fs::create_dir_all(&folder).expect("folder");
+    let file = folder.join(format!("Vocal - Clean .{ext}"));
+    std::fs::write(&file, control(&mut s, slot).expect("live").save_preset().expect("preset bytes")).expect("write");
+    let id = |prefix: &str| format!("{prefix}{}", file.display());
+    assert!(menu(&mut s, slot).expect("a menu").find(&id(USER)).is_some());
+
+    load(&mut s, slot, &file);
+    assert_eq!(s.error, None);
+    delete(&mut s, slot, &file, |question, _| {
+        assert_eq!(question, "Delete Vocal - Clean ?");
+        true
+    });
+
+    assert_eq!(s.error, None);
+    assert!(!file.exists());
 }
 
 #[test]
@@ -130,26 +154,28 @@ fn deleting_a_user_preset_asks_first_and_removes_only_its_file() {
     s.data_dir = Some(data.clone());
     let ext = extension(&mut s, slot);
     let folder = presets::folder(&data, NAME);
-    presets::save(&folder, "Warm", ext, b"x").expect("saved");
+    let warm = presets::save(&folder, "Warm", ext, b"x").expect("saved");
     presets::save(&folder, "Bright", ext, b"x").expect("saved");
+    let names = || presets::list(&folder, ext).into_iter().map(|p| p.name).collect::<Vec<_>>();
 
-    delete(&mut s, slot, "Warm", |question, _| {
+    delete(&mut s, slot, &warm, |question, _| {
         assert_eq!(question, "Delete Warm?");
         false
     });
-    assert_eq!(presets::list(&folder, ext), vec!["Bright".to_string(), "Warm".to_string()]);
-    delete(&mut s, slot, "Warm", |_, _| true);
+    assert_eq!(names(), vec!["Bright".to_string(), "Warm".to_string()]);
+    delete(&mut s, slot, &warm, |_, _| true);
 
-    assert_eq!(presets::list(&folder, ext), vec!["Bright".to_string()]);
+    assert_eq!(names(), vec!["Bright".to_string()]);
     assert_eq!(s.error, None);
 }
 
 #[test]
 fn a_preset_that_cannot_be_read_is_reported_with_the_plugin_name() {
     let (mut s, slot) = loaded("unreadable");
-    s.data_dir = Some(temp("unreadable-data"));
+    let data = temp("unreadable-data");
+    s.data_dir = Some(data.clone());
 
-    load(&mut s, slot, "Missing");
+    load(&mut s, slot, &data.join("Missing.vstpreset"));
 
     assert!(s.error.as_deref().is_some_and(|e| e.starts_with(&format!("{}: ", NAME))), "{:?}", s.error);
 }

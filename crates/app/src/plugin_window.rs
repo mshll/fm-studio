@@ -12,7 +12,7 @@ use rune::{
 };
 use std::cell::OnceCell;
 use std::fmt::Display;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const HEADER_H: f32 = 36.0;
 const MIN_W: f32 = 360.0;
@@ -348,10 +348,10 @@ pub fn menu(s: &mut State, slot: u64) -> Option<PopupMenu> {
     let separated = factory.is_empty();
     let menu = PopupMenu::new().items(factory.into_iter().enumerate().map(|(i, name)| PopupItem::new(format!("{FACTORY}{i}"), name)));
     let menu = if separated { menu } else { menu.separator() };
-    let menu = menu.items(user.iter().map(|name| PopupItem::new(format!("{USER}{name}"), name.clone())));
+    let menu = menu.items(user.iter().map(|p| PopupItem::new(format!("{USER}{}", p.path.display()), p.name.clone())));
     let menu = if user.is_empty() { menu } else { menu.separator() };
     let menu = menu.item(PopupItem::new(SAVE, "Save Preset…").enabled(folder.is_some()));
-    let deletes = user.iter().map(|name| PopupItem::new(format!("{DELETE}{name}"), name.clone()));
+    let deletes = user.iter().map(|p| PopupItem::new(format!("{DELETE}{}", p.path.display()), p.name.clone()));
     Some(if user.is_empty() { menu } else { menu.submenu("Delete Preset", PopupMenu::new().items(deletes)) })
 }
 
@@ -364,9 +364,9 @@ pub fn pick(s: &mut State, slot: u64, id: &str, tx: &mut Tx) {
         let (name, loaded) = (control.info().name.clone(), control.load_factory_preset(index));
         report(s, &name, loaded);
     } else if let Some(preset) = id.strip_prefix(USER) {
-        load(s, slot, preset);
+        load(s, slot, Path::new(preset));
     } else if let Some(preset) = id.strip_prefix(DELETE) {
-        delete(s, slot, preset, confirm);
+        delete(s, slot, Path::new(preset), confirm);
     }
 }
 
@@ -376,10 +376,9 @@ fn report<E: Display>(s: &mut State, plugin: &str, result: Result<(), E>) {
     }
 }
 
-fn load(s: &mut State, slot: u64, preset: &str) {
+fn load(s: &mut State, slot: u64, preset: &Path) {
     let Some(info) = control(s, slot).map(|c| c.info().clone()) else { return };
-    let Some(folder) = user_folder(s, &info) else { return };
-    let bytes = match std::fs::read(presets::path(&folder, preset, info.format().preset_extension())) {
+    let bytes = match std::fs::read(preset) {
         Ok(bytes) => bytes,
         Err(e) => return report(s, &info.name, Err(e)),
     };
@@ -393,12 +392,11 @@ fn confirm(question: String, action: &str) -> bool {
     answer == MessageResult::Clicked(0)
 }
 
-pub fn delete(s: &mut State, slot: u64, preset: &str, confirm: impl FnOnce(String, &str) -> bool) {
+pub fn delete(s: &mut State, slot: u64, preset: &Path, confirm: impl FnOnce(String, &str) -> bool) {
     let Some(info) = control(s, slot).map(|c| c.info().clone()) else { return };
-    let Some(folder) = user_folder(s, &info) else { return };
-    if confirm(format!("Delete {preset}?"), "Delete") {
-        let deleted = presets::delete(&folder, preset, info.format().preset_extension());
-        report(s, &info.name, deleted);
+    let name = preset.file_stem().unwrap_or_default().to_string_lossy();
+    if confirm(format!("Delete {name}?"), "Delete") {
+        report(s, &info.name, std::fs::remove_file(preset));
     }
 }
 
