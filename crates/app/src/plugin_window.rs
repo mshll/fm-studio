@@ -370,17 +370,21 @@ pub fn pick(s: &mut State, slot: u64, id: &str, tx: &mut Tx) {
     }
 }
 
-fn report<E: Display>(s: &mut State, plugin: &str, result: Result<(), E>) {
-    if let Err(e) = result {
-        s.error = Some(format!("{plugin}: {e}"));
+fn report<E: Display>(s: &mut State, plugin: &str, result: Result<(), E>) -> bool {
+    if let Err(e) = &result {
+        s.plugins.notice = Some(format!("{plugin}: {e}"));
     }
+    result.is_ok()
 }
 
 fn load(s: &mut State, slot: u64, preset: &Path) {
     let Some(info) = control(s, slot).map(|c| c.info().clone()) else { return };
     let bytes = match std::fs::read(preset) {
         Ok(bytes) => bytes,
-        Err(e) => return report(s, &info.name, Err(e)),
+        Err(e) => {
+            report(s, &info.name, Err(e));
+            return;
+        }
     };
     let Some(control) = control(s, slot) else { return };
     let loaded = control.load_preset(&bytes);
@@ -417,8 +421,9 @@ pub fn save_as(s: &mut State, slot: u64, confirm: impl FnOnce(String, &str) -> b
     }
     let Some(control) = control(s, slot) else { return };
     let saved = control.save_preset().map_err(|e| e.to_string()).and_then(|bytes| presets::save(&folder, &name, extension, &bytes).map_err(|e| e.to_string()));
-    report(s, &info.name, saved.map(drop));
-    stop_naming(s, slot);
+    if report(s, &info.name, saved.map(drop)) {
+        stop_naming(s, slot);
+    }
 }
 
 #[cfg(test)]
