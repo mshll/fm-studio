@@ -333,3 +333,35 @@ fn a_renderer_without_racks_matches_render_all_in_consecutive_blocks() {
 
     assert_eq!(got, want);
 }
+
+#[test]
+fn a_bypassed_plugin_is_not_loaded_and_renders_as_a_delay_of_its_stored_latency() {
+    let tone: Vec<f32> = (0..2_000).map(|i| ((i * 7919) % 2003) as f32 / 2003.0 - 0.5).collect();
+    let dry = one_clip(multi(vec![tone.clone(), tone]), 2);
+    let info = crate::PluginInfo {
+        path: "Gone.vst3".into(),
+        class_id: "00".into(),
+        name: "Gone".into(),
+        vendor: String::new(),
+        version: String::new(),
+    };
+    let mut session = dry.clone();
+    let plugin = crate::PluginSlot { info, state: crate::PluginState::default(), latency: 300 };
+    let id = session.insert_plugin(crate::RackTarget::Track(0), 0, plugin).expect("slot");
+    session.slot_mut(crate::RackTarget::Track(0), id).expect("slot").bypass = true;
+    let mut impulse = vec![0.0; 1_000 * 2];
+    impulse[..2].fill(1.0);
+
+    let mut racks = offline_racks(&session, 2).expect("a bypassed plugin is not loaded");
+    racks.tracks[0].process(&mut impulse, 2);
+
+    assert_eq!(racks.tracks[0].latency(), 300);
+    assert_eq!(impulse.iter().position(|v| *v != 0.0), Some(600));
+    assert_eq!(impulse.iter().filter(|v| **v != 0.0).count(), 2);
+    let mut rendered = vec![0.0; 2_000 * 2];
+    Renderer::new(&session, 0, 2).expect("renders").render(&mut rendered);
+    let mut plain = vec![0.0; 2_000 * 2];
+    render_all(&dry, 0, &mut plain, 2);
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&rendered), bits(&plain));
+}

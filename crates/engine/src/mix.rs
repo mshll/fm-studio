@@ -1,5 +1,7 @@
 use crate::rack::{Fitted, Racks, plugin_width};
-use crate::{Clip, ExportError, Plugin, ProcessMode, RackEffect, Session, Slot, Track, max_envelope_gain};
+use crate::{
+    Clip, EffectSettings, ExportError, Planar, Plugin, ProcessMode, RackEffect, Session, Slot, Track, max_envelope_gain,
+};
 use std::ops::Range;
 
 const ENVELOPE_CHUNK: usize = 256;
@@ -272,12 +274,32 @@ fn offline_racks(session: &Session, channels: usize) -> Result<Racks, ExportErro
     failed.map_or(Ok(racks), Err)
 }
 
+struct Unloaded(u64);
+
+impl RackEffect for Unloaded {
+    fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
+
+    fn latency(&self) -> u64 {
+        self.0
+    }
+
+    fn set(&mut self, _settings: &EffectSettings) {}
+
+    fn reset(&mut self) {}
+
+    fn process(&mut self, _block: &mut Planar) {}
+}
+
 fn offline_plugin(slot: &Slot, rate: u32, width: usize) -> Result<Option<Box<dyn RackEffect>>, ExportError> {
-    let Some(plugin) = slot.plugin.as_ref().filter(|_| !slot.bypass) else { return Ok(None) };
+    let Some(plugin) = slot.plugin.as_ref() else { return Ok(None) };
+    if slot.bypass {
+        return Ok(Some(Box::new(Unloaded(plugin.latency))));
+    }
     let info = &plugin.info;
     let loaded = Plugin::load(&info.path, &info.class_id, ProcessMode::Offline, rate, width, RENDER_BLOCK)
         .and_then(|mut p| p.set_state(&plugin.state).map(|()| p));
-    let (processor, _control) = loaded.map_err(|error| ExportError::Plugin { name: info.name.clone(), error })?.split();
+    let (processor, mut control) = loaded.map_err(|error| ExportError::Plugin { name: info.name.clone(), error })?.split();
+    control.set_bypass(false);
     Ok(Some(Box::new(Fitted::new(processor, width, RENDER_BLOCK))))
 }
 

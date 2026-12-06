@@ -68,6 +68,7 @@ struct LivePlugin {
     width: usize,
     control: PluginControl,
     shared: Arc<SharedPlugin>,
+    bypass: bool,
 }
 
 impl LivePlugin {
@@ -727,21 +728,30 @@ impl Player {
             if let Some(at) = self.plugins.iter().position(|p| p.slot == slot.id) {
                 let live = &mut self.plugins[at];
                 let restored = if live.control.last_state() == Some(&plugin.state) {
-                    Ok(())
+                    Ok(false)
                 } else {
-                    live.control.set_state(&plugin.state)
+                    live.control.set_state(&plugin.state).map(|()| true)
                 };
-                if let Err(error) = restored {
-                    let refused = self.plugins.remove(at);
-                    self.retire(vec![refused]);
-                    self.fail(slot.id, &plugin.info, error);
-                    changed = true;
-                } else if live.control.latency() != live.shared.latency() {
+                match restored {
+                    Err(error) => {
+                        let refused = self.plugins.remove(at);
+                        self.retire(vec![refused]);
+                        self.fail(slot.id, &plugin.info, error);
+                        changed = true;
+                        continue;
+                    }
+                    Ok(restored) if restored || live.bypass != slot.bypass => {
+                        live.control.set_bypass(slot.bypass);
+                        live.bypass = slot.bypass;
+                    }
+                    Ok(_) => {}
+                }
+                if live.control.latency() != live.shared.latency() {
                     live.shared.set_latency(live.control.latency());
                     self.events.push(PluginEvent::Loaded { slot: slot.id, latency: live.control.latency() });
                 }
             } else if !self.failed.iter().any(|(id, bundle, _)| *id == slot.id && *bundle == plugin.info.path) {
-                changed |= self.load(slot.id, plugin, rate, width);
+                changed |= self.load(slot, plugin, rate, width);
             }
         }
         changed
@@ -759,8 +769,9 @@ impl Player {
         self.events.push(PluginEvent::Failed { slot, name: info.name.clone(), error });
     }
 
-    fn load(&mut self, slot: u64, plugin: &PluginSlot, rate: u32, width: usize) -> bool {
-        let info = &plugin.info;
+    fn load(&mut self, slot: &Slot, plugin: &PluginSlot, rate: u32, width: usize) -> bool {
+        let (info, bypass) = (&plugin.info, slot.bypass);
+        let slot = slot.id;
         let loaded = if self.blocked.contains(&info.path) {
             Err(PluginError::Load(BLOCKED.into()))
         } else {
@@ -778,9 +789,10 @@ impl Player {
             }
         };
         let latency = loaded.latency();
-        let (processor, control) = loaded.split();
-        let shared = SharedPlugin::new(Fitted::new(processor, width, MAX_BLOCK));
-        self.plugins.push(LivePlugin { slot, info: info.clone(), rate, width, control, shared });
+        let (processor, mut control) = loaded.split();
+        control.set_bypass(bypass);
+        let shared = SharedPlugin::new(Fitted::new(processor, width, MAX_BLOCK), control.has_bypass());
+        self.plugins.push(LivePlugin { slot, info: info.clone(), rate, width, control, shared, bypass });
         self.events.push(PluginEvent::Loaded { slot, latency });
         true
     }

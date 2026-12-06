@@ -211,7 +211,7 @@ fn plugin_slot(latency: u64) -> PluginSlot {
 }
 
 #[test]
-fn a_plugin_slot_lists_with_the_others_and_adds_its_latency_unless_bypassed() {
+fn a_plugin_slot_lists_with_the_others_and_adds_its_latency_bypassed_or_not() {
     let mut session = stereo();
     let amp = session.insert_slot(RackTarget::Track(0), 0, settings(EffectKind::Amplify), None).expect("slot");
     let plugin = session.insert_plugin(RackTarget::Master, 0, plugin_slot(300)).expect("plugin");
@@ -222,7 +222,7 @@ fn a_plugin_slot_lists_with_the_others_and_adds_its_latency_unless_bypassed() {
     assert_eq!(session.master_rack.slots[0].settings, EffectSettings::of(EffectKind::Plugin));
     assert_eq!(session.warm_up_frames(), 300);
     session.slot_mut(RackTarget::Master, plugin).expect("slot").bypass = true;
-    assert_eq!(session.warm_up_frames(), 0);
+    assert_eq!(session.warm_up_frames(), 300);
 }
 
 #[test]
@@ -241,4 +241,141 @@ fn insert_slot_refuses_a_plugin_kind_without_plugin_data() {
 
     assert_eq!(id, None);
     assert!(session.master_rack.slots.is_empty());
+}
+
+fn one_slot(settings: EffectSettings, bypass: bool) -> Rack {
+    Rack { slots: vec![Slot { id: 1, settings, bypass, print: None, plugin: None }] }
+}
+
+fn live(rack: &Rack) -> LiveRack {
+    LiveRack::new(rack, RATE, 2, 512, &mut |_| None)
+}
+
+fn bypassed(rack: &Rack, bypass: bool) -> Vec<SlotState> {
+    rack.slots.iter().map(|s| SlotState { id: s.id, settings: s.settings.clone(), bypass, version: 0 }).collect()
+}
+
+fn interleaved(left: &[f32], right: &[f32]) -> Vec<f32> {
+    left.iter().zip(right).flat_map(|(l, r)| [*l, *r]).collect()
+}
+
+fn processed(rack: &mut LiveRack, input: &[f32]) -> Vec<f32> {
+    let mut out = input.to_vec();
+    rack.process(&mut out, 2);
+    out
+}
+
+fn bits(v: &[f32]) -> Vec<u32> {
+    v.iter().map(|x| x.to_bits()).collect()
+}
+
+#[test]
+fn a_bypassed_slot_outputs_its_input_delayed_by_the_slot_latency_bit_for_bit() {
+    let input = interleaved(&signal(0x2545_f491_4f6c_dd1d, FRAMES), &signal(0x9e37_79b9_7f4a_7c15, FRAMES));
+    for (kind, latency) in [(EffectKind::Amplify, 0), (EffectKind::Limiter, 336)] {
+        let mut rack = live(&one_slot(settings(kind), true));
+
+        let got = processed(&mut rack, &input);
+
+        let mut want = vec![0.0; latency * 2];
+        want.extend_from_slice(&input[..input.len() - latency * 2]);
+        assert_eq!(rack.latency(), latency as u64, "{}", kind.name());
+        assert_eq!(bits(&got), bits(&want), "{}", kind.name());
+    }
+}
+
+fn max_step(v: &[f32], frames: std::ops::RangeInclusive<usize>) -> f32 {
+    frames.flat_map(|i| [(v[2 * i] - v[2 * i - 2]).abs(), (v[2 * i + 1] - v[2 * i - 1]).abs()]).fold(0.0, f32::max)
+}
+
+#[test]
+fn toggling_bypass_crossfades_over_10_ms_with_no_step_above_the_larger_of_the_dry_and_wet_steps() {
+    let fade = RATE as usize / 100;
+    let tone: Vec<f32> = (0..FRAMES).map(|i| 0.5 * (std::f32::consts::TAU * 1_000.0 * i as f32 / RATE as f32).sin()).collect();
+    let dry = interleaved(&tone, &tone);
+    let mut quieter = settings(EffectKind::Amplify);
+    quieter.values = vec![-12.0];
+    let rack = one_slot(quieter, false);
+    let wet = processed(&mut live(&rack), &dry);
+    let (off, on) = (4_812, 12_012);
+    let mut toggled = live(&rack);
+
+    let mut got = dry.clone();
+    toggled.process(&mut got[..off * 2], 2);
+    toggled.update(&bypassed(&rack, true));
+    toggled.process(&mut got[off * 2..on * 2], 2);
+    toggled.update(&bypassed(&rack, false));
+    toggled.process(&mut got[on * 2..], 2);
+
+    for (at, from, to) in [(off, &wet, &dry), (on, &dry, &wet)] {
+        let window = at..=at + fade;
+        let bound = max_step(&dry, window.clone()).max(max_step(&wet, window.clone()));
+        let step = max_step(&got, window);
+        let instant = (to[at * 2] - from[at * 2 - 2]).abs();
+        println!("toggle at {at}: max step {step:e}, bound {bound:e}, an instant switch {instant:e}");
+        assert!(step <= bound, "toggle at {at}: max step {step} exceeds the larger dry or wet step {bound}");
+        assert!(instant > bound, "toggle at {at}: the test signal does not tell a fade from a switch");
+    }
+    assert_eq!(bits(&got[..off * 2]), bits(&wet[..off * 2]));
+    assert_eq!(bits(&got[(off + fade) * 2..on * 2]), bits(&dry[(off + fade) * 2..on * 2]));
+    assert_eq!(bits(&got[(on + fade) * 2..]), bits(&wet[(on + fade) * 2..]));
+}
+
+struct Halve;
+
+impl RackEffect for Halve {
+    fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
+
+    fn latency(&self) -> u64 {
+        0
+    }
+
+    fn set(&mut self, _settings: &EffectSettings) {}
+
+    fn reset(&mut self) {}
+
+    fn process(&mut self, block: &mut Planar) {
+        for c in 0..block.channels() {
+            block.channel_mut(c).iter_mut().for_each(|v| *v *= 0.5);
+        }
+    }
+
+    fn bypasses_itself(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn an_effect_that_bypasses_itself_always_processes_and_is_never_crossfaded() {
+    let input = interleaved(&signal(0x2545_f491_4f6c_dd1d, FRAMES), &signal(0x9e37_79b9_7f4a_7c15, FRAMES));
+    let rack = one_slot(EffectSettings::of(EffectKind::Plugin), true);
+    let mut halved = LiveRack::new(&rack, RATE, 2, 512, &mut |_| Some(Box::new(Halve)));
+
+    let mut got = input.clone();
+    for (i, chunk) in got.chunks_mut(3_000 * 2).enumerate() {
+        halved.update(&bypassed(&rack, i % 2 == 0));
+        halved.process(chunk, 2);
+    }
+
+    let want: Vec<f32> = input.iter().map(|v| v * 0.5).collect();
+    assert_eq!(bits(&got), bits(&want));
+}
+
+#[test]
+fn processing_toggling_and_resetting_a_rack_does_not_allocate() {
+    let mut rack = one_slot(settings(EffectKind::Limiter), false);
+    rack.slots.push(Slot { id: 2, settings: settings(EffectKind::Amplify), bypass: true, print: None, plugin: None });
+    let mut live = live(&rack);
+    let (off, on) = (bypassed(&rack, true), bypassed(&rack, false));
+    let mut block = interleaved(&signal(1, 512), &signal(2, 512));
+
+    let before = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
+    for i in 0..20 {
+        live.update(if i % 3 == 0 { &off } else { &on });
+        live.process(&mut block, 2);
+    }
+    live.reset();
+    let after = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
+
+    assert_eq!(after, before);
 }

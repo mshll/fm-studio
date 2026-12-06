@@ -38,6 +38,9 @@ pub trait RackEffect: Send {
     fn set(&mut self, settings: &EffectSettings);
     fn reset(&mut self);
     fn process(&mut self, block: &mut Planar);
+    fn bypasses_itself(&self) -> bool {
+        false
+    }
 }
 
 struct Adapter<E> {
@@ -141,15 +144,16 @@ pub(crate) struct SharedPlugin {
     effect: UnsafeCell<Fitted>,
     busy: AtomicBool,
     latency: AtomicU64,
+    bypasses_itself: bool,
 }
 
 // SAFETY: `effect` is only reached through `with`, which holds the `busy` claim for the whole access.
 unsafe impl Sync for SharedPlugin {}
 
 impl SharedPlugin {
-    pub(crate) fn new(effect: Fitted) -> Arc<SharedPlugin> {
+    pub(crate) fn new(effect: Fitted, bypasses_itself: bool) -> Arc<SharedPlugin> {
         let latency = AtomicU64::new(effect.latency());
-        Arc::new(SharedPlugin { effect: UnsafeCell::new(effect), busy: AtomicBool::new(false), latency })
+        Arc::new(SharedPlugin { effect: UnsafeCell::new(effect), busy: AtomicBool::new(false), latency, bypasses_itself })
     }
 
     pub(crate) fn latency(&self) -> u64 {
@@ -192,6 +196,10 @@ impl RackEffect for Claim {
     fn process(&mut self, block: &mut Planar) {
         self.0.with(|effect| effect.process(block));
     }
+
+    fn bypasses_itself(&self) -> bool {
+        self.0.bypasses_itself
+    }
 }
 
 pub(crate) fn plugin_width(session: &Session, rack_channels: usize) -> usize {
@@ -203,9 +211,6 @@ fn live_print(print: &NoisePrint, rate: u32) -> bool {
 }
 
 fn latency(slot: &Slot, rate: u32) -> u64 {
-    if slot.bypass {
-        return 0;
-    }
     match slot.settings.kind {
         EffectKind::Limiter => lookahead_frames(slot.settings.limiter().lookahead_ms.min(MAX_LOOKAHEAD_MS), rate) as u64,
         EffectKind::NoiseReduction if slot.print.as_ref().is_some_and(|p| live_print(p, rate)) => NOISE_LATENCY,
@@ -251,21 +256,91 @@ pub(crate) struct SlotState {
     pub version: u64,
 }
 
+struct Delay {
+    lines: Vec<Vec<f32>>,
+    at: usize,
+}
+
+impl Delay {
+    fn new(channels: usize, frames: usize) -> Delay {
+        Delay { lines: vec![vec![0.0; frames]; channels], at: 0 }
+    }
+
+    fn clear(&mut self) {
+        self.lines.iter_mut().for_each(|l| l.fill(0.0));
+        self.at = 0;
+    }
+
+    fn run(&mut self, input: &Planar, out: &mut Planar) {
+        out.set_frames(input.frames());
+        for (c, line) in self.lines.iter_mut().enumerate() {
+            let (from, to) = (input.channel(c), out.channel_mut(c));
+            if line.is_empty() {
+                to.copy_from_slice(from);
+                continue;
+            }
+            let mut at = self.at;
+            for (o, &x) in to.iter_mut().zip(from) {
+                *o = std::mem::replace(&mut line[at], x);
+                at = if at + 1 == line.len() { 0 } else { at + 1 };
+            }
+        }
+        if let Some(len) = self.lines.first().map(Vec::len).filter(|&l| l > 0) {
+            self.at = (self.at + input.frames()) % len;
+        }
+    }
+}
+
 struct Instance {
     id: u64,
     effect: Box<dyn RackEffect>,
     bypass: bool,
     version: u64,
+    delay: Delay,
+    wet: usize,
+}
+
+impl Instance {
+    fn target(&self, fade: usize) -> usize {
+        if self.bypass { 0 } else { fade }
+    }
+
+    fn blend(&mut self, block: &mut Planar, dry: &Planar, fade: usize) {
+        let target = self.target(fade);
+        if self.wet == target && !self.bypass {
+            return;
+        }
+        let mut wet = self.wet;
+        for c in 0..block.channels() {
+            wet = self.wet;
+            for (w, &d) in block.channel_mut(c).iter_mut().zip(dry.channel(c)) {
+                wet = match wet.cmp(&target) {
+                    std::cmp::Ordering::Less => wet + 1,
+                    std::cmp::Ordering::Greater => wet - 1,
+                    std::cmp::Ordering::Equal => wet,
+                };
+                if wet == 0 {
+                    *w = d;
+                } else if wet < fade {
+                    *w = d + (*w - d) * (wet as f32 / fade as f32);
+                }
+            }
+        }
+        self.wet = wet;
+    }
 }
 
 pub(crate) struct LiveRack {
     slots: Vec<Instance>,
     planar: Planar,
+    dry: Planar,
     max_block: usize,
+    fade: usize,
 }
 
 impl LiveRack {
     fn new(rack: &Rack, rate: u32, channels: usize, max_block: usize, plugins: Plugins<'_>) -> LiveRack {
+        let fade = (rate / 100).max(1) as usize;
         let slots: Vec<Instance> = rack
             .slots
             .iter()
@@ -275,19 +350,25 @@ impl LiveRack {
                 } else {
                     build(s, rate, channels, max_block)?
                 };
-                Some(Instance { id: s.id, effect, bypass: s.bypass, version: 0 })
+                let delay = Delay::new(channels, effect.latency() as usize);
+                let wet = if s.bypass { 0 } else { fade };
+                Some(Instance { id: s.id, effect, bypass: s.bypass, version: 0, delay, wet })
             })
             .collect();
         let frames = if slots.is_empty() { 0 } else { max_block };
-        LiveRack { slots, planar: Planar::new(channels, frames), max_block }
+        LiveRack { slots, planar: Planar::new(channels, frames), dry: Planar::new(channels, frames), max_block, fade }
     }
 
     pub(crate) fn latency(&self) -> u64 {
-        self.slots.iter().filter(|s| !s.bypass).map(|s| s.effect.latency()).sum()
+        self.slots.iter().map(|s| s.effect.latency()).sum()
     }
 
     fn reset(&mut self) {
-        self.slots.iter_mut().for_each(|s| s.effect.reset());
+        for slot in &mut self.slots {
+            slot.effect.reset();
+            slot.delay.clear();
+            slot.wet = slot.target(self.fade);
+        }
     }
 
     fn update(&mut self, states: &[SlotState]) {
@@ -297,21 +378,24 @@ impl LiveRack {
                 slot.effect.set(&state.settings);
                 slot.version = state.version;
             }
-            if slot.bypass && !state.bypass {
-                slot.effect.reset();
-            }
             slot.bypass = state.bypass;
         }
     }
 
     pub(crate) fn process(&mut self, interleaved: &mut [f32], stride: usize) {
-        if self.slots.iter().all(|s| s.bypass) {
+        if self.slots.is_empty() {
             return;
         }
         for chunk in interleaved.chunks_mut(self.max_block * stride) {
             self.planar.load(chunk, stride);
-            for slot in self.slots.iter_mut().filter(|s| !s.bypass) {
+            for slot in &mut self.slots {
+                if slot.effect.bypasses_itself() {
+                    slot.effect.process(&mut self.planar);
+                    continue;
+                }
+                slot.delay.run(&self.planar, &mut self.dry);
                 slot.effect.process(&mut self.planar);
+                slot.blend(&mut self.planar, &self.dry, self.fade);
             }
             self.planar.store(chunk, stride);
         }
