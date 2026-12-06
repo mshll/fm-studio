@@ -250,6 +250,27 @@ fn reset_keeps_the_effect_running() {
 }
 
 #[test]
+fn reset_on_the_audio_thread_leaves_the_mains_alone() {
+    let dir = Dir::new("reset-thread");
+    let file = install(&dir.0, "Gain");
+    let library = unsafe { libloading::Library::new(&file) }.expect("the test effect opens");
+    let (fx, _control) = open(&file, GAIN_ID, 2);
+    let input = signal(2, 200);
+
+    let mut fx = std::thread::spawn(move || {
+        let mut fx = fx;
+        fx.reset();
+        fx
+    })
+    .join()
+    .expect("the audio thread finishes");
+
+    let switched = unsafe { library.get::<unsafe extern "system" fn() -> u32>(b"FMStudioTestOffThreadPower") };
+    assert_eq!(unsafe { switched.expect("the test effect counts mains changes")() }, 0);
+    assert_eq!(run(&mut fx, &input, 100)[0], gained(&input[0], 0.25));
+}
+
+#[test]
 fn an_effect_without_an_editor_says_so() {
     let dir = Dir::new("editor");
     let (_fx, mut control) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
