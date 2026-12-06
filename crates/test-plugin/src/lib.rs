@@ -86,13 +86,14 @@ enum Kind {
     Double,
     Windowed,
     Sidechain,
+    Settling,
 }
 
 const fn class(tag: u32) -> TUID {
     uid(0x464D5374, 0x7564696F, 0x54657374, tag)
 }
 
-const COMPONENTS: [(TUID, Kind); 10] = [
+const COMPONENTS: [(TUID, Kind); 11] = [
     (class(0x46696C74), Kind::Filter),
     (class(0x4C696665), Kind::Lifecycle),
     (class(0x46697832), Kind::FixedStereo),
@@ -103,13 +104,14 @@ const COMPONENTS: [(TUID, Kind); 10] = [
     (class(0x44626C36), Kind::Double),
     (class(0x57696E64), Kind::Windowed),
     (class(0x53696465), Kind::Sidechain),
+    (class(0x5374746C), Kind::Settling),
 ];
 const SIDECHAIN: SpeakerArrangement = SpeakerArr::kMono;
 const AUX: SpeakerArrangement = SpeakerArr::kStereo;
 
 impl Kind {
     fn flexible(self) -> bool {
-        matches!(self, Kind::Filter | Kind::Lifecycle | Kind::Timed | Kind::Double | Kind::Windowed | Kind::Sidechain)
+        matches!(self, Kind::Filter | Kind::Lifecycle | Kind::Timed | Kind::Double | Kind::Windowed | Kind::Sidechain | Kind::Settling)
     }
 
     fn layout(self) -> (Option<SpeakerArrangement>, SpeakerArrangement) {
@@ -134,6 +136,7 @@ struct Filter {
     kind: Kind,
     amount: Cell<f64>,
     latency: Cell<u32>,
+    applied_latency: Cell<u32>,
     input: Cell<Option<SpeakerArrangement>>,
     output: Cell<SpeakerArrangement>,
     memory: [Cell<f32>; 2],
@@ -151,6 +154,7 @@ impl Filter {
             kind,
             amount: Cell::new(DEFAULT_AMOUNT),
             latency: Cell::new(0),
+            applied_latency: Cell::new(0),
             input: Cell::new(input),
             output: Cell::new(output),
             memory: [Cell::new(0.0), Cell::new(0.0)],
@@ -300,7 +304,10 @@ impl IComponentTrait for Filter {
         kResultOk
     }
 
-    unsafe fn setActive(&self, _state: TBool) -> tresult {
+    unsafe fn setActive(&self, state: TBool) -> tresult {
+        if state != 0 {
+            self.applied_latency.set(self.latency.get());
+        }
         kResultOk
     }
 
@@ -361,7 +368,7 @@ impl IAudioProcessorTrait for Filter {
     }
 
     unsafe fn getLatencySamples(&self) -> u32 {
-        self.latency.get()
+        if self.kind == Kind::Settling { self.applied_latency.get() } else { self.latency.get() }
     }
 
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {

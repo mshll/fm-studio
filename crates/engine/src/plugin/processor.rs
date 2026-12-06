@@ -40,9 +40,18 @@ impl Feed {
     fn claim(&self) -> Option<Claimed<'_>> {
         self.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok().then_some(Claimed(self))
     }
+
+    pub(super) fn wait(&self) -> Claimed<'_> {
+        loop {
+            if let Some(claim) = self.claim() {
+                return claim;
+            }
+            std::thread::yield_now();
+        }
+    }
 }
 
-struct Claimed<'a>(&'a Feed);
+pub(super) struct Claimed<'a>(&'a Feed);
 
 impl Deref for Claimed<'_> {
     type Target = Inbox;
