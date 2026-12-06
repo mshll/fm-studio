@@ -489,6 +489,13 @@ impl Instance {
         self.latency.store(u64::from(unsafe { self.processor.getLatencySamples() }), Ordering::Relaxed);
     }
 
+    fn reported_latency(&self) -> u64 {
+        if self.handler.take_latency_changed() {
+            self.refresh_latency();
+        }
+        self.latency()
+    }
+
     fn state(&self) -> Result<PluginState, PluginError> {
         let component = Stream::new(Vec::new());
         if unsafe { self.component.getState(raw::<_, IBStream>(&component)) } != kResultOk {
@@ -697,7 +704,7 @@ impl PluginControl {
 
     pub fn latency(&self) -> u64 {
         match &*self.kind {
-            ControlKind::Vst3(c) => c.instance.latency(),
+            ControlKind::Vst3(c) => c.instance.reported_latency(),
             ControlKind::Vst2(c) => c.latency(),
         }
     }

@@ -236,6 +236,26 @@ pub(crate) fn delayed_state(amount: f64, latency: u32) -> PluginState {
     state
 }
 
+pub(crate) fn report_latency(control: &PluginControl, latency: u32) {
+    let ControlKind::Vst3(vst3) = &*control.kind else { panic!("the test filter is a VST3 plugin") };
+    let stream = Stream::new(delayed_state(0.25, latency).component);
+    let handler = vst3.instance.handler.to_com_ptr::<IComponentHandler>().expect("a component handler");
+    unsafe {
+        vst3.instance.component.setState(raw::<_, IBStream>(&stream));
+        handler.restartComponent(RestartFlags_::kLatencyChanged);
+    }
+}
+
+#[test]
+fn a_latency_change_the_plugin_reports_reaches_the_control() {
+    let dir = Dir::new("restart-latency");
+    let (_fx, control) = load(&install(&dir.0), 2).split();
+
+    report_latency(&control, 64);
+
+    assert_eq!(control.latency(), 64);
+}
+
 #[test]
 fn restoring_a_state_updates_the_latency() {
     let dir = Dir::new("latency");
