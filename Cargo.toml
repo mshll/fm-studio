@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/app", "crates/native", "crates/test-plugin"]
+members = ["crates/engine", "crates/app", "crates/native", "crates/test-plugin", "crates/test-vst2"]
 
 [workspace.package]
 edition = "2024"

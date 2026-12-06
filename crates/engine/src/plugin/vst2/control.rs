@@ -1,0 +1,138 @@
+use super::super::window::{Guest, Window, resize_client};
+use super::super::{PluginError, PluginInfo, PluginState, Waker, state_error};
+use super::abi::{flag, op};
+use super::processor::Instance;
+use super::state::{Saved, decode, encode};
+use std::ptr;
+use std::sync::Arc;
+
+const EDITOR_SIZE: (i32, i32) = (400, 300);
+const SCALE_REQUEST: (i32, isize) = (i32::from_be_bytes(*b"PreS"), i32::from_be_bytes(*b"AeCs") as isize);
+
+struct View {
+    instance: Arc<Instance>,
+}
+
+impl Guest for View {
+    fn resized(&self, _width: i32, _height: i32) {}
+
+    fn tick(&self) {
+        self.instance.effect.call(op::EDITOR_IDLE);
+    }
+
+    fn closing(&self) {
+        self.instance.effect.call(op::EDITOR_CLOSE);
+        self.instance.effect.shared().set_window(ptr::null_mut());
+    }
+}
+
+pub(in super::super) struct Control {
+    // WARNING: `editor` must drop before `instance` so the plugin closes its window while the effect is open.
+    editor: Option<Window>,
+    instance: Arc<Instance>,
+}
+
+impl Control {
+    pub(super) fn new(instance: Arc<Instance>) -> Control {
+        Control { editor: None, instance }
+    }
+
+    pub(in super::super) fn info(&self) -> &PluginInfo {
+        &self.instance.info
+    }
+
+    pub(in super::super) fn latency(&self) -> u64 {
+        self.instance.effect.shared().latency()
+    }
+
+    pub(in super::super) fn state(&mut self) -> Result<PluginState, PluginError> {
+        let effect = &self.instance.effect;
+        let saved = if effect.has(flag::CHUNKS) {
+            Saved::Chunk(effect.chunk().ok_or_else(|| state_error("read"))?)
+        } else {
+            Saved::Parameters {
+                program: effect.program(),
+                values: (0..effect.parameters()).map(|i| effect.parameter(i)).collect(),
+            }
+        };
+        Ok(PluginState { component: encode(&saved), controller: Vec::new() })
+    }
+
+    pub(in super::super) fn set_state(&mut self, state: &PluginState) -> Result<(), PluginError> {
+        if state.component.is_empty() {
+            return Ok(());
+        }
+        let saved = decode(&state.component).ok_or_else(|| state_error("restored (they are damaged)"))?;
+        let effect = &self.instance.effect;
+        match saved {
+            Saved::Chunk(chunk) if effect.has(flag::CHUNKS) => {
+                let _claim = self.instance.wait();
+                effect.set_chunk(&chunk);
+            }
+            Saved::Chunk(_) => return Err(state_error("restored (they belong to another version of the plugin)")),
+            Saved::Parameters { program, values } => {
+                let _claim = self.instance.wait();
+                if (0..effect.programs()).contains(&program) {
+                    effect.set_program(program);
+                }
+                for (index, value) in (0..effect.parameters()).zip(values) {
+                    effect.set_parameter(index, value);
+                }
+            }
+        }
+        effect.shared().refresh_latency(effect.raw());
+        Ok(())
+    }
+
+    pub(in super::super) fn set_parameter(&mut self, id: u32, normalized: f64) {
+        let effect = &self.instance.effect;
+        if let Ok(index) = i32::try_from(id)
+            && index < effect.parameters()
+        {
+            effect.set_parameter(index, normalized as f32);
+        }
+    }
+
+    pub(in super::super) fn take_edited(&self) -> bool {
+        self.instance.effect.shared().take_edited()
+    }
+
+    pub(in super::super) fn set_edit_waker(&mut self, wake: Waker) {
+        self.instance.effect.shared().set_waker(wake);
+    }
+
+    pub(in super::super) fn has_editor(&self) -> bool {
+        self.instance.effect.has(flag::EDITOR)
+    }
+
+    pub(in super::super) fn open_editor(&mut self, title: &str) -> Result<(), PluginError> {
+        if self.editor_open() {
+            return Ok(());
+        }
+        if !self.has_editor() {
+            return Err(PluginError::NoEditor);
+        }
+        let effect = &self.instance.effect;
+        let size = effect.editor_size().unwrap_or(EDITOR_SIZE);
+        let window = Window::create(title, size.0, size.1, false, Box::new(View { instance: self.instance.clone() }))?;
+        effect.shared().set_window(window.hwnd());
+        effect.dispatch(op::VENDOR_SPECIFIC, SCALE_REQUEST.0, SCALE_REQUEST.1, ptr::null_mut(), window.scale() as f32);
+        effect.dispatch(op::EDITOR_OPEN, 0, 0, window.hwnd(), 0.0);
+        if let Some((width, height)) = effect.editor_size().filter(|&opened| opened != size)
+            && !resize_client(window.hwnd(), width, height)
+        {
+            log::warn!("{}: the plugin window could not take the size the plugin asked for", self.instance.info.name);
+        }
+        window.show();
+        self.editor = Some(window);
+        Ok(())
+    }
+
+    pub(in super::super) fn close_editor(&mut self) {
+        self.editor = None;
+    }
+
+    pub(in super::super) fn editor_open(&self) -> bool {
+        self.editor.as_ref().is_some_and(Window::is_open)
+    }
+}
