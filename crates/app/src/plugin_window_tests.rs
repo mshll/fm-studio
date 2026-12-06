@@ -187,6 +187,7 @@ fn a_failed_save_is_shown_and_keeps_the_typed_name() {
     let blocked = temp("failed-save-data").join("a file");
     std::fs::write(&blocked, b"x").expect("write");
     s.data_dir = Some(blocked);
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
     start_naming(&mut s, slot);
     naming(&mut s, slot).text = "Warm".into();
 
@@ -200,6 +201,7 @@ fn a_failed_save_is_shown_and_keeps_the_typed_name() {
 fn a_saved_preset_leaves_naming() {
     let (mut s, slot) = loaded("saved");
     s.data_dir = Some(temp("saved-data"));
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
     start_naming(&mut s, slot);
     naming(&mut s, slot).text = "Warm".into();
 
