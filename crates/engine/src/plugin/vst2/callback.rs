@@ -15,7 +15,14 @@ const CAN_DO: [&[u8]; 2] = [b"sizeWindow", b"sendVstTimeInfo"];
 
 thread_local! {
     static ENTERING: Cell<*const Shared> = const { Cell::new(ptr::null()) };
-    static PROCESSING: Cell<bool> = const { Cell::new(false) };
+    static QUIET: Cell<Quiet> = const { Cell::new(Quiet::No) };
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Quiet {
+    No,
+    Processing,
+    Restoring,
 }
 
 pub(super) struct Shared {
@@ -110,9 +117,13 @@ impl Shared {
     }
 
     fn mark_edited(&self) {
-        self.edited.store(true, Ordering::Release);
-        if PROCESSING.get() {
-            return;
+        match QUIET.get() {
+            Quiet::Restoring => return,
+            Quiet::Processing => {
+                self.edited.store(true, Ordering::Release);
+                return;
+            }
+            Quiet::No => self.edited.store(true, Ordering::Release),
         }
         let wake = match self.waker.lock() {
             Ok(waker) => waker.clone(),
@@ -150,11 +161,19 @@ impl Shared {
     }
 }
 
-pub(super) fn processing<T>(call: impl FnOnce() -> T) -> T {
-    PROCESSING.set(true);
+fn quietly<T>(quiet: Quiet, call: impl FnOnce() -> T) -> T {
+    let outer = QUIET.replace(quiet);
     let result = call();
-    PROCESSING.set(false);
+    QUIET.set(outer);
     result
+}
+
+pub(super) fn processing<T>(call: impl FnOnce() -> T) -> T {
+    quietly(Quiet::Processing, call)
+}
+
+pub(super) fn restoring<T>(call: impl FnOnce() -> T) -> T {
+    quietly(Quiet::Restoring, call)
 }
 
 pub(super) unsafe extern "C" fn callback(

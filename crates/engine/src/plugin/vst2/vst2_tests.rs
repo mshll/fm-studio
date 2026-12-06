@@ -179,6 +179,7 @@ fn a_chunk_state_moves_to_a_second_instance() {
     second.set_state(&state).expect("state restores");
 
     assert!(state.controller.is_empty());
+    assert!(!second.take_edited());
     assert_eq!(second.state(), Ok(state));
     let input = signal(2, 300);
     assert_eq!(run(&mut b, &input, 100)[0], gained(&input[0], 0.6));
