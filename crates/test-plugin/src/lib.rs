@@ -85,13 +85,14 @@ enum Kind {
     Timed,
     Double,
     Windowed,
+    Sidechain,
 }
 
 const fn class(tag: u32) -> TUID {
     uid(0x464D5374, 0x7564696F, 0x54657374, tag)
 }
 
-const COMPONENTS: [(TUID, Kind); 9] = [
+const COMPONENTS: [(TUID, Kind); 10] = [
     (class(0x46696C74), Kind::Filter),
     (class(0x4C696665), Kind::Lifecycle),
     (class(0x46697832), Kind::FixedStereo),
@@ -101,11 +102,14 @@ const COMPONENTS: [(TUID, Kind); 9] = [
     (class(0x43747874), Kind::Timed),
     (class(0x44626C36), Kind::Double),
     (class(0x57696E64), Kind::Windowed),
+    (class(0x53696465), Kind::Sidechain),
 ];
+const SIDECHAIN: SpeakerArrangement = SpeakerArr::kMono;
+const AUX: SpeakerArrangement = SpeakerArr::kStereo;
 
 impl Kind {
     fn flexible(self) -> bool {
-        matches!(self, Kind::Filter | Kind::Lifecycle | Kind::Timed | Kind::Double | Kind::Windowed)
+        matches!(self, Kind::Filter | Kind::Lifecycle | Kind::Timed | Kind::Double | Kind::Windowed | Kind::Sidechain)
     }
 
     fn layout(self) -> (Option<SpeakerArrangement>, SpeakerArrangement) {
@@ -115,6 +119,10 @@ impl Kind {
             Kind::NoInput => (None, SpeakerArr::kStereo),
             _ => (Some(SpeakerArr::kStereo), SpeakerArr::kStereo),
         }
+    }
+
+    fn buses(self) -> i32 {
+        if self == Kind::Sidechain { 2 } else { 1 }
     }
 
     fn sample_size(self) -> SymbolicSampleSizes {
@@ -150,8 +158,14 @@ impl Filter {
         }
     }
 
-    fn arrangement(&self, dir: BusDirection) -> Option<SpeakerArrangement> {
-        if is(dir, BusDirections_::kInput) { self.input.get() } else { Some(self.output.get()) }
+    fn arrangement(&self, dir: BusDirection, index: i32) -> Option<SpeakerArrangement> {
+        let input = is(dir, BusDirections_::kInput);
+        match index {
+            0 if input => self.input.get(),
+            0 => Some(self.output.get()),
+            1 if self.kind.buses() == 2 => Some(if input { SIDECHAIN } else { AUX }),
+            _ => None,
+        }
     }
 
     fn accepts(&self, input: SpeakerArrangement, output: SpeakerArrangement) -> bool {
@@ -173,6 +187,31 @@ impl Filter {
             && context.timeSigNumerator > 0
             && !data.outputEvents.is_null()
             && events.is_some_and(|e| unsafe { e.getEventCount() } == 0)
+    }
+
+    unsafe fn aux_bus(buses: *mut AudioBusBuffers, count: i32, arrangement: SpeakerArrangement, frames: usize) -> Option<Vec<*mut f32>> {
+        if count != 2 || buses.is_null() {
+            return None;
+        }
+        let bus = unsafe { &*buses.add(1) };
+        let channels = unsafe { bus.__field0.channelBuffers32 };
+        if bus.numChannels != width(arrangement) || channels.is_null() {
+            return None;
+        }
+        let lanes: Vec<*mut f32> = (0..bus.numChannels as usize).map(|c| unsafe { *channels.add(c) }).collect();
+        lanes.iter().all(|lane| !lane.is_null() && frames > 0).then_some(lanes)
+    }
+
+    unsafe fn aux_buses_usable(data: &ProcessData) -> bool {
+        let frames = data.numSamples as usize;
+        let sidechain = unsafe { Filter::aux_bus(data.inputs, data.numInputs, SIDECHAIN, frames) };
+        let aux = unsafe { Filter::aux_bus(data.outputs, data.numOutputs, AUX, frames) };
+        let (Some(sidechain), Some(aux)) = (sidechain, aux) else { return false };
+        let silent = sidechain.iter().all(|&lane| unsafe { std::slice::from_raw_parts(lane, frames) }.iter().all(|&x| x == 0.0));
+        for lane in sidechain.into_iter().chain(aux) {
+            unsafe { std::slice::from_raw_parts_mut(lane, frames) }.fill(1.0);
+        }
+        silent
     }
 
     unsafe fn process32(&self, data: &ProcessData, outputs: usize, silent: bool) {
@@ -235,12 +274,12 @@ impl IComponentTrait for Filter {
     }
 
     unsafe fn getBusCount(&self, media_type: MediaType, dir: BusDirection) -> i32 {
-        i32::from(is(media_type, MediaTypes_::kAudio) && self.arrangement(dir).is_some())
+        if is(media_type, MediaTypes_::kAudio) && self.arrangement(dir, 0).is_some() { self.kind.buses() } else { 0 }
     }
 
     unsafe fn getBusInfo(&self, media_type: MediaType, dir: BusDirection, index: i32, bus: *mut BusInfo) -> tresult {
-        let Some(arrangement) = self.arrangement(dir) else { return kInvalidArgument };
-        if !is(media_type, MediaTypes_::kAudio) || index != 0 {
+        let Some(arrangement) = self.arrangement(dir, index) else { return kInvalidArgument };
+        if !is(media_type, MediaTypes_::kAudio) {
             return kInvalidArgument;
         }
         let bus = unsafe { &mut *bus };
@@ -248,8 +287,8 @@ impl IComponentTrait for Filter {
         bus.direction = dir;
         bus.channelCount = width(arrangement);
         copy_wstring(if is(dir, BusDirections_::kInput) { "Input" } else { "Output" }, &mut bus.name);
-        bus.busType = BusTypes_::kMain as BusType;
-        bus.flags = BusInfo_::BusFlags_::kDefaultActive as uint32;
+        bus.busType = if index == 0 { BusTypes_::kMain } else { BusTypes_::kAux } as BusType;
+        bus.flags = if index == 0 { BusInfo_::BusFlags_::kDefaultActive as uint32 } else { 0 };
         kResultOk
     }
 
@@ -297,11 +336,13 @@ impl IAudioProcessorTrait for Filter {
         outputs: *mut SpeakerArrangement,
         num_outs: i32,
     ) -> tresult {
-        if num_ins != 1 || num_outs != 1 {
+        let buses = self.kind.buses();
+        if num_ins != buses || num_outs != buses {
             return kResultFalse;
         }
         let (input, output) = unsafe { (*inputs, *outputs) };
-        if !self.accepts(input, output) {
+        let aux = buses == 1 || unsafe { (*inputs.add(1), *outputs.add(1)) } == (SIDECHAIN, AUX);
+        if !aux || !self.accepts(input, output) {
             return kResultFalse;
         }
         self.input.set(Some(input));
@@ -310,10 +351,7 @@ impl IAudioProcessorTrait for Filter {
     }
 
     unsafe fn getBusArrangement(&self, dir: BusDirection, index: i32, arr: *mut SpeakerArrangement) -> tresult {
-        let Some(arrangement) = self.arrangement(dir) else { return kInvalidArgument };
-        if index != 0 {
-            return kInvalidArgument;
-        }
+        let Some(arrangement) = self.arrangement(dir, index) else { return kInvalidArgument };
         unsafe { *arr = arrangement };
         kResultOk
     }
@@ -360,6 +398,9 @@ impl IAudioProcessorTrait for Filter {
             return kInvalidArgument;
         }
         let outputs = unsafe { (*data.outputs).numChannels.clamp(0, 2) as usize };
+        if self.kind == Kind::Sidechain && !unsafe { Filter::aux_buses_usable(data) } {
+            return kResultFalse;
+        }
         if self.kind == Kind::Double {
             unsafe { self.process64(data, outputs) };
         } else {

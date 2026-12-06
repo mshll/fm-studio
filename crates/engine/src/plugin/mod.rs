@@ -304,6 +304,8 @@ struct Layout {
     outputs: usize,
     input_buses: usize,
     output_buses: usize,
+    aux_inputs: Vec<usize>,
+    aux_outputs: Vec<usize>,
 }
 
 struct Instance {
@@ -448,7 +450,15 @@ impl Instance {
                 logged("activateBus", unsafe { self.component.activateBus(audio, dir, i, u8::from(i == 0)) });
             }
         }
-        Ok(Layout { inputs, outputs, input_buses: ins as usize, output_buses: outs as usize })
+        let aux = |dir: BusDirection, count: i32| current(dir, count).into_iter().skip(1).map(width).collect();
+        Ok(Layout {
+            inputs,
+            outputs,
+            input_buses: ins as usize,
+            output_buses: outs as usize,
+            aux_inputs: aux(input, ins),
+            aux_outputs: aux(output, outs),
+        })
     }
 
     fn start(&mut self, mode: ProcessMode, rate: u32, max_block: usize) -> Result<(), PluginError> {
