@@ -248,7 +248,7 @@ fn keys_stay_with_the_preset_name_field_while_it_has_focus() {
 }
 
 #[test]
-fn a_window_whose_editor_went_away_attaches_again() {
+fn a_hosted_editor_that_is_no_longer_open_counts_as_lost() {
     let (mut s, slot) = loaded("lost");
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     assert!(!lost(&mut s, slot), "nothing was hosted yet");
