@@ -256,6 +256,14 @@ fn follow_editor(s: &mut State, slot: u64) {
 fn on_placement(s: &mut State, placement: WindowPlacement, tx: &mut Tx) -> bool {
     let Some(slot) = tx.window_key().and_then(slot_of) else { return false };
     let Some(w) = s.plugin_windows.get_mut(slot) else { return false };
+    if w.hosting
+        && w.scale != placement.scale
+        && let Some(handle) = w.handle.clone()
+    {
+        let parent = handle.with_raw_handle(|h| hwnd(h.as_raw())).ok().flatten();
+        host(s, slot, &handle, parent, placement.scale);
+        return false;
+    }
     w.scale = placement.scale;
     let (width, height) = placement.content_size;
     let offered = (width as i32, height as i32 - physical(HEADER_H, placement.scale));
