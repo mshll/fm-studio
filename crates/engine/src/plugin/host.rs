@@ -5,7 +5,7 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{Class, ComWrapper, Interface};
@@ -265,6 +265,7 @@ pub(super) struct Handler {
     edited: AtomicBool,
     latency_changed: AtomicBool,
     waker: Mutex<Option<Waker>>,
+    bypass: OnceLock<ParamID>,
 }
 
 impl Class for Handler {
@@ -279,7 +280,12 @@ impl Handler {
             edited: AtomicBool::new(false),
             latency_changed: AtomicBool::new(false),
             waker: Mutex::new(None),
+            bypass: OnceLock::new(),
         }
+    }
+
+    pub(super) fn keep_bypass(&self, id: ParamID) {
+        self.bypass.get_or_init(|| id);
     }
 
     fn outbox(&self) -> std::sync::MutexGuard<'_, Outbox> {
@@ -363,7 +369,9 @@ impl IComponentHandlerTrait for Handler {
 
     unsafe fn performEdit(&self, id: ParamID, value_normalized: ParamValue) -> tresult {
         guard(kInternalError, || {
-            self.push(id, value_normalized);
+            if self.bypass.get() != Some(&id) {
+                self.push(id, value_normalized);
+            }
             kResultOk
         })
     }

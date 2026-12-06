@@ -751,6 +751,24 @@ fn bypass_passes_the_input_through_unchanged_without_marking_an_edit() {
 }
 
 #[test]
+fn a_bypass_the_plugin_window_sets_never_reaches_the_processor() {
+    let dir = Dir::new("window-bypass");
+    let plugin = load(&install(&dir.0), 2);
+    let (mut fx, mut control) = plugin.split();
+    let ControlKind::Vst3(vst3) = &*control.kind else { panic!("the test filter is a VST3 plugin") };
+    let handler = vst3.instance.handler.to_com_ptr::<IComponentHandler>().unwrap();
+    let input = signal(2, 600);
+
+    unsafe { handler.performEdit(1, 1.0) };
+    assert_eq!(control.state(), Ok(amount_state(0.25)));
+    assert_eq!(run(&mut fx, &input, 100)[0], filtered(&input[0], 0.25));
+    fx.set_bypass(true);
+    unsafe { handler.performEdit(1, 0.0) };
+
+    assert_eq!(run(&mut fx, &input, 100), input);
+}
+
+#[test]
 fn each_factory_preset_changes_the_output_and_marks_an_edit() {
     let dir = Dir::new("factory");
     let plugin = load(&install(&dir.0), 2);

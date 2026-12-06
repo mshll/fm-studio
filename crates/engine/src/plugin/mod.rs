@@ -667,6 +667,9 @@ fn load_vst3(
     let layout = instance.arrange(channels)?;
     instance.start(mode, rate, max_block)?;
     let special = presets::Special::scan(instance.controller.as_ref());
+    if let Some(id) = special.bypass {
+        instance.handler.keep_bypass(id);
+    }
     let instance = Arc::new(instance);
     let processor = Vst3Processor::new(instance.clone(), &layout, special.bypass, rate, channels, max_block);
     Ok((processor, Vst3Control { editor: None, special, bypassed: None, instance }))
