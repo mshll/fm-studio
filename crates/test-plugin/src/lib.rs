@@ -184,7 +184,7 @@ impl Filter {
         let Some(context) = (unsafe { data.processContext.as_ref() }) else { return false };
         let needed = (ProcessContext_::StatesAndFlags_::kPlaying
             | ProcessContext_::StatesAndFlags_::kTempoValid
-            | ProcessContext_::StatesAndFlags_::kTimeSigValid) as u32;
+            | ProcessContext_::StatesAndFlags_::kTimeSigValid) as uint32;
         let events = unsafe { ComRef::from_raw(data.inputEvents) };
         context.state & needed == needed
             && context.tempo > 0.0
