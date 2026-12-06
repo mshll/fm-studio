@@ -5,7 +5,7 @@ use crate::favorites::{self, Draft};
 use crate::{multi, plugins, sheet_view};
 use fm_studio_engine::{
     AudioHost, BatchProgress, BatchReport, BatchSettings, Chain, DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings,
-    LoudnessPreset, LoudnessTarget, Mp3Mode, NoisePrint, Session, Span, WavFormat, export, run_batch,
+    LoudnessPreset, LoudnessTarget, Mp3Mode, NoisePrint, Session, Span, WavFormat, default_plugin_dirs, export, run_batch,
 };
 use rune::{El, FileDialogOptions, Key, KeyEvent, Tx};
 use std::io;
@@ -251,6 +251,7 @@ pub struct Sheets {
     pub extra: Param,
     pub host: AudioHost,
     pub hosts: Vec<AudioHost>,
+    pub folders: Option<Vec<PathBuf>>,
     pub exporting: Option<Exporting>,
 }
 
@@ -265,6 +266,7 @@ impl Default for Sheets {
             extra: Param::new("Move takes earlier", "ms", (-1000.0, 1000.0, 1.0), 0, 0.0),
             host: AudioHost::System,
             hosts: Vec::new(),
+            folders: None,
             exporting: None,
         }
     }
@@ -290,6 +292,34 @@ impl Sheets {
             Some(Open::Favorites) => &mut self.favorite.steps,
             _ => &mut self.batch.steps,
         }
+    }
+
+    pub fn plugin_folders(&self) -> Vec<PathBuf> {
+        self.folders.clone().unwrap_or_else(default_plugin_dirs)
+    }
+
+    pub fn add_plugin_folder(&mut self, dir: PathBuf) {
+        let mut folders = self.plugin_folders();
+        if !folders.contains(&dir) {
+            folders.push(dir);
+        }
+        self.stage_folders(folders);
+    }
+
+    pub fn remove_plugin_folder(&mut self, i: usize) {
+        let mut folders = self.plugin_folders();
+        if i < folders.len() {
+            folders.remove(i);
+        }
+        self.stage_folders(folders);
+    }
+
+    pub fn default_plugin_folders(&mut self) {
+        self.folders = None;
+    }
+
+    fn stage_folders(&mut self, folders: Vec<PathBuf>) {
+        self.folders = Some(folders).filter(|f| *f != default_plugin_dirs());
     }
 
     pub fn field(&mut self, f: Field) -> &mut Param {
@@ -494,6 +524,7 @@ pub fn open_preferences(s: &mut State) {
     s.sheets.extra.set(extra as f32);
     s.sheets.host = s.audio_host();
     s.sheets.hosts = AudioHost::available();
+    s.sheets.folders = s.settings.plugin_folders.clone();
     open(s, Open::Preferences);
 }
 
@@ -506,6 +537,9 @@ pub fn confirm_preferences(s: &mut State) {
     s.set_latency_ms(ms);
     if s.sheets.host != s.audio_host() {
         s.set_audio_host(s.sheets.host);
+    }
+    if s.sheets.folders != s.settings.plugin_folders {
+        s.set_plugin_folders(s.sheets.folders.clone());
     }
     close(s);
 }
@@ -610,6 +644,15 @@ pub fn add_folder(tx: &mut Tx) {
         Ok(Some(dir)) => s.sheets.batch.add_folder(&dir),
         Ok(None) => {}
         Err(e) => s.sheets.batch.error = Some(format!("The file dialog failed: {e}")),
+    });
+}
+
+pub fn add_plugin_folder(tx: &mut Tx) {
+    let options = FileDialogOptions { title: "Add plugin folder".into(), ..FileDialogOptions::default() };
+    tx.open_folder(options, |s: &mut State, picked, _| match picked {
+        Ok(Some(dir)) => s.sheets.add_plugin_folder(dir),
+        Ok(None) => {}
+        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
     });
 }
 

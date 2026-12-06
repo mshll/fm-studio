@@ -481,6 +481,12 @@ impl State {
         self.save_settings();
     }
 
+    pub fn set_plugin_folders(&mut self, folders: Option<Vec<PathBuf>>) {
+        self.settings.plugin_folders = folders;
+        self.save_settings();
+        plugins::scan(self, false);
+    }
+
     fn save_settings(&mut self) {
         let Some(dir) = &self.data_dir else { return };
         if let Err(e) = self.settings.save(dir) {
