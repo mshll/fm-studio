@@ -155,7 +155,7 @@ impl Plugins {
         };
         if stored.version == CACHE_VERSION {
             self.entries = stored.bundles;
-        } else {
+        } else if !stored.bundles.is_empty() {
             log::info!("plugins: {} is from an older FM Studio; scanning again", path.display());
         }
         self.blocked = stored.blocked;
