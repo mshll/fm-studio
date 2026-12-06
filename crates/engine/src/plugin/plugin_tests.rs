@@ -34,6 +34,10 @@ static ALLOCATOR: Counting = Counting;
 const RATE: u32 = 48_000;
 const MAX_BLOCK: usize = 256;
 const LIFECYCLE: &str = "464D53747564696F546573744C696665";
+const FIXED_STEREO: &str = "464D53747564696F5465737446697832";
+const MONO_ONLY: &str = "464D53747564696F546573744D6F6E6F";
+const MONO_TO_STEREO: &str = "464D53747564696F546573744D325374";
+const NO_INPUT: &str = "464D53747564696F546573744E6F496E";
 
 struct Probe(libloading::Library);
 
@@ -361,6 +365,37 @@ fn instances_never_start_or_stop_at_the_same_time() {
     assert_eq!(probe.overlaps(), 0);
 }
 
+fn heard_in_mono(input: &[Vec<f32>]) -> Vec<f32> {
+    match input {
+        [left, right] => left.iter().zip(right).map(|(l, r)| (l + r) * 0.5).collect(),
+        _ => input[0].clone(),
+    }
+}
+
+#[test]
+fn plugins_with_fixed_or_mismatched_widths_run_in_mono_and_stereo_sessions() {
+    let dir = Dir::new("widths");
+    let bundle = install(&dir.0);
+    for channels in [1, 2] {
+        let input = signal(channels, 600);
+        let cases = [
+            (FIXED_STEREO, input.clone()),
+            (MONO_ONLY, vec![heard_in_mono(&input); channels]),
+            (MONO_TO_STEREO, vec![heard_in_mono(&input); channels]),
+            (NO_INPUT, vec![vec![1.0; 600]; channels]),
+        ];
+        for (class, heard) in cases {
+            let plugin = Plugin::load(&bundle, class, ProcessMode::Offline, RATE, channels, MAX_BLOCK);
+            let (mut fx, _control) = plugin.unwrap_or_else(|e| panic!("{class} loads in {channels} channels: {e}")).split();
+
+            let output = run(&mut fx, &input, 100);
+
+            let expected: Vec<_> = heard.iter().map(|x| filtered(x, 0.25)).collect();
+            assert_eq!(output, expected, "{class} in {channels} channels");
+        }
+    }
+}
+
 #[test]
 fn teardown_releases_the_connection_and_controller_before_the_component_stops() {
     let dir = Dir::new("teardown");
@@ -387,19 +422,22 @@ fn a_plugin_without_a_window_refuses_to_open_one() {
 #[test]
 fn processing_does_not_allocate_on_the_calling_thread() {
     let dir = Dir::new("alloc");
-    let plugin = load(&install(&dir.0), 2);
-    let (mut fx, mut control) = plugin.split();
-    let mut planar = Planar::new(2, MAX_BLOCK);
-    control.set_parameter(0, 0.5);
+    let bundle = install(&dir.0);
+    for class in [CLASS_ID, MONO_ONLY, NO_INPUT] {
+        let plugin = Plugin::load(&bundle, class, ProcessMode::Offline, RATE, 2, MAX_BLOCK).expect("the test plugin loads");
+        let (mut fx, mut control) = plugin.split();
+        let mut planar = Planar::new(2, MAX_BLOCK);
+        control.set_parameter(0, 0.5);
 
-    let before = ALLOCATIONS.with(Cell::get);
-    for _ in 0..100 {
-        fx.process(&mut planar);
+        let before = ALLOCATIONS.with(Cell::get);
+        for _ in 0..100 {
+            fx.process(&mut planar);
+        }
+        fx.reset();
+        let after = ALLOCATIONS.with(Cell::get);
+
+        assert_eq!(after, before, "{class}");
     }
-    fx.reset();
-    let after = ALLOCATIONS.with(Cell::get);
-
-    assert_eq!(after, before);
 }
 
 #[test]

@@ -300,9 +300,10 @@ fn logged(step: &str, result: tresult) {
 }
 
 struct Layout {
-    channels: usize,
     inputs: usize,
     outputs: usize,
+    input_buses: usize,
+    output_buses: usize,
 }
 
 struct Instance {
@@ -422,30 +423,30 @@ impl Instance {
                 })
                 .collect()
         };
-        let accepts = |arrangement: SpeakerArrangement| {
+        let width = |arrangement: SpeakerArrangement| arrangement.count_ones() as usize;
+        let propose = |arrangement: SpeakerArrangement| {
             let mut ins_arr = current(input, ins);
             let mut outs_arr = current(output, outs);
             ins_arr.iter_mut().take(1).for_each(|a| *a = arrangement);
             outs_arr[0] = arrangement;
-            let result =
-                unsafe { self.processor.setBusArrangements(ins_arr.as_mut_ptr(), ins, outs_arr.as_mut_ptr(), outs) };
-            result == kResultTrue
-                && current(output, 1)[0] == arrangement
-                && current(input, ins.min(1)).iter().all(|&a| a == arrangement)
+            logged("setBusArrangements", unsafe {
+                self.processor.setBusArrangements(ins_arr.as_mut_ptr(), ins, outs_arr.as_mut_ptr(), outs)
+            });
+            let main_input = current(input, ins.min(1)).first().map_or(0, |&a| width(a));
+            (main_input, width(current(output, 1)[0]))
         };
-        let plugin_channels = if channels == 1 && accepts(SpeakerArr::kMono) {
-            1
-        } else if accepts(SpeakerArr::kStereo) {
-            2
-        } else {
-            return Err(setup("the effect works in neither mono nor stereo"));
-        };
+        let preferred = if channels == 1 { [SpeakerArr::kMono, SpeakerArr::kStereo] } else { [SpeakerArr::kStereo, SpeakerArr::kMono] };
+        let (inputs, outputs) = preferred
+            .into_iter()
+            .map(propose)
+            .find(|(_, outputs)| (1..=2).contains(outputs))
+            .ok_or_else(|| setup("the effect works in neither mono nor stereo"))?;
         for (dir, count) in [(input, ins), (output, outs)] {
             for i in 0..count {
                 logged("activateBus", unsafe { self.component.activateBus(audio, dir, i, u8::from(i == 0)) });
             }
         }
-        Ok(Layout { channels: plugin_channels, inputs: ins as usize, outputs: outs as usize })
+        Ok(Layout { inputs, outputs, input_buses: ins as usize, output_buses: outs as usize })
     }
 
     fn start(&mut self, mode: ProcessMode, rate: u32, max_block: usize) -> Result<(), PluginError> {

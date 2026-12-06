@@ -1,3 +1,4 @@
+use super::channels;
 use super::host::{Change, Changes, raw};
 use super::{Instance, Layout};
 use crate::{EffectSettings, Planar, RackEffect};
@@ -93,19 +94,18 @@ impl Instance {
 
 pub(super) struct Vst3Processor {
     inputs: Vec<Vec<f32>>,
-    mixdown: Vec<Vec<f32>>,
-    input_channels: [*mut f32; 2],
-    output_channels: [*mut f32; 2],
+    outputs: Vec<Vec<f32>>,
+    input_channels: Vec<*mut f32>,
+    output_channels: Vec<*mut f32>,
     input_buses: Vec<AudioBusBuffers>,
     output_buses: Vec<AudioBusBuffers>,
     context: ProcessContext,
     channels: usize,
-    plugin_channels: usize,
     max_block: usize,
     instance: Arc<Instance>,
 }
 
-// SAFETY: the raw pointers point into this value's own buffers or the block being processed, and VST3 allows the audio processor on a thread other than the one that loaded it.
+// SAFETY: the raw pointers point into this value's own buffers, and VST3 allows the audio processor on a thread other than the one that loaded it.
 unsafe impl Send for Vst3Processor {}
 
 fn buses(count: usize) -> Vec<AudioBusBuffers> {
@@ -115,6 +115,16 @@ fn buses(count: usize) -> Vec<AudioBusBuffers> {
         __field0: AudioBusBuffers__type0 { channelBuffers32: ptr::null_mut() },
     };
     vec![empty; count]
+}
+
+fn point(pointers: &mut [*mut f32], buffers: &mut [Vec<f32>], bus: Option<&mut AudioBusBuffers>) {
+    for (pointer, buffer) in pointers.iter_mut().zip(buffers.iter_mut()) {
+        *pointer = buffer.as_mut_ptr();
+    }
+    if let Some(bus) = bus {
+        bus.numChannels = buffers.len() as i32;
+        bus.__field0.channelBuffers32 = pointers.as_mut_ptr();
+    }
 }
 
 impl Vst3Processor {
@@ -128,17 +138,15 @@ impl Vst3Processor {
         // SAFETY: ProcessContext is a plain C struct of numbers; all zero is a valid "nothing known" context.
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
         context.sampleRate = f64::from(rate);
-        let mixdown = if layout.channels > channels { vec![vec![0.0; max_block]; layout.channels] } else { Vec::new() };
         Vst3Processor {
-            inputs: vec![vec![0.0; max_block]; if layout.inputs > 0 { layout.channels } else { 0 }],
-            mixdown,
-            input_channels: [ptr::null_mut(); 2],
-            output_channels: [ptr::null_mut(); 2],
-            input_buses: buses(layout.inputs),
-            output_buses: buses(layout.outputs),
+            inputs: vec![vec![0.0; max_block]; layout.inputs],
+            outputs: vec![vec![0.0; max_block]; layout.outputs],
+            input_channels: vec![ptr::null_mut(); layout.inputs],
+            output_channels: vec![ptr::null_mut(); layout.outputs],
+            input_buses: buses(layout.input_buses),
+            output_buses: buses(layout.output_buses),
             context,
             channels,
-            plugin_channels: layout.channels,
             max_block,
             instance,
         }
@@ -149,29 +157,9 @@ impl Vst3Processor {
         let Some(mut inbox) = self.instance.feed.claim() else { return };
         let Inbox { consumer, changes, outgoing } = &mut *inbox;
         changes.drain(consumer, self.instance.handler.epoch());
-        let last = self.channels - 1;
-        for (c, input) in self.inputs.iter_mut().enumerate() {
-            input[..frames].copy_from_slice(&block.channel(c.min(last))[start..start + frames]);
-            self.input_channels[c] = input.as_mut_ptr();
-        }
-        if self.mixdown.is_empty() {
-            for c in 0..self.plugin_channels {
-                self.output_channels[c] = block.channel_mut(c)[start..].as_mut_ptr();
-            }
-        } else {
-            for (c, out) in self.mixdown.iter_mut().enumerate() {
-                self.output_channels[c] = out.as_mut_ptr();
-            }
-        }
-        let channels = self.plugin_channels as i32;
-        if let Some(bus) = self.input_buses.first_mut() {
-            bus.numChannels = channels;
-            bus.__field0.channelBuffers32 = self.input_channels.as_mut_ptr();
-        }
-        if let Some(bus) = self.output_buses.first_mut() {
-            bus.numChannels = channels;
-            bus.__field0.channelBuffers32 = self.output_channels.as_mut_ptr();
-        }
+        channels::feed(block, start, frames, &mut self.inputs);
+        point(&mut self.input_channels, &mut self.inputs, self.input_buses.first_mut());
+        point(&mut self.output_channels, &mut self.outputs, self.output_buses.first_mut());
         let mut data = ProcessData {
             processMode: self.instance.mode,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
@@ -193,11 +181,7 @@ impl Vst3Processor {
         drop(inbox);
         self.context.projectTimeSamples += frames as i64;
         self.context.continousTimeSamples += frames as i64;
-        if let [left, right] = &self.mixdown[..] {
-            for (out, (l, r)) in block.channel_mut(0)[start..start + frames].iter_mut().zip(left.iter().zip(right)) {
-                *out = (l + r) * 0.5;
-            }
-        }
+        channels::drain(&self.outputs, frames, block, start);
     }
 }
 
