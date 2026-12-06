@@ -47,7 +47,7 @@ struct Probe(libloading::Library);
 
 impl Probe {
     fn open(bundle: &Path) -> Probe {
-        Probe(unsafe { libloading::Library::new(module::binary(bundle)) }.expect("the test plugin opens"))
+        Probe(unsafe { libloading::Library::new(module::binary(bundle).expect("the test plugin has a binary")) }.expect("the test plugin opens"))
     }
 
     fn overlaps(&self) -> u32 {
@@ -169,6 +169,17 @@ fn a_bundle_name_with_dots_loads() {
     let bundle = install_as(&dir.0, "Test Filter 1.5");
 
     let plugin = Plugin::load(&bundle, CLASS_ID, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
+
+    assert_eq!(plugin.map(|p| p.info().name.clone()).ok(), Some("FM Studio Test Filter".into()));
+}
+
+#[test]
+fn a_renamed_bundle_loads() {
+    let dir = Dir::new("renamed");
+    let renamed = dir.0.join("Renamed.vst3");
+    fs::rename(install_as(&dir.0, "Original"), &renamed).expect("bundle renamed");
+
+    let plugin = Plugin::load(&renamed, CLASS_ID, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
 
     assert_eq!(plugin.map(|p| p.info().name.clone()).ok(), Some("FM Studio Test Filter".into()));
 }
