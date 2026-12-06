@@ -241,3 +241,31 @@ fn typing_a_preset_name_counts_as_typing() {
 
     assert!(crate::keys::typing(&s));
 }
+
+#[test]
+fn a_window_whose_editor_went_away_attaches_again() {
+    let (mut s, slot) = loaded("lost");
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    assert!(!lost(&mut s, slot), "nothing was hosted yet");
+
+    if let Some(w) = s.plugin_windows.get_mut(slot) {
+        w.attached = true;
+        w.hosting = true;
+    }
+
+    assert!(!control(&mut s, slot).expect("live").editor_open());
+    assert!(lost(&mut s, slot));
+}
+
+#[test]
+fn reopening_from_the_rack_attaches_a_window_without_an_open_editor_again() {
+    let (mut s, slot) = loaded("reopen");
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    if let Some(w) = s.plugin_windows.get_mut(slot) {
+        w.attached = true;
+    }
+
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+
+    assert!(s.plugin_windows.get(slot).is_some_and(|w| !w.attached));
+}

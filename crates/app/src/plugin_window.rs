@@ -47,6 +47,7 @@ struct Window {
     generation: u64,
     handle: Option<WindowHandle>,
     attached: bool,
+    hosting: bool,
     report: bool,
     scale: f64,
     editor: Option<(i32, i32)>,
@@ -74,9 +75,13 @@ impl Windows {
 }
 
 pub fn open(s: &mut State, slot: u64, title: String, report: bool) {
-    if let Some(w) = s.plugin_windows.get(slot) {
-        if let Some(handle) = &w.handle {
-            handle.focus();
+    if s.plugin_windows.get(slot).is_some() {
+        let open = control(s, slot).is_some_and(|c| c.editor_open());
+        if let Some(w) = s.plugin_windows.get_mut(slot) {
+            w.attached &= open;
+            if let Some(handle) = &w.handle {
+                handle.focus();
+            }
         }
         return;
     }
@@ -91,7 +96,7 @@ pub fn open(s: &mut State, slot: u64, title: String, report: bool) {
         .on_placement(on_placement);
     let handle = APP.with(|cell| cell.get().map(|app| app.open_shared_window(spec)));
     let generation = s.multi.generation();
-    s.plugin_windows.open.push(Window { slot, generation, handle, attached: false, report, scale: 1.0, editor: None, resizable: false, naming: None });
+    s.plugin_windows.open.push(Window { slot, generation, handle, attached: false, hosting: false, report, scale: 1.0, editor: None, resizable: false, naming: None });
 }
 
 pub fn poll(s: &mut State) -> bool {
@@ -168,34 +173,52 @@ fn hwnd(raw: RawWindowHandle) -> Option<isize> {
     }
 }
 
+fn lost(s: &mut State, slot: u64) -> bool {
+    s.plugin_windows.get(slot).is_some_and(|w| w.hosting) && control(s, slot).is_some_and(|c| !c.editor_open())
+}
+
 fn attach(s: &mut State, slot: u64) {
-    let Some(handle) = s.plugin_windows.get(slot).filter(|w| !w.attached).and_then(|w| w.handle.clone()) else { return };
+    let Some((first, handle)) = s.plugin_windows.get(slot).and_then(|w| Some((!w.attached, w.handle.clone()?))) else { return };
+    if !first && !lost(s, slot) {
+        return;
+    }
     let (Some(scale), Ok(parent)) = (handle.scale(), handle.with_raw_handle(|h| hwnd(h.as_raw()))) else { return };
-    if let Some(parent) = parent
+    if first
+        && let Some(parent) = parent
         && !fm_studio_native::set_caption_colors(parent, theme::GROUND_SRGB, theme::INK_SRGB)
     {
         log::debug!("plugin windows: the title bar colours were not applied");
     }
-    let (editor, resizable) = parent.map_or((None, false), |parent| open_editor(s, slot, EditorParent { handle: parent, top: physical(HEADER_H, scale) }));
-    let Some(w) = s.plugin_windows.get_mut(slot) else { return };
-    w.attached = true;
-    w.scale = scale;
-    w.editor = editor;
-    w.resizable = resizable;
-    fit(w, &handle);
-    handle.show();
-    handle.focus();
+    host(s, slot, &handle, parent, scale);
+    if first {
+        handle.show();
+        handle.focus();
+    }
 }
 
-fn open_editor(s: &mut State, slot: u64, parent: EditorParent) -> (Option<(i32, i32)>, bool) {
-    let Some(control) = control(s, slot).filter(|c| c.has_editor()) else { return (None, false) };
+fn host(s: &mut State, slot: u64, handle: &WindowHandle, parent: Option<isize>, scale: f64) {
+    if let Some(control) = control(s, slot) {
+        control.close_editor();
+    }
+    let opened = parent.and_then(|parent| open_editor(s, slot, EditorParent { handle: parent, top: physical(HEADER_H, scale) }));
+    let Some(w) = s.plugin_windows.get_mut(slot) else { return };
+    w.attached = true;
+    w.hosting = opened.is_some();
+    w.scale = scale;
+    w.editor = opened.map(|(size, _)| size).filter(|&(w, h)| w > 0 && h > 0);
+    w.resizable = opened.is_some_and(|(_, resizable)| resizable);
+    fit(w, handle);
+}
+
+fn open_editor(s: &mut State, slot: u64, parent: EditorParent) -> Option<((i32, i32), bool)> {
+    let control = control(s, slot).filter(|c| c.has_editor())?;
     let (opened, resizable, info) = (control.open_editor(parent), control.editor_resizable(), control.info().clone());
     match opened {
-        Ok(size) => (Some(size).filter(|&(w, h)| w > 0 && h > 0), resizable),
+        Ok(size) => Some((size, resizable)),
         Err(e) => {
             let report = s.plugin_windows.get(slot).is_some_and(|w| w.report);
             plugins::opened(s, &info, e, report);
-            (None, false)
+            None
         }
     }
 }
