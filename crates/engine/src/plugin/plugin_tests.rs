@@ -719,6 +719,23 @@ fn closing_the_host_window_closes_the_plugin_window() {
 
 #[cfg(target_os = "windows")]
 #[test]
+fn reopening_after_the_host_window_closed_releases_the_old_view_first() {
+    let dir = Dir::new("editor-reopen");
+    let (_fx, mut control, probe) = windowed(&dir);
+    let closed = Parent::new();
+    control.open_editor(closed.at(0)).expect("the window opens");
+    closed.close();
+    let heard = probe.events().len();
+    let parent = Parent::new();
+
+    let reopened = control.open_editor(parent.at(0));
+
+    assert_eq!(reopened, Ok((360, 240)));
+    assert_eq!(probe.events()[heard..heard + 2], *b"vs");
+}
+
+#[cfg(target_os = "windows")]
+#[test]
 fn closing_the_plugin_window_leaves_the_host_window() {
     let dir = Dir::new("editor-close");
     let (_fx, mut control, _probe) = windowed(&dir);

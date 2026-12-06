@@ -887,6 +887,7 @@ impl Vst3Control {
         if let Some(size) = self.editor.as_ref().and_then(editor::Editor::size) {
             return Ok(size);
         }
+        self.editor = None;
         let controller = self.instance.controller.as_ref().ok_or(PluginError::NoEditor)?;
         let handler = self.instance.handler.clone();
         let (editor, size) = editor::Editor::open(controller, parent, Box::new(move || handler.wake()))?;
