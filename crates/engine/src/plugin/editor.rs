@@ -8,17 +8,15 @@ pub(super) use unsupported::{Editor, SUPPORTED};
 mod unsupported {
     use super::super::PluginError;
     use vst3::ComPtr;
-    use vst3::Steinberg::Vst::IEditController;
+    use vst3::Steinberg::Vst::{IEditController, IEditControllerTrait, ViewType};
 
     pub(in super::super) const SUPPORTED: bool = false;
 
     pub(in super::super) struct Editor;
 
     impl Editor {
-        pub(in super::super) fn open(
-            _controller: &ComPtr<IEditController>,
-            _title: &str,
-        ) -> Result<Editor, PluginError> {
+        pub(in super::super) fn open(controller: &ComPtr<IEditController>, _title: &str) -> Result<Editor, PluginError> {
+            unsafe { ComPtr::from_raw(controller.createView(ViewType::kEditor)) }.ok_or(PluginError::NoEditor)?;
             Err(PluginError::Editor("plugin windows are not supported on this system".into()))
         }
 
@@ -73,6 +71,9 @@ mod win32 {
 
     impl Guest for View {
         fn resized(&self, width: i32, height: i32) {
+            if !self.attached.get() {
+                return;
+            }
             let mut size = ViewRect { left: 0, top: 0, right: width, bottom: height };
             logged("onSize", unsafe { self.view.onSize(&mut size) });
         }
@@ -96,22 +97,27 @@ mod win32 {
         pub(in super::super) fn open(controller: &ComPtr<IEditController>, title: &str) -> Result<Editor, PluginError> {
             super::super::module::enter_com();
             let view = unsafe { ComPtr::from_raw(controller.createView(ViewType::kEditor)) }
-                .ok_or_else(|| window_error("the plugin has no window"))?;
+                .ok_or(PluginError::NoEditor)?;
             if unsafe { view.isPlatformTypeSupported(kPlatformTypeHWND) } != kResultTrue {
                 return Err(window_error("the plugin window does not support Windows"));
             }
             let mut size = ViewRect { left: 0, top: 0, right: 400, bottom: 300 };
-            if unsafe { view.getSize(&mut size) } != kResultOk {
-                log::debug!("plugin view gave no size, using {}x{}", size.right, size.bottom);
-            }
             let resizable = unsafe { view.canResize() } == kResultTrue;
             let frame = ComWrapper::new(Frame { hwnd: Cell::new(ptr::null_mut()) });
             let attached = Rc::new(Cell::new(false));
             let guest = View { view: view.clone(), frame: frame.clone(), attached: attached.clone() };
-            let window =
-                Window::create(title, size.right - size.left, size.bottom - size.top, resizable, Box::new(guest))?;
+            let window = Window::create(title, size.right, size.bottom, resizable, Box::new(guest))?;
             frame.hwnd.set(window.hwnd());
             logged("setFrame", unsafe { view.setFrame(raw::<_, IPlugFrame>(&frame)) });
+            if let Some(scaled) = view.cast::<IPlugViewContentScaleSupport>() {
+                logged("setContentScaleFactor", unsafe { scaled.setContentScaleFactor(window.scale() as f32) });
+            }
+            if unsafe { view.getSize(&mut size) } != kResultOk {
+                log::debug!("plugin view gave no size, using {}x{}", size.right, size.bottom);
+            }
+            if !resize_client(window.hwnd(), size.right - size.left, size.bottom - size.top) {
+                log::warn!("could not size the plugin window");
+            }
             if unsafe { view.attached(window.hwnd().cast(), kPlatformTypeHWND) } != kResultOk {
                 return Err(window_error("the plugin refused the window"));
             }

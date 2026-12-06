@@ -40,6 +40,8 @@ const MONO_TO_STEREO: &str = "464D53747564696F546573744D325374";
 const NO_INPUT: &str = "464D53747564696F546573744E6F496E";
 const TIMED: &str = "464D53747564696F5465737443747874";
 const DOUBLE: &str = "464D53747564696F5465737444626C36";
+#[cfg(target_os = "windows")]
+const WINDOWED: &str = "464D53747564696F5465737457696E64";
 
 struct Probe(libloading::Library);
 
@@ -472,8 +474,24 @@ fn a_plugin_without_a_window_refuses_to_open_one() {
 
     let opened = control.open_editor("Test Filter");
 
-    assert!(matches!(opened, Err(PluginError::Editor(_))));
+    assert_eq!(opened, Err(PluginError::NoEditor));
     assert!(!control.editor_open());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn a_plugin_window_learns_the_screen_scale_before_it_is_sized_and_attached() {
+    let dir = Dir::new("editor-scale");
+    let bundle = install(&dir.0);
+    let probe = Probe::open(&bundle);
+    let plugin = Plugin::load(&bundle, WINDOWED, ProcessMode::Realtime, RATE, 2, MAX_BLOCK);
+    let (_fx, mut control) = plugin.expect("the test plugin loads").split();
+
+    let opened = control.open_editor("Test Filter");
+
+    assert_eq!(opened, Ok(()));
+    assert!(control.editor_open());
+    assert_eq!(probe.events(), b"sga");
 }
 
 #[test]
