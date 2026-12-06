@@ -584,7 +584,7 @@ impl Plugin {
         let (processor, control) = match PluginFormat::of(bundle) {
             PluginFormat::Vst3 => {
                 let (processor, control) = load_vst3(bundle, class_id, mode, rate, channels, max_block)?;
-                (ProcessorKind::Vst3(processor), ControlKind::Vst3(control))
+                (ProcessorKind::Vst3(Box::new(processor)), ControlKind::Vst3(control))
             }
             PluginFormat::Vst2 => {
                 let (processor, control) = vst2::load(bundle, class_id, mode, rate, channels, max_block)?;
@@ -635,7 +635,7 @@ fn load_vst3(
 }
 
 enum ProcessorKind {
-    Vst3(Vst3Processor),
+    Vst3(Box<Vst3Processor>),
     Vst2(vst2::Processor),
 }
 
