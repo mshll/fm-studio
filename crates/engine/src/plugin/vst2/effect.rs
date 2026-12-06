@@ -3,6 +3,7 @@ use super::super::{PluginError, PluginInfo};
 use super::abi::{AEffect, Entry, MAGIC, Process, ProcessWide, Rect, category, flag, op};
 use super::callback::{Shared, callback};
 use libloading::Library;
+use libloading::os::windows::{self, LOAD_WITH_ALTERED_SEARCH_PATH};
 use std::ffi::c_void;
 use std::path::Path;
 use std::ptr;
@@ -56,8 +57,11 @@ impl Effect {
         if !path.exists() {
             return Err(PluginError::Missing(path.to_path_buf()));
         }
-        // SAFETY: loading runs the library's start-up code, which is what loading a plugin means.
-        let library = unsafe { Library::new(path) }.map_err(load_error)?;
+        let path = std::path::absolute(path).map_err(load_error)?;
+        // SAFETY: loading runs the library's start-up code, which is what loading a plugin means; the altered search path lets it find DLLs beside it.
+        let library = Library::from(
+            unsafe { windows::Library::load_with_flags(&path, LOAD_WITH_ALTERED_SEARCH_PATH) }.map_err(load_error)?,
+        );
         // SAFETY: both names are the VST2 entry, which takes the host callback and returns the effect.
         let entry = unsafe { library.get::<Entry>(b"VSTPluginMain").or_else(|_| library.get::<Entry>(b"main")) }
             .map(|entry| *entry)
