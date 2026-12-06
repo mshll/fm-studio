@@ -497,3 +497,96 @@ fn a_reset_jumps_a_bypass_toggle_to_its_end() {
     want.extend_from_slice(&input[..input.len() - 336 * 2]);
     assert_eq!(bits(&got), bits(&want));
 }
+
+fn switch_rack(bypass: bool) -> (Rack, LiveRack, Arc<AtomicUsize>) {
+    let rack = one_slot(EffectSettings::of(EffectKind::Plugin), bypass);
+    let flips = Arc::new(AtomicUsize::new(0));
+    let live = plugged(&rack, Box::new(Switch { bypassed: false, flips: flips.clone() }));
+    (rack, live, flips)
+}
+
+fn noise() -> Vec<f32> {
+    interleaved(&signal(0x2545_f491_4f6c_dd1d, FRAMES), &signal(0x9e37_79b9_7f4a_7c15, FRAMES))
+}
+
+fn halved(input: &[f32]) -> Vec<f32> {
+    input.iter().map(|v| v * 0.5).collect()
+}
+
+#[test]
+fn power_back_on_mid_fade_never_switches_an_effect_with_its_own_bypass() {
+    let fade = RATE as usize / 100;
+    let input = noise();
+    let (rack, mut live, flips) = switch_rack(false);
+    let (off, on) = (1_000, 1_000 + fade / 2);
+
+    let mut got = input.clone();
+    live.process(&mut got[..off * 2], 2);
+    live.update(&bypassed(&rack, true));
+    live.process(&mut got[off * 2..on * 2], 2);
+    live.update(&bypassed(&rack, false));
+    live.process(&mut got[on * 2..], 2);
+
+    assert_eq!(flips.load(Ordering::Relaxed), 0);
+    assert!(got.iter().all(|v| v.abs() < 1.0), "the effect's own bypass was heard");
+    assert_eq!(bits(&got[(off + fade) * 2..]), bits(&halved(&input[(off + fade) * 2..])));
+}
+
+#[test]
+fn power_off_during_the_hold_keeps_the_slot_dry_and_the_effect_unheard() {
+    let input = noise();
+    let (rack, mut live, flips) = switch_rack(true);
+    let (on, off) = (1_000, 1_400);
+
+    let mut got = input.clone();
+    live.process(&mut got[..on * 2], 2);
+    live.update(&bypassed(&rack, false));
+    live.process(&mut got[on * 2..off * 2], 2);
+    live.update(&bypassed(&rack, true));
+    live.process(&mut got[off * 2..], 2);
+
+    assert_eq!(flips.load(Ordering::Relaxed), 3);
+    assert_eq!(bits(&got), bits(&input));
+}
+
+#[test]
+fn rapid_toggles_never_let_an_effect_with_its_own_bypass_be_heard() {
+    let (fade, hold) = (RATE as usize / 100, RATE as usize / 50);
+    let input = noise();
+    let (rack, mut live, flips) = switch_rack(false);
+
+    let mut got = input.clone();
+    let (mut at, mut i) = (0, 0);
+    while at < FRAMES / 2 {
+        let end = (at + (i * 397) % 1_100 + 1).min(FRAMES / 2);
+        live.update(&bypassed(&rack, i % 2 == 0));
+        live.process(&mut got[at * 2..end * 2], 2);
+        (at, i) = (end, i + 1);
+    }
+    live.update(&bypassed(&rack, false));
+    live.process(&mut got[at * 2..], 2);
+
+    assert!(flips.load(Ordering::Relaxed) > 1);
+    assert!(got.iter().all(|v| v.abs() < 1.0), "the effect's own bypass was heard");
+    let settled = (at + hold + fade) * 2;
+    assert_eq!(bits(&got[settled..]), bits(&halved(&input[settled..])));
+}
+
+#[test]
+fn a_reset_mid_fade_or_mid_hold_lands_an_effect_with_its_own_bypass_at_its_end() {
+    let input = noise();
+    for (from, to) in [(false, true), (true, false)] {
+        let (rack, mut live, _) = switch_rack(from);
+        let (toggle, reset) = (1_000, 1_200);
+        let mut got = input.clone();
+        live.process(&mut got[..toggle * 2], 2);
+        live.update(&bypassed(&rack, to));
+        live.process(&mut got[toggle * 2..reset * 2], 2);
+
+        live.reset();
+        live.process(&mut got[reset * 2..], 2);
+
+        let want = if to { input[reset * 2..].to_vec() } else { halved(&input[reset * 2..]) };
+        assert_eq!(bits(&got[reset * 2..]), bits(&want), "power {} mid-change", if to { "off" } else { "on" });
+    }
+}
