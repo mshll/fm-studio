@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
@@ -50,7 +51,12 @@ pub(super) fn request(hwnd: HWND, width: i32, height: i32) -> bool {
     if hwnd.is_null() || width <= 0 || height <= 0 {
         return false;
     }
-    unsafe { SendMessageW(hwnd, REQUEST, width as WPARAM, height as LPARAM) != 0 }
+    let (wparam, lparam) = (width as WPARAM, height as LPARAM);
+    if unsafe { GetWindowThreadProcessId(hwnd, ptr::null_mut()) == GetCurrentThreadId() } {
+        unsafe { SendMessageW(hwnd, REQUEST, wparam, lparam) != 0 }
+    } else {
+        unsafe { PostMessageW(hwnd, REQUEST, wparam, lparam) != 0 }
+    }
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
