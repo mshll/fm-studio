@@ -205,7 +205,7 @@ fn a_cached_bundle_is_not_scanned_again_until_its_files_change_or_the_user_scans
 #[test]
 fn a_bundle_that_fails_to_scan_is_left_out_of_the_menu_and_listed_with_its_reason() {
     let root = temp("broken");
-    std::fs::create_dir_all(root.join("Broken.vst3")).expect("bundle folder");
+    test_plugin::install_as(&root, "Broken");
     let scanner: Scanner = Arc::new(|_: &Path| Err(CRASHED.to_string()));
     let mut s = shell(scanner, &temp("broken-data"));
 
@@ -218,7 +218,7 @@ fn a_bundle_that_fails_to_scan_is_left_out_of_the_menu_and_listed_with_its_reaso
 #[test]
 fn a_bundle_without_effects_is_listed_as_unusable() {
     let root = temp("instrument");
-    std::fs::create_dir_all(root.join("Synth.vst3")).expect("bundle folder");
+    test_plugin::install_as(&root, "Synth");
     let mut s = shell(Arc::new(|_: &Path| Ok(Vec::new())), &temp("instrument-data"));
 
     scanned(&mut s, &root, false);
@@ -229,7 +229,7 @@ fn a_bundle_without_effects_is_listed_as_unusable() {
 #[test]
 fn a_scan_stopped_by_quitting_records_nothing() {
     let root = temp("stopped");
-    std::fs::create_dir_all(root.join("Slow.vst3")).expect("bundle folder");
+    test_plugin::install_as(&root, "Slow");
     let mut s = shell(Arc::new(|_: &Path| Err(STOPPED.to_string())), &temp("stopped-data"));
 
     scanned(&mut s, &root, false);
