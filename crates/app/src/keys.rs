@@ -1,5 +1,5 @@
 use crate::app::{Mode, State};
-use crate::{favorites, markers_ui, multi, plugin_window, sheet};
+use crate::{favorites, markers_ui, multi, sheet};
 use rune::{Key, KeyEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +70,7 @@ pub fn favorite(e: &KeyEvent) -> Option<usize> {
 }
 
 pub fn typing(s: &State) -> bool {
-    s.multi.editing.is_some() || s.dialog.is_some() || sheet::is_open(s) || s.spare_edit.focused || markers_ui::is_renaming(s) || plugin_window::is_naming(s)
+    s.multi.editing.is_some() || s.dialog.is_some() || sheet::is_open(s) || s.spare_edit.focused || markers_ui::is_renaming(s)
 }
 
 pub fn delete_key(s: &mut State, e: &KeyEvent) -> bool {

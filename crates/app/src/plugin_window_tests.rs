@@ -231,15 +231,20 @@ fn app_shortcuts_work_while_the_plugin_window_has_focus() {
 }
 
 #[test]
-fn typing_a_preset_name_counts_as_typing() {
+fn keys_stay_with_the_preset_name_field_while_it_has_focus() {
     let (mut s, slot) = loaded("typing");
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    toggle(&mut s, slot);
     start_naming(&mut s, slot);
-    assert!(!crate::keys::typing(&s));
-
     naming(&mut s, slot).focused = true;
+    let undo = KeyEvent { key: Key::Command('z'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } };
+    let mut rt = rune::Runtime::new(s, view, (MIN_W, HEADER_H), rune::Env::new(true, 1.0));
 
-    assert!(crate::keys::typing(&s));
+    let mut handled = true;
+    rt.update(|s, tx| handled = on_key(s, &undo, tx));
+
+    assert!(!handled);
+    assert!(bypassed(&rt.state, slot));
 }
 
 #[test]

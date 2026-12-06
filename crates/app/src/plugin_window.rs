@@ -125,19 +125,18 @@ fn close(s: &mut State, slot: u64) {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.plugin_windows.open.iter().any(|w| w.naming.as_ref().is_some_and(|e| e.focused)) {
+        return false;
+    }
     let handled = crate::handle_key(s, e, tx);
     if handled {
-        APP.with(|cell| {
-            if let Some(app) = cell.get() {
-                app.update(|s: &mut State, tx: &mut Tx| s.sync_title(tx));
-            }
-        });
+        s.shared.wake();
     }
     handled
 }
 
-pub fn is_naming(s: &State) -> bool {
-    s.plugin_windows.open.iter().any(|w| w.naming.as_ref().is_some_and(|e| e.focused))
+pub fn is_window_key(key: &str) -> bool {
+    slot_of(key).is_some()
 }
 
 fn on_close(s: &mut State, tx: &mut Tx) {
