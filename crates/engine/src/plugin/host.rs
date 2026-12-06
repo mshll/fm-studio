@@ -249,6 +249,7 @@ pub(super) struct Handler {
     outbox: Mutex<Outbox>,
     epoch: AtomicU32,
     edited: AtomicBool,
+    latency_changed: AtomicBool,
     waker: Mutex<Option<Waker>>,
 }
 
@@ -262,6 +263,7 @@ impl Handler {
             outbox: Mutex::new(Outbox { producer, overflow: Vec::new() }),
             epoch: AtomicU32::new(0),
             edited: AtomicBool::new(false),
+            latency_changed: AtomicBool::new(false),
             waker: Mutex::new(None),
         }
     }
@@ -310,6 +312,10 @@ impl Handler {
         self.edited.swap(false, Ordering::AcqRel)
     }
 
+    pub(super) fn take_latency_changed(&self) -> bool {
+        self.latency_changed.swap(false, Ordering::AcqRel)
+    }
+
     pub(super) fn set_waker(&self, wake: Waker) {
         match self.waker.lock() {
             Ok(mut waker) => *waker = Some(wake),
@@ -351,8 +357,11 @@ impl IComponentHandlerTrait for Handler {
         })
     }
 
-    unsafe fn restartComponent(&self, _flags: int32) -> tresult {
+    unsafe fn restartComponent(&self, flags: int32) -> tresult {
         guard(kInternalError, || {
+            if flags & RestartFlags_::kLatencyChanged != 0 {
+                self.latency_changed.store(true, Ordering::Release);
+            }
             self.mark_edited();
             kResultOk
         })

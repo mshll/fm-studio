@@ -1074,6 +1074,22 @@ fn a_plugin_reports_the_latency_of_its_restored_state() {
 }
 
 #[test]
+fn a_latency_the_plugin_reports_reaches_the_rack_when_its_state_is_committed() {
+    let dir = Dir::new("reported-latency");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.25)));
+    let (mut player, _pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+    player.take_plugin_events();
+    crate::plugin::tests::report_latency(player.plugin(id).expect("loaded"), 64);
+    let read = read_state(&mut player, id);
+
+    player.set_session(Arc::new(with_state(&session, id, read)));
+
+    assert_eq!(player.take_plugin_events(), vec![PluginEvent::Loaded { slot: id, latency: 64 }]);
+}
+
+#[test]
 fn an_offline_render_compensates_the_latency_of_the_restored_state() {
     let dir = Dir::new("render-latency");
     let bundle = crate::plugin::test_plugin::install(&dir.0);

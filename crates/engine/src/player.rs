@@ -726,10 +726,12 @@ impl Player {
         for (slot, plugin) in wanted {
             if let Some(at) = self.plugins.iter().position(|p| p.slot == slot.id) {
                 let live = &mut self.plugins[at];
-                if live.control.last_state() == Some(&plugin.state) {
-                    continue;
-                }
-                if let Err(error) = live.control.set_state(&plugin.state) {
+                let restored = if live.control.last_state() == Some(&plugin.state) {
+                    Ok(())
+                } else {
+                    live.control.set_state(&plugin.state)
+                };
+                if let Err(error) = restored {
                     let refused = self.plugins.remove(at);
                     self.retire(vec![refused]);
                     self.fail(slot.id, &plugin.info, error);
