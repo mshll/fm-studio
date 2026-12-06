@@ -48,9 +48,7 @@ fn init() -> State {
     let mut s = State::new();
     let found = s.launch();
     s.offer_recovery(&found);
-    if !plugins::isolated() {
-        plugins::start_listing(&mut s, fm_studio_engine::default_plugin_dirs());
-    }
+    plugins::scan(&mut s, false);
     if let Some(path) = rune::extra_args().first() {
         s.open_at_launch(path.into());
     }
@@ -77,7 +75,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     plugins::show_notice(s);
     let changed = s.poll(tx);
     let multi = multi::poll(s);
-    let plugins = plugins::poll(s, tx);
+    let plugins = plugins::poll(s);
     let sheets = sheet::poll(s);
     multi::finish(s, tx);
     s.autosave();
