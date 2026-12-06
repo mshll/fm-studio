@@ -742,6 +742,9 @@ impl State {
     }
 
     pub fn sync_title(&mut self, tx: &mut Tx) {
+        if tx.window_key().is_some_and(plugin_window::is_window_key) {
+            return;
+        }
         let session = self.multi.name();
         let next = title(match self.mode {
             Mode::Waveform => self.doc.as_ref().map(|d| (d.name.as_str(), d.document.is_dirty())),

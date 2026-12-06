@@ -1355,3 +1355,19 @@ fn a_multitrack_selection_past_the_last_clip_plays_only_the_selection() {
 
     assert_eq!((playhead, cursor, playing), (Some(96_000), 96_000, true));
 }
+
+#[test]
+fn a_plugin_window_leaves_the_main_window_title_alone() {
+    let mut s = State::new();
+    s.audio = AudioMode::Simulated;
+    crate::multi::new_session(&mut s);
+    let mut rt = rune::Runtime::new(s, crate::view::view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+
+    rt.set_window_key(Some("plugin-1"));
+    rt.update(|s, tx| s.sync_title(tx));
+    assert_eq!(rt.state.title, "FM Studio");
+    rt.set_window_key(None);
+    rt.update(|s, tx| s.sync_title(tx));
+
+    assert_ne!(rt.state.title, "FM Studio");
+}
