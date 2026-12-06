@@ -706,3 +706,14 @@ fn a_scan_stopped_while_it_runs_is_reported_as_stopped_not_as_a_crash() {
     assert_eq!(hear(&child, Duration::from_secs(30), &children), Err(STOPPED.to_string()));
     assert_eq!(watch(&mut piped(shell_command(ANSWER_THEN_HELPER)), Duration::from_secs(30), &children), Ok(Vec::new()));
 }
+
+#[test]
+fn a_newer_scan_stops_the_children_of_the_older_one_and_keeps_scanning() {
+    let children = children();
+    let older = spawn(&mut piped(shell_command(SILENT)), &children).expect("spawned");
+
+    supersede(&children);
+
+    assert_eq!(hear(&older, Duration::from_secs(30), &children), Err(STOPPED.to_string()));
+    assert_eq!(watch(&mut piped(shell_command(ANSWER_THEN_HELPER)), Duration::from_secs(30), &children), Ok(Vec::new()));
+}

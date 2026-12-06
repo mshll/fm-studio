@@ -343,6 +343,7 @@ pub fn scan(s: &mut State, again: bool) {
 pub fn start_scan(s: &mut State, folders: Vec<PathBuf>, again: bool) {
     let p = &mut s.plugins;
     let run = p.run.fetch_add(1, Ordering::Relaxed) + 1;
+    supersede(&CHILDREN);
     p.scanning = true;
     let current = p.run.clone();
     let cache = p.entries.clone();
@@ -724,6 +725,14 @@ pub fn resume_scans() {
 fn stop(children: &Mutex<Children>) {
     let mut list = lock(children);
     list.stopped = true;
+    kill_running(&mut list);
+}
+
+fn supersede(children: &Mutex<Children>) {
+    kill_running(&mut lock(children));
+}
+
+fn kill_running(list: &mut Children) {
     for child in list.running.drain(..) {
         if let Err(e) = lock(&child).kill() {
             log::debug!("plugins: the scan had already stopped: {e}");
