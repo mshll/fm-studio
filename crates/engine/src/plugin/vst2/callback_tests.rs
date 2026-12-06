@@ -58,6 +58,8 @@ fn the_host_says_yes_only_to_what_it_does() {
 
     assert_eq!(ask(b"sizeWindow\0"), 1);
     assert_eq!(ask(b"sendVstTimeInfo\0"), 1);
+    assert_eq!(ask(b"shellCategory\0"), 1);
+    assert_eq!(ask(b"startStopProcess\0"), 1);
     assert_eq!(ask(b"offline\0"), 0);
 }
 
