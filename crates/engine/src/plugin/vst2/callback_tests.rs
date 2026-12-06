@@ -98,6 +98,21 @@ fn an_edit_during_processing_wakes_nobody() {
 }
 
 #[test]
+fn an_edit_while_a_state_is_restored_is_not_an_edit() {
+    let mut fixture = Fixture::new();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let counter = woken.clone();
+    fixture.shared.set_waker(Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }));
+
+    restoring(|| fixture.call(host_op::UPDATE_DISPLAY, 0, 0, ptr::null_mut()));
+
+    assert!(!fixture.shared.take_edited());
+    assert_eq!(woken.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn a_changed_initial_delay_updates_the_latency() {
     let mut fixture = Fixture::new();
     fixture.effect.initial_delay = 128;

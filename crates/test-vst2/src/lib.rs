@@ -112,6 +112,7 @@ fn module_file() -> String {
 #[repr(C)]
 struct Plugin {
     effect: AEffect,
+    host: HostCallback,
     kind: Kind,
     gain: f32,
     program: i32,
@@ -170,6 +171,7 @@ unsafe extern "C" fn dispatcher(
             let mut bytes = [0u8; 4];
             unsafe { ptr::copy_nonoverlapping(data.cast::<u8>(), bytes.as_mut_ptr(), 4) };
             plugin.gain = f32::from_le_bytes(bytes);
+            unsafe { (plugin.host)(effect, host_op::UPDATE_DISPLAY, 0, 0, ptr::null_mut(), 0.0) };
             1
         }
         op::CATEGORY => plugin.kind.category(),
@@ -281,6 +283,7 @@ pub extern "C" fn VSTPluginMain(host: HostCallback) -> *mut AEffect {
             process_wide: if wide { Some(process_wide) } else { None },
             _future: [0; 56],
         },
+        host,
         kind,
         gain: DEFAULT_GAIN,
         program: 0,

@@ -1,6 +1,7 @@
 use super::super::window::{Guest, Window, resize_client};
 use super::super::{PluginError, PluginInfo, PluginState, Waker, state_error};
 use super::abi::{flag, op};
+use super::callback::restoring;
 use super::processor::Instance;
 use super::state::{Saved, decode, encode};
 use std::ptr;
@@ -64,14 +65,13 @@ impl Control {
         }
         let saved = decode(&state.component).ok_or_else(|| state_error("restored (they are damaged)"))?;
         let effect = &self.instance.effect;
-        match saved {
-            Saved::Chunk(chunk) if effect.has(flag::CHUNKS) => {
-                let _claim = self.instance.wait();
-                effect.set_chunk(&chunk);
-            }
-            Saved::Chunk(_) => return Err(state_error("restored (they belong to another version of the plugin)")),
+        if matches!(saved, Saved::Chunk(_)) && !effect.has(flag::CHUNKS) {
+            return Err(state_error("restored (they belong to another version of the plugin)"));
+        }
+        let _claim = self.instance.wait();
+        restoring(|| match saved {
+            Saved::Chunk(chunk) => effect.set_chunk(&chunk),
             Saved::Parameters { program, values } => {
-                let _claim = self.instance.wait();
                 if (0..effect.programs()).contains(&program) {
                     effect.set_program(program);
                 }
@@ -79,7 +79,7 @@ impl Control {
                     effect.set_parameter(index, value);
                 }
             }
-        }
+        });
         effect.shared().refresh_latency(effect.raw());
         Ok(())
     }
