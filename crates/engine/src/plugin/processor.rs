@@ -10,13 +10,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use vst3::ComWrapper;
 use vst3::Steinberg::Vst::*;
+use vst3::Steinberg::uint32;
 
 const TEMPO: f64 = 120.0;
-const TRANSPORT: u32 = (ProcessContext_::StatesAndFlags_::kPlaying
+// NOTE: the flags are i32 on Windows and u32 elsewhere; casting to the field's alias converts on every target.
+const TRANSPORT: uint32 = (ProcessContext_::StatesAndFlags_::kPlaying
     | ProcessContext_::StatesAndFlags_::kTempoValid
     | ProcessContext_::StatesAndFlags_::kTimeSigValid
     | ProcessContext_::StatesAndFlags_::kProjectTimeMusicValid
-    | ProcessContext_::StatesAndFlags_::kContTimeValid) as u32;
+    | ProcessContext_::StatesAndFlags_::kContTimeValid) as uint32;
 
 pub(super) struct Inbox {
     consumer: Consumer<Change>,
