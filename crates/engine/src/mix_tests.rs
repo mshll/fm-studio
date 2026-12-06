@@ -365,3 +365,37 @@ fn a_bypassed_plugin_is_not_loaded_and_renders_as_a_delay_of_its_stored_latency(
     let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&rendered), bits(&plain));
 }
+
+#[test]
+fn an_exported_plugin_slot_that_is_on_plays_wet_when_its_stored_state_has_its_bypass_on() {
+    let dir = crate::plugin::tests::Dir::new("mix-bypassed-state");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let tone: Vec<f32> = (0..2_000).map(|i| ((i * 7919) % 2003) as f32 / 2003.0 - 0.5).collect();
+    let dry = one_clip(multi(vec![tone.clone(), tone]), 2);
+    let plugged = |component: Vec<u8>| {
+        let info = crate::PluginInfo {
+            path: bundle.clone(),
+            class_id: crate::plugin::test_plugin::CLASS_ID.into(),
+            name: "FM Studio Test Filter".into(),
+            vendor: String::new(),
+            version: String::new(),
+        };
+        let state = crate::PluginState { component, controller: Vec::new() };
+        let mut session = dry.clone();
+        session.insert_plugin(crate::RackTarget::Track(0), 0, crate::PluginSlot { info, state, latency: 0 }).expect("slot");
+        let mut out = vec![0.0; 2_000 * 2];
+        Renderer::new(&session, 0, 2).expect("renders").render(&mut out);
+        out
+    };
+    let amount = 0.25f64.to_le_bytes();
+
+    let stored_off = [amount.as_slice(), &[0; 4]].concat();
+    let stored_on = [amount.as_slice(), &[0; 4], &[1]].concat();
+
+    let mut plain = vec![0.0; 2_000 * 2];
+    render_all(&dry, 0, &mut plain, 2);
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let wet = plugged(stored_off);
+    assert_ne!(bits(&wet), bits(&plain));
+    assert_eq!(bits(&plugged(stored_on)), bits(&wet));
+}
