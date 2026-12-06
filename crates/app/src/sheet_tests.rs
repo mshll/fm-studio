@@ -628,3 +628,78 @@ fn a_picked_audio_system_applies_on_ok_only() {
     confirm_preferences(s);
     assert_eq!((s.audio_host(), s.sheets.open), (AudioHost::Asio, None));
 }
+
+fn no_scans() -> crate::plugins::Plugins {
+    crate::plugins::Plugins::new(Arc::new(|_: &Path| Err("not scanned in tests".to_string())))
+}
+
+#[test]
+fn plugin_folder_edits_stage_in_the_sheet_and_apply_on_ok_only() {
+    let mut s = State::new();
+    s.plugins = no_scans();
+    let added = temp_dir("plugin-folder");
+    open_preferences(&mut s);
+
+    s.sheets.add_plugin_folder(added.clone());
+    s.sheets.add_plugin_folder(added.clone());
+    assert_eq!(s.sheets.plugin_folders(), default_plugin_dirs().into_iter().chain([added.clone()]).collect::<Vec<_>>());
+    cancel(&mut s);
+    assert_eq!(s.settings.plugin_folders, None);
+
+    open_preferences(&mut s);
+    for _ in default_plugin_dirs() {
+        s.sheets.remove_plugin_folder(0);
+    }
+    s.sheets.add_plugin_folder(added.clone());
+    confirm_preferences(&mut s);
+    assert_eq!(s.settings.plugin_folders(), vec![added]);
+}
+
+#[test]
+fn restoring_the_default_folders_stores_no_folder_list() {
+    let mut s = State::new();
+    s.plugins = no_scans();
+    s.settings.plugin_folders = Some(vec![temp_dir("plugin-folder-defaults")]);
+    open_preferences(&mut s);
+
+    s.sheets.default_plugin_folders();
+    confirm_preferences(&mut s);
+
+    assert_eq!((s.settings.plugin_folders.clone(), s.settings.plugin_folders()), (None, default_plugin_dirs()));
+}
+
+#[test]
+fn removing_and_adding_back_a_default_folder_keeps_the_defaults() {
+    let mut sheets = Sheets::default();
+    let mut defaults = default_plugin_dirs();
+    let Some(last) = defaults.pop() else { return };
+
+    sheets.remove_plugin_folder(defaults.len());
+    assert_eq!(sheets.folders, Some(defaults));
+    sheets.add_plugin_folder(last);
+
+    assert_eq!(sheets.folders, None);
+}
+
+#[test]
+fn the_preferences_list_plugins_that_could_not_be_used_only_when_there_are_some() {
+    let mut s = State::new();
+    s.audio = crate::app::AudioMode::Simulated;
+    s.plugins = no_scans();
+    open_preferences(&mut s);
+    let rt = runtime(s);
+    assert!(has_key(&rt, "plugin-folders"));
+    assert!(!has_key(&rt, "plugin-failures"));
+
+    let mut s = rt.state;
+    s.plugins.remember(crate::plugins::Entry {
+        path: PathBuf::from("C:/VST3/Broken.vst3"),
+        modified: 1,
+        plugins: Vec::new(),
+        failed: Some("it crashed while loading".into()),
+    });
+    let rt = runtime(s);
+
+    assert!(has_key(&rt, "plugin-failed-0"));
+    assert_eq!(rt.state.plugins.failures(), vec![("Broken".to_string(), "it crashed while loading".to_string())]);
+}

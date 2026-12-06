@@ -3,12 +3,13 @@ use crate::dialog::{GROUPS, Kind, Values};
 use crate::dialog_view::{self, Access};
 use crate::editor::timecode;
 use crate::sheet::{self, Field, FORMATS, Open, Output};
-use crate::{favorites, theme};
+use crate::{favorites, plugins, theme};
 use rune::{El, PopupItem, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
 const EXPORT_W: f32 = 560.0;
 const BATCH_W: f32 = 600.0;
-const PREFERENCES_W: f32 = 400.0;
+const PREFERENCES_W: f32 = 520.0;
+const PLUGIN_NAME_W: f32 = 160.0;
 const FAVORITES_W: f32 = 520.0;
 const NAME_W: f32 = 280.0;
 const LABEL_W: f32 = 128.0;
@@ -453,5 +454,65 @@ fn preferences(s: &State) -> El {
         .child(el().grow(1.0))
         .child(dialog_view::button("preferences-cancel", "Cancel", |s, _| sheet::cancel(s)))
         .child(dialog_view::button("preferences-ok", "OK", |s, _| sheet::confirm_preferences(s)).default_button());
-    col().key("preferences-sheet").label("Preferences").w(PREFERENCES_W).child(title("Preferences")).children(host).child(latency).child(footer)
+    col()
+        .key("preferences-sheet")
+        .label("Preferences")
+        .w(PREFERENCES_W)
+        .child(title("Preferences"))
+        .children(host)
+        .child(latency)
+        .child(plugin_folders(s))
+        .children(plugin_failures(s))
+        .child(footer)
+}
+
+fn plugin_folders(s: &State) -> El {
+    let rows = s
+        .sheets
+        .plugin_folders()
+        .iter()
+        .enumerate()
+        .map(|(i, folder)| {
+            list_row(format!("plugin-folder-{i}"))
+                .child(text(folder.display().to_string()).font(theme::NUM).color(theme::INK).truncate().grow(1.0))
+                .child(small_button(format!("plugin-folder-remove-{i}"), "×", "Remove", move |s, _| s.sheets.remove_plugin_folder(i)))
+        })
+        .collect();
+    let scan = if s.plugins.scanning() {
+        el().key("plugin-scan")
+            .role("button")
+            .label("Scanning")
+            .disabled(true)
+            .h(SMALL_BUTTON_H)
+            .px(8.0)
+            .items_center()
+            .child(text("Scanning…").font(theme::LABEL).color(theme::INK_DIM))
+    } else {
+        small_button("plugin-scan".into(), "Scan again", "Scan again", |s, _| plugins::scan(s, true))
+    };
+    let actions = [
+        small_button("plugin-folder-add".into(), "Add folder…", "Add folder", |_, tx| sheet::add_plugin_folder(tx)),
+        small_button("plugin-folder-defaults".into(), "Restore defaults", "Restore defaults", |s, _| s.sheets.default_plugin_folders()),
+        scan,
+    ];
+    col().gap(6.0).child(section("Plugin folders", actions)).child(list("plugin-folders", rows, "No folders"))
+}
+
+fn plugin_failures(s: &State) -> Option<El> {
+    let failures = s.plugins.failures();
+    if failures.is_empty() {
+        return None;
+    }
+    let rows = failures.into_iter().enumerate().fold(col().gap(4.0), |c, (i, (name, why))| {
+        c.child(
+            row()
+                .key(format!("plugin-failed-{i}"))
+                .w_full()
+                .gap(12.0)
+                .items_start()
+                .child(text(name).font(theme::LABEL).color(theme::INK).truncate().w(PLUGIN_NAME_W))
+                .child(text(why).font(theme::NUM).color(theme::INK_DIM).wrap().grow(1.0)),
+        )
+    });
+    Some(col().key("plugin-failures").gap(6.0).child(text("Could not be used").font(theme::LABEL).color(theme::INK)).child(rows))
 }

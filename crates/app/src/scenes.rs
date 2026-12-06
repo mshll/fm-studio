@@ -3,7 +3,8 @@ use crate::dialog::{Dialog, Kind, Values};
 use crate::favorites;
 use crate::multi::envelope_edit::Line;
 use crate::multi::{PointRef, Stats};
-use crate::plugins::{self, Status};
+use crate::plugins::{self, Entry, Status};
+use crate::sheet;
 use crate::recovery;
 use crate::settings::Favorite;
 use fm_studio_engine::{
@@ -28,6 +29,7 @@ pub const SCENES: &[Scene] = &[
     ("mixing-envelope", mixing_envelope),
     ("markers-wave", markers_wave),
     ("favorites", favorites_sheet),
+    ("preferences-plugins", preferences_plugins),
     ("crash-edit", crash_edit),
     ("crash-record", crash_record),
     ("crash-landed", crash_landed),
@@ -324,6 +326,21 @@ fn mixing_rack_plugins(s: &mut State) {
     s.multi.fit();
     s.multi.selected = Some((0, 0));
     s.multi.cursor = frames(4.0);
+}
+
+fn preferences_plugins(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    sheet::open_preferences(s);
+    let folders = [r"C:\Program Files\Common Files\VST3", r"C:\Program Files\VSTPlugins", r"D:\Audio\Plugins\Waves"];
+    s.sheets.folders = Some(folders.map(PathBuf::from).to_vec());
+    let failed = [
+        (r"C:\Program Files\Common Files\VST3\Surge XT.vst3", "it has no effects FM Studio can use"),
+        (r"C:\Program Files\VSTPlugins\OldVerb.dll", "it is a 32-bit plugin"),
+        (r"D:\Audio\Plugins\Waves\WaveShell1-VST3 14.0_x64.vst3", "it did not finish loading within 60 seconds"),
+    ];
+    for (path, why) in failed {
+        s.plugins.remember(Entry { path: PathBuf::from(path), modified: 0, plugins: Vec::new(), failed: Some(why.into()) });
+    }
 }
 
 fn mixing_envelope(s: &mut State) {
