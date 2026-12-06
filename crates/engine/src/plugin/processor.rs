@@ -1,5 +1,5 @@
 use super::channels;
-use super::host::{Change, Changes, raw};
+use super::host::{Change, Changes, Events, raw};
 use super::{Instance, Layout};
 use crate::{EffectSettings, Planar, RackEffect};
 use rtrb::Consumer;
@@ -12,10 +12,18 @@ use vst3::ComWrapper;
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::int32;
 
+const TEMPO: f64 = 120.0;
+const TRANSPORT: u32 = (ProcessContext_::StatesAndFlags_::kPlaying
+    | ProcessContext_::StatesAndFlags_::kTempoValid
+    | ProcessContext_::StatesAndFlags_::kTimeSigValid
+    | ProcessContext_::StatesAndFlags_::kProjectTimeMusicValid
+    | ProcessContext_::StatesAndFlags_::kContTimeValid) as u32;
+
 pub(super) struct Inbox {
     consumer: Consumer<Change>,
     changes: ComWrapper<Changes>,
     outgoing: ComWrapper<Changes>,
+    events: ComWrapper<Events>,
 }
 
 pub(super) struct Feed {
@@ -25,7 +33,8 @@ pub(super) struct Feed {
 
 impl Feed {
     pub(super) fn new(consumer: Consumer<Change>) -> Feed {
-        let inbox = Inbox { consumer, changes: Changes::new(), outgoing: Changes::new() };
+        let inbox =
+            Inbox { consumer, changes: Changes::new(), outgoing: Changes::new(), events: ComWrapper::new(Events) };
         Feed { busy: AtomicBool::new(false), inbox: UnsafeCell::new(inbox) }
     }
 
@@ -64,7 +73,7 @@ impl Instance {
             return;
         }
         let Some(mut inbox) = self.feed.claim() else { return };
-        let Inbox { consumer, changes, outgoing } = &mut *inbox;
+        let Inbox { consumer, changes, outgoing, events } = &mut *inbox;
         while !consumer.is_empty() {
             changes.drain(consumer, self.handler.epoch());
             let mut data = ProcessData {
@@ -77,8 +86,8 @@ impl Instance {
                 outputs: ptr::null_mut(),
                 inputParameterChanges: raw(changes),
                 outputParameterChanges: raw(outgoing),
-                inputEvents: ptr::null_mut(),
-                outputEvents: ptr::null_mut(),
+                inputEvents: raw(events),
+                outputEvents: raw(events),
                 processContext: ptr::null_mut(),
             };
             // SAFETY: a zero-sample call with no buses only delivers parameter changes; the claim keeps it off the audio thread's calls.
@@ -138,6 +147,10 @@ impl Vst3Processor {
         // SAFETY: ProcessContext is a plain C struct of numbers; all zero is a valid "nothing known" context.
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
         context.sampleRate = f64::from(rate);
+        context.state = TRANSPORT;
+        context.tempo = TEMPO;
+        context.timeSigNumerator = 4;
+        context.timeSigDenominator = 4;
         Vst3Processor {
             inputs: vec![vec![0.0; max_block]; layout.inputs],
             outputs: vec![vec![0.0; max_block]; layout.outputs],
@@ -155,11 +168,12 @@ impl Vst3Processor {
     fn run(&mut self, block: &mut Planar, start: usize, frames: usize) {
         // WARNING: the UI thread may hold the claim while it flushes parameters; that block then passes through dry.
         let Some(mut inbox) = self.instance.feed.claim() else { return };
-        let Inbox { consumer, changes, outgoing } = &mut *inbox;
+        let Inbox { consumer, changes, outgoing, events } = &mut *inbox;
         changes.drain(consumer, self.instance.handler.epoch());
         channels::feed(block, start, frames, &mut self.inputs);
         point(&mut self.input_channels, &mut self.inputs, self.input_buses.first_mut());
         point(&mut self.output_channels, &mut self.outputs, self.output_buses.first_mut());
+        self.context.projectTimeMusic = self.context.projectTimeSamples as f64 / self.context.sampleRate * TEMPO / 60.0;
         let mut data = ProcessData {
             processMode: self.instance.mode,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
@@ -170,8 +184,8 @@ impl Vst3Processor {
             outputs: self.output_buses.as_mut_ptr(),
             inputParameterChanges: raw(changes),
             outputParameterChanges: raw(outgoing),
-            inputEvents: ptr::null_mut(),
-            outputEvents: ptr::null_mut(),
+            inputEvents: raw(events),
+            outputEvents: raw(events),
             processContext: &mut self.context,
         };
         // SAFETY: every pointer in `data` stays valid for the call; the plugin may not keep them.

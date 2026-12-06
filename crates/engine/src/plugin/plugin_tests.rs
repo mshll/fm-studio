@@ -38,6 +38,7 @@ const FIXED_STEREO: &str = "464D53747564696F5465737446697832";
 const MONO_ONLY: &str = "464D53747564696F546573744D6F6E6F";
 const MONO_TO_STEREO: &str = "464D53747564696F546573744D325374";
 const NO_INPUT: &str = "464D53747564696F546573744E6F496E";
+const TIMED: &str = "464D53747564696F5465737443747874";
 
 struct Probe(libloading::Library);
 
@@ -394,6 +395,18 @@ fn plugins_with_fixed_or_mismatched_widths_run_in_mono_and_stereo_sessions() {
             assert_eq!(output, expected, "{class} in {channels} channels");
         }
     }
+}
+
+#[test]
+fn plugins_hear_a_playing_transport_and_get_event_lists() {
+    let dir = Dir::new("transport");
+    let plugin = Plugin::load(&install(&dir.0), TIMED, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
+    let (mut fx, _control) = plugin.expect("the test plugin loads").split();
+    let input = signal(2, 300);
+
+    let output = run(&mut fx, &input, 100);
+
+    assert_eq!(output[0], filtered(&input[0], 0.25));
 }
 
 #[test]
