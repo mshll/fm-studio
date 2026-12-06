@@ -505,6 +505,25 @@ fn an_interrupted_take_with_no_snapshot_opens_as_its_own_file() {
     assert!(!dir.exists());
 }
 
+#[test]
+fn a_landed_take_with_no_snapshot_opens_as_its_own_file() {
+    let dir = std::env::temp_dir().join(format!("fm-studio-app-recover-landed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let take = Session::single(generated(48_000, 4_800), "take");
+    fm_studio_engine::save_wav(&take, WavFormat::Float32, &dir.join("src-0.wav")).expect("landed backup");
+    let meta = r#"{"target":"Waveform","at":144000,"tracks":[],"rate":48000,"latency_ms":0.0,"file":"src-0.wav"}"#;
+    std::fs::write(dir.join("take-0.json"), meta).expect("describe");
+    let mut s = simulated();
+
+    s.recover(&dir);
+
+    let doc = s.doc.as_ref().expect("recovered doc");
+    assert_eq!((doc.name.as_str(), doc.frames(), doc.document.is_dirty()), ("Recovered take.wav", 4_800, true));
+    assert_eq!(s.error, None);
+    s.end_recovery();
+    assert!(!dir.exists());
+}
+
 fn temp_data(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("fm-studio-app-data-{}-{name}", std::process::id()));
     if dir.exists() {
