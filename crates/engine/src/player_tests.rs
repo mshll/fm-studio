@@ -850,6 +850,59 @@ fn with_state(session: &Session, id: u64, state: crate::PluginState) -> Session 
     s
 }
 
+fn with_bypass(session: &Session, id: u64, bypass: bool) -> Session {
+    let mut s = session.clone();
+    s.slot_mut(crate::RackTarget::Track(0), id).expect("slot").bypass = bypass;
+    s
+}
+
+fn shown_bypass(player: &mut Player, id: u64) -> f64 {
+    crate::plugin::tests::shown_bypass(player.plugin(id).expect("loaded"))
+}
+
+#[test]
+fn a_plugin_loaded_into_a_slot_with_power_off_shows_its_bypass_on() {
+    let dir = Dir::new("loaded-bypass");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
+    let (mut player, _pull) = Player::manual(48_000, CHANNELS);
+
+    player.set_session(Arc::new(with_bypass(&session, id, true)));
+
+    assert_eq!(shown_bypass(&mut player, id), 1.0);
+}
+
+#[test]
+fn a_restored_state_keeps_showing_the_bypass_of_the_slot() {
+    let dir = Dir::new("restored-bypass");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
+    let off = with_bypass(&session, id, true);
+    let (mut player, _pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(off.clone()));
+
+    player.set_session(Arc::new(with_state(&off, id, amount(0.1))));
+
+    assert_eq!(read_state(&mut player, id), amount(0.1));
+    assert_eq!(shown_bypass(&mut player, id), 1.0);
+}
+
+#[test]
+fn toggling_the_slot_power_shows_on_the_plugin() {
+    let dir = Dir::new("toggled-bypass");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
+    let (mut player, _pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+
+    player.set_session(Arc::new(with_bypass(&session, id, true)));
+    let off = shown_bypass(&mut player, id);
+    player.set_session(Arc::new(session));
+
+    assert_eq!(off, 1.0);
+    assert_eq!(shown_bypass(&mut player, id), 0.0);
+}
+
 #[test]
 fn a_new_slot_state_reaches_the_live_plugin() {
     let dir = Dir::new("state");
