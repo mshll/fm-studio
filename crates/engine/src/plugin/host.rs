@@ -380,6 +380,26 @@ impl IComponentHandler2Trait for Handler {
     }
 }
 
+pub(super) struct Events;
+
+impl Class for Events {
+    type Interfaces = (IEventList,);
+}
+
+impl IEventListTrait for Events {
+    unsafe fn getEventCount(&self) -> int32 {
+        0
+    }
+
+    unsafe fn getEvent(&self, _index: int32, _event: *mut Event) -> tresult {
+        kInvalidArgument
+    }
+
+    unsafe fn addEvent(&self, _event: *mut Event) -> tresult {
+        kResultFalse
+    }
+}
+
 pub(super) struct Stream {
     data: RefCell<Vec<u8>>,
     pos: Cell<usize>,
