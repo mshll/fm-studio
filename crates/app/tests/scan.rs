@@ -15,7 +15,7 @@ fn temp(name: &str) -> PathBuf {
 }
 
 fn scan(bundle: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_fm-studio")).arg("--scan-vst3").arg(bundle).output().expect("run fm-studio")
+    Command::new(env!("CARGO_BIN_EXE_fm-studio")).arg("--scan-plugin").arg(bundle).output().expect("run fm-studio")
 }
 
 fn answer(out: &Output) -> Result<Vec<PluginInfo>, String> {

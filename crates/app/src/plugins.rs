@@ -1,32 +1,38 @@
 use crate::app::{Mode, Shared, State};
 use crate::multi;
-use crate::settings::write_atomic;
+use crate::settings::{DATA_DIR_ENV, write_atomic};
 use fm_studio_engine::{
-    Player, PluginControl, PluginEvent, PluginInfo, PluginSlot, PluginState, RackTarget, Session, find_bundles, scan_bundle,
+    Player, PluginControl, PluginError, PluginEvent, PluginInfo, PluginSlot, PluginState, Precheck, RackTarget, Session, find_bundles,
+    precheck, scan_bundle,
 };
-use rune::{MessageDialog, MessageResult, PopupItem, PopupMenu, Tx};
+use rune::{MessageDialog, MessageResult, PopupItem};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, UNIX_EPOCH};
 
-pub const SCAN_FLAG: &str = "--scan-vst3";
-pub const ITEM: &str = "vst3:";
+pub const SCAN_FLAG: &str = "--scan-plugin";
+pub const ITEM: &str = "plugin:";
+const SCANNING_ITEM: &str = "plugin-scanning";
+const SCANNING: &str = "Scanning plugins…";
 const CACHE: &str = "plugins.json";
 const MARKER: &str = "plugin-loading.txt";
 const ANSWER: &str = "fm-studio-scan-answer";
-const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
+const SCAN_TIMEOUT: Duration = Duration::from_secs(60);
+const SCAN_JOBS: usize = 4;
 const SCAN_FAILED: i32 = 1;
 const MTIME_DEPTH: usize = 3;
 const TOOLING: &[&str] = &["--scene", "--script", "--playground", "--window-script"];
 const CRASHED: &str = "it crashed while loading";
-const TIMED_OUT: &str = "it did not finish loading within 20 seconds";
+const TIMED_OUT: &str = "it did not finish loading within 60 seconds";
 const UNREADABLE: &str = "it gave an answer FM Studio could not read";
 const NO_EFFECTS: &str = "it has no effects FM Studio can use";
 const STOPPED: &str = "FM Studio closed while it was loading";
@@ -59,21 +65,36 @@ pub enum Status {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Pick {
-    pub target: RackTarget,
-    pub generation: u64,
-    pub layout: u64,
-    pub class_id: String,
+pub enum Decision {
+    Reuse(Entry),
+    Hide,
+    Failed(String),
+    Scan,
 }
 
 enum Arrival {
-    Listed(Vec<(PathBuf, u64)>),
-    Scanned { bundle: PathBuf, modified: u64, result: Result<Vec<PluginInfo>, String>, pick: Pick },
+    Listed { run: u64, known: Vec<Entry> },
+    Scanned { run: u64, entry: Entry },
+    Done { run: u64 },
 }
 
-pub struct Choice {
-    pub pick: Pick,
-    pub classes: Vec<PluginInfo>,
+struct Job {
+    bundle: PathBuf,
+    modified: u64,
+    before: Option<Entry>,
+}
+
+#[derive(Clone)]
+struct Mail {
+    inbox: Arc<Mutex<Vec<Arrival>>>,
+    shared: Arc<Shared>,
+}
+
+impl Mail {
+    fn send(&self, arrival: Arrival) {
+        lock(&self.inbox).push(arrival);
+        self.shared.wake();
+    }
 }
 
 struct Children {
@@ -88,12 +109,12 @@ struct Loaded {
 }
 
 pub struct Plugins {
-    pub bundles: Vec<(PathBuf, u64)>,
     entries: Vec<Entry>,
     blocked: Vec<PathBuf>,
     dir: Option<PathBuf>,
     scanner: Scanner,
-    scanning: Vec<PathBuf>,
+    run: Arc<AtomicU64>,
+    scanning: bool,
     statuses: Vec<(u64, PathBuf, Status)>,
     notice: Option<String>,
     inbox: Arc<Mutex<Vec<Arrival>>>,
@@ -103,12 +124,12 @@ pub struct Plugins {
 impl Plugins {
     pub fn new(scanner: Scanner) -> Plugins {
         Plugins {
-            bundles: Vec::new(),
             entries: Vec::new(),
             blocked: Vec::new(),
             dir: None,
             scanner,
-            scanning: Vec::new(),
+            run: Arc::new(AtomicU64::new(0)),
+            scanning: false,
             statuses: Vec::new(),
             notice: None,
             inbox: Arc::new(Mutex::new(Vec::new())),
@@ -170,12 +191,24 @@ impl Plugins {
         self.entries.iter().find(|e| e.path == bundle)
     }
 
-    fn fresh(&self, bundle: &Path, modified: u64) -> Option<&Entry> {
-        self.entry(bundle).filter(|e| e.modified == modified)
+    pub fn remember(&mut self, entry: Entry) {
+        self.entries.retain(|e| e.path != entry.path);
+        self.entries.push(entry);
     }
 
     fn name(&self, bundle: &Path) -> String {
         self.entry(bundle).and_then(|e| e.plugins.first()).map_or_else(|| stem(bundle), |p| p.name.clone())
+    }
+
+    pub fn scanning(&self) -> bool {
+        self.scanning
+    }
+
+    pub fn failures(&self) -> Vec<(String, String)> {
+        let mut list: Vec<(String, String)> =
+            self.entries.iter().filter_map(|e| e.failed.as_ref().map(|why| (self.name(&e.path), why.clone()))).collect();
+        list.sort_by_key(|(name, _)| name.to_lowercase());
+        list
     }
 
     pub fn marker(&self) -> Option<PathBuf> {
@@ -192,7 +225,7 @@ impl Plugins {
     }
 
     fn take_arrivals(&self) -> Vec<Arrival> {
-        self.inbox.lock().map(|mut i| std::mem::take(&mut *i)).unwrap_or_default()
+        std::mem::take(&mut *lock(&self.inbox))
     }
 }
 
@@ -201,7 +234,12 @@ pub fn failed(error: &impl Display) -> Status {
 }
 
 pub fn isolated() -> bool {
-    rune::is_headless() || (cfg!(any(debug_assertions, feature = "tooling")) && tooled(std::env::args_os()))
+    let tooling = rune::is_headless() || (cfg!(any(debug_assertions, feature = "tooling")) && tooled(std::env::args_os()));
+    isolates(tooling, std::env::var_os(DATA_DIR_ENV))
+}
+
+pub fn isolates(tooling: bool, data_dir: Option<OsString>) -> bool {
+    tooling && data_dir.is_none_or(|d| d.is_empty())
 }
 
 pub fn tooled(args: impl IntoIterator<Item = OsString>) -> bool {
@@ -245,40 +283,129 @@ fn waker(shared: &Arc<Shared>) -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(move || shared.wake())
 }
 
-fn spawn(s: &mut State, job: impl FnOnce() -> Arrival + Send + 'static) {
-    let inbox = s.plugins.inbox.clone();
-    let shared = s.shared.clone();
-    s.plugins.jobs.retain(|j| !j.is_finished());
-    s.plugins.jobs.push(std::thread::spawn(move || {
-        let arrival = job();
-        if let Ok(mut i) = inbox.lock() {
-            i.push(arrival);
+pub fn decide(cached: Option<&Entry>, modified: u64, again: bool, check: impl FnOnce() -> Precheck) -> Decision {
+    if let Some(entry) = cached.filter(|e| !again && e.modified == modified) {
+        return Decision::Reuse(entry.clone());
+    }
+    match check() {
+        Precheck::Skip => Decision::Hide,
+        Precheck::Unusable(e) => Decision::Failed(e.to_string()),
+        Precheck::Scan => Decision::Scan,
+    }
+}
+
+fn outcome(bundle: PathBuf, modified: u64, result: Result<Vec<PluginInfo>, String>, before: Option<&Entry>) -> Entry {
+    match result.and_then(|classes| if classes.is_empty() { Err(NO_EFFECTS.to_string()) } else { Ok(classes) }) {
+        Ok(plugins) => Entry { path: bundle, modified, plugins, failed: None },
+        Err(reason) => {
+            let plugins = before.map(|e| e.plugins.clone()).unwrap_or_default();
+            Entry { path: bundle, modified, plugins, failed: Some(reason) }
         }
-        shared.wake();
+    }
+}
+
+pub fn scan(s: &mut State, again: bool) {
+    if isolated() {
+        return;
+    }
+    let folders = s.settings.plugin_folders();
+    start_scan(s, folders, again);
+}
+
+pub fn start_scan(s: &mut State, folders: Vec<PathBuf>, again: bool) {
+    let p = &mut s.plugins;
+    let run = p.run.fetch_add(1, Ordering::Relaxed) + 1;
+    p.scanning = true;
+    let current = p.run.clone();
+    let cache = p.entries.clone();
+    let scanner = p.scanner.clone();
+    let mail = Mail { inbox: p.inbox.clone(), shared: s.shared.clone() };
+    p.jobs.retain(|j| !j.is_finished());
+    p.jobs.push(std::thread::spawn(move || {
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let mut known = Vec::new();
+        for bundle in find_bundles(&folders) {
+            let modified = modified(&bundle);
+            let before = cache.iter().find(|e| e.path == bundle);
+            match decide(before, modified, again, || precheck(&bundle)) {
+                Decision::Reuse(entry) => known.push(entry),
+                Decision::Hide => {}
+                Decision::Failed(reason) => known.push(outcome(bundle, modified, Err(reason), before)),
+                Decision::Scan => lock(&queue).push_back(Job { bundle, modified, before: before.cloned() }),
+            }
+        }
+        mail.send(Arrival::Listed { run, known });
+        let count = lock(&queue).len().min(SCAN_JOBS);
+        let workers: Vec<JoinHandle<()>> = (0..count)
+            .map(|_| {
+                let (queue, scanner, current, mail) = (queue.clone(), scanner.clone(), current.clone(), mail.clone());
+                std::thread::spawn(move || work(&queue, &scanner, run, &current, &mail))
+            })
+            .collect();
+        for worker in workers {
+            if worker.join().is_err() {
+                log::warn!("plugins: a scan worker stopped unexpectedly");
+            }
+        }
+        mail.send(Arrival::Done { run });
     }));
 }
 
-pub fn start_listing(s: &mut State, roots: Vec<PathBuf>) {
-    spawn(s, move || Arrival::Listed(find_bundles(&roots).into_iter().map(|b| (b.clone(), modified(&b))).collect()));
+fn work(queue: &Mutex<VecDeque<Job>>, scanner: &Scanner, run: u64, current: &AtomicU64, mail: &Mail) {
+    while current.load(Ordering::Relaxed) == run {
+        let Some(job) = lock(queue).pop_front() else { return };
+        let result = scanner(&job.bundle);
+        if matches!(&result, Err(e) if e == STOPPED) {
+            return;
+        }
+        mail.send(Arrival::Scanned { run, entry: outcome(job.bundle, job.modified, result, job.before.as_ref()) });
+    }
+}
+
+pub fn arrive(s: &mut State) {
+    let p = &mut s.plugins;
+    let current = p.run.load(Ordering::Relaxed);
+    for arrival in p.take_arrivals() {
+        match arrival {
+            Arrival::Listed { run, known } if run == current => {
+                known.iter().for_each(warn_failed);
+                p.entries = known;
+                p.save();
+            }
+            Arrival::Scanned { run, entry } if run == current => {
+                warn_failed(&entry);
+                p.remember(entry);
+                p.save();
+            }
+            Arrival::Done { run } if run == current => p.scanning = false,
+            Arrival::Listed { .. } | Arrival::Scanned { .. } | Arrival::Done { .. } => {}
+        }
+    }
+}
+
+fn warn_failed(entry: &Entry) {
+    if let Some(reason) = &entry.failed {
+        log::warn!("plugins: {} could not be used: {reason}", entry.path.display());
+    }
 }
 
 pub fn menu(p: &Plugins) -> Vec<PopupItem> {
-    let mut items: Vec<(String, PopupItem)> = Vec::new();
-    for (bundle, modified) in &p.bundles {
-        let id = |class: &str| format!("{ITEM}{class}:{}", bundle.display());
-        match p.entry(bundle) {
-            Some(e) if !e.plugins.is_empty() => {
-                items.extend(e.plugins.iter().map(|c| (c.name.clone(), PopupItem::new(id(&c.class_id), c.name.clone()))));
-            }
-            Some(e) if e.failed.is_some() && e.modified == *modified => {
-                let title = format!("{} (could not load)", stem(bundle));
-                items.push((title.clone(), PopupItem::new(id(""), title)));
-            }
-            _ => items.push((stem(bundle), PopupItem::new(id(""), stem(bundle)))),
-        }
-    }
+    let classes: Vec<(&Path, &PluginInfo)> =
+        p.entries.iter().filter(|e| e.failed.is_none()).flat_map(|e| e.plugins.iter().map(|c| (e.path.as_path(), c))).collect();
+    let shared = |name: &str| classes.iter().filter(|(_, c)| c.name == name).count() > 1;
+    let mut items: Vec<(String, String)> = classes
+        .iter()
+        .map(|(bundle, c)| {
+            let title = if shared(&c.name) { format!("{} ({})", c.name, c.format().name()) } else { c.name.clone() };
+            (title, format!("{ITEM}{}:{}", c.class_id, bundle.display()))
+        })
+        .collect();
     items.sort_by_key(|(title, _)| title.to_lowercase());
-    items.into_iter().map(|(_, item)| item).collect()
+    let mut menu: Vec<PopupItem> = items.into_iter().map(|(title, id)| PopupItem::new(id, title)).collect();
+    if p.scanning {
+        menu.push(PopupItem::new(SCANNING_ITEM, SCANNING).enabled(false));
+    }
+    menu
 }
 
 fn parse(id: &str) -> Option<(String, PathBuf)> {
@@ -288,95 +415,15 @@ fn parse(id: &str) -> Option<(String, PathBuf)> {
 
 pub fn pick(s: &mut State, target: RackTarget, id: &str) {
     let Some((class_id, bundle)) = parse(id) else { return };
-    if !multi::editable(s) {
-        return;
-    }
-    let modified = s.plugins.bundles.iter().find(|(b, _)| *b == bundle).map_or_else(|| modified(&bundle), |(_, m)| *m);
-    let known = s.plugins.fresh(&bundle, modified).and_then(|e| chosen(&e.plugins, &class_id)).cloned();
-    if let Some(info) = known {
+    let found = s.plugins.entry(&bundle).filter(|e| e.failed.is_none()).and_then(|e| e.plugins.iter().find(|c| c.class_id == class_id));
+    if let Some(info) = found.cloned() {
         insert(s, target, info);
-        return;
     }
-    if s.plugins.scanning.contains(&bundle) {
-        return;
-    }
-    s.plugins.scanning.push(bundle.clone());
-    let pick = Pick { target, generation: s.multi.generation(), layout: s.multi.layout(), class_id };
-    let scanner = s.plugins.scanner.clone();
-    spawn(s, move || {
-        let result = scanner(&bundle);
-        Arrival::Scanned { bundle, modified, result, pick }
-    });
 }
 
-fn chosen<'a>(classes: &'a [PluginInfo], class_id: &str) -> Option<&'a PluginInfo> {
-    classes.iter().find(|c| c.class_id == class_id).or_else(|| classes.first().filter(|_| classes.len() == 1))
-}
-
-pub fn arrive(s: &mut State) -> Option<Choice> {
-    let mut choice = None;
-    for arrival in s.plugins.take_arrivals() {
-        match arrival {
-            Arrival::Listed(found) => s.plugins.bundles = found,
-            Arrival::Scanned { bundle, modified, result, pick } => {
-                s.plugins.scanning.retain(|b| *b != bundle);
-                choice = scanned(s, bundle, modified, result, pick).or(choice);
-            }
-        }
-    }
-    choice
-}
-
-fn scanned(s: &mut State, bundle: PathBuf, modified: u64, result: Result<Vec<PluginInfo>, String>, pick: Pick) -> Option<Choice> {
-    let result = result.and_then(|classes| if classes.is_empty() { Err(NO_EFFECTS.to_string()) } else { Ok(classes) });
-    let entry = match &result {
-        Ok(classes) => Entry { path: bundle.clone(), modified, plugins: classes.clone(), failed: None },
-        Err(e) => Entry { path: bundle.clone(), modified, plugins: Vec::new(), failed: Some(e.clone()) },
-    };
-    s.plugins.entries.retain(|e| e.path != bundle);
-    s.plugins.entries.push(entry);
-    s.plugins.save();
-    let classes = match result {
-        Ok(classes) => classes,
-        Err(e) => {
-            s.error = Some(format!("{} could not load: {e}", stem(&bundle)));
-            return None;
-        }
-    };
-    if let Some(info) = chosen(&classes, &pick.class_id).cloned() {
-        if lands(s, &pick, &info.name) {
-            insert(s, pick.target, info);
-        }
-        return None;
-    }
-    lands(s, &pick, &stem(&bundle)).then_some(Choice { pick, classes })
-}
-
-fn lands(s: &mut State, pick: &Pick, name: &str) -> bool {
-    if pick.generation != s.multi.generation() {
-        return false;
-    }
-    let moved = matches!(pick.target, RackTarget::Track(_)) && pick.layout != s.multi.layout();
-    if moved {
-        s.error = Some(format!("The tracks changed while {name} was loading, so it was not added."));
-    }
-    !moved
-}
-
-pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let arrived = !s.plugins.inbox.lock().is_ok_and(|i| i.is_empty());
-    if let Some(choice) = arrive(s) {
-        let Choice { pick, classes } = choice;
-        let items: Vec<PopupItem> = classes.iter().map(|c| PopupItem::new(c.class_id.clone(), c.name.clone())).collect();
-        tx.popup_menu(PopupMenu::new().items(items), "rack-add", move |s: &mut State, picked, tx| {
-            if let Some(info) = picked.and_then(|id| classes.iter().find(|c| c.class_id == id))
-                && lands(s, &pick, &info.name)
-            {
-                insert(s, pick.target, info.clone());
-                s.sync_title(tx);
-            }
-        });
-    }
+pub fn poll(s: &mut State) -> bool {
+    let arrived = !lock(&s.plugins.inbox).is_empty();
+    arrive(s);
     let events = settle(s);
     let edits = take_edits(s);
     arrived || events || edits
@@ -449,8 +496,14 @@ pub fn open_window(s: &mut State, target: RackTarget, id: u64, report: bool) {
     if !control.has_editor() {
         return;
     }
-    match control.open_editor(&format!("{} - {place}", info.name)) {
+    let result = control.open_editor(&format!("{} - {place}", info.name));
+    opened(s, id, &info, result, report);
+}
+
+fn opened(s: &mut State, slot: u64, info: &PluginInfo, result: Result<(), PluginError>, report: bool) {
+    match result {
         Ok(()) => {}
+        Err(PluginError::NoEditor) => s.plugins.mark(slot, &info.path, Status::Live { editor: false }),
         Err(e) if report => s.error = Some(format!("{}: {e}", info.name)),
         Err(e) => log::info!("{}: {e}", info.name),
     }

@@ -2,11 +2,10 @@ use super::*;
 use crate::app::AudioMode;
 use crate::multi::{Param, Toggle};
 use crate::test_plugin::{self, CLASS_ID};
-use fm_studio_engine::{PluginError, Slot};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use fm_studio_engine::Slot;
+use std::sync::atomic::AtomicUsize;
 
 const NAME: &str = "FM Studio Test Filter";
-const STEM: &str = "FMStudioTestFilter";
 
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("fm-studio-plugins-{}-{name}", std::process::id()));
@@ -43,10 +42,10 @@ fn join(s: &mut State) {
     }
 }
 
-fn listed(s: &mut State, root: &Path) {
-    start_listing(s, vec![root.to_path_buf()]);
+fn scanned(s: &mut State, root: &Path, again: bool) {
+    start_scan(s, vec![root.to_path_buf()], again);
     join(s);
-    assert!(arrive(s).is_none());
+    arrive(s);
 }
 
 fn titles(s: &State) -> Vec<(String, bool)> {
@@ -56,8 +55,15 @@ fn titles(s: &State) -> Vec<(String, bool)> {
 fn pick_first(s: &mut State) {
     let id = menu(&s.plugins).first().map(|i| i.id().to_string()).expect("a plugin is listed");
     pick(s, RackTarget::Master, &id);
-    join(s);
-    assert!(arrive(s).is_none());
+}
+
+fn ready(name: &str) -> State {
+    let root = temp(name);
+    test_plugin::install(&root);
+    let mut s = shell(in_process(), &temp(&format!("{name}-data")));
+    scanned(&mut s, &root, false);
+    pick_first(&mut s);
+    s
 }
 
 fn master(s: &State) -> Vec<Slot> {
@@ -76,36 +82,30 @@ fn control(s: &mut State, slot: u64) -> &mut PluginControl {
     s.player.as_mut().and_then(|p| p.plugin(slot)).expect("the plugin is live")
 }
 
-#[test]
-fn listing_an_injected_root_names_unscanned_bundles_by_file_stem() {
-    let root = temp("listing");
-    let bundle = test_plugin::install(&root.join("Vendor"));
-    let mut s = shell(in_process(), &temp("listing-data"));
+fn info(path: &str, name: &str, class_id: &str) -> PluginInfo {
+    PluginInfo { path: PathBuf::from(path), class_id: class_id.into(), name: name.into(), vendor: String::new(), version: "1.0".into() }
+}
 
-    listed(&mut s, &root);
-
-    assert_eq!(s.plugins.bundles, vec![(bundle.clone(), modified(&bundle))]);
-    assert_eq!(titles(&s), vec![(STEM.to_string(), true)]);
-    assert_eq!(master(&s).len(), 0);
+fn entry(path: &str, plugins: Vec<PluginInfo>, failed: Option<&str>) -> Entry {
+    Entry { path: PathBuf::from(path), modified: 1, plugins, failed: failed.map(str::to_string) }
 }
 
 #[test]
-fn picking_an_unscanned_plugin_scans_inserts_and_loads_it_in_one_undo_step() {
+fn a_scan_lists_each_effect_and_picking_one_inserts_and_loads_it_in_one_undo_step() {
     let root = temp("pick");
     let data = temp("pick-data");
     let bundle = test_plugin::install(&root);
     let mut s = shell(in_process(), &data);
-    listed(&mut s, &root);
 
+    scanned(&mut s, &root, false);
+    assert_eq!(titles(&s), vec![(NAME.to_string(), true)]);
     pick_first(&mut s);
 
     let slot = master(&s)[0].id;
     let p = plugin(&s, 0);
     assert_eq!((p.info.name.as_str(), p.info.class_id.as_str(), p.latency), (NAME, CLASS_ID, 0));
     assert_eq!(p.state, amount(0.25));
-    let editor = control(&mut s, slot).has_editor();
-    assert_eq!(s.plugins.status(slot, &bundle), Some(&Status::Live { editor }));
-    assert_eq!(titles(&s), vec![(NAME.to_string(), true)]);
+    assert!(matches!(s.plugins.status(slot, &bundle), Some(Status::Live { .. })));
     s.multi.undo();
     assert!(master(&s).is_empty());
     assert!(!s.multi.can_undo());
@@ -115,115 +115,177 @@ fn picking_an_unscanned_plugin_scans_inserts_and_loads_it_in_one_undo_step() {
 }
 
 #[test]
-fn a_cached_bundle_inserts_without_a_scan_until_its_files_change() {
+fn while_a_scan_runs_the_menu_ends_with_a_disabled_scanning_item() {
+    let root = temp("scanning");
+    test_plugin::install(&root);
+    let mut s = shell(in_process(), &temp("scanning-data"));
+
+    start_scan(&mut s, vec![root.clone()], false);
+    assert_eq!(titles(&s), vec![(SCANNING.to_string(), false)]);
+    join(&mut s);
+    arrive(&mut s);
+
+    assert_eq!(titles(&s), vec![(NAME.to_string(), true)]);
+    assert!(!s.plugins.scanning());
+}
+
+#[test]
+fn the_menu_lists_scanned_classes_by_name_and_names_the_format_only_on_a_clash() {
+    let mut p = Plugins::new(in_process());
+    p.remember(entry("C:/VST3/TAL-Chorus-LX.vst3", vec![info("C:/VST3/TAL-Chorus-LX.vst3", "TAL-Chorus-LX", "A")], None));
+    p.remember(entry("C:/VSTPlugins/TAL-Chorus-LX.dll", vec![info("C:/VSTPlugins/TAL-Chorus-LX.dll", "TAL-Chorus-LX", "B")], None));
+    let samples = vec![info("C:/VST3/Samples.vst3", "mda Delay", "C"), info("C:/VST3/Samples.vst3", "AGain", "D")];
+    p.remember(entry("C:/VST3/Samples.vst3", samples, None));
+    p.remember(entry("C:/VST3/Broken.vst3", vec![info("C:/VST3/Broken.vst3", "Broken", "E")], Some(CRASHED)));
+
+    let items: Vec<String> = menu(&p).iter().map(|i| i.title().to_string()).collect();
+
+    assert_eq!(items, vec!["AGain", "mda Delay", "TAL-Chorus-LX (VST2)", "TAL-Chorus-LX (VST3)"]);
+}
+
+#[test]
+fn picking_a_menu_item_inserts_that_class() {
+    let root = temp("several");
+    let bundle = test_plugin::install(&root);
+    let one = scan_bundle(&bundle).expect("scanned").remove(0);
+    let two = PluginInfo { class_id: "0".repeat(32), name: "A Second".into(), ..one.clone() };
+    let classes = vec![one.clone(), two];
+    let scanner: Scanner = Arc::new(move |_: &Path| Ok(classes.clone()));
+    let mut s = shell(scanner, &temp("several-data"));
+    scanned(&mut s, &root, false);
+    let id = menu(&s.plugins).iter().find(|i| i.title() == NAME).map(|i| i.id().to_string()).expect("listed");
+
+    pick(&mut s, RackTarget::Master, &id);
+
+    assert_eq!(plugin(&s, 0).info, one);
+}
+
+#[test]
+fn a_fresh_cache_entry_is_reused_without_a_precheck() {
+    let cached = entry("C:/VST3/A.vst3", vec![info("C:/VST3/A.vst3", "A", "1")], None);
+
+    let decision = decide(Some(&cached), 1, false, || panic!("no precheck for a fresh entry"));
+
+    assert_eq!(decision, Decision::Reuse(cached));
+}
+
+#[test]
+fn a_changed_or_rescanned_bundle_follows_its_precheck() {
+    let cached = entry("C:/VST3/A.vst3", vec![info("C:/VST3/A.vst3", "A", "1")], None);
+    let unusable = PluginError::Unsupported("it is a 32-bit plugin".into());
+
+    assert_eq!(decide(Some(&cached), 2, false, || Precheck::Scan), Decision::Scan);
+    assert_eq!(decide(Some(&cached), 1, true, || Precheck::Scan), Decision::Scan);
+    assert_eq!(decide(None, 1, false, || Precheck::Skip), Decision::Hide);
+    assert_eq!(decide(None, 1, false, || Precheck::Unusable(unusable)), Decision::Failed("it is a 32-bit plugin".into()));
+}
+
+#[test]
+fn a_cached_bundle_is_not_scanned_again_until_its_files_change_or_the_user_scans_again() {
     let root = temp("cache");
     let data = temp("cache-data");
     let bundle = test_plugin::install(&root);
     let classes = scan_bundle(&bundle).expect("scanned");
     let count = Arc::new(AtomicUsize::new(0));
     let mut s = shell(counting(count.clone()), &data);
-    s.plugins.entries = vec![Entry { path: bundle.clone(), modified: modified(&bundle), plugins: classes.clone(), failed: None }];
-    s.plugins.save();
-    s.plugins = Plugins::new(counting(count.clone()));
-    s.plugins.load(&data);
-    listed(&mut s, &root);
+    s.plugins.remember(Entry { path: bundle.clone(), modified: modified(&bundle), plugins: classes, failed: None });
 
-    pick_first(&mut s);
-    assert_eq!((master(&s).len(), count.load(Ordering::Relaxed)), (1, 0));
+    scanned(&mut s, &root, false);
+    assert_eq!((titles(&s).len(), count.load(Ordering::Relaxed)), (1, 0));
+
+    scanned(&mut s, &root, true);
+    assert_eq!(count.load(Ordering::Relaxed), 1);
 
     s.plugins.entries[0].modified += 1;
-    pick_first(&mut s);
-    assert_eq!((master(&s).len(), count.load(Ordering::Relaxed)), (2, 1));
+    scanned(&mut s, &root, false);
+    assert_eq!(count.load(Ordering::Relaxed), 2);
     assert_eq!(s.plugins.entry(&bundle).map(|e| e.modified), Some(modified(&bundle)));
 }
 
 #[test]
-fn a_bundle_that_fails_to_scan_is_named_and_picking_it_again_scans_it_again() {
+fn a_bundle_that_fails_to_scan_is_left_out_of_the_menu_and_listed_with_its_reason() {
     let root = temp("broken");
     std::fs::create_dir_all(root.join("Broken.vst3")).expect("bundle folder");
-    let count = Arc::new(AtomicUsize::new(0));
-    let seen = count.clone();
-    let scanner: Scanner = Arc::new(move |_: &Path| {
-        seen.fetch_add(1, Ordering::Relaxed);
-        Err(CRASHED.to_string())
-    });
+    let scanner: Scanner = Arc::new(|_: &Path| Err(CRASHED.to_string()));
     let mut s = shell(scanner, &temp("broken-data"));
-    listed(&mut s, &root);
 
-    pick_first(&mut s);
+    scanned(&mut s, &root, false);
 
-    assert_eq!(s.error.as_deref(), Some("Broken could not load: it crashed while loading"));
-    assert_eq!(titles(&s), vec![("Broken (could not load)".to_string(), true)]);
-    assert!(master(&s).is_empty());
-    pick_first(&mut s);
-    assert_eq!(count.load(Ordering::Relaxed), 2);
+    assert!(titles(&s).is_empty());
+    assert_eq!(s.plugins.failures(), vec![("Broken".to_string(), CRASHED.to_string())]);
 }
 
 #[test]
-fn a_plugin_picked_for_a_track_is_dropped_when_the_tracks_change_during_its_scan() {
-    let root = temp("moved");
-    test_plugin::install(&root);
-    let mut s = shell(in_process(), &temp("moved-data"));
-    listed(&mut s, &root);
-    s.multi.add_track();
-    s.multi.add_track();
-    let id = menu(&s.plugins)[0].id().to_string();
+fn a_bundle_without_effects_is_listed_as_unusable() {
+    let root = temp("instrument");
+    std::fs::create_dir_all(root.join("Synth.vst3")).expect("bundle folder");
+    let mut s = shell(Arc::new(|_: &Path| Ok(Vec::new())), &temp("instrument-data"));
 
-    pick(&mut s, RackTarget::Track(1), &id);
-    s.multi.undo();
-    s.multi.add_track();
-    join(&mut s);
+    scanned(&mut s, &root, false);
 
-    assert!(arrive(&mut s).is_none());
-    let racks: Vec<usize> = s.multi.session().map(|x| x.tracks.iter().map(|t| t.rack.slots.len()).collect()).expect("a session");
-    assert_eq!(racks, vec![0, 0]);
-    assert_eq!(s.error.as_deref(), Some(format!("The tracks changed while {NAME} was loading, so it was not added.").as_str()));
+    assert_eq!(s.plugins.failures(), vec![("Synth".to_string(), NO_EFFECTS.to_string())]);
 }
 
 #[test]
-fn a_plugin_picked_for_the_master_lands_even_when_the_tracks_change_during_its_scan() {
-    let root = temp("master-moved");
-    test_plugin::install(&root);
-    let mut s = shell(in_process(), &temp("master-moved-data"));
-    listed(&mut s, &root);
-    s.multi.add_track();
-    let id = menu(&s.plugins)[0].id().to_string();
+fn a_scan_stopped_by_quitting_records_nothing() {
+    let root = temp("stopped");
+    std::fs::create_dir_all(root.join("Slow.vst3")).expect("bundle folder");
+    let mut s = shell(Arc::new(|_: &Path| Err(STOPPED.to_string())), &temp("stopped-data"));
 
-    pick(&mut s, RackTarget::Master, &id);
-    s.multi.undo();
-    join(&mut s);
+    scanned(&mut s, &root, false);
 
-    assert!(arrive(&mut s).is_none());
-    assert_eq!((master(&s).len(), s.error.as_deref()), (1, None));
+    assert!(s.plugins.entries.is_empty());
+    assert!(!s.plugins.scanning());
 }
 
 #[test]
-fn a_bundle_with_several_effects_offers_no_choice_once_its_track_is_gone() {
-    let root = temp("several");
-    let bundle = test_plugin::install(&root);
-    let one = scan_bundle(&bundle).expect("scanned").remove(0);
-    let two = PluginInfo { class_id: "0".repeat(32), name: "Second".into(), ..one.clone() };
-    let scanner: Scanner = Arc::new(move |_: &Path| Ok(vec![one.clone(), two.clone()]));
-    let mut s = shell(scanner, &temp("several-data"));
-    listed(&mut s, &root);
-    s.multi.add_track();
-    let id = menu(&s.plugins)[0].id().to_string();
+fn a_newer_scan_replaces_the_results_of_an_older_one() {
+    let full = temp("older");
+    test_plugin::install(&full);
+    let empty = temp("newer");
+    let mut s = shell(in_process(), &temp("older-data"));
 
-    pick(&mut s, RackTarget::Track(0), &id);
-    s.multi.undo();
+    start_scan(&mut s, vec![full], false);
+    start_scan(&mut s, vec![empty], false);
     join(&mut s);
+    arrive(&mut s);
 
-    assert!(arrive(&mut s).is_none());
-    assert_eq!(s.error.as_deref(), Some(format!("The tracks changed while {STEM} was loading, so it was not added.").as_str()));
+    assert!(titles(&s).is_empty());
+    assert!(!s.plugins.scanning());
+}
+
+#[test]
+fn a_scan_may_take_a_minute() {
+    assert_eq!(SCAN_TIMEOUT, Duration::from_secs(60));
+    assert!(TIMED_OUT.ends_with("within 60 seconds"));
+}
+
+#[test]
+fn an_effect_without_a_window_stops_offering_one_and_says_nothing() {
+    let mut s = ready("no-editor");
+    let slot = master(&s)[0].id;
+    let info = plugin(&s, 0).info;
+
+    opened(&mut s, slot, &info, Err(PluginError::NoEditor), true);
+
+    assert_eq!(s.plugins.status(slot, &info.path), Some(&Status::Live { editor: false }));
+    assert_eq!(s.error, None);
+}
+
+#[test]
+fn a_window_that_fails_to_open_is_reported_when_asked() {
+    let mut s = ready("editor-error");
+    let slot = master(&s)[0].id;
+    let info = plugin(&s, 0).info;
+
+    opened(&mut s, slot, &info, Err(PluginError::Editor("the plugin window could not be opened".into())), true);
+
+    assert_eq!(s.error, Some(format!("{NAME}: the plugin window could not be opened")));
 }
 
 #[test]
 fn an_edit_reported_by_the_plugin_commits_its_state_as_one_undo_step() {
-    let root = temp("edit");
-    test_plugin::install(&root);
-    let mut s = shell(in_process(), &temp("edit-data"));
-    listed(&mut s, &root);
-    pick_first(&mut s);
+    let mut s = ready("edit");
     let slot = master(&s)[0].id;
 
     control(&mut s, slot).set_state(&amount(0.75)).expect("state set");
@@ -239,11 +301,7 @@ fn an_edit_reported_by_the_plugin_commits_its_state_as_one_undo_step() {
 
 #[test]
 fn a_reported_edit_waits_for_a_mixer_drag_to_end() {
-    let root = temp("edit-drag");
-    test_plugin::install(&root);
-    let mut s = shell(in_process(), &temp("edit-drag-data"));
-    listed(&mut s, &root);
-    pick_first(&mut s);
+    let mut s = ready("edit-drag");
     let slot = master(&s)[0].id;
     control(&mut s, slot).set_state(&amount(0.75)).expect("state set");
 
@@ -258,11 +316,7 @@ fn a_reported_edit_waits_for_a_mixer_drag_to_end() {
 
 #[test]
 fn a_reported_edit_waits_for_a_recording_to_end() {
-    let root = temp("edit-record");
-    test_plugin::install(&root);
-    let mut s = shell(in_process(), &temp("edit-record-data"));
-    listed(&mut s, &root);
-    pick_first(&mut s);
+    let mut s = ready("edit-record");
     let slot = master(&s)[0].id;
     s.multi.add_track();
     s.multi.toggle(0, Toggle::Arm);
@@ -300,11 +354,7 @@ fn flushing_a_clean_session_keeps_it_clean_and_adds_no_undo_step() {
 
 #[test]
 fn flushing_keeps_the_redo_steps() {
-    let root = temp("flush-redo");
-    test_plugin::install(&root);
-    let mut s = shell(in_process(), &temp("flush-redo-data"));
-    listed(&mut s, &root);
-    pick_first(&mut s);
+    let mut s = ready("flush-redo");
     let slot = master(&s)[0].id;
     s.multi.add_track();
     s.multi.undo();
@@ -318,11 +368,7 @@ fn flushing_keeps_the_redo_steps() {
 
 #[test]
 fn flushing_during_a_mixer_drag_leaves_the_drag_and_the_session_alone() {
-    let root = temp("flush-drag");
-    test_plugin::install(&root);
-    let mut s = shell(in_process(), &temp("flush-drag-data"));
-    listed(&mut s, &root);
-    pick_first(&mut s);
+    let mut s = ready("flush-drag");
     let slot = master(&s)[0].id;
     control(&mut s, slot).set_state(&amount(0.75)).expect("state set");
     s.multi.press_param(Param::Master);
@@ -339,40 +385,39 @@ fn flushing_during_a_mixer_drag_leaves_the_drag_and_the_session_alone() {
 
 #[test]
 fn pressing_a_plugin_slot_opens_its_window_or_says_why_it_could_not() {
-    let root = temp("window");
-    test_plugin::install(&root);
-    let mut s = shell(in_process(), &temp("window-data"));
-    listed(&mut s, &root);
-    pick_first(&mut s);
+    let mut s = ready("window");
     let slot = master(&s)[0].id;
+    let bundle = plugin(&s, 0).info.path;
     assert_eq!(s.error, None);
 
     multi::edit_effect(&mut s, RackTarget::Master, slot);
 
-    let expected = control(&mut s, slot)
-        .has_editor()
-        .then(|| format!("{NAME}: the plugin window could not be opened (the plugin has no window)"));
-    assert_eq!(s.error, expected);
+    let open = control(&mut s, slot).editor_open();
+    let windowless = s.plugins.status(slot, &bundle) == Some(&Status::Live { editor: false });
+    assert!(open || windowless || s.error.as_deref().is_some_and(|e| e.starts_with(NAME)), "{:?}", s.error);
 }
 
 #[test]
 fn a_leftover_load_marker_blocks_that_plugin_and_tells_the_user_once() {
-    let data = temp("marker");
-    let bundle = data.join("Crashy.vst3");
-    std::fs::write(data.join(MARKER), format!("{}\n", bundle.display())).expect("marker");
+    for file in ["Crashy.vst3", "Crashy.dll"] {
+        let data = temp(&format!("marker-{file}"));
+        let bundle = data.join(file);
+        std::fs::write(data.join(MARKER), format!("{}
+", bundle.display())).expect("marker");
 
-    let mut p = Plugins::new(in_process());
-    p.load(&data);
+        let mut p = Plugins::new(in_process());
+        p.load(&data);
 
-    assert_eq!(p.blocked, vec![bundle.clone()]);
-    assert_eq!(
-        p.notice.as_deref(),
-        Some("Crashy closed FM Studio while loading, so it is turned off. Click it in the rack to try again.")
-    );
-    assert!(!data.join(MARKER).exists());
-    let mut again = Plugins::new(in_process());
-    again.load(&data);
-    assert_eq!((again.blocked, again.notice), (vec![bundle], None));
+        assert_eq!(p.blocked, vec![bundle.clone()]);
+        assert_eq!(
+            p.notice.as_deref(),
+            Some("Crashy closed FM Studio while loading, so it is turned off. Click it in the rack to try again.")
+        );
+        assert!(!data.join(MARKER).exists());
+        let mut again = Plugins::new(in_process());
+        again.load(&data);
+        assert_eq!((again.blocked, again.notice), (vec![bundle], None));
+    }
 }
 
 #[test]
@@ -390,7 +435,7 @@ fn picking_a_blocked_plugin_again_unblocks_it_everywhere() {
     multi::sync_player(&mut s);
     let blocked = PluginError::Load("it closed FM Studio the last time it loaded".into());
     assert_eq!(s.plugins.status(first, &bundle), Some(&failed(&blocked)));
-    listed(&mut s, &root);
+    scanned(&mut s, &root, false);
 
     pick_first(&mut s);
 
@@ -461,6 +506,14 @@ fn scenes_scripts_and_the_storybook_count_as_isolated_runs() {
     assert!(tooled(args(&["--script", "a.json", "--native"])));
     assert!(tooled(args(&["--playground"])));
     assert!(!tooled(args(&["Show.fmsession"])));
+}
+
+#[test]
+fn a_tooling_run_scans_plugins_only_with_its_own_data_folder() {
+    assert!(isolates(true, None));
+    assert!(isolates(true, Some(OsString::new())));
+    assert!(!isolates(true, Some(OsString::from("C:/tooling-data"))));
+    assert!(!isolates(false, None));
 }
 
 fn found(bundle: &Path) -> Result<Vec<PluginInfo>, String> {
