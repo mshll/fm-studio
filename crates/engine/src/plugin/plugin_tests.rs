@@ -362,6 +362,17 @@ fn instances_never_start_or_stop_at_the_same_time() {
 }
 
 #[test]
+fn teardown_releases_the_connection_and_controller_before_the_component_stops() {
+    let dir = Dir::new("teardown");
+    let bundle = install(&dir.0);
+    let probe = Probe::open(&bundle);
+
+    drop(load(&bundle, 2));
+
+    assert_eq!(probe.events(), b"dDT~t");
+}
+
+#[test]
 fn a_plugin_without_a_window_refuses_to_open_one() {
     let dir = Dir::new("editor");
     let plugin = load(&install(&dir.0), 2);
