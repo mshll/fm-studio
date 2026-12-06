@@ -235,6 +235,10 @@ impl Multi {
         self.opening.is_some() || self.adding > 0
     }
 
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub fn set_session(&mut self, session: Session, path: Option<PathBuf>) {
         self.generation += 1;
         self.opening = None;
