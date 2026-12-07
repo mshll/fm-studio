@@ -318,7 +318,7 @@ fn a_multitrack_session_maps_every_field_and_renders_the_same() {
         gain: 1.0,
         ..Clip::silence(0, 0)
     };
-    let mut expected = Session::empty(48_000, 2);
+    let mut expected = Session::multitrack(48_000, 2);
     let mut t = Track::new("Host");
     t.gain = 0.501_187_2;
     t.solo = true;
@@ -672,7 +672,7 @@ fn bus_tracks_sends_and_outputs_import_as_routing() {
     let session = &imported.session;
     let buses: Vec<(&str, f32)> = session.buses.iter().map(|b| (b.name.as_str(), b.gain)).collect();
     assert_eq!(buses, [("Reverb", 0.5), ("Stems", 1.0)]);
-    let send = BusSend { bus: 0, level: 0.502_377_3, pan: -0.5, pre_fader: true };
+    let send = BusSend { bus: 0, level: 0.251_188_64, pan: -0.5, pre_fader: true };
     assert_eq!((session.tracks[0].output, &session.tracks[0].sends), (Route::Master, &vec![send]));
     assert_eq!((session.tracks[1].output, &session.tracks[1].sends), (Route::Bus(1), &vec![]));
 }
@@ -849,7 +849,7 @@ fn a_pan_value_is_read_as_percent() {
 }
 
 #[test]
-fn a_pre_fader_send_imports_at_twice_its_level_and_a_post_fader_send_as_is() {
+fn send_levels_import_as_audition_shows_them() {
     let dir = Dir::new("send-taps");
     let mut voice = T::new(10001, "Voice Over");
     voice.sends = format!("<sendList>{}{}</sendList>", send_slot(10003, true, 0.25, 0.0), send_slot(10003, false, 0.25, 0.0));
@@ -859,5 +859,20 @@ fn a_pre_fader_send_imports_at_twice_its_level_and_a_post_fader_send_as_is() {
     let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
 
     let levels: Vec<(f32, bool)> = imported.session.tracks[0].sends.iter().map(|s| (s.level, s.pre_fader)).collect();
-    assert_eq!(levels, [(0.5, true), (0.25, false)]);
+    assert_eq!(levels, [(0.25, true), (0.25, false)]);
+}
+
+#[test]
+fn an_imported_session_mixes_with_audition_pan_law() {
+    let dir = Dir::new("pan-law");
+    let a = dir.wav("a.wav", 48_000, &[vec![0.5; 100], vec![0.5; 100]]);
+    let mut t = T::new(10001, "Track 1");
+    t.pan = -0.5;
+    t.clips = vec![C::new(0, 0, 100, 0)];
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![t], vec![(0, slash(&a), None)]).xml())).unwrap();
+
+    let out = rendered(&imported.session);
+    let db = [crate::gain_to_db(out[0] / 0.5), crate::gain_to_db(out[1] / 0.5)];
+    assert!((db[0] + 0.97).abs() < 0.01 && (db[1] + 6.99).abs() < 0.01, "{db:?}");
 }

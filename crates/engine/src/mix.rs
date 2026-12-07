@@ -1,7 +1,9 @@
 use crate::rack::{Fitted, Racks, plugin_width};
 use crate::{
-    Clip, EffectSettings, ExportError, Planar, Plugin, ProcessMode, RackEffect, Route, Session, Slot, Track, max_envelope_gain,
+    Clip, EffectSettings, ExportError, PanLaw, Planar, Plugin, ProcessMode, RackEffect, Route, Session, Slot, Track,
+    max_envelope_gain,
 };
+use std::f32::consts::SQRT_2;
 use std::ops::Range;
 
 const ENVELOPE_CHUNK: usize = 256;
@@ -40,13 +42,42 @@ fn balance(pan: f32, stereo: bool) -> [f32; 2] {
     if stereo { [(1.0 - pan).min(1.0), (1.0 + pan).min(1.0)] } else { [1.0, 1.0] }
 }
 
+impl PanLaw {
+    fn track(self, pan: f32, stereo: bool) -> [f32; 2] {
+        let [left, right] = balance(pan, stereo);
+        match self {
+            PanLaw::ConstantPower if stereo => {
+                let power = left.hypot(right);
+                [left / power, right / power]
+            }
+            _ => [left, right],
+        }
+    }
+
+    fn bus(self, pan: f32, stereo: bool) -> [f32; 2] {
+        let gains = self.track(pan, stereo);
+        match self {
+            PanLaw::ConstantPower if stereo => gains.map(|g| g * SQRT_2),
+            _ => gains,
+        }
+    }
+
+    fn pre_fader_send(self, stereo: bool) -> f32 {
+        match self {
+            PanLaw::ConstantPower if stereo => 2.0,
+            _ => 1.0,
+        }
+    }
+}
+
 pub(crate) fn routing(session: &Session) -> Routing {
     let stereo = session.channels >= 2;
+    let law = session.pan_law;
     let count = session.buses.len();
     let tracks = session.tracks.iter().enumerate().map(|(i, t)| TrackGains {
         audible: session.audible(i),
         gain: t.gain,
-        pan: balance(t.pan, stereo),
+        pan: law.track(t.pan, stereo),
         bus: match t.output {
             Route::Bus(b) if b < count => Some(b),
             _ => None,
@@ -54,13 +85,13 @@ pub(crate) fn routing(session: &Session) -> Routing {
     });
     let sends = session.tracks.iter().enumerate().flat_map(|(i, t)| {
         t.sends.iter().filter(|s| s.bus < count).map(move |s| {
-            let fader = if s.pre_fader { 1.0 } else { t.gain };
+            let fader = if s.pre_fader { law.pre_fader_send(stereo) } else { t.gain };
             let audible = s.pre_fader || session.audible(i);
-            let gains = TrackGains { audible, gain: s.level * fader, pan: balance(s.pan, stereo), bus: None };
+            let gains = TrackGains { audible, gain: s.level * fader, pan: law.track(s.pan, stereo), bus: None };
             SendGains { track: i, bus: s.bus, gains }
         })
     });
-    let buses = session.buses.iter().map(|b| TrackGains { audible: !b.mute, gain: b.gain, pan: balance(b.pan, stereo), bus: None });
+    let buses = session.buses.iter().map(|b| TrackGains { audible: !b.mute, gain: b.gain, pan: law.bus(b.pan, stereo), bus: None });
     Routing { tracks: tracks.collect(), sends: sends.collect(), buses: buses.collect() }
 }
 

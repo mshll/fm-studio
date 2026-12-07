@@ -582,3 +582,46 @@ fn export_keeps_the_last_frame_of_a_bus_routed_clip() {
 
     assert!(out.iter().any(|v| v.abs() > 0.01), "the last frame never reached the output");
 }
+
+fn constant_power(session: Session) -> Session {
+    Session { pan_law: crate::PanLaw::ConstantPower, ..session }
+}
+
+fn assert_db(out: &[f32], want: [f32; 2]) {
+    let got = [crate::gain_to_db(out[0]), crate::gain_to_db(out[1])];
+    let near = |g: f32, w: f32| (g == w) || (g - w).abs() < 0.01;
+    assert!(near(got[0], want[0]) && near(got[1], want[1]), "got {got:?} dB, want {want:?} dB");
+}
+
+#[test]
+fn the_constant_power_law_matches_audition_track_pans() {
+    for (pan, want) in [(0.0, [-3.01, -3.01]), (-0.5, [-0.97, -6.99]), (-1.0, [0.0, f32::NEG_INFINITY])] {
+        let mut track = flat(1.0);
+        track.pan = pan;
+
+        assert_db(&mixed(&constant_power(stereo_session(vec![track])), 1), want);
+    }
+}
+
+#[test]
+fn under_the_constant_power_law_a_pre_fader_send_plays_6_db_above_a_post_fader_send() {
+    for (pre_fader, pan, want) in [(true, 0.0, [3.01, 3.01]), (true, -1.0, [6.02, f32::NEG_INFINITY]), (false, -1.0, [0.0, f32::NEG_INFINITY])] {
+        let mut track = flat(1.0);
+        track.output = crate::Route::Bus(1);
+        track.sends.push(crate::BusSend { pan, ..send(1.0, pre_fader) });
+        let mut session = routed(track, crate::Bus::new("Send"));
+        session.buses.push(crate::Bus { mute: true, ..crate::Bus::new("Silent") });
+
+        assert_db(&mixed(&constant_power(session), 1), want);
+    }
+}
+
+#[test]
+fn under_the_constant_power_law_a_hard_panned_bus_gains_3_db() {
+    let mut track = flat(1.0);
+    track.output = crate::Route::Bus(0);
+    let mut bus = crate::Bus::new("Bus");
+    bus.pan = -1.0;
+
+    assert_db(&mixed(&constant_power(routed(track, bus)), 1), [0.0, f32::NEG_INFINITY]);
+}

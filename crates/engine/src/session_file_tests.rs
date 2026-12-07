@@ -161,7 +161,7 @@ fn zero_gain_round_trips_as_silence() {
 }
 
 #[test]
-fn json_follows_the_version_3_shape() {
+fn json_follows_the_version_4_shape() {
     let dir = Dir::new("shape");
     let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(10, 0.2)]);
     let mut s = Session::empty(48_000, 2);
@@ -175,7 +175,8 @@ fn json_follows_the_version_3_shape() {
 
     let v = json(&path);
     assert_eq!(v["format"], "fm-studio-session");
-    assert_eq!(v["version"], 3);
+    assert_eq!(v["version"], 4);
+    assert_eq!(v["pan_law"], "balance");
     assert_eq!(v["rate"], 48_000);
     assert_eq!(v["channels"], 2);
     assert_eq!(v["master_db"], 0.0);
@@ -187,6 +188,27 @@ fn json_follows_the_version_3_shape() {
     assert!(absent(&v, &["master_rack", "markers"]));
     assert!(absent(&v["tracks"][0], &["rack"]));
     assert!(absent(&v["tracks"][0]["clips"][0], &["volume", "pan"]));
+}
+
+#[test]
+fn the_pan_law_round_trips() {
+    let dir = Dir::new("pan-law");
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&Session::multitrack(48_000, 2), &path).unwrap();
+
+    assert_eq!(json(&path)["pan_law"], "constant_power");
+    assert_eq!(load_session(&path).unwrap().pan_law, PanLaw::ConstantPower);
+}
+
+#[test]
+fn a_session_saved_before_pan_laws_loads_with_the_balance_law() {
+    let dir = Dir::new("old-law");
+    let path = dir.0.join("s.fmsession");
+    let body = r#"{"format":"fm-studio-session","version":3,"rate":48000,"channels":2,"master_db":0.0,"sources":[],"tracks":[]}"#;
+    std::fs::write(&path, body).unwrap();
+
+    assert_eq!(load_session(&path).unwrap().pan_law, PanLaw::Balance);
 }
 
 #[test]
@@ -336,7 +358,7 @@ fn wrong_format_or_version_is_a_parse_error() {
     ));
     assert!(parse_error(
         "version",
-        r#"{"format":"fm-studio-session","version":4,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
+        r#"{"format":"fm-studio-session","version":5,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
     ));
 }
 
