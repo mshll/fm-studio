@@ -800,7 +800,7 @@ impl Multi {
 
     fn place_files(&mut self, at: u64, track: Option<usize>, files: Vec<(String, Arc<Peaks>)>) -> Vec<String> {
         if self.document.is_none() {
-            self.install(Session::empty(NEW_RATE, NEW_CHANNELS), None);
+            self.install(Session::multitrack(NEW_RATE, NEW_CHANNELS), None);
         }
         let Some(mut next) = self.edited() else { return Vec::new() };
         let before = next.rate;
@@ -1370,7 +1370,7 @@ pub fn new_session(s: &mut State) {
     s.stop();
     s.set_mode(Mode::Multitrack);
     close_rack_dialog(s);
-    s.multi.set_session(Session::empty(NEW_RATE, NEW_CHANNELS), None);
+    s.multi.set_session(Session::multitrack(NEW_RATE, NEW_CHANNELS), None);
     s.error = None;
 }
 

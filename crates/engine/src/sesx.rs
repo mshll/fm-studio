@@ -6,8 +6,6 @@ use std::fmt;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::sync::Arc;
 
-const PRE_FADER_SEND_GAIN: f32 = 2.0;
-
 pub struct Imported {
     pub session: Session,
     pub notes: Vec<ImportNote>,
@@ -112,7 +110,7 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
     let elements = || tracks.into_iter().flat_map(|t| t.children()).filter(Node::is_element);
     let master = elements().find(|t| t.has_tag_name("masterTrack"));
     let master_id = master.and_then(|m| m.attribute("id"));
-    let mut out = Session::empty(rate, channels);
+    let mut out = Session::multitrack(rate, channels);
     let mut master_effects = Vec::new();
     if let Some(m) = master {
         let mix = levels(m, "Master", "", &mut notes);
@@ -292,13 +290,11 @@ impl Routes<'_> {
                 unsupported(notes, "Send to a missing track", name);
                 continue;
             };
-            let pre_fader = slot.attribute("preFader") == Some("true");
-            let tap = if pre_fader { PRE_FADER_SEND_GAIN } else { 1.0 };
             sends.push(BusSend {
                 bus,
-                level: param(send, 1).unwrap_or(1.0).max(0.0) * tap,
+                level: param(send, 1).unwrap_or(1.0).max(0.0),
                 pan: pan(part("sendPan").and_then(|p| param(p, 0)).unwrap_or(0.0)),
-                pre_fader,
+                pre_fader: slot.attribute("preFader") == Some("true"),
             });
         }
         sends

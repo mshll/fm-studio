@@ -1,6 +1,6 @@
 use crate::{
     Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, ImportedEffect, LoadError, Marker, NoisePrint, Peaks,
-    PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
+    PanLaw, PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
     save_wav,
 };
 use base64::Engine;
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const FORMAT: &str = "fm-studio-session";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const MAX_CHANNELS: usize = 32;
 const PLUGIN_FORMAT: &str = "vst3";
 pub(crate) const MAX_RATE: u32 = 768_000;
@@ -51,6 +51,8 @@ struct SessionJson {
     version: u32,
     rate: u32,
     channels: usize,
+    #[serde(default)]
+    pan_law: PanLawJson,
     #[serde(default = "unity_db")]
     master_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -63,6 +65,32 @@ struct SessionJson {
     markers: Vec<MarkerJson>,
     #[serde(default, skip_serializing_if = "is_zero")]
     last_slot_id: u64,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum PanLawJson {
+    #[default]
+    Balance,
+    ConstantPower,
+}
+
+impl From<PanLaw> for PanLawJson {
+    fn from(law: PanLaw) -> PanLawJson {
+        match law {
+            PanLaw::Balance => PanLawJson::Balance,
+            PanLaw::ConstantPower => PanLawJson::ConstantPower,
+        }
+    }
+}
+
+impl From<PanLawJson> for PanLaw {
+    fn from(law: PanLawJson) -> PanLaw {
+        match law {
+            PanLawJson::Balance => PanLaw::Balance,
+            PanLawJson::ConstantPower => PanLaw::ConstantPower,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -392,6 +420,7 @@ pub fn write_session(
         version: VERSION,
         rate: session.rate,
         channels: session.channels,
+        pan_law: session.pan_law.into(),
         master_db: to_db(session.master),
         master_rack: rack_json(&session.master_rack),
         sources: paths.into_iter().map(|path| SourceJson { path }).collect(),
@@ -529,6 +558,7 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
         master_rack,
         markers: markers(file.markers)?,
         last_slot_id: file.last_slot_id,
+        pan_law: file.pan_law.into(),
         ..Session::empty(file.rate, file.channels)
     })
 }

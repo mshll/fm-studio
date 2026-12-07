@@ -149,10 +149,18 @@ pub struct Marker {
     pub len: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanLaw {
+    #[default]
+    Balance,
+    ConstantPower,
+}
+
 #[derive(Clone)]
 pub struct Session {
     pub rate: u32,
     pub channels: usize,
+    pub pan_law: PanLaw,
     pub tracks: Vec<Track>,
     pub buses: Vec<Bus>,
     pub master: f32,
@@ -170,10 +178,15 @@ impl Session {
         Session { tracks: vec![track], ..Session::empty(rate, channels) }
     }
 
+    pub fn multitrack(rate: u32, channels: usize) -> Session {
+        Session { pan_law: PanLaw::ConstantPower, ..Session::empty(rate, channels) }
+    }
+
     pub fn empty(rate: u32, channels: usize) -> Session {
         Session {
             rate,
             channels,
+            pan_law: PanLaw::Balance,
             tracks: Vec::new(),
             buses: Vec::new(),
             master: 1.0,
