@@ -1,7 +1,7 @@
 use crate::app::State;
 use crate::dialog::{Configure, Dialog, EQ_BANDS, Param, format_number, ticks};
 use crate::dialog_view::{changed, dialog_param};
-use crate::effect_window::{fine_key, nudge, to_limit, value_control};
+use crate::param_control::{DIALOG, fine_key, nudge, to_limit, value_control};
 use crate::eq_graph::{self, Axes, Grab, RANGES};
 use crate::theme;
 use fm_studio_engine::{BandKind, Eq, MAX_SLOPE};
@@ -82,7 +82,7 @@ fn master_column(d: &Dialog) -> El {
     if let Some(p) = d.params.get(master()) {
         c = c
             .child(master_slider(p))
-            .child(row().gap(4.0).items_center().child(value_control(master(), p, d.typing == Some(master()))).child(unit("dB")));
+            .child(row().gap(4.0).items_center().child(value_control(DIALOG, master(), p, d.typing == Some(master()))).child(unit("dB")));
     }
     c
 }
@@ -116,9 +116,9 @@ fn master_slider(p: &Param) -> El {
     s.child(el().absolute(MASTER_W, MASTER_INSET).w(2.0).h(track).radius(1.0).fill(theme::HAIRLINE))
         .child(el().absolute(MASTER_W + 1.0 - MASTER_THUMB / 2.0, at - MASTER_THUMB / 2.0).w(MASTER_THUMB).h(MASTER_THUMB).radius(MASTER_THUMB / 2.0).fill(theme::INK))
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| master_drag(s, d, tx, track))
-        .on_step(move |s: &mut State, steps, _| nudge(s, i, steps, false))
-        .on_step_limit(move |s: &mut State, max, _| to_limit(s, i, max))
-        .on_key(move |s: &mut State, e: &KeyEvent, _| fine_key(s, i, e))
+        .on_step(move |s: &mut State, steps, _| nudge(DIALOG, s, i, steps, false))
+        .on_step_limit(move |s: &mut State, max, _| to_limit(DIALOG, s, i, max))
+        .on_key(move |s: &mut State, e: &KeyEvent, _| fine_key(DIALOG, s, i, e))
 }
 
 fn master_drag(s: &mut State, d: &Drag, tx: &Tx, track: f32) {
@@ -220,7 +220,7 @@ fn handle_key(s: &mut State, band: usize, e: &KeyEvent) -> bool {
         (Key::Up, true) if !pass => (q(band), 1),
         _ => return false,
     };
-    nudge(s, param, steps, e.mods.shift && !pass);
+    nudge(DIALOG, s, param, steps, e.mods.shift && !pass);
     true
 }
 
@@ -278,7 +278,7 @@ fn graph_wheel(s: &mut State, e: &WheelEvent, rate: u32, axes: Axes, (ox, oy): (
         return true;
     }
     if kinds()[band].is_pass() {
-        nudge(s, gain(band), notches as i32, false);
+        nudge(DIALOG, s, gain(band), notches as i32, false);
     } else {
         set(s, q(band), eq_graph::wheel_q(eq.bands[band].q, notches));
         changed(s);
@@ -304,7 +304,7 @@ fn cell(content: Option<El>) -> El {
 
 fn columns(d: &Dialog) -> El {
     let kinds = kinds();
-    let value = |i: usize| d.params.get(i).map(|p| value_control(i, p, d.typing == Some(i)));
+    let value = |i: usize| d.params.get(i).map(|p| value_control(DIALOG, i, p, d.typing == Some(i)));
     let line = |label, unit_label, f: &dyn Fn(usize) -> Option<El>| {
         (0..EQ_BANDS).fold(row().child(row_label(label, unit_label)), |r, b| r.child(cell(f(b))))
     };
@@ -332,7 +332,7 @@ fn slope(b: usize, p: &Param) -> El {
         .press_fill(theme::CONTROL_PRESS)
         .focusable(true)
         .on_press_tx(move |_: &mut State, tx: &mut Tx| slope_menu(b, tx))
-        .on_step(move |s: &mut State, steps, _| nudge(s, i, steps, false))
+        .on_step(move |s: &mut State, steps, _| nudge(DIALOG, s, i, steps, false))
         .child(text(label).font(theme::NUM).color(theme::INK))
 }
 

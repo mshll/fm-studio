@@ -21,6 +21,7 @@ mod marker_view;
 mod markers_ui;
 mod multi;
 mod multi_view;
+mod param_control;
 mod plugin_window;
 mod plugins;
 mod preset_bar;
