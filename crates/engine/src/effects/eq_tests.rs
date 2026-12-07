@@ -1,6 +1,7 @@
 use super::*;
 use crate::effects::apply;
-use crate::{AudioData, Peaks, Session, Span, render_all};
+use crate::{AudioData, EffectSettings, Peaks, Session, Span, render_all};
+use crate::effects::{Biquad, Live, Planar};
 use std::sync::Arc;
 
 const RATE: u32 = 48_000;
@@ -180,4 +181,162 @@ fn master_gain_scales_the_whole_output() {
     let mut eq = Eq { gain_db: -6.0, ..Eq::default() };
 
     assert!((change_db(&mut eq, 1_000.0) + 6.0).abs() < 0.01);
+}
+
+const BLOCK: usize = 512;
+
+fn noise(seed: u64, frames: usize) -> Vec<f32> {
+    let mut state = seed;
+    (0..frames)
+        .map(|i| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            0.4 * (i as f32 * 0.031).sin() + 0.1 * ((state >> 40) as f32 / (1u64 << 24) as f32 - 0.5)
+        })
+        .collect()
+}
+
+fn run(eq: &mut Eq, input: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    let mut out: Vec<Vec<f32>> = input.to_vec();
+    let mut block = Planar::new(out.len(), BLOCK);
+    let frames = out[0].len();
+    for at in (0..frames).step_by(BLOCK) {
+        let n = (frames - at).min(BLOCK);
+        block.set_frames(n);
+        for (c, ch) in out.iter().enumerate() {
+            block.channel_mut(c).copy_from_slice(&ch[at..at + n]);
+        }
+        eq.process(0, &mut block);
+        for (c, ch) in out.iter_mut().enumerate() {
+            ch[at..at + n].copy_from_slice(block.channel(c));
+        }
+    }
+    out
+}
+
+fn cascade(mut filters: Vec<Biquad>, input: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    input
+        .iter()
+        .map(|ch| {
+            filters.iter_mut().for_each(Biquad::reset);
+            ch.iter().map(|x| filters.iter_mut().fold(*x, |v, f| f.process(v))).collect()
+        })
+        .collect()
+}
+
+fn bits(v: &[Vec<f32>]) -> Vec<Vec<u32>> {
+    v.iter().map(|ch| ch.iter().map(|x| x.to_bits()).collect()).collect()
+}
+
+fn only(band: usize) -> Eq {
+    let mut eq = Eq::default();
+    for (b, x) in eq.bands.iter_mut().enumerate() {
+        x.enabled = b == band;
+    }
+    eq
+}
+
+fn stereo(frames: usize) -> Vec<Vec<f32>> {
+    vec![noise(0x2545_f491_4f6c_dd1d, frames), noise(0x9e37_79b9_7f4a_7c15, frames)]
+}
+
+#[test]
+fn switched_off_sections_leave_the_output_bit_identical_to_a_cascade_without_them() {
+    let input = stereo(RATE as usize / 4);
+    let mut peak = only(4);
+    peak.bands[4].gain_db = 6.0;
+    let mut high_pass = only(0);
+    high_pass.bands[0].freq = 120.0;
+    let butterworth = |k: f32| 1.0 / (2.0 * (std::f32::consts::PI * k / 8.0).cos());
+
+    for (mut eq, filters) in [
+        (peak, vec![Biquad::peaking(RATE, 800.0, 2.0, 6.0)]),
+        (high_pass, vec![Biquad::high_pass(RATE, 120.0, butterworth(1.0)), Biquad::high_pass(RATE, 120.0, butterworth(3.0))]),
+    ] {
+        eq.prepare(RATE, 2, 0, BLOCK);
+        assert_eq!(bits(&run(&mut eq, &input)), bits(&cascade(filters, &input)));
+    }
+}
+
+fn settings_with(on: bool) -> EffectSettings {
+    let mut s = EffectSettings::of(crate::EffectKind::Eq);
+    s.bands_on[0] = on;
+    s.values[0] = 1_000.0;
+    s
+}
+
+fn max_step(v: &[Vec<f32>], frames: std::ops::RangeInclusive<usize>) -> f32 {
+    v.iter().flat_map(|ch| frames.clone().map(|i| (ch[i] - ch[i - 1]).abs())).fold(0.0, f32::max)
+}
+
+fn part(v: &[Vec<f32>], from: usize, to: usize) -> Vec<Vec<u32>> {
+    bits(&v.iter().map(|ch| ch[from..to].to_vec()).collect::<Vec<_>>())
+}
+
+#[test]
+fn switching_a_band_live_fades_over_10_ms_with_no_step_above_the_larger_of_the_on_and_off_steps() {
+    let fade = RATE as usize / 100;
+    let input = stereo(RATE as usize / 2);
+    let live = |on: bool| {
+        let mut eq = settings_with(on).eq();
+        eq.prepare_live(RATE, 2, BLOCK);
+        eq
+    };
+    let off = run(&mut live(false), &input);
+    let on = run(&mut live(true), &input);
+    let (switch_off, switch_on) = (BLOCK * 10, BLOCK * 30);
+    let mut eq = live(true);
+
+    let mut got: Vec<Vec<f32>> = vec![Vec::new(); 2];
+    for (from, to, next) in [(0, switch_off, false), (switch_off, switch_on, true), (switch_on, input[0].len(), true)] {
+        let piece: Vec<Vec<f32>> = input.iter().map(|ch| ch[from..to].to_vec()).collect();
+        got.iter_mut().zip(run(&mut eq, &piece)).for_each(|(g, o)| g.extend(o));
+        eq.retune(&settings_with(next), RATE);
+    }
+
+    for (at, before, after) in [(switch_off, &on, &off), (switch_on, &off, &on)] {
+        let window = at..=at + fade;
+        let bound = max_step(before, window.clone()).max(max_step(after, window.clone()));
+        let step = max_step(&got, window);
+        let instant = (0..2).map(|c| (after[c][at] - before[c][at - 1]).abs()).fold(0.0, f32::max);
+        println!("switch at {at}: max step {step:e}, bound {bound:e}, an instant switch {instant:e}");
+        assert!(step <= bound, "switch at {at}: max step {step} exceeds {bound}");
+        assert!(instant > bound, "switch at {at}: the signal does not tell a fade from a switch");
+    }
+    assert_eq!(part(&got, 0, switch_off), part(&on, 0, switch_off));
+    assert_eq!(part(&got, switch_off + fade, switch_on), part(&off, switch_off + fade, switch_on));
+}
+
+#[test]
+fn switching_bands_and_processing_live_does_not_allocate() {
+    let (off, on) = (settings_with(false), settings_with(true));
+    let mut eq = on.eq();
+    eq.prepare_live(RATE, 2, BLOCK);
+    let mut block = Planar::new(2, BLOCK);
+
+    let before = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
+    for i in 0..40 {
+        eq.retune(if i % 3 == 0 { &off } else { &on }, RATE);
+        eq.process(0, &mut block);
+    }
+    eq.clear();
+    let after = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
+
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_clear_jumps_a_band_switch_to_its_end() {
+    let input = stereo(RATE as usize / 8);
+    let mut want = settings_with(false).eq();
+    want.prepare_live(RATE, 2, BLOCK);
+    let mut eq = settings_with(true).eq();
+    eq.prepare_live(RATE, 2, BLOCK);
+    run(&mut eq, &input);
+    eq.retune(&settings_with(false), RATE);
+
+    eq.clear();
+
+    assert_eq!(bits(&run(&mut eq, &input)), bits(&run(&mut want, &input)));
 }

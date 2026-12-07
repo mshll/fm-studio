@@ -3,6 +3,8 @@ use crate::{EffectSettings, db_to_gain};
 
 pub const MAX_SLOPE: f32 = 60.0;
 const MAX_SECTIONS: usize = 5;
+const BANDS: usize = 9;
+const SECTIONS: usize = 2 * MAX_SECTIONS + BANDS - 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BandKind {
@@ -23,11 +25,20 @@ pub struct EqBand {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct Lane {
+    at: usize,
+    used: usize,
+    level: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Eq {
-    pub bands: [EqBand; 9],
+    pub bands: [EqBand; BANDS],
     pub gain_db: f32,
     chains: Vec<Vec<Biquad>>,
+    lanes: [Lane; BANDS],
+    fade: usize,
 }
 
 impl Default for Eq {
@@ -48,6 +59,8 @@ impl Default for Eq {
             ],
             gain_db: 0.0,
             chains: Vec::new(),
+            lanes: [Lane::default(); BANDS],
+            fade: 1,
         }
     }
 }
@@ -66,11 +79,7 @@ impl EqBand {
         }
     }
 
-    fn tune(&self, rate: u32, out: &mut [Biquad]) {
-        out.iter_mut().for_each(|f| f.retune(&Biquad::identity()));
-        if !self.enabled {
-            return;
-        }
+    fn tune(&self, rate: u32, out: &mut [Biquad]) -> usize {
         let freq = self.freq.min(rate as f32 * 0.4995).max(1.0);
         let q = self.q.max(0.01);
         let order = (self.slope.clamp(6.0, MAX_SLOPE) / 6.0).round() as usize;
@@ -82,15 +91,18 @@ impl EqBand {
             if order % 2 == 1 {
                 out[order / 2].retune(&first(rate, freq));
             }
+            order.div_ceil(2)
         };
-        match self.kind {
-            BandKind::HighPass => pass(out, Biquad::high_pass, Biquad::high_pass_1),
-            BandKind::LowPass => pass(out, Biquad::low_pass, Biquad::low_pass_1),
-            _ if self.gain_db == 0.0 => {}
-            BandKind::LowShelf => out[0].retune(&Biquad::low_shelf(rate, freq, q, self.gain_db)),
-            BandKind::Peak => out[0].retune(&Biquad::peaking(rate, freq, q, self.gain_db)),
-            BandKind::HighShelf => out[0].retune(&Biquad::high_shelf(rate, freq, q, self.gain_db)),
-        }
+        let design = match self.kind {
+            BandKind::HighPass => return pass(out, Biquad::high_pass, Biquad::high_pass_1),
+            BandKind::LowPass => return pass(out, Biquad::low_pass, Biquad::low_pass_1),
+            _ if self.gain_db == 0.0 => Biquad::identity(),
+            BandKind::LowShelf => Biquad::low_shelf(rate, freq, q, self.gain_db),
+            BandKind::Peak => Biquad::peaking(rate, freq, q, self.gain_db),
+            BandKind::HighShelf => Biquad::high_shelf(rate, freq, q, self.gain_db),
+        };
+        out[0].retune(&design);
+        1
     }
 }
 
@@ -104,16 +116,60 @@ impl Effect for Eq {
     }
 
     fn preroll(&self, rate: u32) -> u64 {
-        let mut filters = self.filters();
-        self.tune_into(rate, &mut filters);
-        filters.iter().map(|f| settle(f.radius())).max().unwrap_or(0)
+        let mut filters = [Biquad::identity(); MAX_SECTIONS];
+        let mut longest = 0;
+        for band in self.bands.iter().filter(|b| b.enabled) {
+            let used = band.tune(rate, &mut filters);
+            longest = filters[..used].iter().map(|f| settle(f.radius())).fold(longest, u64::max);
+        }
+        longest
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
-        let gain = db_to_gain(self.gain_db);
+        let fade = self.fade;
+        let mut steady = [0; SECTIONS];
+        let mut count = 0;
+        for (_, lane) in self.bands.iter().zip(&self.lanes).filter(|(b, l)| b.enabled && l.level == fade) {
+            for i in lane.at..lane.at + lane.used {
+                steady[count] = i;
+                count += 1;
+            }
+        }
+        let steady = &steady[..count];
         for (c, chain) in self.chains.iter_mut().enumerate().take(block.channels()) {
             for v in block.channel_mut(c) {
-                *v = chain.iter_mut().fold(*v, |x, f| f.process(x)) * gain;
+                *v = steady.iter().fold(*v, |x, &i| chain[i].process(x));
+            }
+        }
+        for (band, lane) in self.bands.iter().zip(&mut self.lanes) {
+            let target = if band.enabled { fade } else { 0 };
+            if lane.level == target {
+                continue;
+            }
+            let sections = lane.at..lane.at + lane.used;
+            let mut level = lane.level;
+            for (c, chain) in self.chains.iter_mut().enumerate().take(block.channels()) {
+                let chain = &mut chain[sections.clone()];
+                level = lane.level;
+                for v in block.channel_mut(c) {
+                    level = if level < target { level + 1 } else { level.saturating_sub(1).max(target) };
+                    let y = chain.iter_mut().fold(*v, |x, f| f.process(x));
+                    *v = match level {
+                        0 => *v,
+                        l if l == fade => y,
+                        l => *v + (y - *v) * (l as f32 / fade as f32),
+                    };
+                }
+            }
+            lane.level = level;
+            if level == 0 {
+                self.chains.iter_mut().flat_map(|c| &mut c[sections.clone()]).for_each(Biquad::reset);
+            }
+        }
+        let gain = db_to_gain(self.gain_db);
+        if gain != 1.0 {
+            for c in 0..block.channels() {
+                block.channel_mut(c).iter_mut().for_each(|v| *v *= gain);
             }
         }
     }
@@ -121,8 +177,15 @@ impl Effect for Eq {
 
 impl Live for Eq {
     fn prepare_live(&mut self, rate: u32, channels: usize, _max_block: usize) {
-        self.chains = vec![self.filters(); channels];
+        let mut at = 0;
+        for (band, lane) in self.bands.iter().zip(&mut self.lanes) {
+            *lane = Lane { at, used: 0, level: 0 };
+            at += band.sections();
+        }
+        self.chains = vec![vec![Biquad::identity(); at]; channels];
+        self.fade = (rate / 100).max(1) as usize;
         self.tune(rate);
+        self.settle();
     }
 
     fn retune(&mut self, settings: &EffectSettings, rate: u32) {
@@ -133,29 +196,30 @@ impl Live for Eq {
 
     fn clear(&mut self) {
         self.chains.iter_mut().flatten().for_each(Biquad::reset);
+        self.settle();
     }
 }
 
 impl Eq {
-    fn filters(&self) -> Vec<Biquad> {
-        vec![Biquad::identity(); self.bands.iter().map(EqBand::sections).sum()]
-    }
-
-    fn tune_into(&self, rate: u32, filters: &mut [Biquad]) {
-        let mut at = 0;
-        for band in &self.bands {
-            let n = band.sections();
-            band.tune(rate, &mut filters[at..at + n]);
-            at += n;
+    fn settle(&mut self) {
+        let fade = self.fade;
+        for (band, lane) in self.bands.iter().zip(&mut self.lanes) {
+            lane.level = if band.enabled { fade } else { 0 };
         }
     }
 
     fn tune(&mut self, rate: u32) {
-        let mut chains = std::mem::take(&mut self.chains);
-        for chain in &mut chains {
-            self.tune_into(rate, chain);
+        for (band, lane) in self.bands.iter().zip(&mut self.lanes).filter(|(b, _)| b.enabled) {
+            let sections = lane.at..lane.at + band.sections();
+            let mut used = lane.used;
+            for chain in &mut self.chains {
+                let chain = &mut chain[sections.clone()];
+                used = band.tune(rate, chain);
+                let fresh = if lane.level == 0 { 0 } else { lane.used };
+                chain[fresh.min(used)..used].iter_mut().for_each(Biquad::reset);
+            }
+            lane.used = used;
         }
-        self.chains = chains;
     }
 }
 
