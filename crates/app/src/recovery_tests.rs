@@ -213,7 +213,7 @@ fn an_adopted_take_becomes_a_source_and_its_description_goes() {
 }
 
 #[test]
-fn a_short_backup_is_not_adopted() {
+fn a_short_backup_with_no_description_is_removed() {
     let data = temp("short");
     let mut r = Recovery::claim(&data).expect("claim");
     save_wav(&Session::single(tone(100), ""), WavFormat::Float32, &r.take_path()).expect("backup");
@@ -222,6 +222,86 @@ fn a_short_backup_is_not_adopted() {
 
     assert_eq!(files(&r.dir), vec!["lock"]);
     r.close();
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+fn short_backed_up(r: &mut Recovery) -> Arc<Peaks> {
+    save_wav(&Session::single(tone(100), ""), WavFormat::Float32, &r.take_path()).expect("backup");
+    r.start_take(&take_meta()).expect("describe");
+    tone(4_800)
+}
+
+#[test]
+fn a_short_take_survives_a_crash_before_the_next_autosave() {
+    let data = temp("short-crash");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let take = short_backed_up(&mut r);
+    let dir = r.dir.clone();
+
+    r.adopt_take(&take);
+    drop(r);
+
+    assert_eq!(found(&data), vec![dir.clone()]);
+    let back = read(&dir);
+    assert!(back.problems.is_empty(), "{:?}", back.problems);
+    assert_eq!(back.takes.iter().map(|(p, _)| p.data().frames()).collect::<Vec<_>>(), [100]);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_short_take_autosaved_comes_back_once_and_whole() {
+    let data = temp("short-saved");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let take = short_backed_up(&mut r);
+    r.adopt_take(&take);
+    autosave(&mut r, wave(&take));
+    let dir = r.dir.clone();
+    drop(r);
+
+    let back = read(&dir);
+
+    assert!(landed_records(&dir).is_empty());
+    assert!(back.takes.is_empty());
+    assert_eq!(back.wave.expect("autosaved waveform").0.frames(), 4_800);
+    assert_eq!(load(&dir.join("src-0.wav")).expect("rewritten backup").data().frames(), 4_800);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_short_take_already_in_the_autosave_is_not_placed_twice() {
+    let data = temp("short-twice");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let take = short_backed_up(&mut r);
+    r.adopt_take(&take);
+    r.landing.lock().expect("landing").clear();
+    autosave(&mut r, wave(&take));
+    let dir = r.dir.clone();
+    drop(r);
+
+    let back = read(&dir);
+
+    assert!(dir.join(landed_meta(0)).is_file());
+    assert!(back.takes.is_empty());
+    assert_eq!(back.wave.expect("autosaved waveform").0.frames(), 4_800);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_landed_take_autosaved_comes_back_once() {
+    let data = temp("landed-saved");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let take = backed_up(&mut r, 4_800);
+    r.adopt_take(&take);
+    autosave(&mut r, wave(&take));
+    let dir = r.dir.clone();
+    drop(r);
+
+    let back = read(&dir);
+
+    assert!(landed_records(&dir).is_empty());
+    assert!(!dir.join(TAKE_META).exists());
+    assert!(back.takes.is_empty());
+    assert_eq!(back.wave.expect("autosaved waveform").0.frames(), 4_800);
     std::fs::remove_dir_all(&data).expect("clean up");
 }
 
