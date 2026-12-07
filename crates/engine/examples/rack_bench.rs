@@ -41,7 +41,9 @@ fn settings(kind: EffectKind) -> EffectSettings {
         EffectKind::Compressor => s.values = vec![-24.0, 4.0, 5.0, 120.0, 3.0],
         EffectKind::Limiter => s.values = vec![-3.0, 2.0, 5.0, 50.0],
         EffectKind::Eq => {
-            s.values = vec![100.0, 3.0, 0.707, 250.0, -2.0, 1.0, 1_000.0, 2.0, 1.0, 4_000.0, -3.0, 1.0, 8_000.0, 2.0, 0.707];
+            for (i, v) in [(4, 3.0), (10, -2.0), (13, 2.0), (16, -3.0), (22, 2.0)] {
+                s.values[i] = v;
+            }
         }
         _ => {}
     }

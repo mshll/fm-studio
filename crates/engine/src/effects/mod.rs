@@ -11,7 +11,7 @@ mod volume;
 pub use biquad::Biquad;
 pub use dynamics::{Compressor, Limiter};
 pub(crate) use dynamics::{MAX_LOOKAHEAD_MS, lookahead_frames};
-pub use eq::{BandKind, Eq, EqBand};
+pub use eq::{BandKind, Eq, EqBand, MAX_SLOPE};
 pub use fade::{FadeIn, FadeOut};
 pub use loudness::loudness;
 pub(crate) use loudness::LoudnessMeter;

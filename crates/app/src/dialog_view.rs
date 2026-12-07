@@ -4,11 +4,11 @@ use crate::{effect_window, multi, sheet, theme};
 use fm_studio_engine::{BandKind, Eq};
 use rune::{El, Phase, TextEdit, Tx, col, el, row, text, text_input};
 
-const EQ_WIDTH: f32 = 600.0;
+const EQ_WIDTH: f32 = 860.0;
 const LABEL_W: f32 = 128.0;
 const SLIDER_W: f32 = 168.0;
 const FIELD_W: f32 = 64.0;
-const EQ_FIELD_W: f32 = 76.0;
+const EQ_FIELD_W: f32 = 68.0;
 
 pub fn view(s: &State, d: &Dialog) -> El {
     if d.kind != Kind::Eq {
@@ -165,16 +165,20 @@ pub fn param_row(a: Access, p: &Param, label_w: f32) -> El {
         .child(text(p.unit).font(theme::NUM).color(theme::INK_DIM))
 }
 
-fn band_name(kind: BandKind) -> &'static str {
-    match kind {
-        BandKind::LowShelf => "Low shelf",
-        BandKind::Peak => "Peak",
-        BandKind::HighShelf => "High shelf",
-    }
+fn band_names(kind: BandKind, peak: usize) -> (String, String) {
+    let (short, long) = match kind {
+        BandKind::HighPass => ("HP", "High-pass"),
+        BandKind::LowShelf => ("L", "Low shelf"),
+        BandKind::Peak => return (peak.to_string(), format!("Band {peak}")),
+        BandKind::HighShelf => ("H", "High shelf"),
+        BandKind::LowPass => ("LP", "Low-pass"),
+    };
+    (short.into(), long.into())
 }
 
 fn eq_grid(d: &Dialog) -> El {
     let kinds = Eq::default().bands.map(|b| b.kind);
+    let names: Vec<(String, String)> = kinds.iter().enumerate().map(|(b, k)| band_names(*k, b.saturating_sub(1))).collect();
     let header = (0..EQ_BANDS).fold(row().gap(8.0).child(el().w(LABEL_W - 8.0)), |r, b| {
         let on = d.bands_on[b];
         let check = el()
@@ -187,14 +191,14 @@ fn eq_grid(d: &Dialog) -> El {
             row()
                 .key(format!("band-{b}"))
                 .role("checkbox")
-                .label(band_name(kinds[b]))
+                .label(names[b].1.clone())
                 .checked(on)
                 .focusable(true)
                 .w(EQ_FIELD_W)
                 .gap(6.0)
                 .items_center()
                 .child(check)
-                .child(text(band_name(kinds[b])).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }))
+                .child(text(names[b].0.clone()).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }))
                 .on_press(move |s: &mut State| {
                     if let Some(d) = &mut s.dialog {
                         d.bands_on[b] = !d.bands_on[b];
@@ -203,7 +207,7 @@ fn eq_grid(d: &Dialog) -> El {
                 }),
         )
     });
-    let rows = [("Frequency", "Hz"), ("Gain", "dB"), ("Q", "")].into_iter().enumerate().map(|(k, (label, unit))| {
+    let rows = [("Frequency", "Hz"), ("Gain / slope", "dB"), ("Q", "")].into_iter().enumerate().map(|(k, (label, unit))| {
         (0..EQ_BANDS).fold(
             row().gap(8.0).items_center().child(
                 row()
@@ -213,10 +217,16 @@ fn eq_grid(d: &Dialog) -> El {
                     .child(text(unit).font(theme::NUM).color(theme::INK_DIM)),
             ),
             |r, b| match d.params.get(b * 3 + k) {
+                Some(_) if k == 2 && kinds[b].is_pass() => r.child(el().w(EQ_FIELD_W)),
                 Some(p) => r.child(field(Access::dialog(b * 3 + k), p, EQ_FIELD_W)),
                 None => r,
             },
         )
     });
-    rows.fold(col().gap(8.0).child(header), El::child)
+    let grid = rows.fold(col().gap(8.0).child(header), El::child);
+    let master = EQ_BANDS * 3;
+    match d.params.get(master) {
+        Some(p) => col().gap(16.0).child(grid).child(param_row(Access::dialog(master), p, LABEL_W)),
+        None => grid,
+    }
 }

@@ -1,7 +1,7 @@
 use crate::fx::{self, Outcome, Work};
 use crate::presets::Preset;
 pub use fm_studio_engine::{EQ_BANDS, EffectKind as Kind, EffectSettings as Values};
-use fm_studio_engine::{Amplify, NoisePrint, RackTarget, NormalizeTarget, Session, Span, normalize, preview};
+use fm_studio_engine::{Amplify, Eq, MAX_SLOPE, NoisePrint, RackTarget, NormalizeTarget, Session, Span, normalize, preview};
 use rune::{PopupItem, PopupMenu, TextEdit};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -202,11 +202,15 @@ impl Dialog {
                 d.params.push(Param::new("Q", "", (5.0, 200.0, 1.0), 0, 0.0));
             }
             Kind::Eq => {
-                for _ in 0..EQ_BANDS {
-                    d.params.push(Param::new("Frequency", "Hz", (20.0, 20_000.0, 1.0), 0, 0.0));
-                    d.params.push(Param::new("Gain", "dB", (-30.0, 30.0, 0.5), 1, 0.0));
-                    d.params.push(Param::new("Q", "", (0.1, 20.0, 0.1), 2, 0.0));
+                for band in Eq::default().bands {
+                    d.params.push(Param::new("Frequency", "Hz", (20.0, 22_050.0, 1.0), 0, 0.0));
+                    match band.kind.is_pass() {
+                        true => d.params.push(Param::new("Slope", "dB/oct", (6.0, MAX_SLOPE, 6.0), 0, 0.0)),
+                        false => d.params.push(Param::new("Gain", "dB", (-48.0, 48.0, 0.5), 1, 0.0)),
+                    }
+                    d.params.push(Param::new("Q", "", (0.1, 100.0, 0.1), 2, 0.0));
                 }
+                d.params.push(Param::new("Master gain", "dB", (-96.0, 48.0, 0.1), 1, 0.0));
             }
             _ => {}
         }

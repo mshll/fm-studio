@@ -8,7 +8,9 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const EQ_BANDS: usize = 5;
+pub const EQ_BANDS: usize = 9;
+const EQ_GAIN: usize = EQ_BANDS * 3;
+const OLD_EQ_BANDS: [usize; 5] = [1, 2, 3, 4, 7];
 pub const FADE_SHAPES: [FadeShape; 3] = [FadeShape::Linear, FadeShape::Logarithmic, FadeShape::SCurve];
 const UNMEASURABLE: &str = "select a longer or louder range";
 
@@ -135,6 +137,7 @@ impl<'de> Deserialize<'de> for EffectKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredSettings")]
 pub struct EffectSettings {
     pub kind: EffectKind,
     pub values: Vec<f32>,
@@ -163,10 +166,15 @@ impl EffectSettings {
                 let h = HumRemoval::default();
                 (usize::from(h.mains == Mains::Hz60), vec![h.harmonics as f32, h.q])
             }
-            EffectKind::Eq => (0, Eq::default().bands.iter().flat_map(|b| [b.freq, b.gain_db, b.q]).collect()),
+            EffectKind::Eq => {
+                let eq = Eq::default();
+                let bands = eq.bands.iter().flat_map(|b| [b.freq, if b.kind.is_pass() { b.slope } else { b.gain_db }, b.q]);
+                (0, bands.chain([eq.gain_db]).collect())
+            }
             _ => (0, Vec::new()),
         };
-        EffectSettings { kind, values, choice, bands_on: [true; EQ_BANDS] }
+        let bands_on = if kind == EffectKind::Eq { Eq::default().bands.map(|b| b.enabled) } else { [true; EQ_BANDS] };
+        EffectSettings { kind, values, choice, bands_on }
     }
 
     pub fn value(&self, i: usize) -> f32 {
@@ -177,10 +185,15 @@ impl EffectSettings {
         let mut eq = Eq::default();
         for (b, band) in eq.bands.iter_mut().enumerate() {
             band.freq = self.value(b * 3);
-            band.gain_db = self.value(b * 3 + 1);
+            if band.kind.is_pass() {
+                band.slope = self.value(b * 3 + 1);
+            } else {
+                band.gain_db = self.value(b * 3 + 1);
+            }
             band.q = self.value(b * 3 + 2);
             band.enabled = self.bands_on[b];
         }
+        eq.gain_db = self.value(EQ_GAIN);
         eq
     }
 
@@ -282,6 +295,30 @@ impl EffectSettings {
                 apply_cancellable(session, span, effect.as_mut(), cancel)
             }
         }
+    }
+}
+
+#[derive(Deserialize)]
+struct StoredSettings {
+    kind: EffectKind,
+    values: Vec<f32>,
+    choice: usize,
+    #[serde(default)]
+    bands_on: Vec<bool>,
+}
+
+impl From<StoredSettings> for EffectSettings {
+    fn from(stored: StoredSettings) -> EffectSettings {
+        let on = |i: usize| stored.bands_on.get(i).copied().unwrap_or(true);
+        if stored.kind == EffectKind::Eq && stored.values.len() == OLD_EQ_BANDS.len() * 3 {
+            let mut eq = EffectSettings::of(EffectKind::Eq);
+            for (b, &to) in OLD_EQ_BANDS.iter().enumerate() {
+                eq.values[to * 3..to * 3 + 3].copy_from_slice(&stored.values[b * 3..b * 3 + 3]);
+                eq.bands_on[to] = on(b);
+            }
+            return eq;
+        }
+        EffectSettings { kind: stored.kind, values: stored.values, choice: stored.choice, bands_on: std::array::from_fn(on) }
     }
 }
 
