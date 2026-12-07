@@ -4,7 +4,7 @@ use crate::multi::envelope_edit::{self, Line};
 use crate::multi::{self, Gesture, MAX_DB, MIN_DB, Param, Part, Toggle};
 use crate::view::{Shown, button, shortcut_tip, tip};
 use crate::{marker_view, sheet, theme};
-use fm_studio_engine::{Clip, Envelope, Fade, Peaks, RackTarget, Session, Track, fade_in_gain, fade_out_gain};
+use fm_studio_engine::{Bus, Clip, Envelope, Fade, Peaks, RackTarget, Route, Session, Track, fade_in_gain, fade_out_gain};
 use rune::{
     Color, Cursor, Drag, El, LineCap, Phase, PopupItem, PopupMenu, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col,
     el, memo, row, text, text_input,
@@ -15,6 +15,7 @@ use std::sync::Arc;
 pub const HEADER_W: f32 = 216.0;
 pub const LANE_H: f32 = 76.0;
 const MASTER_H: f32 = 48.0;
+const BUS_H: f32 = 56.0;
 const PAD: f32 = 2.0;
 const NAME_H: f32 = 16.0;
 const RADIUS: f32 = 4.0;
@@ -279,12 +280,13 @@ fn tracks(s: &State, session: &Arc<Session>) -> El {
                 .key(format!("track-{t}"))
                 .w_full()
                 .h(LANE_H)
-                .child(header(s, t, track, session.tracks.len()))
+                .child(header(s, session, t, track))
                 .child(vline())
                 .child(lane(s, t, track, stereo)),
         )
         .child(hairline())
     });
+    let list = session.buses.iter().enumerate().fold(list, |list, (b, bus)| list.child(bus_row(s, b, bus)).child(hairline()));
     let marks = el()
         .absolute(HEADER_W + 1.0, 0.0)
         .w(s.multi.viewport.width.max(1.0))
@@ -294,20 +296,21 @@ fn tracks(s: &State, session: &Arc<Session>) -> El {
     el().w_full().grow(1.0).min_h(0.0).child(list.h_full()).child(marks)
 }
 
-fn header(s: &State, t: usize, track: &Track, tracks: usize) -> El {
+fn header(s: &State, session: &Session, t: usize, track: &Track) -> El {
+    let tracks = session.tracks.len();
     let toggles = row()
         .gap(2.0)
-        .child(toggle(format!("mute-{t}"), "M", "Mute", track.mute, theme::INK, t, Toggle::Mute))
-        .child(toggle(format!("solo-{t}"), "S", "Solo", track.solo, theme::INK, t, Toggle::Solo))
-        .child(toggle(format!("arm-{t}"), "R", "Arm for recording", track.armed, theme::RECORD, t, Toggle::Arm));
+        .child(toggle(format!("mute-{t}"), "M", "Mute", track.mute, theme::INK, track_toggle(t, Toggle::Mute)))
+        .child(toggle(format!("solo-{t}"), "S", "Solo", track.solo, theme::INK, track_toggle(t, Toggle::Solo)))
+        .child(toggle(format!("arm-{t}"), "R", "Arm for recording", track.armed, theme::RECORD, track_toggle(t, Toggle::Arm)));
     let db = multi::gain_db(track.gain);
     let pan = (track.pan * 100.0).round();
-    col()
+    let head = col()
         .w(HEADER_W)
         .h_full()
         .px(10.0)
-        .py(8.0)
-        .gap(8.0)
+        .py(6.0)
+        .gap(4.0)
         .fill(theme::GROUND)
         .on_secondary_press(move |_: &mut State, p, tx: &mut Tx| {
             let menu = PopupMenu::new().item(PopupItem::new("auto-duck", "Auto-Duck…").enabled(tracks > 1));
@@ -332,7 +335,65 @@ fn header(s: &State, t: usize, track: &Track, tracks: usize) -> El {
                 .child(value(s, Param::Volume(t), VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]))
                 .child(value(s, Param::Pan(t), PAN_W, multi::pan_label(pan), pan_span(pan)))
                 .child(fx_button(s, RackTarget::Track(t), track.rack.slots.len())),
+        );
+    match routing(session, track) {
+        Some(line) => head.child(text(line).font(theme::SMALL).color(theme::INK_DIM).truncate()),
+        None => head,
+    }
+}
+
+fn routing(session: &Session, track: &Track) -> Option<String> {
+    let bus = |b: usize| session.buses.get(b).map_or("missing bus", |b| b.name.as_str());
+    let output = match track.output {
+        Route::Bus(b) => Some(format!("Out {}", bus(b))),
+        Route::Master => None,
+    };
+    let sends = track.sends.iter().map(|s| {
+        let pre = if s.pre_fader { " pre" } else { "" };
+        format!("Send {} {}{pre}", bus(s.bus), multi::db_label(multi::gain_db(s.level)))
+    });
+    let parts: Vec<String> = output.into_iter().chain(sends).collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn bus_row(s: &State, b: usize, bus: &Bus) -> El {
+    let db = multi::gain_db(bus.gain);
+    let pan = (bus.pan * 100.0).round();
+    let mute = toggle(format!("bus-mute-{b}"), "M", "Mute", bus.mute, theme::INK, move |s: &mut State, tx: &mut Tx| {
+        multi::toggle_bus_mute(s, b);
+        s.sync_title(tx);
+    });
+    let head = col()
+        .w(HEADER_W)
+        .h_full()
+        .px(10.0)
+        .py(6.0)
+        .gap(4.0)
+        .fill(theme::GROUND)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(text(bus.name.clone()).font(theme::LABEL).color(theme::INK).truncate().grow(1.0))
+                .child(mute),
         )
+        .child(
+            row()
+                .gap(6.0)
+                .items_center()
+                .child(value(s, Param::BusVolume(b), VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]))
+                .child(value(s, Param::BusPan(b), PAN_W, multi::pan_label(pan), pan_span(pan)))
+                .child(fx_button(s, RackTarget::Bus(b), bus.rack.slots.len())),
+        );
+    row().key(format!("bus-{b}")).w_full().h(BUS_H).child(head).child(vline())
+}
+
+fn track_toggle(t: usize, which: Toggle) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |s, tx| {
+        multi::toggle(s, t, which);
+        s.sync_title(tx);
+    }
 }
 
 fn fx_button(s: &State, target: RackTarget, count: usize) -> El {
@@ -360,7 +421,7 @@ fn fx_button(s: &State, target: RackTarget, count: usize) -> El {
         .child(text(label).font(theme::NUM).color(if count > 0 || open { theme::INK } else { theme::INK_DIM }))
 }
 
-fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, t: usize, which: Toggle) -> El {
+fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let b = el()
         .key(key)
         .role("button")
@@ -372,10 +433,7 @@ fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, t: usiz
         .radius(RADIUS)
         .focusable(true)
         .keyboard_focus_only()
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            multi::toggle(s, t, which);
-            s.sync_title(tx);
-        });
+        .on_press_tx(press);
     if on {
         b.fill(color).child(text(glyph).font(theme::LABEL).color(theme::GROUND))
     } else {
@@ -390,6 +448,8 @@ fn param_key(param: Param) -> String {
     match param {
         Param::Volume(t) => format!("volume-{t}"),
         Param::Pan(t) => format!("pan-{t}"),
+        Param::BusVolume(b) => format!("bus-volume-{b}"),
+        Param::BusPan(b) => format!("bus-pan-{b}"),
         Param::Master => "master-volume".to_string(),
     }
 }
@@ -416,8 +476,8 @@ fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
         );
     }
     let a11y = match param {
-        Param::Volume(_) | Param::Master => "Volume",
-        Param::Pan(_) => "Pan",
+        Param::Volume(_) | Param::BusVolume(_) | Param::Master => "Volume",
+        Param::Pan(_) | Param::BusPan(_) => "Pan",
     };
     shell
         .role("slider")

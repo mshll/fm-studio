@@ -225,3 +225,54 @@ fn the_fx_control_opens_and_closes_the_track_rack() {
     rt.frame(3.0);
     assert_eq!(rt.state.multi.rack, None);
 }
+
+fn press(rt: &mut rune::Runtime<State>, key: &str, at: f64) {
+    let r = rect(rt, key);
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(at);
+}
+
+fn bused_runtime() -> rune::Runtime<State> {
+    let mut rt = mixing_runtime();
+    let mut session = Session::clone(rt.state.multi.session().unwrap());
+    session.buses.push(fm_studio_engine::Bus::new("Reverb"));
+    let send = fm_studio_engine::BusSend { bus: 0, level: fm_studio_engine::db_to_gain(-12.0), pan: 0.0, pre_fader: true };
+    session.tracks[0].sends.push(send);
+    rt.state.multi.set_session(session, None);
+    rt.invalidate();
+    rt.frame(2.0);
+    rt
+}
+
+#[test]
+fn a_track_header_shows_its_sends() {
+    let rt = bused_runtime();
+
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Send Reverb -12.0 dB pre")));
+}
+
+#[test]
+fn a_bus_row_mutes_and_opens_its_rack() {
+    let mut rt = bused_runtime();
+    assert!(rect(&rt, "bus-0")[3] > 0.0);
+
+    press(&mut rt, "bus-mute-0", 3.0);
+    press(&mut rt, "fx-bus-0", 4.0);
+
+    assert_eq!(rt.state.multi.session().map(|s| s.buses[0].mute), Some(true));
+    assert_eq!(rt.state.multi.rack, Some(RackTarget::Bus(0)));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Reverb")));
+}
+
+#[test]
+fn a_bus_volume_edit_changes_the_bus_gain() {
+    let mut rt = bused_runtime();
+    rt.state.multi.set_param(Param::BusVolume(0), -6.0);
+
+    let gain = rt.state.multi.session().map(|s| s.buses[0].gain);
+
+    assert_eq!(gain, Some(fm_studio_engine::db_to_gain(-6.0)));
+    assert_eq!(multi::get_param(rt.state.multi.session().unwrap(), Param::BusVolume(0)), Some(-6.0));
+}
