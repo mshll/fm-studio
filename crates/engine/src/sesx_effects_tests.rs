@@ -74,25 +74,25 @@ fn audition_eq_defaults_map_onto_our_eq_defaults() {
 
 #[test]
 fn eq_gains_slopes_and_master_gain_use_audition_scales() {
-    let entry = parsed(&eq_xml(&[(1, 0.6), (6, 0.552_631_6), (24, 0.661_556_7), (37, 1.0), (39, 0.4), (40, 1.0), (42, 0.6)]));
+    let entry = parsed(&eq_xml(&[(1, 0.6), (6, 0.552_631_6), (24, 0.625), (37, 1.0), (39, 0.4), (40, 1.0), (42, 0.6)]));
 
     let eq = mapped(&entry).0.eq();
 
     assert!((eq.bands[1].gain_db - 9.5).abs() < 1e-3);
     assert!((eq.bands[2].gain_db - 5.0).abs() < 1e-3);
-    assert!((eq.gain_db + 0.736).abs() < 1e-3, "{}", eq.gain_db);
+    assert!((eq.gain_db + 6.0).abs() < 1e-3, "{}", eq.gain_db);
     assert_eq!((eq.bands[0].enabled, eq.bands[0].slope), (true, 24.0));
     assert_eq!((eq.bands[8].enabled, eq.bands[8].slope), (true, 36.0));
 }
 
 #[test]
 fn eq_frequency_is_linear_up_to_22050_hz() {
-    let entry = parsed(&eq_xml(&[(4, 0.001_291_606_5), (20, 0.527_347_3), (2, 0.189_563_97)]));
+    let entry = parsed(&eq_xml(&[(4, 0.25), (20, 0.5), (2, 0.1)]));
 
     let eq = mapped(&entry).0.eq();
 
     let freqs = [eq.bands[2].freq, eq.bands[6].freq, eq.bands[7].freq];
-    assert_close(&freqs, &[48.45, 11_637.5, 4_196.0]);
+    assert_close(&freqs, &[5_527.5, 11_035.0, 2_223.0]);
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn a_steeper_shelf_order_is_reported_as_unmapped() {
 pub(crate) fn dynamics_xml(gate: bool, compressor: bool, extra: &[u8]) -> String {
     let mut bytes = 18u32.to_le_bytes().to_vec();
     let sections: [(bool, &[f32]); 4] =
-        [(gate, &[-50.0, 1.0, 100.0, 1.0]), (compressor, &[-14.0, 5.0, 1.0, 50.0, 3.0]), (false, &[-20.0, 1.0]), (false, &[-1.0, 50.0])];
+        [(gate, &[-45.0, 2.0, 120.0, 3.0]), (compressor, &[-18.0, 4.0, 2.0, 80.0, 2.0]), (false, &[-20.0, 1.0]), (false, &[-1.0, 50.0])];
     for (on, values) in sections {
         bytes.push(u8::from(on));
         values.iter().for_each(|v| bytes.extend(v.to_le_bytes()));
@@ -143,7 +143,7 @@ fn dynamics_with_only_the_compressor_on_becomes_our_compressor() {
     let settings = mapped(&entry).0;
 
     assert_eq!(settings.kind, EffectKind::Compressor);
-    assert_eq!(settings.values, [-14.0, 5.0, 1.0, 50.0, 3.0]);
+    assert_eq!(settings.values, [-18.0, 4.0, 2.0, 80.0, 2.0]);
 }
 
 #[test]
@@ -162,4 +162,47 @@ fn an_effect_without_an_equivalent_is_kept_whole() {
 
     let kept = ImportedEffect { name: "DeReverb".into(), preset: "(Custom)".into(), component: component.into() };
     assert_eq!(entry, RackEntry { effect: SlotImport::Kept(kept), on: false });
+}
+
+#[test]
+fn a_zero_bandwidth_is_held_to_the_widest_q_we_allow() {
+    let entry = parsed(&eq_xml(&[(25, 0.0), (33, 0.0)]));
+
+    assert_eq!(mapped(&entry).0.eq().bands[3].q, 100.0);
+}
+
+pub(crate) fn hard_limiter_xml(values: [f32; 5]) -> String {
+    let params: String =
+        values.iter().enumerate().map(|(i, v)| format!(r#"<parameter index="{i}" name="p{i}" parameterValue="{v}"/>"#)).collect();
+    format!(
+        r#"<slot powered="true" slotIndex="6"><component componentID="{HARD_LIMITER}" name="Hard Limiter" presetName="(Custom)">{params}</component></slot>"#
+    )
+}
+
+#[test]
+fn a_hard_limiter_becomes_our_limiter() {
+    let entry = parsed(&hard_limiter_xml([0.999, 2.0 / 3.0, 0.133_333, 0.375, 1.0]));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.kind, EffectKind::Limiter);
+    assert_close(&settings.values, &[-0.1, 0.0, 7.0, 100.0]);
+    assert!(unmapped.is_empty());
+}
+
+#[test]
+fn hard_limiter_values_past_our_ranges_are_clamped_and_unlinked_channels_reported() {
+    let entry = parsed(&hard_limiter_xml([0.0, 0.0, 1.0, 0.0, 0.0]));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.values, [-30.0, 0.0, 20.0, 1.0]);
+    assert_eq!(unmapped, ["unlinked channels"]);
+}
+
+#[test]
+fn eq_frequency_spans_up_to_the_nyquist_of_the_rate_it_was_saved_at() {
+    let entry = parsed(&eq_xml(&[(31, 0.25), (20, 1.0)]));
+
+    assert_close(&[mapped(&entry).0.eq().bands[6].freq], &[24_000.0]);
 }
