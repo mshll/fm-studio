@@ -499,10 +499,7 @@ pub fn open_window(s: &mut State, target: RackTarget, id: u64, report: bool) {
     else {
         return;
     };
-    let place = match target {
-        RackTarget::Track(t) => session.tracks.get(t).map_or_else(String::new, |t| t.name.clone()),
-        RackTarget::Master => "Master".to_string(),
-    };
+    let place = multi::target_name(&session, target);
     if matches!(s.plugins.status(id, &info.path), Some(Status::Failed(_))) {
         s.plugins.statuses.retain(|(slot, _, _)| *slot != id);
         unblock(s, &info.path);

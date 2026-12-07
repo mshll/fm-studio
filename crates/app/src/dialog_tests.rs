@@ -188,3 +188,131 @@ fn ok_and_cancel_on_a_rack_slot_dialog_close_it() {
     s.close_dialog();
     assert!(s.dialog.is_none());
 }
+
+#[test]
+fn shift_nudges_add_up_to_one_step() {
+    let mut d = Dialog::new(Kind::Limiter);
+    let start = d.params[0].value;
+    for _ in 0..5 {
+        d.params[0].nudge(-1, true);
+    }
+    let fine = d.params[0].value;
+    d.params[0].set(start);
+    d.params[0].nudge(-1, false);
+    assert_eq!(fine, d.params[0].value);
+    assert_eq!(d.params[0].edit.text, format_value(start - 0.5, 1));
+}
+
+#[test]
+fn a_whole_number_value_nudges_by_one_with_or_without_shift() {
+    let mut d = Dialog::new(Kind::Hum);
+    d.params[0].nudge(1, true);
+    d.params[0].nudge(1, false);
+    assert_eq!(d.params[0].value, 7.0);
+}
+
+#[test]
+fn a_nudge_stops_at_the_ends() {
+    let mut d = Dialog::new(Kind::Limiter);
+    d.params[0].nudge(1000, false);
+    assert_eq!(d.params[0].value, 0.0);
+    d.params[0].nudge(-1000, true);
+    assert_eq!(d.params[0].value, -30.0);
+}
+
+#[test]
+fn a_nudge_starts_from_the_typed_text() {
+    let mut d = Dialog::new(Kind::Amplify);
+    d.params[0].edit.replace_text("3.2");
+    d.params[0].nudge(1, true);
+    assert!((d.params[0].value - 3.3).abs() < 1e-4);
+}
+
+#[test]
+fn reset_puts_back_the_default_of_one_control() {
+    let mut d = Dialog::new(Kind::Compressor);
+    let defaults = d.values();
+    d.params[0].set(-40.0);
+    d.params[1].set(8.0);
+    d.reset(0);
+    assert_eq!(d.params[0].value, defaults.values[0]);
+    assert_eq!(d.params[1].value, 8.0);
+}
+
+#[test]
+fn reset_in_a_configured_dialog_uses_the_effect_default_not_the_given_value() {
+    let mut values = Values::of(Kind::Limiter);
+    values.values[0] = -12.0;
+    let mut d = Dialog::configure(&values, Configure::Step(0));
+    d.reset(0);
+    assert_eq!(d.params[0].value, Values::of(Kind::Limiter).values[0]);
+}
+
+#[test]
+fn scrubbing_one_track_width_covers_the_range_and_shift_a_tenth() {
+    let mut d = Dialog::new(Kind::Amplify);
+    d.params[0].scrub(0.0, 100.0, 200.0, false);
+    assert_eq!(d.params[0].value, 48.0);
+    d.params[0].scrub(0.0, 100.0, 200.0, true);
+    assert!((d.params[0].value - 4.8).abs() < 1e-4);
+    d.params[0].scrub(0.0, -1000.0, 200.0, false);
+    assert_eq!(d.params[0].value, -48.0);
+}
+
+#[test]
+fn shift_on_the_slider_snaps_to_the_shown_resolution() {
+    let mut d = Dialog::new(Kind::Amplify);
+    d.params[0].slide(0.5021, false);
+    assert_eq!(d.params[0].value, 0.0);
+    d.params[0].slide(0.5021, true);
+    assert!((d.params[0].value - 0.2).abs() < 1e-4);
+}
+
+#[test]
+fn a_shown_value_uses_the_true_minus_and_never_shows_minus_zero() {
+    assert_eq!(format_number(-0.1, 1), "\u{2212}0.1");
+    assert_eq!(format_number(-0.0, 1), "0.0");
+    assert_eq!(format_number(-0.01, 1), "\u{2212}0.0");
+    assert_eq!(format_number(12.0, 0), "12");
+}
+
+#[test]
+fn a_typed_value_with_a_true_minus_and_unit_parses_back() {
+    let mut d = Dialog::new(Kind::Limiter);
+    let shown = d.params[0].display() + " dB";
+    d.params[0].edit.replace_text(shown);
+    d.params[0].commit_text();
+    assert_eq!(d.params[0].value, Values::of(Kind::Limiter).values[0]);
+}
+
+#[test]
+fn ticks_land_on_round_numbers_inside_the_range() {
+    let t = ticks(-30.0, 0.0, 5, 0.5);
+    assert_eq!(t.major, vec![-30.0, -20.0, -10.0, 0.0]);
+    assert_eq!(t.minor.len(), 12);
+    assert_eq!(t.decimals, 0);
+    let t = ticks(1.0, 1000.0, 5, 5.0);
+    assert_eq!(t.major, vec![200.0, 400.0, 600.0, 800.0, 1000.0]);
+    let t = ticks(1.0, 5000.0, 5, 10.0);
+    assert_eq!(t.major, vec![1000.0, 2000.0, 3000.0, 4000.0, 5000.0]);
+    assert!(t.minor.iter().all(|v| *v >= 1.0), "{:?}", t.minor);
+    let t = ticks(1.0, 10.0, 5, 1.0);
+    assert_eq!(t.major, vec![2.0, 4.0, 6.0, 8.0, 10.0]);
+    assert!(t.minor.iter().all(|v| v.fract() == 0.0), "minor ticks never fall between whole steps: {:?}", t.minor);
+}
+
+#[test]
+fn an_empty_range_has_no_ticks() {
+    let t = ticks(5.0, 5.0, 5, 1.0);
+    assert!(t.major.is_empty() && t.minor.is_empty());
+}
+
+#[test]
+fn the_preset_name_follows_the_values() {
+    let mut d = Dialog::new(Kind::Hum);
+    assert_eq!(d.preset_name(), DEFAULT_PRESET);
+    if let Some(c) = &mut d.choice {
+        c.index = 1 - c.index;
+    }
+    assert_eq!(d.preset_name(), "(Custom)");
+}
