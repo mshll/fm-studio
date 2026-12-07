@@ -219,7 +219,7 @@ impl Dialog {
             }
             Kind::Limiter => {
                 d.params.push(Param::new("Maximum amplitude", "dB", (-30.0, 0.0, 0.5), 1, 0.0));
-                d.params.push(Param::new("Input boost", "dB", (0.0, 30.0, 0.5), 1, 0.0));
+                d.params.push(Param::new("Input boost", "dB", (-100.0, 50.0, 0.5), 1, 0.0));
                 d.params.push(Param::new("Look-ahead", "ms", (0.0, 20.0, 0.5), 1, 0.0));
                 d.params.push(Param::new("Release", "ms", (1.0, 1000.0, 5.0), 0, 0.0));
             }

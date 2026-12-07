@@ -59,7 +59,7 @@ fn parsed(xml: &str) -> RackEntry {
     parsed_at(xml, RATE)
 }
 
-fn mapped(entry: &RackEntry) -> (&EffectSettings, &[&'static str]) {
+fn mapped(entry: &RackEntry) -> (&EffectSettings, &[Unmapped]) {
     match &entry.effect {
         SlotImport::Mapped { settings, unmapped } => (settings, unmapped),
         SlotImport::Kept { effect, .. } => panic!("{} was kept", effect.name),
@@ -199,9 +199,14 @@ fn disabled_bands_and_the_bypass_parameter_carry_over() {
 }
 
 pub(crate) fn dynamics_xml(gate: bool, compressor: bool, extra: &[u8]) -> String {
+    sections_xml(
+        [(gate, &[-45.0, 2.0, 120.0, 3.0]), (compressor, &[-18.0, 4.0, 2.0, 80.0, 2.0]), (false, &[-20.0, 1.0]), (false, &[-1.0, 50.0])],
+        extra,
+    )
+}
+
+fn sections_xml(sections: [(bool, &[f32]); 4], extra: &[u8]) -> String {
     let mut bytes = 18u32.to_le_bytes().to_vec();
-    let sections: [(bool, &[f32]); 4] =
-        [(gate, &[-45.0, 2.0, 120.0, 3.0]), (compressor, &[-18.0, 4.0, 2.0, 80.0, 2.0]), (false, &[-20.0, 1.0]), (false, &[-1.0, 50.0])];
     for (on, values) in sections {
         bytes.push(u8::from(on));
         values.iter().for_each(|v| bytes.extend(v.to_le_bytes()));
@@ -298,8 +303,30 @@ fn hard_limiter_values_past_our_ranges_are_clamped_and_unlinked_channels_reporte
 
     let (settings, unmapped) = mapped(&entry);
 
-    assert_eq!(settings.values, [-30.0, 0.0, 20.0, 40.0]);
-    assert_eq!(unmapped, ["unlinked channels"]);
+    assert_eq!(settings.values, [-30.0, -100.0, 20.0, 40.0]);
+    let ceiling = Unmapped::Clamped { setting: "maximum amplitude", unit: " dB", value: -100.0, used: -30.0 };
+    assert_eq!(unmapped, [Unmapped::Feature("unlinked channels"), ceiling]);
+}
+
+#[test]
+fn dynamics_with_only_the_limiter_on_becomes_our_limiter_at_its_threshold() {
+    let entry = parsed(&sections_xml([(false, &[-45.0, 2.0, 120.0, 3.0]), (false, &[-18.0, 4.0, 2.0, 80.0, 2.0]), (false, &[-20.0, 1.0]), (true, &[-6.0, 50.0])], &[]));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    let ours = EffectSettings::of(EffectKind::Limiter).values;
+    assert_eq!((settings.kind, settings.values.clone()), (EffectKind::Limiter, vec![-6.0, 0.0, ours[2], ours[3]]));
+    assert_eq!(unmapped, [Unmapped::Feature("release from Dynamics")]);
+}
+
+#[test]
+fn a_compressor_value_past_our_range_is_reported() {
+    let entry = parsed(&sections_xml([(false, &[-45.0, 2.0, 120.0, 3.0]), (true, &[-18.0, 50.0, 2.0, 80.0, 2.0]), (false, &[-20.0, 1.0]), (false, &[-1.0, 50.0])], &[]));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.values[1], 30.0);
+    assert_eq!(unmapped, [Unmapped::Clamped { setting: "ratio", unit: ":1", value: 50.0, used: 30.0 }]);
 }
 
 #[test]

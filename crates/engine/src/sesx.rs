@@ -1,5 +1,5 @@
 use crate::session_file::{MAX_FRAMES, MAX_RATE};
-use crate::sesx_effects::{RackEntry, SlotImport, entry, param};
+use crate::sesx_effects::{RackEntry, SlotImport, Unmapped, entry, param};
 use crate::{Bus, BusSend, Clip, Fade, FadeShape, Peaks, RackTarget, Route, Session, SessionError, Track, load};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::fmt;
@@ -22,6 +22,7 @@ pub enum ImportNote {
     Overlaps { track: String, to: String, clips: usize },
     Unsupported { feature: String, place: String },
     Placeholder { effect: String, place: String, decoded: Option<String> },
+    Clamped { effect: String, setting: String, place: String, value: f32, used: f32, unit: String },
 }
 
 impl fmt::Display for ImportNote {
@@ -50,6 +51,9 @@ impl fmt::Display for ImportNote {
             ImportNote::Placeholder { effect, place, decoded } => {
                 write!(f, "{effect} on {place} has no FM Studio equivalent yet: kept in the rack, audio passes through it")?;
                 decoded.as_ref().map_or(Ok(()), |d| write!(f, " (Audition settings: {d})"))
+            }
+            ImportNote::Clamped { effect, setting, place, value, used, unit } => {
+                write!(f, "{effect} {setting} on {place} set to {used:.1}{unit}: Audition's {value:.1}{unit} is past FM Studio's range")
             }
         }
     }
@@ -314,8 +318,19 @@ fn effects(t: Node, place: &str, rate: u32, notes: &mut Vec<ImportNote>) -> Vec<
                 notes.push(ImportNote::Placeholder { effect: effect.name.clone(), place: place.into(), decoded: decoded.clone() })
             }
             SlotImport::Mapped { settings, unmapped } => {
+                let effect = settings.kind.name();
                 for part in unmapped {
-                    unsupported(notes, format!("{} {part}", settings.kind.name()), place);
+                    match part {
+                        Unmapped::Feature(feature) => unsupported(notes, format!("{effect} {feature}"), place),
+                        Unmapped::Clamped { setting, unit, value, used } => notes.push(ImportNote::Clamped {
+                            effect: effect.into(),
+                            setting: (*setting).into(),
+                            place: place.into(),
+                            value: *value,
+                            used: *used,
+                            unit: (*unit).into(),
+                        }),
+                    }
                 }
             }
         }
