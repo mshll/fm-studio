@@ -86,7 +86,8 @@ fn mute(id: &str, on: bool) -> String {
 
 fn panner(id: &str, pan: f64) -> String {
     format!(
-        r#"<component componentGuid="fec1" componentID="Audition.StereoPanner" id="{id}" name="StereoPanner" powered="true"><parameter index="0" name="Pan" parameterValue="{pan}"/></component>"#
+        r#"<component componentGuid="fec1" componentID="Audition.StereoPanner" id="{id}" name="StereoPanner" powered="true"><parameter index="0" name="Pan" parameterValue="{}"/></component>"#,
+        pan * 100.0
     )
 }
 
@@ -395,7 +396,7 @@ fn features_in_use_are_reported_once_each() {
             note("Volume automation", "Track 1"),
             note("EQ", "Track 1"),
             note("Post-fader effects rack", "Track 1"),
-            ImportNote::Placeholder { effect: "DeEsser".into(), place: "Track 1".into() },
+            ImportNote::Placeholder { effect: "DeEsser".into(), place: "Track 1".into(), decoded: None },
             note("Clip volume automation", "Track 2"),
             note("Clip pan", "Track 2"),
         ]
@@ -671,7 +672,7 @@ fn bus_tracks_sends_and_outputs_import_as_routing() {
     let session = &imported.session;
     let buses: Vec<(&str, f32)> = session.buses.iter().map(|b| (b.name.as_str(), b.gain)).collect();
     assert_eq!(buses, [("Reverb", 0.5), ("Stems", 1.0)]);
-    let send = BusSend { bus: 0, level: 0.251_188_64, pan: -0.5, pre_fader: true };
+    let send = BusSend { bus: 0, level: 0.502_377_3, pan: -0.5, pre_fader: true };
     assert_eq!((session.tracks[0].output, &session.tracks[0].sends), (Route::Master, &vec![send]));
     assert_eq!((session.tracks[1].output, &session.tracks[1].sends), (Route::Bus(1), &vec![]));
 }
@@ -728,8 +729,19 @@ fn rack_slots_import_as_effects_or_placeholders() {
 
     let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
 
-    let held = |effect: &str, place: &str| ImportNote::Placeholder { effect: effect.into(), place: place.into() };
-    assert_eq!(imported.notes, vec![held("Dynamics", "Voice Over"), held("DeEsser", "Voice Over"), held("Studio Reverb", "Reverb")]);
+    let held = |effect: &str, place: &str, decoded: Option<&str>| ImportNote::Placeholder {
+        effect: effect.into(),
+        place: place.into(),
+        decoded: decoded.map(Into::into),
+    };
+    assert_eq!(
+        imported.notes,
+        vec![
+            held("Dynamics", "Voice Over", Some("AutoGate threshold -45.0 dB")),
+            held("DeEsser", "Voice Over", None),
+            held("Studio Reverb", "Reverb", None)
+        ]
+    );
     let session = &imported.session;
     let named = |list: &[(&str, bool)]| list.iter().map(|(n, on)| (n.to_string(), *on)).collect::<Vec<_>>();
     assert_eq!(
@@ -739,7 +751,7 @@ fn rack_slots_import_as_effects_or_placeholders() {
     assert_eq!(rack_of(session, RackTarget::Bus(0)), named(&[("Studio Reverb", true)]));
     assert_eq!(rack_of(session, RackTarget::Master), named(&[("Parametric Equalizer", false)]));
     let eq = session.rack(RackTarget::Track(0)).unwrap().slots[0].settings.eq();
-    assert!((eq.bands[2].gain_db - 9.5).abs() < 1e-3);
+    assert!((eq.bands[2].gain_db - 9.6).abs() < 1e-3);
     let kept = session.rack(RackTarget::Bus(0)).unwrap().slots[0].imported.clone().unwrap();
     assert_eq!((kept.preset.as_str(), kept.component.starts_with("<component")), ("Vocal", true));
 }
@@ -823,4 +835,29 @@ fn a_deeply_nested_effects_rack_imports() {
     let result = import_sesx(&path);
 
     assert_eq!(result.map(|i| i.session.tracks.len()).ok(), Some(1));
+}
+
+#[test]
+fn a_pan_value_is_read_as_percent() {
+    let dir = Dir::new("pan-percent");
+    let mut t = T::new(10001, "Track 1");
+    t.pan = 0.01;
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![t], vec![]).xml())).unwrap();
+
+    assert!((imported.session.tracks[0].pan - 0.01).abs() < 1e-6);
+}
+
+#[test]
+fn a_pre_fader_send_imports_at_twice_its_level_and_a_post_fader_send_as_is() {
+    let dir = Dir::new("send-taps");
+    let mut voice = T::new(10001, "Voice Over");
+    voice.sends = format!("<sendList>{}{}</sendList>", send_slot(10003, true, 0.25, 0.0), send_slot(10003, false, 0.25, 0.0));
+    let mut s = S::new(vec![voice], vec![]);
+    s.extra_tracks = bus_xml(10003, "Reverb", 1.0, 10000, "", "");
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    let levels: Vec<(f32, bool)> = imported.session.tracks[0].sends.iter().map(|s| (s.level, s.pre_fader)).collect();
+    assert_eq!(levels, [(0.5, true), (0.25, false)]);
 }
