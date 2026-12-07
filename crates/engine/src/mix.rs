@@ -54,9 +54,9 @@ pub(crate) fn routing(session: &Session) -> Routing {
     });
     let sends = session.tracks.iter().enumerate().flat_map(|(i, t)| {
         t.sends.iter().filter(|s| s.bus < count).map(move |s| {
-            let (fader, pan) = if s.pre_fader { (1.0, [1.0; 2]) } else { (t.gain, balance(t.pan, stereo)) };
-            let send = balance(s.pan, stereo);
-            let gains = TrackGains { audible: true, gain: s.level * fader, pan: [send[0] * pan[0], send[1] * pan[1]], bus: None };
+            let fader = if s.pre_fader { 1.0 } else { t.gain };
+            let audible = s.pre_fader || session.audible(i);
+            let gains = TrackGains { audible, gain: s.level * fader, pan: balance(s.pan, stereo), bus: None };
             SendGains { track: i, bus: s.bus, gains }
         })
     });
@@ -254,12 +254,12 @@ impl Mixer {
             if let Some(rack) = self.racks.tracks.get_mut(i) {
                 rack.process(layer, channels);
             }
-            let Some(gains) = routing.tracks.get(i).filter(|g| g.audible) else { continue };
-            for send in routing.sends.iter().filter(|s| s.track == i) {
+            for send in routing.sends.iter().filter(|s| s.track == i && s.gains.audible) {
                 if let Some(bus) = self.racks.buses.get_mut(send.bus) {
                     add_layer(layer, &mut bus.sum[..n], channels, used, send.gains);
                 }
             }
+            let Some(gains) = routing.tracks.get(i).filter(|g| g.audible) else { continue };
             match gains.bus.and_then(|b| self.racks.buses.get_mut(b)) {
                 Some(bus) => add_layer(layer, &mut bus.sum[..n], channels, used, *gains),
                 None => add_layer(layer, out, channels, used, *gains),
