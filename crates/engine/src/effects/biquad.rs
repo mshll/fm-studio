@@ -69,6 +69,16 @@ impl Biquad {
         Biquad::new([b, -(1.0 + cos), b], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
     }
 
+    pub fn low_pass_1(rate: u32, freq: f32) -> Biquad {
+        let k = (std::f64::consts::PI * f64::from(freq) / f64::from(rate.max(1))).tan();
+        Biquad::new([k, k, 0.0], [1.0 + k, k - 1.0, 0.0])
+    }
+
+    pub fn high_pass_1(rate: u32, freq: f32) -> Biquad {
+        let k = (std::f64::consts::PI * f64::from(freq) / f64::from(rate.max(1))).tan();
+        Biquad::new([1.0, -1.0, 0.0], [1.0 + k, k - 1.0, 0.0])
+    }
+
     pub(crate) fn identity() -> Biquad {
         Biquad::new([1.0, 0.0, 0.0], [1.0, 0.0, 0.0])
     }

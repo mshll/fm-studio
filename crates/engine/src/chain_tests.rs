@@ -62,7 +62,7 @@ fn settings_keep_their_field_order_in_json() {
     let json = serde_json::to_string(&Chain { steps: vec![amplify.clone()] }).expect("json");
     assert_eq!(
         json,
-        r#"{"steps":[{"kind":"amplify","values":[-3.5],"choice":0,"bands_on":[true,true,true,true,true]}]}"#
+        r#"{"steps":[{"kind":"amplify","values":[-3.5],"choice":0,"bands_on":[true,true,true,true,true,true,true,true,true]}]}"#
     );
     let back: Chain = serde_json::from_str(&json).expect("parses");
     assert_eq!(back.steps, vec![amplify]);
@@ -113,4 +113,31 @@ fn a_plugin_has_no_settings_and_cannot_run_in_a_chain() {
     assert!(!EffectKind::Plugin.has_settings());
     assert!(plugin.values.is_empty() && plugin.effect(None).is_none());
     assert_eq!(refused.to_string(), "Plugin cannot run in an effect chain");
+}
+
+#[test]
+fn a_five_band_eq_from_an_older_version_loads_into_the_matching_bands() {
+    let json = r#"{"kind":"eq","values":[100,3,0.7,250,-2,1,1000,0,1,4000,4,1.5,8000,-1,0.7],"choice":0,"bands_on":[true,false,true,true,true]}"#;
+
+    let eq = serde_json::from_str::<EffectSettings>(json).expect("parses").eq();
+
+    let band = |b: usize| (eq.bands[b].freq, eq.bands[b].gain_db, eq.bands[b].q, eq.bands[b].enabled);
+    assert_eq!([band(1), band(2), band(3), band(4), band(7)], [
+        (100.0, 3.0, 0.7, true),
+        (250.0, -2.0, 1.0, false),
+        (1_000.0, 0.0, 1.0, true),
+        (4_000.0, 4.0, 1.5, true),
+        (8_000.0, -1.0, 0.7, true),
+    ]);
+    assert!(!eq.bands[0].enabled && !eq.bands[8].enabled);
+    assert_eq!((eq.bands[5].gain_db, eq.bands[6].gain_db, eq.gain_db), (0.0, 0.0, 0.0));
+}
+
+#[test]
+fn settings_from_an_older_version_fill_the_new_band_switches() {
+    let json = r#"{"kind":"amplify","values":[1.5],"choice":0,"bands_on":[true,true,true,true,true]}"#;
+
+    let settings = serde_json::from_str::<EffectSettings>(json).expect("parses");
+
+    assert_eq!(settings.bands_on, [true; EQ_BANDS]);
 }

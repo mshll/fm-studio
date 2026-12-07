@@ -67,7 +67,7 @@ fn the_eq_dialog_reads_each_band_from_its_three_fields() {
     d.bands_on[2] = false;
     let eq = d.values().eq();
     assert_eq!(eq.bands[1].gain_db, -6.0);
-    assert_eq!(eq.bands[1].freq, 250.0);
+    assert_eq!(eq.bands[1].freq, 40.0);
     assert!(!eq.bands[2].enabled);
 }
 

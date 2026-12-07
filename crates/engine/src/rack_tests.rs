@@ -37,8 +37,11 @@ fn settings(kind: EffectKind) -> EffectSettings {
         EffectKind::NoiseReduction => s.values = vec![18.0, 60.0],
         EffectKind::Hum => s.values = vec![8.0, 20.0],
         EffectKind::Eq => {
-            s.values = vec![120.0, 4.0, 0.707, 300.0, -3.0, 1.0, 1_200.0, 6.0, 2.0, 5_000.0, 0.0, 1.0, 9_000.0, -5.0, 0.707];
-            s.bands_on[1] = false;
+            for (i, v) in [(0, 60.0), (1, 12.0), (4, 4.0), (10, 6.0), (11, 4.0), (13, -3.0), (22, -5.0), (27, -1.5)] {
+                s.values[i] = v;
+            }
+            s.bands_on[0] = true;
+            s.bands_on[2] = false;
         }
         _ => {}
     }

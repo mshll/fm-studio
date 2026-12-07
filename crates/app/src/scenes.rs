@@ -191,11 +191,11 @@ fn effect(s: &mut State) {
     let Some(take) = generate(Voice::Speech { pitch: 118.0, seed: 3 }, 12.0, 2) else { return };
     s.load_generated("Voice over.wav", take);
     let mut dialog = Dialog::new(Kind::Eq);
-    dialog.params[1].set(2.5);
-    dialog.params[4].set(-4.0);
-    dialog.params[5].set(1.4);
-    dialog.params[10].set(3.0);
-    dialog.bands_on[4] = false;
+    dialog.params[4].set(2.5);
+    dialog.params[7].set(-4.0);
+    dialog.params[8].set(1.4);
+    dialog.params[13].set(3.0);
+    dialog.bands_on[7] = false;
     s.dialog = Some(dialog);
 }
 
@@ -270,7 +270,7 @@ fn mixed() -> Session {
     let mut session = show();
     for t in 0..session.tracks.len() {
         let target = RackTarget::Track(t);
-        session.insert_slot(target, 0, tuned(Kind::Eq, &[(1, 2.0), (4, -3.0), (13, 1.5)]), None);
+        session.insert_slot(target, 0, tuned(Kind::Eq, &[(4, 2.0), (7, -3.0), (22, 1.5)]), None);
         session.insert_slot(target, 1, tuned(Kind::Compressor, &[(0, -20.0), (1, 3.0)]), None);
         session.insert_slot(target, 2, tuned(Kind::Limiter, &[(0, -1.0)]), None);
     }
