@@ -1,5 +1,5 @@
 use crate::session_file::{MAX_FRAMES, MAX_RATE};
-use crate::{Clip, Fade, FadeShape, Peaks, Session, SessionError, Track, load};
+use crate::{Bus, BusSend, Clip, Fade, FadeShape, Peaks, Route, Session, SessionError, Track, load};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::fmt;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
@@ -110,14 +110,18 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
         if mix.pan != 0.0 {
             unsupported(&mut notes, "Pan", "Master");
         }
+        effects(m, "Master", &mut notes);
     }
+    let bus_ids: Vec<&str> =
+        elements().filter(|t| t.has_tag_name("busTrack")).map(|t| t.attribute("id").unwrap_or_default()).collect();
+    let routes = Routes { master: master_id, buses: &bus_ids };
     let mut raw = Vec::new();
     for t in elements() {
         let name = child(t, "trackParameters").and_then(|p| child(p, "name")).and_then(|n| n.text()).unwrap_or("Track");
         match t.tag_name().name() {
-            "audioTrack" => raw.push(audio_track(t, name, master_id, &mut notes)),
+            "audioTrack" => raw.push(audio_track(t, name, &routes, &mut notes)),
             "masterTrack" => {}
-            "busTrack" => unsupported(&mut notes, "Bus track", name),
+            "busTrack" => out.buses.push(bus_track(t, name, &routes, &mut notes)),
             "videoTrack" if t.attribute("visible") == Some("false") => {}
             "videoTrack" => unsupported(&mut notes, "Video track", name),
             other => unsupported(&mut notes, readable(other), name),
@@ -210,7 +214,7 @@ fn levels(owner: Node, place: &str, scope: &str, notes: &mut Vec<ImportNote>) ->
     let mut mix = Mix { gain: 1.0, mute: false, pan: 0.0 };
     let components = owner.descendants().filter(|n| {
         n.has_tag_name("component")
-            && n.ancestors().take_while(|a| *a != owner).all(|a| !a.has_tag_name("audioClip") && !a.has_tag_name("sendList"))
+            && n.ancestors().take_while(|a| *a != owner).all(|a| !["audioClip", "sendList", "effectsRack"].iter().any(|tag| a.has_tag_name(*tag)))
     });
     for c in components {
         let kind = c.attribute("componentID").unwrap_or_default();
@@ -236,24 +240,96 @@ fn levels(owner: Node, place: &str, scope: &str, notes: &mut Vec<ImportNote>) ->
     mix
 }
 
-fn audio_track(t: Node, name: &str, master: Option<&str>, notes: &mut Vec<ImportNote>) -> RawTrack {
+struct Routes<'a> {
+    master: Option<&'a str>,
+    buses: &'a [&'a str],
+}
+
+impl Routes<'_> {
+    fn output(&self, t: Node, name: &str, notes: &mut Vec<ImportNote>) -> Route {
+        let output = child(t, "trackAudioParameters").and_then(|p| child(p, "trackOutput"));
+        match output.map(|o| (o.attribute("type").unwrap_or_default(), o.attribute("outputID").unwrap_or_default())) {
+            Some(("trackID", id)) if Some(id) != self.master => match self.buses.iter().position(|b| *b == id) {
+                Some(b) => Route::Bus(b),
+                None => {
+                    unsupported(notes, "Output to a missing track", name);
+                    Route::Master
+                }
+            },
+            Some(("hardwareOutput", _)) => {
+                unsupported(notes, "Direct hardware output", name);
+                Route::Master
+            }
+            _ => Route::Master,
+        }
+    }
+
+    fn sends(&self, t: Node, name: &str, notes: &mut Vec<ImportNote>) -> Vec<BusSend> {
+        let slots = child(t, "sendList").into_iter().flat_map(|l| l.children()).filter(|s| s.has_tag_name("sendSlot"));
+        let mut sends = Vec::new();
+        for slot in slots {
+            let Some(target) = slot.attribute("sendOutputID").filter(|o| *o != "0") else { continue };
+            let part = |id| slot.children().find(|c| c.attribute("id") == Some(id));
+            let Some(send) = part("sendComponent") else { continue };
+            if send.attribute("powered") != Some("true") || value(send, "0") == Some(0.0) {
+                continue;
+            }
+            if send.descendants().any(|n| n.has_tag_name("parameterKeyframe")) {
+                unsupported(notes, "Send level automation", name);
+            }
+            let Some(bus) = self.buses.iter().position(|b| *b == target) else {
+                unsupported(notes, "Send to a missing track", name);
+                continue;
+            };
+            sends.push(BusSend {
+                bus,
+                level: value(send, "1").unwrap_or(1.0).max(0.0),
+                pan: pan(part("sendPan").and_then(|p| value(p, "0")).unwrap_or(0.0)),
+                pre_fader: slot.attribute("preFader") == Some("true"),
+            });
+        }
+        sends
+    }
+}
+
+fn effects(t: Node, place: &str, notes: &mut Vec<ImportNote>) {
+    let Some(rack) = child(t, "effectsRack") else { return };
+    let slots: Vec<Node> = rack.children().filter(|s| s.has_tag_name("slot")).collect();
+    if rack.attribute("preFader") == Some("false") && !slots.is_empty() {
+        unsupported(notes, "Post-fader effects rack", place);
+    }
+    for slot in slots {
+        let Some(component) = child(slot, "component") else { continue };
+        unsupported(notes, component.attribute("name").unwrap_or("Effect"), place);
+    }
+}
+
+fn bus_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>) -> Bus {
+    let mix = levels(t, name, "", notes);
+    if routes.output(t, name, notes) != Route::Master {
+        unsupported(notes, "Routing a bus to a bus", name);
+    }
+    if !routes.sends(t, name, notes).is_empty() {
+        unsupported(notes, "Send from a bus", name);
+    }
+    if child(t, "trackAudioParameters").is_some_and(|p| p.attribute("solo") == Some("true")) {
+        unsupported(notes, "Solo on a bus", name);
+    }
+    effects(t, name, notes);
+    let mut bus = Bus::new(name);
+    bus.gain = mix.gain;
+    bus.pan = mix.pan;
+    bus.mute = mix.mute;
+    bus
+}
+
+fn audio_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>) -> RawTrack {
     let mix = levels(t, name, "", notes);
     let params = child(t, "trackAudioParameters");
-    let output = params.and_then(|p| child(p, "trackOutput"));
-    if output.is_some_and(|o| o.attribute("type") == Some("trackID") && master.is_some_and(|m| o.attribute("outputID") != Some(m))) {
-        unsupported(notes, "Routing to a bus", name);
-    }
-    if output.is_some_and(|o| o.attribute("type") == Some("hardwareOutput")) {
-        unsupported(notes, "Direct hardware output", name);
-    }
-    let sends = child(t, "sendList").into_iter().flat_map(|l| l.children()).filter(|s| s.has_tag_name("sendSlot"));
-    if sends.clone().any(|s| {
-        s.attribute("sendOutputID").is_some_and(|o| o != "0")
-            || s.children().any(|c| c.attribute("id") == Some("sendComponent") && c.attribute("powered") == Some("true"))
-    }) {
-        unsupported(notes, "Send", name);
-    }
     let mut track = Track::new(name);
+    track.output = routes.output(t, name, notes);
+    track.sends = routes.sends(t, name, notes);
+    effects(t, name, notes);
     track.gain = mix.gain;
     track.pan = mix.pan;
     track.mute = mix.mute;
