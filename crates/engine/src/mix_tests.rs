@@ -399,3 +399,93 @@ fn an_exported_plugin_slot_that_is_on_plays_wet_when_its_stored_state_has_its_by
     assert_ne!(bits(&wet), bits(&plain));
     assert_eq!(bits(&plugged(stored_on)), bits(&wet));
 }
+
+fn routed(track: Track, bus: crate::Bus) -> Session {
+    Session { buses: vec![bus], ..stereo_session(vec![track]) }
+}
+
+fn mixed(session: &Session, frames: usize) -> Vec<f32> {
+    let mut out = vec![0.0; frames * 2];
+    Renderer::new(session, 0, 2).unwrap().render(&mut out);
+    out
+}
+
+fn send(level: f32, pre_fader: bool) -> crate::BusSend {
+    crate::BusSend { bus: 0, level, pan: 0.0, pre_fader }
+}
+
+#[test]
+fn a_track_routed_to_a_bus_takes_the_bus_fader_and_pan() {
+    let mut track = flat(0.5);
+    track.output = crate::Route::Bus(0);
+    let mut bus = crate::Bus::new("Bus");
+    bus.gain = 0.5;
+    bus.pan = 1.0;
+
+    assert_eq!(mixed(&routed(track, bus), 2), vec![0.0, 0.25, 0.0, 0.25]);
+}
+
+#[test]
+fn a_muted_bus_silences_what_it_receives() {
+    let mut track = flat(0.5);
+    track.output = crate::Route::Bus(0);
+    let mut bus = crate::Bus::new("Bus");
+    bus.mute = true;
+
+    assert_eq!(mixed(&routed(track, bus), 2), vec![0.0; 4]);
+}
+
+#[test]
+fn a_pre_fader_send_ignores_the_track_fader_and_pan() {
+    let mut track = flat(0.5);
+    track.gain = 0.0;
+    track.pan = -1.0;
+    track.sends.push(send(0.5, true));
+
+    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 2), vec![0.25; 4]);
+}
+
+#[test]
+fn a_post_fader_send_follows_the_track_fader_and_pan() {
+    let mut track = flat(0.5);
+    track.gain = 0.5;
+    track.pan = -1.0;
+    track.sends.push(send(0.5, false));
+
+    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 1), vec![0.25 + 0.125, 0.0]);
+}
+
+#[test]
+fn a_muted_track_feeds_no_send() {
+    let mut track = flat(0.5);
+    track.mute = true;
+    track.sends.push(send(1.0, true));
+
+    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 2), vec![0.0; 4]);
+}
+
+#[test]
+fn soloing_a_track_keeps_the_bus_it_sends_to() {
+    let mut voice = flat(0.5);
+    voice.solo = true;
+    voice.gain = 0.0;
+    voice.sends.push(send(1.0, true));
+    let mut session = routed(voice, crate::Bus::new("Bus"));
+    session.tracks.push(flat(0.25));
+
+    assert_eq!(mixed(&session, 1), vec![0.5, 0.5]);
+}
+
+#[test]
+fn a_bus_rack_processes_the_bus_sum() {
+    let mut track = flat(0.25);
+    track.output = crate::Route::Bus(0);
+    let mut session = routed(track, crate::Bus::new("Bus"));
+    let mut amplify = crate::EffectSettings::of(crate::EffectKind::Amplify);
+    amplify.values[0] = crate::gain_to_db(2.0);
+    session.insert_slot(crate::RackTarget::Bus(0), 0, amplify, None).unwrap();
+
+    let out = mixed(&session, 2);
+
+    assert!(out.iter().all(|v| (v - 0.5).abs() < 1e-5), "{out:?}");
+}

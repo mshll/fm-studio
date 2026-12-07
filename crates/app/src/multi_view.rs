@@ -338,6 +338,7 @@ fn header(s: &State, t: usize, track: &Track, tracks: usize) -> El {
 fn fx_button(s: &State, target: RackTarget, count: usize) -> El {
     let key = match target {
         RackTarget::Track(t) => format!("fx-{t}"),
+        RackTarget::Bus(b) => format!("fx-bus-{b}"),
         RackTarget::Master => "fx-master".to_string(),
     };
     let open = s.multi.rack == Some(target);

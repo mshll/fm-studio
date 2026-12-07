@@ -1,6 +1,6 @@
 use crate::rack::{Fitted, Racks, plugin_width};
 use crate::{
-    Clip, EffectSettings, ExportError, Planar, Plugin, ProcessMode, RackEffect, Session, Slot, Track, max_envelope_gain,
+    Clip, EffectSettings, ExportError, Planar, Plugin, ProcessMode, RackEffect, Route, Session, Slot, Track, max_envelope_gain,
 };
 use std::ops::Range;
 
@@ -12,6 +12,7 @@ pub(crate) struct TrackGains {
     pub audible: bool,
     pub gain: f32,
     pub pan: [f32; 2],
+    pub bus: Option<usize>,
 }
 
 impl TrackGains {
@@ -20,16 +21,47 @@ impl TrackGains {
     }
 }
 
-pub(crate) fn track_gains(session: &Session) -> impl Iterator<Item = TrackGains> + '_ {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SendGains {
+    pub track: usize,
+    pub bus: usize,
+    pub gains: TrackGains,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Routing {
+    pub tracks: Vec<TrackGains>,
+    pub sends: Vec<SendGains>,
+    pub buses: Vec<TrackGains>,
+}
+
+fn balance(pan: f32, stereo: bool) -> [f32; 2] {
+    let pan = pan.clamp(-1.0, 1.0);
+    if stereo { [(1.0 - pan).min(1.0), (1.0 + pan).min(1.0)] } else { [1.0, 1.0] }
+}
+
+pub(crate) fn routing(session: &Session) -> Routing {
     let stereo = session.channels >= 2;
-    session.tracks.iter().enumerate().map(move |(i, t)| {
-        let pan = t.pan.clamp(-1.0, 1.0);
-        TrackGains {
-            audible: session.audible(i),
-            gain: t.gain,
-            pan: if stereo { [(1.0 - pan).min(1.0), (1.0 + pan).min(1.0)] } else { [1.0, 1.0] },
-        }
-    })
+    let count = session.buses.len();
+    let tracks = session.tracks.iter().enumerate().map(|(i, t)| TrackGains {
+        audible: session.audible(i),
+        gain: t.gain,
+        pan: balance(t.pan, stereo),
+        bus: match t.output {
+            Route::Bus(b) if b < count => Some(b),
+            _ => None,
+        },
+    });
+    let sends = session.tracks.iter().enumerate().flat_map(|(i, t)| {
+        t.sends.iter().filter(|s| s.bus < count).map(move |s| {
+            let (fader, pan) = if s.pre_fader { (1.0, [1.0; 2]) } else { (t.gain, balance(t.pan, stereo)) };
+            let send = balance(s.pan, stereo);
+            let gains = TrackGains { audible: true, gain: s.level * fader, pan: [send[0] * pan[0], send[1] * pan[1]], bus: None };
+            SendGains { track: i, bus: s.bus, gains }
+        })
+    });
+    let buses = session.buses.iter().map(|b| TrackGains { audible: !b.mute, gain: b.gain, pan: balance(b.pan, stereo), bus: None });
+    Routing { tracks: tracks.collect(), sends: sends.collect(), buses: buses.collect() }
 }
 
 pub(crate) fn layer(track: &Track, start: u64, out: &mut [f32], channels: usize, used: usize) {
@@ -139,7 +171,7 @@ fn mix(session: &Session, start: u64, out: &mut [f32], channels: usize, used: us
     out.fill(0.0);
     let mut buf = vec![0.0; out.len()];
     let stereo = session.channels >= 2;
-    for (track, gains) in session.tracks.iter().zip(track_gains(session)).filter(|(_, g)| g.audible) {
+    for (track, gains) in session.tracks.iter().zip(routing(session).tracks).filter(|(_, g)| g.audible) {
         layer_panned(track, start, &mut buf, channels, used, stereo);
         add_layer(&buf, out, channels, used, gains);
     }
@@ -164,7 +196,7 @@ impl Mixer {
         &mut self,
         tracks: usize,
         pull: &mut impl FnMut(usize, &mut [f32]) -> bool,
-        gains: &[TrackGains],
+        routing: &Routing,
     ) {
         self.racks.reset();
         let block = self.layer.len();
@@ -181,7 +213,7 @@ impl Mixer {
         let mut owed = self.racks.master.latency() as usize * self.channels;
         while owed > 0 {
             let n = owed.min(block);
-            self.sum_tracks(tracks, pull, gains, &mut sum[..n]);
+            self.sum_tracks(tracks, pull, routing, &mut sum[..n]);
             self.racks.master.process(&mut sum[..n], self.channels);
             owed -= n;
         }
@@ -192,11 +224,11 @@ impl Mixer {
         &mut self,
         tracks: usize,
         pull: &mut impl FnMut(usize, &mut [f32]) -> bool,
-        gains: &[TrackGains],
+        routing: &Routing,
         master: f32,
         out: &mut [f32],
     ) -> bool {
-        let full = self.sum_tracks(tracks, pull, gains, out);
+        let full = self.sum_tracks(tracks, pull, routing, out);
         self.racks.master.process(out, self.channels);
         apply_master(out, self.channels, self.used, master);
         full
@@ -206,19 +238,38 @@ impl Mixer {
         &mut self,
         tracks: usize,
         pull: &mut impl FnMut(usize, &mut [f32]) -> bool,
-        gains: &[TrackGains],
+        routing: &Routing,
         out: &mut [f32],
     ) -> bool {
         out.fill(0.0);
-        let layer = &mut self.layer[..out.len()];
+        let n = out.len();
+        let (channels, used) = (self.channels, self.used);
+        for bus in &mut self.racks.buses {
+            bus.sum[..n].fill(0.0);
+        }
+        let layer = &mut self.layer[..n];
         let mut full = true;
         for i in 0..tracks {
             full &= pull(i, layer);
             if let Some(rack) = self.racks.tracks.get_mut(i) {
-                rack.process(layer, self.channels);
+                rack.process(layer, channels);
             }
-            if let Some(gains) = gains.get(i).filter(|g| g.audible) {
-                add_layer(layer, out, self.channels, self.used, *gains);
+            let Some(gains) = routing.tracks.get(i).filter(|g| g.audible) else { continue };
+            for send in routing.sends.iter().filter(|s| s.track == i) {
+                if let Some(bus) = self.racks.buses.get_mut(send.bus) {
+                    add_layer(layer, &mut bus.sum[..n], channels, used, send.gains);
+                }
+            }
+            match gains.bus.and_then(|b| self.racks.buses.get_mut(b)) {
+                Some(bus) => add_layer(layer, &mut bus.sum[..n], channels, used, *gains),
+                None => add_layer(layer, out, channels, used, *gains),
+            }
+        }
+        for (bus, gains) in self.racks.buses.iter_mut().zip(&routing.buses) {
+            let sum = &mut bus.sum[..n];
+            bus.rack.process(sum, channels);
+            if gains.audible {
+                add_layer(sum, out, channels, used, *gains);
             }
         }
         full
@@ -227,7 +278,7 @@ impl Mixer {
 
 pub struct Renderer {
     session: Session,
-    gains: Vec<TrackGains>,
+    routing: Routing,
     positions: Vec<u64>,
     mixer: Mixer,
     channels: usize,
@@ -239,21 +290,21 @@ impl Renderer {
         let racks = offline_racks(session, channels)?;
         let mut renderer = Renderer {
             session: session.clone(),
-            gains: track_gains(session).collect(),
+            routing: routing(session),
             positions: vec![start; session.tracks.len()],
             mixer: Mixer::new(racks, channels, channels, RENDER_BLOCK),
             channels,
         };
-        let Renderer { session, gains, positions, mixer, .. } = &mut renderer;
-        mixer.warm_up(session.tracks.len(), &mut puller(session, positions, channels), gains);
+        let Renderer { session, routing, positions, mixer, .. } = &mut renderer;
+        mixer.warm_up(session.tracks.len(), &mut puller(session, positions, channels), routing);
         Ok(renderer)
     }
 
     pub fn render(&mut self, out: &mut [f32]) {
-        let Renderer { session, gains, positions, mixer, channels } = self;
+        let Renderer { session, routing, positions, mixer, channels } = self;
         let mut pull = puller(session, positions, *channels);
         for chunk in out.chunks_mut(RENDER_BLOCK * *channels) {
-            mixer.render(session.tracks.len(), &mut pull, gains, session.master, chunk);
+            mixer.render(session.tracks.len(), &mut pull, routing, session.master, chunk);
         }
     }
 }
