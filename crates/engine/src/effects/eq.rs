@@ -76,7 +76,7 @@ impl EqBand {
         let order = (self.slope.clamp(6.0, MAX_SLOPE) / 6.0).round() as usize;
         let pass = |out: &mut [Biquad], second: fn(u32, f32, f32) -> Biquad, first: fn(u32, f32) -> Biquad| {
             for (k, f) in out.iter_mut().take(order / 2).enumerate() {
-                let angle = std::f32::consts::PI * (2 * k + 1) as f32 / (2 * order) as f32;
+                let angle = std::f32::consts::PI * (2 * k + 1 + order % 2) as f32 / (2 * order) as f32;
                 f.retune(&second(rate, freq, 1.0 / (2.0 * angle.cos())));
             }
             if order % 2 == 1 {

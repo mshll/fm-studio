@@ -152,7 +152,7 @@ fn pass(band: usize, freq: f32, slope: f32) -> Eq {
 
 #[test]
 fn a_pass_filter_is_3_db_down_at_its_cutoff_for_every_order() {
-    for (band, slope) in [(0, 6.0), (0, 24.0), (0, 36.0), (8, 12.0), (8, 60.0)] {
+    for (band, slope) in [0, 8].into_iter().flat_map(|b| (1..=10).map(move |n| (b, n as f32 * 6.0))) {
         let measured = change_db(&mut pass(band, 1_000.0, slope), 1_000.0);
         assert!((measured + 3.01).abs() < 0.2, "band {band} {slope} dB/oct: {measured} dB");
     }
