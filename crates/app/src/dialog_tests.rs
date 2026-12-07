@@ -79,9 +79,9 @@ fn noise_reduction_needs_a_print() {
 #[test]
 fn a_slider_position_snaps_to_the_step() {
     let mut d = Dialog::new(Kind::Amplify);
-    d.params[0].set_frac(0.75);
+    d.params[0].slide(0.75, false);
     assert_eq!(d.params[0].value, 24.0);
-    d.params[0].set_frac(0.5104);
+    d.params[0].slide(0.5104, false);
     assert!((d.params[0].value - 1.0).abs() < 1e-4);
 }
 
@@ -315,4 +315,53 @@ fn the_preset_name_follows_the_values() {
         c.index = 1 - c.index;
     }
     assert_eq!(d.preset_name(), "(Custom)");
+}
+
+#[test]
+fn a_log_param_puts_the_geometric_middle_of_its_range_in_the_middle() {
+    let attack = Param::new("Attack", "ms", (0.1, 500.0, 1.0), 1, 10.0).log();
+    assert!((attack.at_frac(0.5) - 50f32.sqrt()).abs() < 1e-3);
+    for v in [0.1, 3.0, 120.0, 500.0] {
+        assert!((attack.at_frac(attack.frac_of(v)) - v).abs() / v < 1e-4, "{v}");
+    }
+    let linear = Param::new("Gain", "dB", (-48.0, 48.0, 0.5), 1, 0.0);
+    assert_eq!(linear.at_frac(0.5), 0.0);
+}
+
+#[test]
+fn a_log_param_steps_by_a_ratio_and_always_moves_at_least_its_shown_resolution() {
+    let mut release = Param::new("Release", "ms", (1.0, 5000.0, 10.0), 0, 1.0).log();
+    release.nudge(1, false);
+    assert_eq!(release.value, 2.0);
+    release.set(1_000.0);
+    release.nudge(1, false);
+    assert!((release.value - 1_089.0).abs() < 1.5, "{}", release.value);
+}
+
+#[test]
+fn a_log_param_scrubs_a_whole_range_across_the_track() {
+    let mut attack = Param::new("Attack", "ms", (0.1, 500.0, 1.0), 1, 0.1).log();
+    attack.scrub(0.1, 124.0, 248.0, false);
+    assert!((attack.value - 7.1).abs() < 1e-4, "{}", attack.value);
+}
+
+#[test]
+fn a_param_built_log_over_zero_stays_linear() {
+    assert!(!Param::new("Look-ahead", "ms", (0.0, 20.0, 0.5), 1, 0.0).log().log);
+}
+
+#[test]
+fn compressor_attack_and_release_are_log_sliders() {
+    let d = Dialog::new(Kind::Compressor);
+    assert!(d.params[2].log && d.params[3].log);
+    assert!(!d.params[0].log);
+}
+
+#[test]
+fn log_ticks_fall_on_each_decade_with_minors_between() {
+    let t = log_ticks(0.1, 500.0);
+    assert_eq!(t.major, vec![0.1, 1.0, 10.0, 100.0]);
+    assert!(t.minor.contains(&0.2) && t.minor.contains(&500.0) && !t.minor.contains(&600.0));
+    assert_eq!(log_ticks(1.0, 5000.0).major, vec![1.0, 10.0, 100.0, 1000.0]);
+    assert_eq!((tick_decimals(0.1), tick_decimals(10.0)), (1, 0));
 }

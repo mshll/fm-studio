@@ -109,10 +109,6 @@ impl Param {
         parse_value(&self.edit.text, self.min, self.max).unwrap_or(self.value)
     }
 
-    pub fn set_frac(&mut self, frac: f32) {
-        self.slide(frac, false);
-    }
-
     pub fn slide(&mut self, frac: f32, fine: bool) {
         self.set(self.snap(self.at_frac(frac), fine || self.log));
     }
@@ -153,10 +149,6 @@ impl Param {
 
     pub fn step_by(&mut self, steps: i32) {
         self.set(self.current() + steps as f32 * self.step);
-    }
-
-    pub fn frac(&self) -> f32 {
-        self.frac_of(self.value)
     }
 }
 
@@ -221,8 +213,8 @@ impl Dialog {
             Kind::Compressor => {
                 d.params.push(Param::new("Threshold", "dB", (-60.0, 0.0, 0.5), 1, 0.0));
                 d.params.push(Param::new("Ratio", ": 1", (1.0, 30.0, 0.5), 1, 0.0));
-                d.params.push(Param::new("Attack", "ms", (0.1, 500.0, 1.0), 1, 0.0));
-                d.params.push(Param::new("Release", "ms", (1.0, 5000.0, 10.0), 0, 0.0));
+                d.params.push(Param::new("Attack", "ms", (0.1, 500.0, 1.0), 1, 0.0).log());
+                d.params.push(Param::new("Release", "ms", (1.0, 5000.0, 10.0), 0, 0.0).log());
                 d.params.push(Param::new("Output gain", "dB", (-24.0, 24.0, 0.5), 1, 0.0));
             }
             Kind::Limiter => {
@@ -363,6 +355,23 @@ pub struct Ticks {
     pub major: Vec<f32>,
     pub minor: Vec<f32>,
     pub decimals: usize,
+}
+
+pub fn log_ticks(min: f32, max: f32) -> Ticks {
+    if !(min > 0.0 && max > min) {
+        return Ticks { major: Vec::new(), minor: Vec::new(), decimals: 0 };
+    }
+    let slack = 1.0 + 1e-4;
+    let decades = min.log10().floor() as i32..=max.log10().ceil() as i32;
+    let along = |m: f32| decades.clone().map(move |e| m * 10f32.powi(e)).filter(|v| *v * slack >= min && *v <= max * slack);
+    let major: Vec<f32> = along(1.0).collect();
+    let minor = (2..10).flat_map(|m| along(m as f32)).collect();
+    let decimals = major.first().map_or(0, |v| tick_decimals(*v));
+    Ticks { major, minor, decimals }
+}
+
+pub fn tick_decimals(value: f32) -> usize {
+    (-value.log10().floor()).max(0.0) as usize
 }
 
 pub fn ticks(min: f32, max: f32, count: usize, step: f32) -> Ticks {

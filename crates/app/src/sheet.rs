@@ -253,6 +253,7 @@ pub struct Sheets {
     pub hosts: Vec<AudioHost>,
     pub folders: Option<Vec<PathBuf>>,
     pub exporting: Option<Exporting>,
+    pub typing: Option<usize>,
 }
 
 impl Default for Sheets {
@@ -268,6 +269,7 @@ impl Default for Sheets {
             hosts: Vec::new(),
             folders: None,
             exporting: None,
+            typing: None,
         }
     }
 }
@@ -492,11 +494,13 @@ pub fn cancel(s: &mut State) {
 pub fn close(s: &mut State) {
     s.sheets.open = None;
     s.sheets.range = None;
+    s.sheets.typing = None;
 }
 
 pub fn open(s: &mut State, sheet: Open) {
     s.sheets.open = Some(sheet);
     s.sheets.range = None;
+    s.sheets.typing = None;
 }
 
 pub fn open_export_range(s: &mut State, span: Span, name: String) {

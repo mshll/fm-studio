@@ -1,13 +1,14 @@
 use crate::app::State;
 use crate::dialog::Param;
-use crate::dialog_view::{self, Access};
+use crate::dialog_view;
+use crate::param_control::{self, Access};
 use crate::multi::{self, DuckForm};
 use crate::theme;
 use crate::view::shortcut_tip;
 use fm_studio_engine::Session;
 use rune::{El, Key, KeyEvent, PopupMenu, TextEdit, Tx, col, el, row, text};
 
-const WIDTH: f32 = 440.0;
+const WIDTH: f32 = 560.0;
 const LABEL_W: f32 = 128.0;
 
 fn field(s: &mut State, i: usize) -> Option<&mut Param> {
@@ -21,6 +22,16 @@ fn edit(s: &mut State, i: usize) -> &mut TextEdit {
         None => spare_edit,
     }
 }
+
+const DUCK: Access = Access {
+    prefix: "duck-",
+    label_w: LABEL_W,
+    param: field,
+    edit,
+    typing: |s| s.multi.duck.as_mut().map(|d| &mut d.typing),
+    changed: |_| {},
+    reset: None,
+};
 
 fn keys(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     match e.key {
@@ -85,7 +96,7 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
                 .child(picker),
         );
     for (i, p) in form.fields.iter().enumerate() {
-        panel = panel.child(dialog_view::param_row(Access { key: "duck-", i, param: field, edit, changed: |_| {} }, p, LABEL_W));
+        panel = panel.child(param_control::control(DUCK, i, p, form.typing == Some(i)));
     }
     let run = if form.running {
         el().h(28.0).px(12.0).items_center().child(text("Ducking…").font(theme::LABEL).color(theme::INK_DIM))

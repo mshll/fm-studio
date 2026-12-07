@@ -1,12 +1,13 @@
 use crate::app::{Mode, State, file_name};
 use crate::dialog::{GROUPS, Kind, Values};
-use crate::dialog_view::{self, Access};
+use crate::dialog_view;
+use crate::param_control::{self, Access};
 use crate::editor::timecode;
 use crate::sheet::{self, Field, FORMATS, Open, Output};
 use crate::{favorites, plugins, theme};
 use rune::{El, PopupItem, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
-const EXPORT_W: f32 = 560.0;
+const EXPORT_W: f32 = 580.0;
 const BATCH_W: f32 = 600.0;
 const PREFERENCES_W: f32 = 520.0;
 const PLUGIN_NAME_W: f32 = 160.0;
@@ -119,12 +120,25 @@ fn sheet_edit(s: &mut State, i: usize) -> &mut TextEdit {
 
 const FIELDS: [Field; 3] = [Field::Vorbis, Field::Ceiling, Field::Extra];
 
-fn access(f: Field) -> Access {
-    let i = FIELDS.iter().position(|x| *x == f).unwrap_or(0);
-    Access { key: "sheet-", i, param: sheet_param, edit: sheet_edit, changed: |_| {} }
+const SHEET: Access = Access {
+    prefix: "sheet-",
+    label_w: LABEL_W,
+    param: sheet_param,
+    edit: sheet_edit,
+    typing: |s| Some(&mut s.sheets.typing),
+    changed: |_| {},
+    reset: None,
+};
+
+fn index(f: Field) -> usize {
+    FIELDS.iter().position(|x| *x == f).unwrap_or(0)
 }
 
-fn output(o: &Output) -> El {
+fn param(f: Field, p: &crate::dialog::Param, typing: Option<usize>) -> El {
+    param_control::control(SHEET, index(f), p, typing == Some(index(f)))
+}
+
+fn output(o: &Output, typing: Option<usize>) -> El {
     let mut c = col()
         .gap(10.0)
         .child(labeled("Format", segmented("format", &FORMATS, o.format, |s, i| s.sheets.output_mut().format = i)));
@@ -132,14 +146,14 @@ fn output(o: &Output) -> El {
         Some((label, options, index)) => {
             c.child(labeled(label, segmented("format-option", &options, index, |s, i| s.sheets.output_mut().set_option(i))))
         }
-        None => c.child(dialog_view::param_row(access(Field::Vorbis), &o.vorbis, LABEL_W)),
+        None => c.child(param(Field::Vorbis, &o.vorbis, typing)),
     };
     c = c.child(labeled(
         "Loudness",
         segmented("loudness", &sheet::loudness_options(), o.loudness, |s, i| s.sheets.output_mut().loudness = i),
     ));
     if o.loudness > 0 {
-        c = c.child(dialog_view::param_row(access(Field::Ceiling), &o.ceiling, LABEL_W));
+        c = c.child(param(Field::Ceiling, &o.ceiling, typing));
     }
     c
 }
@@ -166,7 +180,7 @@ fn export(s: &State) -> El {
         .child(el().grow(1.0))
         .child(dialog_view::button("export-cancel", "Cancel", |s, _| sheet::cancel(s)))
         .child(dialog_view::button("export-confirm", "Export…", sheet::choose_export).default_button());
-    panel.child(output(&s.sheets.export)).child(footer)
+    panel.child(output(&s.sheets.export, s.sheets.typing)).child(footer)
 }
 
 fn section(label: &str, actions: impl IntoIterator<Item = El>) -> El {
@@ -308,7 +322,7 @@ fn batch(s: &State) -> El {
                 .child(list("batch-files", files, "No files yet")),
         )
         .child(steps)
-        .child(locked(output(&b.output), running))
+        .child(locked(output(&b.output, s.sheets.typing), running))
         .child(labeled("Folder", folder))
         .child(locked(
             checkbox("batch-overwrite", "Overwrite existing files, originals included", b.overwrite, |s| {
@@ -435,7 +449,7 @@ fn preferences(s: &State) -> El {
         .child(fact("Input", sheet::latency(report.input_ms)))
         .child(labeled(
             extra.label,
-            row().gap(8.0).items_center().child(dialog_view::field(access(Field::Extra), extra, 72.0)).child(text(extra.unit).font(theme::NUM).color(theme::INK_DIM)),
+            row().gap(8.0).items_center().child(dialog_view::field(SHEET, index(Field::Extra), extra, 72.0)).child(text(extra.unit).font(theme::NUM).color(theme::INK_DIM)),
         ))
         .child(fact("Total", format!("{:.1} ms", sheet::total_ms(&report, extra.current()))));
     if let Some(ms) = report.last_take_ms {

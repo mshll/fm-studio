@@ -73,6 +73,7 @@ pub struct DuckForm {
     pub voice: Option<usize>,
     pub fields: Vec<Field>,
     pub running: bool,
+    pub typing: Option<usize>,
 }
 
 impl DuckForm {
@@ -87,7 +88,7 @@ impl DuckForm {
             Field::new("Fade up", "ms", (0.0, 5000.0, 10.0), 0, d.fade_up_ms),
             Field::new("Hold", "ms", (0.0, 5000.0, 50.0), 0, d.hold_ms),
         ];
-        DuckForm { music, voice, fields, running: false }
+        DuckForm { music, voice, fields, running: false, typing: None }
     }
 
     pub fn duck(&self) -> Duck {
@@ -1568,14 +1569,17 @@ pub fn param_drag(s: &mut State, param: Param, d: &Drag) {
         return;
     }
     match d.phase {
-        Phase::Down if d.clicks >= 2 => s.multi.begin_edit(param),
         Phase::Down => s.multi.press_param(param),
         Phase::Move => {
             s.multi.drag_param(d.dx);
             sync_player(s);
         }
         Phase::Up => {
-            s.multi.release_param(d.cancelled());
+            let click = !d.cancelled() && d.dx.abs() < MOVE_SLOP && d.dy.abs() < MOVE_SLOP;
+            s.multi.release_param(d.cancelled() || click);
+            if click {
+                s.multi.begin_edit(param);
+            }
             sync_player(s);
         }
     }

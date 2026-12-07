@@ -1576,3 +1576,90 @@ fn amending_a_document_with_history_keeps_its_undo_steps() {
     assert_eq!(m.session().map(|x| x.tracks.len()), Some(5));
     assert!(m.can_undo());
 }
+
+fn view_runtime(s: State) -> rune::Runtime<State> {
+    let mut rt = rune::Runtime::new(s, crate::view::view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn press(rt: &mut rune::Runtime<State>, key: &str, at: f64) {
+    let (x, y) = rt.find(key).expect(key);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(at);
+}
+
+#[test]
+fn a_single_click_on_a_track_volume_starts_typing_without_an_undo_step() {
+    let mut s = shell();
+    s.multi.set_session(session(2), None);
+    let mut rt = view_runtime(s);
+
+    press(&mut rt, "volume-0", 1.0);
+
+    assert_eq!(rt.state.multi.editing, Some(Param::Volume(0)));
+    assert!(!rt.state.multi.can_undo());
+    rt.update(|s, _| s.multi.edit.replace_text("-6"));
+    rt.key(rune::KeyEvent::from(rune::Key::Enter));
+    rt.frame(2.0);
+    assert_eq!(rt.state.multi.editing, None);
+    let gain = rt.state.multi.session().map(|x| x.tracks[0].gain).expect("session");
+    assert!((gain - 0.501).abs() < 1e-3, "the typed -6 dB lands: {gain}");
+}
+
+#[test]
+fn a_drag_on_a_track_volume_scrubs_and_does_not_start_typing() {
+    let mut s = shell();
+    s.multi.set_session(session(2), None);
+    let mut rt = view_runtime(s);
+    let (x, y) = rt.find("volume-0").expect("volume");
+
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 10.0, y);
+    rt.pointer_move(x + 20.0, y);
+    rt.pointer_up(x + 20.0, y);
+    rt.frame(1.0);
+
+    assert_eq!(rt.state.multi.editing, None);
+    assert!(rt.state.multi.can_undo());
+}
+
+#[test]
+fn the_duck_form_types_on_a_click_and_return_commits_without_ducking() {
+    let mut rt = view_runtime(duck_shell(peaks(NEW_RATE, 48_000)));
+    press(&mut rt, "duck-value-0", 1.0);
+    assert_eq!(rt.state.multi.duck.as_ref().and_then(|d| d.typing), Some(0));
+    rt.update(|s, _| {
+        if let Some(d) = &mut s.multi.duck {
+            d.fields[0].edit.replace_text("-30");
+        }
+    });
+
+    rt.key(rune::KeyEvent::from(rune::Key::Enter));
+    rt.frame(2.0);
+
+    let duck = rt.state.multi.duck.as_ref().expect("the form stays open");
+    assert_eq!(duck.fields[0].value, -30.0);
+    assert_eq!(duck.typing, None);
+    assert!(!duck.running);
+}
+
+#[test]
+fn escape_in_a_typed_duck_value_cancels_typing_and_keeps_the_form() {
+    let mut rt = view_runtime(duck_shell(peaks(NEW_RATE, 48_000)));
+    let before = rt.state.multi.duck.as_ref().map(|d| d.fields[0].value);
+    press(&mut rt, "duck-value-0", 1.0);
+    rt.update(|s, _| {
+        if let Some(d) = &mut s.multi.duck {
+            d.fields[0].edit.replace_text("-30");
+        }
+    });
+
+    rt.key(rune::KeyEvent::from(rune::Key::Escape));
+    rt.frame(2.0);
+
+    let duck = rt.state.multi.duck.as_ref().expect("the form stays open");
+    assert_eq!(Some(duck.fields[0].value), before);
+    assert_eq!(duck.typing, None);
+}

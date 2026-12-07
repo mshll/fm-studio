@@ -703,3 +703,62 @@ fn the_preferences_list_plugins_that_could_not_be_used_only_when_there_are_some(
     assert!(has_key(&rt, "plugin-failed-0"));
     assert_eq!(rt.state.plugins.failures(), vec![("Broken".to_string(), "it crashed while loading".to_string())]);
 }
+
+fn export_sheet() -> rune::Runtime<State> {
+    let mut s = State::new();
+    s.sheets.open = Some(Open::Export);
+    s.sheets.export.loudness = 1;
+    runtime(s)
+}
+
+fn click(rt: &mut rune::Runtime<State>, key: &str, at: f64) {
+    let (x, y) = rt.find(key).expect(key);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(at);
+}
+
+fn has(rt: &rune::Runtime<State>, key: &str) -> bool {
+    rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn the_export_ceiling_uses_the_shared_slider_and_a_click_on_its_value_types() {
+    let mut rt = export_sheet();
+    assert!(has(&rt, "sheet-slider-1"));
+
+    click(&mut rt, "sheet-value-1", 1.0);
+
+    assert_eq!(rt.state.sheets.typing, Some(1));
+    assert!(has(&rt, "sheet-value-edit-1"));
+}
+
+#[test]
+fn return_in_a_typed_value_commits_it_and_leaves_the_sheet_open() {
+    let mut rt = export_sheet();
+    click(&mut rt, "sheet-value-1", 1.0);
+    rt.update(|s, _| s.sheets.export.ceiling.edit.replace_text("-3"));
+
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.frame(2.0);
+
+    assert_eq!(rt.state.sheets.export.ceiling.value, -3.0);
+    assert_eq!(rt.state.sheets.typing, None);
+    assert_eq!(rt.state.sheets.open, Some(Open::Export));
+    assert!(rt.state.sheets.exporting.is_none());
+}
+
+#[test]
+fn escape_in_a_typed_value_cancels_it_and_leaves_the_sheet_open() {
+    let mut rt = export_sheet();
+    let before = rt.state.sheets.export.ceiling.value;
+    click(&mut rt, "sheet-value-1", 1.0);
+    rt.update(|s, _| s.sheets.export.ceiling.edit.replace_text("-9"));
+
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(2.0);
+
+    assert_eq!(rt.state.sheets.export.ceiling.value, before);
+    assert_eq!(rt.state.sheets.typing, None);
+    assert_eq!(rt.state.sheets.open, Some(Open::Export));
+}
