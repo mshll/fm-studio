@@ -810,3 +810,17 @@ fn the_session_named_in_fm_studio_sesx_prints_its_mapping() {
         println!("note: {note}");
     }
 }
+
+#[test]
+fn a_deeply_nested_effects_rack_imports() {
+    let dir = Dir::new("deep");
+    let depth = 20_000;
+    let nest = format!("{}<component componentID=\"x\" powered=\"true\"/>{}", "<g>".repeat(depth), "</g>".repeat(depth));
+    let body = format!(
+        r#"<session audioChannelType="stereo" sampleRate="48000"><tracks><audioTrack id="10001"><trackParameters><name>T</name></trackParameters><effectsRack preFader="true"><slot powered="true">{nest}</slot></effectsRack>{nest}</audioTrack></tracks></session>"#
+    );
+    let path = dir.sesx(&body);
+    let result = import_sesx(&path);
+
+    assert_eq!(result.map(|i| i.session.tracks.len()).ok(), Some(1));
+}

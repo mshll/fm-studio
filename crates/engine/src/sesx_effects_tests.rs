@@ -206,3 +206,32 @@ fn eq_frequency_spans_up_to_the_nyquist_of_the_rate_it_was_saved_at() {
 
     assert_close(&[mapped(&entry).0.eq().bands[6].freq], &[24_000.0]);
 }
+
+#[test]
+fn an_entity_expanded_component_is_kept_as_its_expanded_text() {
+    let xml = r#"<!DOCTYPE slot [<!ENTITY c "<component componentID='x' name='N'><parameter index='0' parameterValue='1'/></component>">]><slot powered="true">&c;</slot>"#;
+    let doc = Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).unwrap();
+    let slot = doc.root_element();
+    let entry = entry(slot, slot.first_element_child().unwrap());
+    let SlotImport::Kept(kept) = entry.effect else { panic!("mapped") };
+    assert_eq!(kept.component, "<component componentID='x' name='N'><parameter index='0' parameterValue='1'/></component>");
+}
+
+#[test]
+fn hostile_eq_and_dynamics_values_stay_finite() {
+    for (i, v) in [(25, 0.0), (32, 0.0), (33, -1.0), (31, 1e-30), (24, 1e30), (39, -5.0), (5, 1e30)] {
+        assert!(finite_or_kept(&parsed(&eq_xml(&[(i, v)]))), "param {i}={v}");
+    }
+}
+
+#[test]
+fn combined_hostile_eq_params_stay_finite() {
+    assert!(finite_or_kept(&parsed(&eq_xml(&[(31, 1e-30), (25, 0.0), (4, 1.0), (32, 0.0)]))));
+}
+
+fn finite_or_kept(entry: &RackEntry) -> bool {
+    match &entry.effect {
+        SlotImport::Mapped { settings, .. } => settings.values.iter().all(|v| v.is_finite()),
+        SlotImport::Kept(_) => true,
+    }
+}
