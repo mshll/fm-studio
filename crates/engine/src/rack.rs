@@ -452,26 +452,61 @@ impl LiveRack {
 
 pub(crate) type Plugins<'p> = &'p mut dyn FnMut(&Slot) -> Option<Box<dyn RackEffect>>;
 
+pub(crate) struct Lag {
+    samples: Vec<f32>,
+    at: usize,
+}
+
+impl Lag {
+    fn new(samples: usize) -> Lag {
+        Lag { samples: vec![0.0; samples], at: 0 }
+    }
+
+    fn clear(&mut self) {
+        self.samples.fill(0.0);
+        self.at = 0;
+    }
+
+    pub(crate) fn run(&mut self, data: &mut [f32]) {
+        let len = self.samples.len();
+        if len == 0 {
+            return;
+        }
+        for x in data {
+            std::mem::swap(x, &mut self.samples[self.at]);
+            self.at = (self.at + 1) % len;
+        }
+    }
+}
+
 pub(crate) struct BusLane {
     pub(crate) rack: LiveRack,
     pub(crate) sum: Vec<f32>,
+    pub(crate) lag: Lag,
 }
 
 pub(crate) struct Racks {
     pub(crate) tracks: Vec<LiveRack>,
     pub(crate) buses: Vec<BusLane>,
+    pub(crate) direct: Lag,
+    pub(crate) bus_latency: u64,
     pub(crate) master: LiveRack,
 }
 
 impl Racks {
-    pub(crate) fn new(session: &Session, channels: usize, max_block: usize, plugins: Plugins<'_>) -> Racks {
+    pub(crate) fn new(session: &Session, channels: usize, stride: usize, max_block: usize, plugins: Plugins<'_>) -> Racks {
         let rate = session.rate;
         let mut live = |rack: &Rack| LiveRack::new(rack, rate, channels, max_block, plugins);
-        Racks {
-            tracks: session.tracks.iter().map(|t| live(&t.rack)).collect(),
-            buses: session.buses.iter().map(|b| BusLane { rack: live(&b.rack), sum: vec![0.0; max_block * channels] }).collect(),
-            master: live(&session.master_rack),
-        }
+        let tracks = session.tracks.iter().map(|t| live(&t.rack)).collect();
+        let bus_racks: Vec<LiveRack> = session.buses.iter().map(|b| live(&b.rack)).collect();
+        let master = live(&session.master_rack);
+        let bus_latency = bus_racks.iter().map(LiveRack::latency).max().unwrap_or(0);
+        let lag = |latency: u64| Lag::new((bus_latency - latency) as usize * stride);
+        let buses = bus_racks
+            .into_iter()
+            .map(|rack| BusLane { lag: lag(rack.latency()), rack, sum: vec![0.0; max_block * stride] })
+            .collect();
+        Racks { tracks, buses, direct: lag(0), bus_latency, master }
     }
 
     fn all(&mut self) -> impl Iterator<Item = &mut LiveRack> {
@@ -481,6 +516,8 @@ impl Racks {
 
     pub(crate) fn reset(&mut self) {
         self.all().for_each(LiveRack::reset);
+        self.direct.clear();
+        self.buses.iter_mut().for_each(|b| b.lag.clear());
     }
 
     pub(crate) fn update(&mut self, states: &[SlotState]) {
@@ -519,7 +556,9 @@ impl Session {
     }
 
     pub(crate) fn warm_up_frames(&self) -> u64 {
-        self.tracks.iter().map(|t| t.rack.latency(self.rate)).max().unwrap_or(0) + self.master_rack.latency(self.rate)
+        let track = self.tracks.iter().map(|t| t.rack.latency(self.rate)).max().unwrap_or(0);
+        let bus = self.buses.iter().map(|b| b.rack.latency(self.rate)).max().unwrap_or(0);
+        track + bus + self.master_rack.latency(self.rate)
     }
 
     pub(crate) fn rack_latencies(&self) -> Vec<u64> {

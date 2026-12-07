@@ -628,3 +628,22 @@ fn imported_slots_pass_audio_through_live_and_in_export() {
     assert_eq!(bits(&exported(&with)), bits(&exported(&without)));
     assert_eq!(bits(&played(with, 0, 480, FRAMES)), bits(&played(without, 0, 480, FRAMES)));
 }
+
+fn limited(target: RackTarget) -> Session {
+    let mut session = stereo();
+    if target == RackTarget::Bus(0) {
+        session.buses.push(crate::Bus::new("Bus"));
+        session.tracks[0].output = crate::Route::Bus(0);
+    }
+    session.insert_slot(target, 0, settings(EffectKind::Limiter), None).unwrap();
+    session
+}
+
+#[test]
+fn a_latent_bus_plays_in_step_with_the_same_effect_on_its_track() {
+    let (on_track, on_bus) = (limited(RackTarget::Track(0)), limited(RackTarget::Bus(0)));
+
+    assert_eq!(on_bus.warm_up_frames(), on_track.warm_up_frames());
+    let error = max_error(&played(on_track, 0, 480, FRAMES), &played(on_bus, 0, 480, FRAMES));
+    assert!(error < 1e-6, "{error}");
+}
