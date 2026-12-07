@@ -14,14 +14,38 @@ const Q_SCALE: f32 = 10_000.0;
 const GENTLE_DB: f32 = 6.0;
 const DYNAMICS_SECTIONS: [usize; 4] = [4, 5, 2, 2];
 const LIMITER_SCALES: [(f32, f32); 4] = [(-100.0, 0.0), (-100.0, 50.0), (5.0, 20.0), (40.0, 200.0)];
-const LIMITER_RANGES: [(f32, f32); 4] = [(-30.0, 0.0), (0.0, 30.0), (0.0, 20.0), (1.0, 1000.0)];
-const COMPRESSOR_RANGES: [(f32, f32); 5] = [(-60.0, 0.0), (1.0, 30.0), (0.1, 500.0), (1.0, 5000.0), (-24.0, 24.0)];
+const LIMITER_CONTROLS: [Control; 4] = [
+    Control { name: "maximum amplitude", unit: " dB", min: -30.0, max: 0.0 },
+    Control { name: "input boost", unit: " dB", min: -100.0, max: 50.0 },
+    Control { name: "look-ahead", unit: " ms", min: 0.0, max: 20.0 },
+    Control { name: "release", unit: " ms", min: 1.0, max: 1000.0 },
+];
+const COMPRESSOR_CONTROLS: [Control; 5] = [
+    Control { name: "threshold", unit: " dB", min: -60.0, max: 0.0 },
+    Control { name: "ratio", unit: ":1", min: 1.0, max: 30.0 },
+    Control { name: "attack", unit: " ms", min: 0.1, max: 500.0 },
+    Control { name: "release", unit: " ms", min: 1.0, max: 5000.0 },
+    Control { name: "output gain", unit: " dB", min: -24.0, max: 24.0 },
+];
 const Q_RANGE: (f32, f32) = (0.1, 100.0);
 const DELAY_MS: f32 = 1000.0;
 
+struct Control {
+    name: &'static str,
+    unit: &'static str,
+    min: f32,
+    max: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Unmapped {
+    Feature(&'static str),
+    Clamped { setting: &'static str, unit: &'static str, value: f32, used: f32 },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SlotImport {
-    Mapped { settings: EffectSettings, unmapped: Vec<&'static str> },
+    Mapped { settings: EffectSettings, unmapped: Vec<Unmapped> },
     Kept { effect: ImportedEffect, decoded: Option<String> },
 }
 
@@ -176,12 +200,15 @@ pub(crate) fn dynamics_sections(component: Node) -> Option<Vec<Section>> {
 fn dynamics(component: Node) -> Option<SlotImport> {
     let sections = dynamics_sections(component)?;
     let [gate, compressor, expander, limiter] = &sections[..] else { return None };
-    if gate.on || expander.on || limiter.on || !compressor.on {
-        return None;
+    match (gate.on, compressor.on, expander.on, limiter.on) {
+        (false, true, false, false) => Some(fitted(EffectKind::Compressor, &compressor.values, &COMPRESSOR_CONTROLS, Vec::new())),
+        (false, false, false, true) => {
+            let ours = EffectSettings::of(EffectKind::Limiter).values;
+            let values = [*limiter.values.first()?, 0.0, ours[2], ours[3]];
+            Some(fitted(EffectKind::Limiter, &values, &LIMITER_CONTROLS, vec![Unmapped::Feature("release from Dynamics")]))
+        }
+        _ => None,
     }
-    let mut settings = EffectSettings::of(EffectKind::Compressor);
-    settings.values = clamped(&compressor.values, &COMPRESSOR_RANGES);
-    Some(SlotImport::Mapped { settings, unmapped: Vec::new() })
 }
 
 fn described(sections: &[Section]) -> String {
@@ -214,14 +241,24 @@ fn delay(component: Node) -> Option<String> {
 fn hard_limiter(component: Node) -> Option<SlotImport> {
     let raw = (0..LIMITER_SCALES.len()).map(|i| param(component, i)).collect::<Option<Vec<f32>>>()?;
     let scaled: Vec<f32> = raw.iter().zip(LIMITER_SCALES).map(|(v, (low, high))| low + v.clamp(0.0, 1.0) * (high - low)).collect();
-    let mut settings = EffectSettings::of(EffectKind::Limiter);
-    settings.values = clamped(&scaled, &LIMITER_RANGES);
-    let unmapped = if param(component, 4)? < 0.5 { vec!["unlinked channels"] } else { Vec::new() };
-    Some(SlotImport::Mapped { settings, unmapped })
+    let unmapped = if param(component, 4)? < 0.5 { vec![Unmapped::Feature("unlinked channels")] } else { Vec::new() };
+    Some(fitted(EffectKind::Limiter, &scaled, &LIMITER_CONTROLS, unmapped))
 }
 
-fn clamped(values: &[f32], ranges: &[(f32, f32)]) -> Vec<f32> {
-    values.iter().zip(ranges).map(|(v, (min, max))| v.clamp(*min, *max)).collect()
+fn fitted(kind: EffectKind, values: &[f32], controls: &[Control], mut unmapped: Vec<Unmapped>) -> SlotImport {
+    let mut settings = EffectSettings::of(kind);
+    settings.values = values
+        .iter()
+        .zip(controls)
+        .map(|(&value, c)| {
+            let used = value.clamp(c.min, c.max);
+            if used != value {
+                unmapped.push(Unmapped::Clamped { setting: c.name, unit: c.unit, value, used });
+            }
+            used
+        })
+        .collect();
+    SlotImport::Mapped { settings, unmapped }
 }
 
 fn child_text<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {

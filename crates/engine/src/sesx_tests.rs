@@ -876,3 +876,16 @@ fn an_imported_session_mixes_with_audition_pan_law() {
     let db = [crate::gain_to_db(out[0] / 0.5), crate::gain_to_db(out[1] / 0.5)];
     assert!((db[0] + 0.97).abs() < 0.01 && (db[1] + 6.99).abs() < 0.01, "{db:?}");
 }
+
+#[test]
+fn a_limiter_setting_past_our_range_is_noted() {
+    use crate::sesx_effects::tests::hard_limiter_xml;
+    let dir = Dir::new("clamped");
+    let mut voice = T::new(10001, "Voice Over");
+    voice.effects = rack(true, &[&hard_limiter_xml([0.6, 2.0 / 3.0, 0.0, 0.0, 1.0])]);
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![voice], vec![]).xml())).unwrap();
+
+    let notes: Vec<String> = imported.notes.iter().map(ToString::to_string).collect();
+    assert_eq!(notes, ["Hard Limiter maximum amplitude on Voice Over set to -30.0 dB: Audition's -40.0 dB is past FM Studio's range"]);
+}
