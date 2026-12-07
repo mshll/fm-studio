@@ -340,3 +340,28 @@ fn a_clear_jumps_a_band_switch_to_its_end() {
 
     assert_eq!(bits(&run(&mut eq, &input)), bits(&run(&mut want, &input)));
 }
+
+#[test]
+fn the_drawn_response_matches_the_measured_change() {
+    let mut voice = Eq::default();
+    voice.bands[0] = EqBand { freq: 90.0, slope: 18.0, enabled: true, ..voice.bands[0] };
+    voice.bands[1].gain_db = 4.0;
+    voice.bands[4].gain_db = -6.0;
+    voice.bands[7].gain_db = 3.0;
+    voice.bands[8] = EqBand { freq: 12_000.0, slope: 12.0, enabled: true, ..voice.bands[8] };
+    voice.gain_db = -1.5;
+
+    for freq in [60.0, 90.0, 250.0, 800.0, 3_000.0, 12_000.0] {
+        let drawn = f64::from(voice.response_db(RATE, &[freq])[0]);
+        let measured = change_db(&mut voice.clone(), freq);
+        assert!((drawn - measured).abs() < 0.1, "{freq} Hz: drawn {drawn} dB, measured {measured} dB");
+    }
+}
+
+#[test]
+fn switched_off_bands_leave_the_drawn_response_flat() {
+    let mut eq = only(99);
+    eq.bands[4].gain_db = 9.0;
+
+    assert!(eq.response_db(RATE, &[20.0, 800.0, 20_000.0]).iter().all(|db| *db == 0.0));
+}

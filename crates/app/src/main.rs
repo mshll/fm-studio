@@ -9,6 +9,8 @@ mod dialog;
 mod dialog_view;
 mod effect_presets;
 mod effect_window;
+mod eq_graph;
+mod eq_window;
 mod editor;
 mod favorites;
 mod fx;

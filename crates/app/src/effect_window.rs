@@ -1,9 +1,9 @@
 use crate::app::State;
-use crate::dialog::{Configure, Dialog, Param, format_number, ticks};
+use crate::dialog::{Configure, Dialog, Kind, Param, format_number, ticks};
 use crate::dialog_view::{button, changed, dialog_edit, dialog_param};
 use crate::icons::{self, Glyph};
 use crate::preset_bar::{self, Actions, Bar};
-use crate::{effect_presets, multi, sheet, theme};
+use crate::{effect_presets, eq_window, multi, sheet, theme};
 use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, TextEdit, Tx, canvas, col, el, row, text, text_input};
 
 const WIDTH: f32 = 560.0;
@@ -21,6 +21,28 @@ const CLICK_SLOP: f32 = 3.0;
 const PREFIX: &str = "effect-";
 
 pub fn view(s: &State, d: &Dialog) -> El {
+    let (width, body) = match d.kind {
+        Kind::Eq => (eq_window::WIDTH, eq_window::body(s, d)),
+        _ => (WIDTH, params(d)),
+    };
+    let panel = col()
+        .key("effect-dialog")
+        .role("dialog")
+        .label(d.kind.name())
+        .w(width)
+        .padding(20.0)
+        .gap(20.0)
+        .radius(theme::PANEL_RADIUS)
+        .fill(theme::PANEL)
+        .border(1.0, theme::HAIRLINE)
+        .modal(false, |s: &mut State| s.close_dialog())
+        .child(header(s, d))
+        .child(body)
+        .child(footer(s, d));
+    el().key("effect-scrim").absolute(0.0, 0.0).w_full().h_full().fill(theme::SCRIM).center().child(panel)
+}
+
+fn params(d: &Dialog) -> El {
     let mut body = col().gap(12.0);
     if let Some(note) = &d.note {
         body = body.child(text(format!("Noise print: {note}")).font(theme::NUM).color(theme::INK_DIM).truncate());
@@ -33,25 +55,10 @@ pub fn view(s: &State, d: &Dialog) -> El {
                 .child(segmented(c.options, c.index)),
         );
     }
-    body = d.shown().into_iter().fold(body, |b, i| match d.params.get(i) {
+    d.shown().into_iter().fold(body, |b, i| match d.params.get(i) {
         Some(p) => b.child(control(i, p, d.typing == Some(i))),
         None => b,
-    });
-    let panel = col()
-        .key("effect-dialog")
-        .role("dialog")
-        .label(d.kind.name())
-        .w(WIDTH)
-        .padding(20.0)
-        .gap(20.0)
-        .radius(theme::PANEL_RADIUS)
-        .fill(theme::PANEL)
-        .border(1.0, theme::HAIRLINE)
-        .modal(false, |s: &mut State| s.close_dialog())
-        .child(header(s, d))
-        .child(body)
-        .child(footer(s, d));
-    el().key("effect-scrim").absolute(0.0, 0.0).w_full().h_full().fill(theme::SCRIM).center().child(panel)
+    })
 }
 
 fn header(s: &State, d: &Dialog) -> El {
@@ -188,7 +195,7 @@ fn control(i: usize, p: &Param, typing: bool) -> El {
         .items_end()
         .child(el().w(LABEL_W).h(VALUE_H).items_center().child(text(p.label).font(theme::LABEL).color(theme::INK_DIM).truncate()))
         .child(slider(i, p))
-        .child(if typing { value_input(i, p) } else { value(i, p) })
+        .child(value_control(i, p, typing))
         .child(el().h(VALUE_H).items_center().child(text(p.unit).font(theme::NUM).color(theme::INK_DIM)))
 }
 
@@ -254,21 +261,21 @@ fn slide(s: &mut State, i: usize, d: &Drag, tx: &Tx) {
     }
 }
 
-fn nudge(s: &mut State, i: usize, steps: i32, fine: bool) {
+pub(crate) fn nudge(s: &mut State, i: usize, steps: i32, fine: bool) {
     if let Some(p) = dialog_param(s, i) {
         p.nudge(steps, fine);
         changed(s);
     }
 }
 
-fn to_limit(s: &mut State, i: usize, max: bool) {
+pub(crate) fn to_limit(s: &mut State, i: usize, max: bool) {
     if let Some(p) = dialog_param(s, i) {
         p.set(if max { p.max } else { p.min });
         changed(s);
     }
 }
 
-fn fine_key(s: &mut State, i: usize, e: &KeyEvent) -> bool {
+pub(crate) fn fine_key(s: &mut State, i: usize, e: &KeyEvent) -> bool {
     if !e.mods.shift || e.mods.cmd || e.mods.ctrl || e.mods.alt {
         return false;
     }
@@ -279,6 +286,10 @@ fn fine_key(s: &mut State, i: usize, e: &KeyEvent) -> bool {
     };
     nudge(s, i, steps, true);
     true
+}
+
+pub(crate) fn value_control(i: usize, p: &Param, typing: bool) -> El {
+    if typing { value_input(i, p) } else { value(i, p) }
 }
 
 fn value(i: usize, p: &Param) -> El {

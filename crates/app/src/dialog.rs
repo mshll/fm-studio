@@ -1,4 +1,5 @@
 use crate::fx::{self, Outcome, Work};
+use crate::eq_graph::Graph;
 use crate::presets::Preset;
 pub use fm_studio_engine::{EQ_BANDS, EffectKind as Kind, EffectSettings as Values};
 use fm_studio_engine::{Amplify, Eq, MAX_SLOPE, NoisePrint, RackTarget, NormalizeTarget, Session, Span, normalize, preview};
@@ -61,11 +62,37 @@ pub struct Param {
     pub decimals: usize,
     pub value: f32,
     pub edit: TextEdit,
+    pub log: bool,
 }
+
+const LOG_STEP: f32 = 0.01;
 
 impl Param {
     pub fn new(label: &'static str, unit: &'static str, (min, max, step): (f32, f32, f32), decimals: usize, value: f32) -> Param {
-        Param { label, unit, min, max, step, decimals, value, edit: TextEdit::new(format_value(value, decimals)) }
+        Param { label, unit, min, max, step, decimals, value, edit: TextEdit::new(format_value(value, decimals)), log: false }
+    }
+
+    pub fn log(self) -> Param {
+        Param { log: self.min > 0.0, ..self }
+    }
+
+    pub fn frac_of(&self, value: f32) -> f32 {
+        if self.max <= self.min {
+            return 0.0;
+        }
+        let frac = match self.log {
+            true => (value / self.min).ln() / (self.max / self.min).ln(),
+            false => (value - self.min) / (self.max - self.min),
+        };
+        frac.clamp(0.0, 1.0)
+    }
+
+    pub fn at_frac(&self, frac: f32) -> f32 {
+        let frac = frac.clamp(0.0, 1.0);
+        match self.log {
+            true => self.min * (self.max / self.min).powf(frac),
+            false => self.min + frac * (self.max - self.min),
+        }
     }
 
     pub fn set(&mut self, value: f32) {
@@ -87,8 +114,7 @@ impl Param {
     }
 
     pub fn slide(&mut self, frac: f32, fine: bool) {
-        let raw = self.min + frac.clamp(0.0, 1.0) * (self.max - self.min);
-        self.set(self.snap(raw, fine));
+        self.set(self.snap(self.at_frac(frac), fine || self.log));
     }
 
     pub fn fine(&self) -> f32 {
@@ -101,13 +127,24 @@ impl Param {
     }
 
     pub fn nudge(&mut self, steps: i32, fine: bool) {
-        let by = if fine { self.fine() } else { self.step };
-        self.set(self.snap(self.current() + steps as f32 * by, true));
+        let current = self.current();
+        if !self.log {
+            let by = if fine { self.fine() } else { self.step };
+            self.set(self.snap(current + steps as f32 * by, true));
+            return;
+        }
+        let by = if fine { LOG_STEP / 10.0 } else { LOG_STEP };
+        let next = self.snap(self.at_frac(self.frac_of(current) + steps as f32 * by), true);
+        self.set(if next == current { current + steps.signum() as f32 * self.fine() } else { next });
     }
 
     pub fn scrub(&mut self, from: f32, dx: f32, width: f32, fine: bool) {
-        let per_point = (self.max - self.min) / width.max(1.0) / if fine { 10.0 } else { 1.0 };
-        self.set(self.snap(from + dx * per_point, fine));
+        let per_point = 1.0 / width.max(1.0) / if fine { 10.0 } else { 1.0 };
+        let raw = match self.log {
+            true => self.at_frac(self.frac_of(from) + dx * per_point),
+            false => from + dx * per_point * (self.max - self.min),
+        };
+        self.set(self.snap(raw, fine || self.log));
     }
 
     pub fn display(&self) -> String {
@@ -119,7 +156,7 @@ impl Param {
     }
 
     pub fn frac(&self) -> f32 {
-        if self.max > self.min { (self.value - self.min) / (self.max - self.min) } else { 0.0 }
+        self.frac_of(self.value)
     }
 }
 
@@ -148,6 +185,7 @@ pub struct Dialog {
     pub typing: Option<usize>,
     pub naming: Option<TextEdit>,
     pub preset: Option<(Preset, Values)>,
+    pub graph: Graph,
     defaults: Values,
 }
 
@@ -167,6 +205,7 @@ impl Dialog {
             typing: None,
             naming: None,
             preset: None,
+            graph: Graph::default(),
             defaults: Values::of(kind),
         };
         match kind {
@@ -203,12 +242,12 @@ impl Dialog {
             }
             Kind::Eq => {
                 for band in Eq::default().bands {
-                    d.params.push(Param::new("Frequency", "Hz", (20.0, 22_050.0, 1.0), 0, 0.0));
+                    d.params.push(Param::new("Frequency", "Hz", (20.0, 22_050.0, 1.0), 0, 0.0).log());
                     match band.kind.is_pass() {
                         true => d.params.push(Param::new("Slope", "dB/oct", (6.0, MAX_SLOPE, 6.0), 0, 0.0)),
                         false => d.params.push(Param::new("Gain", "dB", (-48.0, 48.0, 0.5), 1, 0.0)),
                     }
-                    d.params.push(Param::new("Q", "", (0.1, 100.0, 0.1), 2, 0.0));
+                    d.params.push(Param::new("Q", "", (0.1, 100.0, 0.1), 2, 0.0).log());
                 }
                 d.params.push(Param::new("Master gain", "dB", (-96.0, 48.0, 0.1), 1, 0.0));
             }

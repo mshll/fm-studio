@@ -95,6 +95,14 @@ impl Biquad {
         y as f32
     }
 
+    pub fn gain_at(&self, rate: u32, freq: f32) -> f64 {
+        let w = TAU * f64::from(freq) / f64::from(rate.max(1));
+        let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
+        let num = (self.b0 + self.b1 * c1 + self.b2 * c2).hypot(self.b1 * s1 + self.b2 * s2);
+        let den = (1.0 + self.a1 * c1 + self.a2 * c2).hypot(self.a1 * s1 + self.a2 * s2);
+        num / den
+    }
+
     pub fn radius(&self) -> f64 {
         let disc = self.a1 * self.a1 - 4.0 * self.a2;
         if disc < 0.0 {
