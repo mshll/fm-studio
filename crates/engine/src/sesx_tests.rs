@@ -374,7 +374,7 @@ fn features_in_use_are_reported_once_each() {
     let mut one = T::new(10001, "Track 1");
     one.volume_keys = KEYS;
     one.rack = r#"<component componentGuid="a3e2" componentID="Audition.EQ" id="trackEQ" name="EQ" powered="true"><parameter index="0" name="Low Shelf Frequency" parameterValue="0.0009"/></component>"#.into();
-    one.effects = rack(false, &[HARD_LIMITER]);
+    one.effects = rack(false, &[DEESSER]);
     one.clips = vec![C::new(0, 0, 100, 0)];
     let mut two = T::new(10002, "Track 2");
     two.output = 10005;
@@ -395,7 +395,7 @@ fn features_in_use_are_reported_once_each() {
             note("Volume automation", "Track 1"),
             note("EQ", "Track 1"),
             note("Post-fader effects rack", "Track 1"),
-            ImportNote::Placeholder { effect: "Hard Limiter".into(), place: "Track 1".into() },
+            ImportNote::Placeholder { effect: "DeEsser".into(), place: "Track 1".into() },
             note("Clip volume automation", "Track 2"),
             note("Clip pan", "Track 2"),
         ]
@@ -701,7 +701,7 @@ fn routing_the_importer_cannot_follow_is_reported() {
     assert!(imported.session.tracks[0].sends.is_empty());
 }
 
-const HARD_LIMITER: &str = r#"<slot powered="false" slotIndex="2"><component componentID="ab6b0bca-0000-0000-0000-000000000000" name="Hard Limiter" presetName="(Custom)"><parameter index="0" name="Maximum Amplitude" parameterValue="0.99"/></component></slot>"#;
+const DEESSER: &str = r#"<slot powered="false" slotIndex="2"><component componentID="f0e1d2c3-0000-0000-0000-000000000000" name="DeEsser" presetName="(Custom)"><presetChunkData><![CDATA[AiBu]]></presetChunkData></component></slot>"#;
 
 fn rack(pre_fader: bool, slots: &[&str]) -> String {
     let parts =
@@ -716,10 +716,11 @@ fn rack_of(session: &Session, target: RackTarget) -> Vec<(String, bool)> {
 
 #[test]
 fn rack_slots_import_as_effects_or_placeholders() {
-    use crate::sesx_effects::tests::{dynamics_xml, eq_xml};
+    use crate::sesx_effects::tests::{dynamics_xml, eq_xml, hard_limiter_xml};
     let dir = Dir::new("racks");
     let mut voice = T::new(10001, "Voice Over");
-    voice.effects = rack(true, &[&eq_xml(&[(6, 0.6)]), &dynamics_xml(true, false, &[]), HARD_LIMITER]);
+    let limiter = hard_limiter_xml([0.97, 2.0 / 3.0, 0.133_333, 0.375, 1.0]);
+    voice.effects = rack(true, &[&eq_xml(&[(6, 0.6)]), &dynamics_xml(true, false, &[]), DEESSER, &limiter]);
     let reverb = r#"<slot powered="true" slotIndex="0"><component componentID="Audition.StudioReverb" name="Studio Reverb" presetName="Vocal"><parameter index="0" name="Decay" parameterValue="0.3"/></component></slot>"#;
     let mut s = S::new(vec![voice], vec![]);
     s.extra_tracks = bus_xml(10003, "Reverb", 1.0, 10000, "", &rack(true, &[reverb]));
@@ -728,12 +729,12 @@ fn rack_slots_import_as_effects_or_placeholders() {
     let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
 
     let held = |effect: &str, place: &str| ImportNote::Placeholder { effect: effect.into(), place: place.into() };
-    assert_eq!(imported.notes, vec![held("Dynamics", "Voice Over"), held("Hard Limiter", "Voice Over"), held("Studio Reverb", "Reverb")]);
+    assert_eq!(imported.notes, vec![held("Dynamics", "Voice Over"), held("DeEsser", "Voice Over"), held("Studio Reverb", "Reverb")]);
     let session = &imported.session;
     let named = |list: &[(&str, bool)]| list.iter().map(|(n, on)| (n.to_string(), *on)).collect::<Vec<_>>();
     assert_eq!(
         rack_of(session, RackTarget::Track(0)),
-        named(&[("Parametric Equalizer", true), ("Dynamics", true), ("Hard Limiter", false)])
+        named(&[("Parametric Equalizer", true), ("Dynamics", true), ("DeEsser", false), ("Hard Limiter", true)])
     );
     assert_eq!(rack_of(session, RackTarget::Bus(0)), named(&[("Studio Reverb", true)]));
     assert_eq!(rack_of(session, RackTarget::Master), named(&[("Parametric Equalizer", false)]));

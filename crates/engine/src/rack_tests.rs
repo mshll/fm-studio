@@ -600,3 +600,31 @@ fn a_reset_mid_fade_or_mid_hold_lands_an_effect_with_its_own_bypass_at_its_end()
         assert_eq!(bits(&got[reset * 2..]), bits(&want), "power {} mid-change", if to { "off" } else { "on" });
     }
 }
+
+fn imported_between(imported: bool) -> Session {
+    let mut session = stereo();
+    let target = RackTarget::Track(0);
+    session.insert_slot(target, 0, settings(EffectKind::Amplify), None).unwrap();
+    if imported {
+        for bypass in [false, true] {
+            let kept = ImportedEffect { name: "DeEsser".into(), preset: String::new(), component: "<component/>".into() };
+            let id = session.insert_imported(target, usize::MAX, kept).unwrap();
+            session.slot_mut(target, id).unwrap().bypass = bypass;
+        }
+    }
+    session.insert_slot(target, usize::MAX, settings(EffectKind::Eq), None).unwrap();
+    session
+}
+
+#[test]
+fn imported_slots_pass_audio_through_live_and_in_export() {
+    let exported = |session: &Session| {
+        let mut out = vec![0.0; FRAMES * 2];
+        Renderer::new(session, 0, 2).expect("renders").render(&mut out);
+        out
+    };
+    let (with, without) = (imported_between(true), imported_between(false));
+
+    assert_eq!(bits(&exported(&with)), bits(&exported(&without)));
+    assert_eq!(bits(&played(with, 0, 480, FRAMES)), bits(&played(without, 0, 480, FRAMES)));
+}
