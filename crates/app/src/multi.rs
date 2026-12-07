@@ -40,6 +40,8 @@ pub enum Part {
 pub enum Param {
     Volume(usize),
     Pan(usize),
+    BusVolume(usize),
+    BusPan(usize),
     Master,
 }
 
@@ -382,6 +384,13 @@ impl Multi {
         self.commit(next);
     }
 
+    pub fn toggle_bus_mute(&mut self, bus: usize) {
+        let Some(mut next) = self.edited() else { return };
+        let Some(b) = next.buses.get_mut(bus) else { return };
+        b.mute = !b.mute;
+        self.commit(next);
+    }
+
     pub fn delete_clip(&mut self) -> bool {
         let Some((t, c)) = self.selected else { return false };
         let Some(mut next) = self.edited() else { return false };
@@ -566,8 +575,8 @@ impl Multi {
     pub fn begin_edit(&mut self, param: Param) {
         let Some(value) = self.session().and_then(|s| get_param(s, param)) else { return };
         let text = match param {
-            Param::Pan(_) => pan_label(value),
-            Param::Volume(_) | Param::Master => format!("{value:.1}"),
+            Param::Pan(_) | Param::BusPan(_) => pan_label(value),
+            Param::Volume(_) | Param::BusVolume(_) | Param::Master => format!("{value:.1}"),
         };
         let len = text.len();
         self.edit = TextEdit::new(text);
@@ -580,8 +589,8 @@ impl Multi {
         let Some(param) = self.editing.take() else { return };
         self.edit.focused = false;
         let parsed = match param {
-            Param::Pan(_) => parse_pan(&self.edit.text),
-            Param::Volume(_) | Param::Master => parse_db(&self.edit.text),
+            Param::Pan(_) | Param::BusPan(_) => parse_pan(&self.edit.text),
+            Param::Volume(_) | Param::BusVolume(_) | Param::Master => parse_db(&self.edit.text),
         };
         if let Some(value) = parsed {
             self.set_param(param, value);
@@ -1099,6 +1108,7 @@ fn clip_count(session: &Session) -> usize {
 fn same_mix(a: &Session, b: &Session) -> bool {
     a.master == b.master
         && a.tracks.iter().zip(&b.tracks).all(|(x, y)| x.gain == y.gain && x.pan == y.pan && x.mute == y.mute && x.solo == y.solo)
+        && a.buses.iter().zip(&b.buses).all(|(x, y)| x.gain == y.gain && x.pan == y.pan && x.mute == y.mute)
 }
 
 type ClipKey = (usize, u64, u64);
@@ -1168,15 +1178,15 @@ pub fn fade_shape(dy: f32, shaped: bool, current: FadeShape) -> (FadeShape, bool
 
 pub fn step(param: Param) -> f32 {
     match param {
-        Param::Pan(_) => PAN_PER_POINT,
-        Param::Volume(_) | Param::Master => DB_PER_POINT,
+        Param::Pan(_) | Param::BusPan(_) => PAN_PER_POINT,
+        Param::Volume(_) | Param::BusVolume(_) | Param::Master => DB_PER_POINT,
     }
 }
 
 fn clamp_param(param: Param, value: f32) -> f32 {
     match param {
-        Param::Pan(_) => value.round().clamp(-100.0, 100.0),
-        Param::Volume(_) | Param::Master => ((value * 10.0).round() / 10.0).clamp(MIN_DB, MAX_DB),
+        Param::Pan(_) | Param::BusPan(_) => value.round().clamp(-100.0, 100.0),
+        Param::Volume(_) | Param::BusVolume(_) | Param::Master =>((value * 10.0).round() / 10.0).clamp(MIN_DB, MAX_DB),
     }
 }
 
@@ -1189,6 +1199,8 @@ pub fn get_param(session: &Session, param: Param) -> Option<f32> {
     match param {
         Param::Volume(t) => session.tracks.get(t).map(|t| db(t.gain)),
         Param::Pan(t) => session.tracks.get(t).map(|t| (t.pan * 100.0).round()),
+        Param::BusVolume(b) => session.buses.get(b).map(|b| db(b.gain)),
+        Param::BusPan(b) => session.buses.get(b).map(|b| (b.pan * 100.0).round()),
         Param::Master => Some(db(session.master)),
     }
 }
@@ -1204,6 +1216,16 @@ pub fn set_param(session: &mut Session, param: Param, value: f32) {
         Param::Pan(t) => {
             if let Some(t) = session.tracks.get_mut(t) {
                 t.pan = value / 100.0;
+            }
+        }
+        Param::BusVolume(b) => {
+            if let Some(b) = session.buses.get_mut(b) {
+                b.gain = db_to_gain(value);
+            }
+        }
+        Param::BusPan(b) => {
+            if let Some(b) = session.buses.get_mut(b) {
+                b.pan = value / 100.0;
             }
         }
         Param::Master => session.master = db_to_gain(value),
@@ -1458,6 +1480,13 @@ pub fn toggle(s: &mut State, track: usize, toggle: Toggle) {
         if toggle == Toggle::Arm && !s.multi.armed().is_empty() && !s.rec.is_open() {
             s.meter_input();
         }
+    }
+}
+
+pub fn toggle_bus_mute(s: &mut State, bus: usize) {
+    if editable(s) {
+        s.multi.toggle_bus_mute(bus);
+        sync_player(s);
     }
 }
 
