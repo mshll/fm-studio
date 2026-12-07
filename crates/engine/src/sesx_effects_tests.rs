@@ -1,9 +1,16 @@
 use super::*;
-use crate::Eq;
+use crate::{Biquad, Eq};
 use roxmltree::Document;
+use std::f32::consts::TAU;
+
+const RATE: u32 = 48_000;
 
 fn hz(freq: f32) -> f32 {
-    (freq - 20.0) / MAX_HZ
+    (freq - 20.0) / (RATE as f32 / 2.0 - 20.0)
+}
+
+fn gain(db: f32) -> f32 {
+    0.5 + db / BAND_GAIN_DB
 }
 
 pub(crate) fn eq_xml(values: &[(usize, f32)]) -> String {
@@ -15,6 +22,8 @@ pub(crate) fn eq_xml(values: &[(usize, f32)]) -> String {
         (3, 0.5),
         (24, 2.0 / 3.0),
         (25, 1.0),
+        (26, 1.0),
+        (27, 1.0),
         (29, 1.0),
         (30, 1.0),
         (38, hz(40.0)),
@@ -40,17 +49,41 @@ pub(crate) fn eq_xml(values: &[(usize, f32)]) -> String {
     )
 }
 
-fn parsed(xml: &str) -> RackEntry {
+fn parsed_at(xml: &str, rate: u32) -> RackEntry {
     let doc = Document::parse(xml).unwrap();
     let slot = doc.root_element();
-    entry(slot, slot.first_element_child().unwrap())
+    entry(slot, slot.first_element_child().unwrap(), rate)
+}
+
+fn parsed(xml: &str) -> RackEntry {
+    parsed_at(xml, RATE)
 }
 
 fn mapped(entry: &RackEntry) -> (&EffectSettings, &[&'static str]) {
     match &entry.effect {
         SlotImport::Mapped { settings, unmapped } => (settings, unmapped),
-        SlotImport::Kept(kept) => panic!("{} was kept", kept.name),
+        SlotImport::Kept { effect, .. } => panic!("{} was kept", effect.name),
     }
+}
+
+fn decoded(entry: &RackEntry) -> Option<&str> {
+    match &entry.effect {
+        SlotImport::Kept { decoded, .. } => decoded.as_deref(),
+        SlotImport::Mapped { settings, .. } => panic!("{} was mapped", settings.kind.name()),
+    }
+}
+
+fn level_db(mut filter: Biquad, freq: f32) -> f32 {
+    let n = RATE as usize;
+    let step = TAU * freq / RATE as f32;
+    let peak = (0..n).map(|i| filter.process((step * i as f32).sin())).skip(n / 2).fold(0.0, |m: f32, y| m.max(y.abs()));
+    20.0 * peak.log10()
+}
+
+fn band_edges(freq: f32, q: f32) -> [f32; 2] {
+    let half = 1.0 / (2.0 * q);
+    let centre = (1.0 + half * half).sqrt();
+    [freq * (centre - half), freq * (centre + half)]
 }
 
 fn assert_close(got: &[f32], want: &[f32]) {
@@ -74,11 +107,11 @@ fn audition_eq_defaults_map_onto_our_eq_defaults() {
 
 #[test]
 fn eq_gains_slopes_and_master_gain_use_audition_scales() {
-    let entry = parsed(&eq_xml(&[(1, 0.6), (6, 0.552_631_6), (24, 0.625), (37, 1.0), (39, 0.4), (40, 1.0), (42, 0.6)]));
+    let entry = parsed(&eq_xml(&[(1, 0.6), (6, gain(5.0)), (24, 0.625), (37, 1.0), (39, 0.4), (40, 1.0), (42, 0.6)]));
 
     let eq = mapped(&entry).0.eq();
 
-    assert!((eq.bands[1].gain_db - 9.5).abs() < 1e-3);
+    assert!((eq.bands[1].gain_db - 9.6).abs() < 1e-3);
     assert!((eq.bands[2].gain_db - 5.0).abs() < 1e-3);
     assert!((eq.gain_db + 6.0).abs() < 1e-3, "{}", eq.gain_db);
     assert_eq!((eq.bands[0].enabled, eq.bands[0].slope), (true, 24.0));
@@ -86,13 +119,64 @@ fn eq_gains_slopes_and_master_gain_use_audition_scales() {
 }
 
 #[test]
-fn eq_frequency_is_linear_up_to_22050_hz() {
-    let entry = parsed(&eq_xml(&[(4, 0.25), (20, 0.5), (2, 0.1)]));
+fn eq_frequency_is_linear_up_to_the_session_nyquist() {
+    let entry = parsed(&eq_xml(&[(4, 0.25), (20, 0.5)]));
 
     let eq = mapped(&entry).0.eq();
 
-    let freqs = [eq.bands[2].freq, eq.bands[6].freq, eq.bands[7].freq];
-    assert_close(&freqs, &[5_527.5, 11_035.0, 2_223.0]);
+    assert_close(&[eq.bands[2].freq, eq.bands[6].freq], &[6_015.0, 12_010.0]);
+}
+
+#[test]
+fn eq_frequency_follows_the_session_rate_not_the_rate_the_preset_was_saved_at() {
+    let xml = eq_xml(&[(31, 0.25), (20, 1.0)]);
+
+    let at = |rate| mapped(&parsed_at(&xml, rate)).0.eq().bands[6].freq;
+
+    assert_close(&[at(44_100), at(96_000)], &[22_050.0, 48_000.0]);
+}
+
+#[test]
+fn a_peak_reaches_its_band_edges_where_audition_puts_them() {
+    for (db, edge) in [(12.0, 9.0), (-20.0, -17.0), (4.0, 2.0), (-48.0, -45.0)] {
+        let entry = parsed(&eq_xml(&[(4, hz(1_000.0)), (5, 0.0002), (6, gain(db))]));
+        let band = mapped(&entry).0.eq().bands[2];
+
+        for f in band_edges(band.freq, 2.0) {
+            let got = level_db(Biquad::peaking(RATE, band.freq, band.q, band.gain_db), f);
+            assert!((got - edge).abs() < 0.1, "{db} dB band at {f:.1} Hz: got {got:.2} dB, want {edge} dB");
+        }
+    }
+}
+
+#[test]
+fn a_shelf_sits_at_its_edge_level_at_the_audition_frequency_for_either_order() {
+    for order in [0.0, 1.0] {
+        for (db, edge) in [(12.0, 9.0), (-30.0, -27.0), (4.0, 2.0)] {
+            let entry = parsed(&eq_xml(&[(0, hz(300.0)), (1, gain(db)), (26, order), (2, hz(1_000.0)), (3, gain(db)), (27, order)]));
+            let eq = mapped(&entry).0.eq();
+            let (low, high) = (eq.bands[1], eq.bands[7]);
+
+            let got = [
+                level_db(Biquad::low_shelf(RATE, low.freq, low.q, low.gain_db), 300.0),
+                level_db(Biquad::high_shelf(RATE, high.freq, high.q, high.gain_db), 1_000.0),
+            ];
+            assert!(got.iter().all(|g| (g - edge).abs() < 0.1), "order {order}, {db} dB: got {got:?} dB, want {edge} dB");
+        }
+    }
+}
+
+#[test]
+fn a_12_db_low_shelf_lands_where_audition_renders_it() {
+    let shelf = |order| {
+        let entry = parsed(&eq_xml(&[(0, hz(300.0)), (1, gain(12.0)), (26, order)]));
+        let band = mapped(&entry).0.eq().bands[1];
+        (band.freq, band.q)
+    };
+
+    let (first, second) = (shelf(0.0), shelf(1.0));
+
+    assert_close(&[first.0, first.1, second.0, second.1], &[561.0, 0.4716, 410.2, FRAC_1_SQRT_2]);
 }
 
 #[test]
@@ -112,13 +196,6 @@ fn disabled_bands_and_the_bypass_parameter_carry_over() {
 
     assert!(!entry.on);
     assert!(!settings.bands_on[3] && !settings.bands_on[1]);
-}
-
-#[test]
-fn a_steeper_shelf_order_is_reported_as_unmapped() {
-    let entry = parsed(&eq_xml(&[(26, 1.0)]));
-
-    assert_eq!(mapped(&entry).1, ["shelf order"]);
 }
 
 pub(crate) fn dynamics_xml(gate: bool, compressor: bool, extra: &[u8]) -> String {
@@ -149,8 +226,33 @@ fn dynamics_with_only_the_compressor_on_becomes_our_compressor() {
 #[test]
 fn dynamics_using_a_section_we_lack_is_kept() {
     for xml in [dynamics_xml(true, false, &[]), dynamics_xml(false, true, &[0])] {
-        assert!(matches!(parsed(&xml).effect, SlotImport::Kept(_)));
+        assert!(matches!(parsed(&xml).effect, SlotImport::Kept { .. }));
     }
+}
+
+#[test]
+fn kept_dynamics_carry_their_decoded_sections() {
+    let both = parsed(&dynamics_xml(true, true, &[]));
+    let none = parsed(&dynamics_xml(false, false, &[]));
+
+    assert_eq!(
+        decoded(&both),
+        Some("AutoGate threshold -45.0 dB; Compressor threshold -18.0 dB, ratio 4.0:1, attack 2.0 ms, release 80.0, make-up +2.0 dB")
+    );
+    assert_eq!(decoded(&none), Some("every section off"));
+}
+
+fn delay_xml(values: [f32; 8]) -> String {
+    let params: String =
+        values.iter().enumerate().map(|(i, v)| format!(r#"<parameter index="{i}" name="p{i}" parameterValue="{v}"/>"#)).collect();
+    format!(r#"<slot powered="true" slotIndex="3"><component componentID="{DELAY}" name="Delay" presetName="(Custom)">{params}</component></slot>"#)
+}
+
+#[test]
+fn a_kept_delay_carries_its_times_mixes_and_polarity() {
+    let entry = parsed(&delay_xml([0.75, 0.0, 0.5, 0.25, 1.0, 0.2, 0.0, 0.0]));
+
+    assert_eq!(decoded(&entry), Some("left 250.0 ms, mix 50.0%; right -250.0 ms, mix 20.0%, inverted"));
 }
 
 #[test]
@@ -161,7 +263,7 @@ fn an_effect_without_an_equivalent_is_kept_whole() {
     let entry = parsed(&xml);
 
     let kept = ImportedEffect { name: "DeReverb".into(), preset: "(Custom)".into(), component: component.into() };
-    assert_eq!(entry, RackEntry { effect: SlotImport::Kept(kept), on: false });
+    assert_eq!(entry, RackEntry { effect: SlotImport::Kept { effect: kept, decoded: None }, on: false });
 }
 
 #[test]
@@ -196,15 +298,8 @@ fn hard_limiter_values_past_our_ranges_are_clamped_and_unlinked_channels_reporte
 
     let (settings, unmapped) = mapped(&entry);
 
-    assert_eq!(settings.values, [-30.0, 0.0, 20.0, 1.0]);
+    assert_eq!(settings.values, [-30.0, 0.0, 20.0, 40.0]);
     assert_eq!(unmapped, ["unlinked channels"]);
-}
-
-#[test]
-fn eq_frequency_spans_up_to_the_nyquist_of_the_rate_it_was_saved_at() {
-    let entry = parsed(&eq_xml(&[(31, 0.25), (20, 1.0)]));
-
-    assert_close(&[mapped(&entry).0.eq().bands[6].freq], &[24_000.0]);
 }
 
 #[test]
@@ -212,9 +307,9 @@ fn an_entity_expanded_component_is_kept_as_its_expanded_text() {
     let xml = r#"<!DOCTYPE slot [<!ENTITY c "<component componentID='x' name='N'><parameter index='0' parameterValue='1'/></component>">]><slot powered="true">&c;</slot>"#;
     let doc = Document::parse_with_options(xml, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).unwrap();
     let slot = doc.root_element();
-    let entry = entry(slot, slot.first_element_child().unwrap());
-    let SlotImport::Kept(kept) = entry.effect else { panic!("mapped") };
-    assert_eq!(kept.component, "<component componentID='x' name='N'><parameter index='0' parameterValue='1'/></component>");
+    let entry = entry(slot, slot.first_element_child().unwrap(), RATE);
+    let SlotImport::Kept { effect, .. } = entry.effect else { panic!("mapped") };
+    assert_eq!(effect.component, "<component componentID='x' name='N'><parameter index='0' parameterValue='1'/></component>");
 }
 
 #[test]
@@ -232,6 +327,13 @@ fn combined_hostile_eq_params_stay_finite() {
 fn finite_or_kept(entry: &RackEntry) -> bool {
     match &entry.effect {
         SlotImport::Mapped { settings, .. } => settings.values.iter().all(|v| v.is_finite()),
-        SlotImport::Kept(_) => true,
+        SlotImport::Kept { .. } => true,
     }
+}
+
+#[test]
+fn hard_limiter_controls_follow_audition_scales() {
+    let entry = parsed(&hard_limiter_xml([0.9, 0.8, 0.5, 1.0, 1.0]));
+
+    assert_close(&mapped(&entry).0.values, &[-10.0, 20.0, 12.5, 200.0]);
 }

@@ -6,6 +6,8 @@ use std::fmt;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::sync::Arc;
 
+const PRE_FADER_SEND_GAIN: f32 = 2.0;
+
 pub struct Imported {
     pub session: Session,
     pub notes: Vec<ImportNote>,
@@ -21,7 +23,7 @@ pub enum ImportNote {
     TooLate { track: String, clips: usize },
     Overlaps { track: String, to: String, clips: usize },
     Unsupported { feature: String, place: String },
-    Placeholder { effect: String, place: String },
+    Placeholder { effect: String, place: String, decoded: Option<String> },
 }
 
 impl fmt::Display for ImportNote {
@@ -47,8 +49,9 @@ impl fmt::Display for ImportNote {
                 write!(f, "Crossfaded clips moved from {track} to {to} ({})", count(*clips))
             }
             ImportNote::Unsupported { feature, place } => write!(f, "{feature} not imported ({place})"),
-            ImportNote::Placeholder { effect, place } => {
-                write!(f, "{effect} on {place} has no FM Studio equivalent yet: kept in the rack, audio passes through it")
+            ImportNote::Placeholder { effect, place, decoded } => {
+                write!(f, "{effect} on {place} has no FM Studio equivalent yet: kept in the rack, audio passes through it")?;
+                decoded.as_ref().map_or(Ok(()), |d| write!(f, " (Audition settings: {d})"))
             }
         }
     }
@@ -117,11 +120,11 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
         if mix.pan != 0.0 {
             unsupported(&mut notes, "Pan", "Master");
         }
-        master_effects = effects(m, "Master", &mut notes);
+        master_effects = effects(m, "Master", rate, &mut notes);
     }
     let bus_ids: Vec<&str> =
         elements().filter(|t| t.has_tag_name("busTrack")).map(|t| t.attribute("id").unwrap_or_default()).collect();
-    let routes = Routes { master: master_id, buses: &bus_ids };
+    let routes = Routes { master: master_id, buses: &bus_ids, rate };
     let mut raw = Vec::new();
     for t in elements() {
         let name = child(t, "trackParameters").and_then(|p| child(p, "name")).and_then(|n| n.text()).unwrap_or("Track");
@@ -203,8 +206,8 @@ fn frames(node: Node, attr: &str) -> u64 {
     node.attribute(attr).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).map_or(0, |v| v.round() as u64)
 }
 
-fn pan(v: f32) -> f32 {
-    (if v.abs() <= 1.0 { v } else { v / 100.0 }).clamp(-1.0, 1.0)
+fn pan(percent: f32) -> f32 {
+    (percent / 100.0).clamp(-1.0, 1.0)
 }
 
 fn readable(tag: &str) -> String {
@@ -250,6 +253,7 @@ fn levels(owner: Node, place: &str, scope: &str, notes: &mut Vec<ImportNote>) ->
 struct Routes<'a> {
     master: Option<&'a str>,
     buses: &'a [&'a str],
+    rate: u32,
 }
 
 impl Routes<'_> {
@@ -288,27 +292,31 @@ impl Routes<'_> {
                 unsupported(notes, "Send to a missing track", name);
                 continue;
             };
+            let pre_fader = slot.attribute("preFader") == Some("true");
+            let tap = if pre_fader { PRE_FADER_SEND_GAIN } else { 1.0 };
             sends.push(BusSend {
                 bus,
-                level: param(send, 1).unwrap_or(1.0).max(0.0),
+                level: param(send, 1).unwrap_or(1.0).max(0.0) * tap,
                 pan: pan(part("sendPan").and_then(|p| param(p, 0)).unwrap_or(0.0)),
-                pre_fader: slot.attribute("preFader") == Some("true"),
+                pre_fader,
             });
         }
         sends
     }
 }
 
-fn effects(t: Node, place: &str, notes: &mut Vec<ImportNote>) -> Vec<RackEntry> {
+fn effects(t: Node, place: &str, rate: u32, notes: &mut Vec<ImportNote>) -> Vec<RackEntry> {
     let Some(rack) = child(t, "effectsRack") else { return Vec::new() };
     let slots: Vec<Node> = rack.children().filter(|s| s.has_tag_name("slot")).collect();
     if rack.attribute("preFader") == Some("false") && !slots.is_empty() {
         unsupported(notes, "Post-fader effects rack", place);
     }
-    let entries: Vec<RackEntry> = slots.into_iter().filter_map(|s| Some(entry(s, child(s, "component")?))).collect();
+    let entries: Vec<RackEntry> = slots.into_iter().filter_map(|s| Some(entry(s, child(s, "component")?, rate))).collect();
     for e in &entries {
         match &e.effect {
-            SlotImport::Kept(kept) => notes.push(ImportNote::Placeholder { effect: kept.name.clone(), place: place.into() }),
+            SlotImport::Kept { effect, decoded } => {
+                notes.push(ImportNote::Placeholder { effect: effect.name.clone(), place: place.into(), decoded: decoded.clone() })
+            }
             SlotImport::Mapped { settings, unmapped } => {
                 for part in unmapped {
                     unsupported(notes, format!("{} {part}", settings.kind.name()), place);
@@ -324,7 +332,7 @@ fn fill(session: &mut Session, target: RackTarget, entries: &[RackEntry]) {
         let index = session.rack(target).map_or(0, |r| r.slots.len());
         let id = match &e.effect {
             SlotImport::Mapped { settings, .. } => session.insert_slot(target, index, settings.clone(), None),
-            SlotImport::Kept(kept) => session.insert_imported(target, index, kept.clone()),
+            SlotImport::Kept { effect, .. } => session.insert_imported(target, index, effect.clone()),
         };
         if let Some(slot) = id.and_then(|id| session.slot_mut(target, id)) {
             slot.bypass = !e.on;
@@ -343,7 +351,7 @@ fn bus_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>) 
     if child(t, "trackAudioParameters").is_some_and(|p| p.attribute("solo") == Some("true")) {
         unsupported(notes, "Solo on a bus", name);
     }
-    let entries = effects(t, name, notes);
+    let entries = effects(t, name, routes.rate, notes);
     let mut bus = Bus::new(name);
     bus.gain = mix.gain;
     bus.pan = mix.pan;
@@ -357,7 +365,7 @@ fn audio_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>
     let mut track = Track::new(name);
     track.output = routes.output(t, name, notes);
     track.sends = routes.sends(t, name, notes);
-    let effects = effects(t, name, notes);
+    let effects = effects(t, name, routes.rate, notes);
     track.gain = mix.gain;
     track.pan = mix.pan;
     track.mute = mix.mute;

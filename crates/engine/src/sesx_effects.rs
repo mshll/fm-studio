@@ -2,27 +2,27 @@ use crate::{EQ_BANDS, EffectKind, EffectSettings, ImportedEffect, MAX_SLOPE};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use roxmltree::Node;
+use std::f32::consts::FRAC_1_SQRT_2;
 
 const PARAMETRIC_EQ: &str = "8edcd326-33de-4a4d-985b-f1bf48ed1427";
 const DYNAMICS: &str = "1eee85a7-3087-439e-906d-dc6204330e25";
-const MAX_HZ: f32 = 22_030.0;
-const RATE_SCALE: f32 = 192_000.0;
-const MIN_RATE: f32 = 8_000.0;
-const MAX_RATE: f32 = 768_000.0;
-const BAND_GAIN_DB: f32 = 95.0;
+const HARD_LIMITER: &str = "57c2006b-d675-40bc-a1aa-f7764ef79959";
+const DELAY: &str = "5e85f068-b39d-4c63-9912-2030f6f0041e";
+const BAND_GAIN_DB: f32 = 96.0;
 const MASTER_GAIN_DB: (f32, f32) = (-96.0, 48.0);
 const Q_SCALE: f32 = 10_000.0;
+const GENTLE_DB: f32 = 6.0;
 const DYNAMICS_SECTIONS: [usize; 4] = [4, 5, 2, 2];
-const HARD_LIMITER: &str = "57c2006b-d675-40bc-a1aa-f7764ef79959";
-const LIMITER_SCALES: [(f32, f32); 4] = [(-100.0, 0.0), (-20.0, 10.0), (0.0, 52.5), (0.0, 800.0 / 3.0)];
+const LIMITER_SCALES: [(f32, f32); 4] = [(-100.0, 0.0), (-100.0, 50.0), (5.0, 20.0), (40.0, 200.0)];
 const LIMITER_RANGES: [(f32, f32); 4] = [(-30.0, 0.0), (0.0, 30.0), (0.0, 20.0), (1.0, 1000.0)];
 const COMPRESSOR_RANGES: [(f32, f32); 5] = [(-60.0, 0.0), (1.0, 30.0), (0.1, 500.0), (1.0, 5000.0), (-24.0, 24.0)];
 const Q_RANGE: (f32, f32) = (0.1, 100.0);
+const DELAY_MS: f32 = 1000.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SlotImport {
     Mapped { settings: EffectSettings, unmapped: Vec<&'static str> },
-    Kept(ImportedEffect),
+    Kept { effect: ImportedEffect, decoded: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,23 +31,29 @@ pub(crate) struct RackEntry {
     pub on: bool,
 }
 
-pub(crate) fn entry(slot: Node, component: Node) -> RackEntry {
+pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
     let mut on = slot.attribute("powered") != Some("false");
-    let mapped = match component.attribute("componentID").unwrap_or_default() {
+    let id = component.attribute("componentID").unwrap_or_default();
+    let mapped = match id {
         PARAMETRIC_EQ => {
             on &= param(component, 43) != Some(1.0);
-            parametric_eq(component)
+            parametric_eq(component, rate as f32)
         }
         DYNAMICS => dynamics(component),
         HARD_LIMITER => hard_limiter(component),
         _ => None,
     };
-    let effect = mapped.unwrap_or_else(|| {
-        SlotImport::Kept(ImportedEffect {
+    let effect = mapped.unwrap_or_else(|| SlotImport::Kept {
+        effect: ImportedEffect {
             name: component.attribute("name").unwrap_or("Effect").to_string(),
             preset: component.attribute("presetName").unwrap_or_default().to_string(),
             component: component.document().input_text()[component.range()].to_string(),
-        })
+        },
+        decoded: match id {
+            DYNAMICS => dynamics_sections(component).map(|s| described(&s)),
+            DELAY => delay(component),
+            _ => None,
+        },
     });
     RackEntry { effect, on }
 }
@@ -63,9 +69,9 @@ pub(crate) fn param(component: Node, index: usize) -> Option<f32> {
         .filter(|v| v.is_finite())
 }
 
-fn parametric_eq(component: Node) -> Option<SlotImport> {
+fn parametric_eq(component: Node, rate: f32) -> Option<SlotImport> {
     let p = |i: usize| param(component, i);
-    let span = p(31).map(|r| r * RATE_SCALE).filter(|r| (MIN_RATE..=MAX_RATE).contains(r)).map_or(MAX_HZ, |r| r / 2.0 - 20.0);
+    let span = rate / 2.0 - 20.0;
     let hz = |i| p(i).map(|v| 20.0 + v.clamp(0.0, 1.0) * span);
     let gain = |i| p(i).map(|v| (v.clamp(0.0, 1.0) - 0.5) * BAND_GAIN_DB);
     let flag = |i| p(i).map(|v| v >= 0.5);
@@ -82,20 +88,51 @@ fn parametric_eq(component: Node) -> Option<SlotImport> {
         Some(())
     };
     set(0, [Some(hz(38)?), Some(slope(39)?), None], flag(37))?;
-    set(1, [Some(hz(0)?), Some(gain(1)?), None], flag(29))?;
+    let (freq, q) = shelf(hz(0)?, gain(1)?, flag(26)?, Side::Low);
+    set(1, [Some(freq), gain(1), Some(q)], flag(29))?;
     for k in 0..5 {
         let base = 4 + k * 4;
         let freq = hz(base)?;
+        let band_gain = gain(base + 2)?;
         let q = if constant_q { p(base + 1)? * Q_SCALE } else { freq / (p(32 + k)? * Q_SCALE) };
-        let q = q.clamp(Q_RANGE.0, Q_RANGE.1);
-        set(2 + k, [Some(freq), Some(gain(base + 2)?), Some(q)], flag(base + 3))?;
+        let q = peak_q(q, band_gain).clamp(Q_RANGE.0, Q_RANGE.1);
+        set(2 + k, [Some(freq), Some(band_gain), Some(q)], flag(base + 3))?;
     }
-    set(7, [Some(hz(2)?), Some(gain(3)?), None], flag(30))?;
+    let (freq, q) = shelf(hz(2)?, gain(3)?, flag(27)?, Side::High);
+    set(7, [Some(freq), gain(3), Some(q)], flag(30))?;
     set(8, [Some(hz(41)?), Some(slope(42)?), None], flag(40))?;
     let (low, high) = MASTER_GAIN_DB;
     settings.values[EQ_BANDS * 3] = low + p(24)?.clamp(0.0, 1.0) * (high - low);
-    let unmapped = if flag(26)? || flag(27)? { vec!["shelf order"] } else { Vec::new() };
-    settings.values.iter().all(|v| v.is_finite()).then_some(SlotImport::Mapped { settings, unmapped })
+    settings.values.iter().all(|v| v.is_finite()).then_some(SlotImport::Mapped { settings, unmapped: Vec::new() })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Low,
+    High,
+}
+
+fn steep_edges(gain_db: f32) -> Option<(f32, f32)> {
+    let g = gain_db.abs();
+    (g > GENTLE_DB).then(|| (10f32.powf(g / 40.0), 10f32.powf((g - 3.0) / 10.0)))
+}
+
+fn peak_q(q: f32, gain_db: f32) -> f32 {
+    steep_edges(gain_db).map_or(q, |(a, l2)| {
+        let g = a * a;
+        q * ((g - l2 / g) / (l2 - 1.0)).sqrt()
+    })
+}
+
+fn shelf(freq: f32, gain_db: f32, second_order: bool, side: Side) -> (f32, f32) {
+    let a = 10f32.powf(gain_db.abs() / 40.0);
+    let (q, shift) = if second_order {
+        (FRAC_1_SQRT_2, steep_edges(gain_db).map_or(1.0, |(a, l2)| ((a.powi(4) - l2) / (a * a * (l2 - 1.0))).sqrt().sqrt().recip()))
+    } else {
+        (a.sqrt() / (a + 1.0), steep_edges(gain_db).map_or(1.0, |(a, l2)| a * ((l2 - 1.0) / (a.powi(4) - l2)).sqrt()))
+    };
+    let freq = if side == Side::Low { freq * shift } else { freq / shift };
+    (freq, q)
 }
 
 struct Chunk<'a> {
@@ -145,6 +182,33 @@ fn dynamics(component: Node) -> Option<SlotImport> {
     let mut settings = EffectSettings::of(EffectKind::Compressor);
     settings.values = clamped(&compressor.values, &COMPRESSOR_RANGES);
     Some(SlotImport::Mapped { settings, unmapped: Vec::new() })
+}
+
+fn described(sections: &[Section]) -> String {
+    let parts: Vec<String> = sections
+        .iter()
+        .zip(["AutoGate", "Compressor", "Expander", "Limiter"])
+        .filter(|(s, _)| s.on)
+        .map(|(s, name)| match (name, &s.values[..]) {
+            ("Compressor", [threshold, ratio, attack, release, makeup]) => format!(
+                "{name} threshold {threshold:.1} dB, ratio {ratio:.1}:1, attack {attack:.1} ms, release {release:.1}, make-up {makeup:+.1} dB"
+            ),
+            ("Expander", [threshold, ratio]) => format!("{name} threshold {threshold:.1} dB, ratio {ratio:.1}:1"),
+            (_, [threshold, ..]) => format!("{name} threshold {threshold:.1} dB"),
+            _ => name.to_string(),
+        })
+        .collect();
+    if parts.is_empty() { "every section off".into() } else { parts.join("; ") }
+}
+
+fn delay(component: Node) -> Option<String> {
+    let side = |name: &str, base: usize| -> Option<String> {
+        let ms = (param(component, base)? - 0.5) * DELAY_MS;
+        let mix = param(component, base + 2)?.clamp(0.0, 1.0) * 100.0;
+        let inverted = if param(component, base + 1)? >= 0.5 { ", inverted" } else { "" };
+        Some(format!("{name} {ms:.1} ms, mix {mix:.1}%{inverted}"))
+    };
+    Some(format!("{}; {}", side("left", 0)?, side("right", 3)?))
 }
 
 fn hard_limiter(component: Node) -> Option<SlotImport> {
