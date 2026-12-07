@@ -161,7 +161,7 @@ fn zero_gain_round_trips_as_silence() {
 }
 
 #[test]
-fn json_follows_the_version_2_shape() {
+fn json_follows_the_version_3_shape() {
     let dir = Dir::new("shape");
     let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(10, 0.2)]);
     let mut s = Session::empty(48_000, 2);
@@ -175,7 +175,7 @@ fn json_follows_the_version_2_shape() {
 
     let v = json(&path);
     assert_eq!(v["format"], "fm-studio-session");
-    assert_eq!(v["version"], 2);
+    assert_eq!(v["version"], 3);
     assert_eq!(v["rate"], 48_000);
     assert_eq!(v["channels"], 2);
     assert_eq!(v["master_db"], 0.0);
@@ -336,7 +336,7 @@ fn wrong_format_or_version_is_a_parse_error() {
     ));
     assert!(parse_error(
         "version",
-        r#"{"format":"fm-studio-session","version":3,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
+        r#"{"format":"fm-studio-session","version":4,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
     ));
 }
 
@@ -550,11 +550,14 @@ fn assert_same(loaded: &Session, expected: &Session) {
     assert_eq!((loaded.rate, loaded.channels, loaded.master), (expected.rate, expected.channels, expected.master));
     assert_eq!(loaded.master_rack, expected.master_rack);
     assert_eq!(loaded.markers, expected.markers);
+    let bus = |b: &crate::Bus| (b.name.clone(), b.gain, b.pan, b.mute, b.rack.clone());
+    assert_eq!(loaded.buses.iter().map(bus).collect::<Vec<_>>(), expected.buses.iter().map(bus).collect::<Vec<_>>());
     assert_eq!(loaded.tracks.len(), expected.tracks.len());
     for (l, e) in loaded.tracks.iter().zip(&expected.tracks) {
         let mix = |t: &Track| (t.name.clone(), t.gain, t.pan, t.mute, t.solo, t.armed);
         assert_eq!(mix(l), mix(e));
         assert_eq!(l.rack, e.rack);
+        assert_eq!((l.output, &l.sends), (e.output, &e.sends));
         let clips = |t: &Track| t.clips.iter().map(clip_fields).collect::<Vec<_>>();
         assert_eq!(clips(l), clips(e));
     }
@@ -846,4 +849,44 @@ fn damaged_plugin_slots_are_parse_errors() {
     for (name, body) in cases {
         assert!(parse_error(name, &body), "{name} loaded");
     }
+}
+
+#[test]
+fn buses_sends_and_routing_round_trip() {
+    let dir = Dir::new("buses");
+    let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(100, 0.1)]);
+    let mut s = Session::empty(48_000, 2);
+    s.add_track("Voice");
+    s.add_track("Music");
+    s.tracks[0].clips = vec![clip(&a, 0, 100, 0)];
+    s.tracks[1].clips = vec![clip(&a, 0, 100, 0)];
+    let mut reverb = crate::Bus::new("Reverb");
+    reverb.gain = crate::db_to_gain(-6.0);
+    reverb.pan = -0.25;
+    s.buses = vec![reverb, crate::Bus::new("Stems")];
+    s.tracks[0].sends = vec![crate::BusSend { bus: 0, level: crate::db_to_gain(-12.0), pan: 0.5, pre_fader: true }];
+    s.tracks[1].output = crate::Route::Bus(1);
+    s.insert_slot(RackTarget::Bus(0), 0, EffectSettings::of(EffectKind::Eq), None).unwrap();
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    assert_same(&loaded, &s);
+    let v = json(&path);
+    assert_eq!(v["buses"][0]["name"], "Reverb");
+    assert_eq!(v["tracks"][0]["sends"][0]["pre_fader"], true);
+    assert_eq!(v["tracks"][1]["output"], 1);
+    assert!(v["tracks"][0].get("output").is_none());
+}
+
+#[test]
+fn a_send_or_output_to_a_missing_bus_is_a_parse_error() {
+    let send = r#","sends":[{"bus":0,"level_db":0.0,"pan":0.0,"pre_fader":false}]"#;
+    let output = r#","output":2"#;
+    let bus = r#","buses":[{"name":"b","gain_db":0.0,"pan":0.0,"mute":false}]"#;
+
+    assert!(parse_error("missing-send", &v2(&track_json(send, ""), "")));
+    assert!(parse_error("missing-output", &v2(&track_json(output, ""), bus)));
+    assert!(!parse_error("present-send", &v2(&track_json(send, ""), bus)));
 }

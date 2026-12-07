@@ -1,6 +1,6 @@
 use crate::{
-    Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, LoadError, Marker, NoisePrint, Peaks, PluginInfo,
-    PluginSlot, PluginState, Point, Rack, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
+    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, LoadError, Marker, NoisePrint, Peaks, PluginInfo,
+    PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
     save_wav,
 };
 use base64::Engine;
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const FORMAT: &str = "fm-studio-session";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const MAX_CHANNELS: usize = 32;
 const PLUGIN_FORMAT: &str = "vst3";
 pub(crate) const MAX_RATE: u32 = 768_000;
@@ -58,6 +58,8 @@ struct SessionJson {
     sources: Vec<SourceJson>,
     tracks: Vec<TrackJson>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    buses: Vec<BusJson>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     markers: Vec<MarkerJson>,
     #[serde(default, skip_serializing_if = "is_zero")]
     last_slot_id: u64,
@@ -80,6 +82,30 @@ struct TrackJson {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rack: Vec<SlotJson>,
     clips: Vec<ClipJson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sends: Vec<SendJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BusJson {
+    name: String,
+    #[serde(default = "unity_db")]
+    gain_db: Option<f32>,
+    pan: f32,
+    mute: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rack: Vec<SlotJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SendJson {
+    bus: usize,
+    #[serde(default = "unity_db")]
+    level_db: Option<f32>,
+    pan: f32,
+    pre_fader: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -216,6 +242,10 @@ fn from_db(db: Option<f32>) -> f32 {
     db.map_or(0.0, db_to_gain)
 }
 
+fn finite_pan(pan: f32) -> f32 {
+    if pan.is_finite() { pan } else { 0.0 }
+}
+
 fn points_json(envelope: &Envelope) -> Vec<PointJson> {
     envelope.points.iter().filter(|p| p.value.is_finite()).map(|p| PointJson { pos: p.pos, value: p.value }).collect()
 }
@@ -336,12 +366,21 @@ pub fn write_session(
         tracks.push(TrackJson {
             name: track.name.clone(),
             gain_db: to_db(track.gain),
-            pan: if track.pan.is_finite() { track.pan } else { 0.0 },
+            pan: finite_pan(track.pan),
             mute: track.mute,
             solo: track.solo,
             armed: track.armed,
             rack: rack_json(&track.rack),
             clips,
+            output: match track.output {
+                Route::Master => None,
+                Route::Bus(b) => Some(b),
+            },
+            sends: track
+                .sends
+                .iter()
+                .map(|s| SendJson { bus: s.bus, level_db: to_db(s.level), pan: finite_pan(s.pan), pre_fader: s.pre_fader })
+                .collect(),
         });
     }
     let file = SessionJson {
@@ -353,6 +392,17 @@ pub fn write_session(
         master_rack: rack_json(&session.master_rack),
         sources: paths.into_iter().map(|path| SourceJson { path }).collect(),
         tracks,
+        buses: session
+            .buses
+            .iter()
+            .map(|b| BusJson {
+                name: b.name.clone(),
+                gain_db: to_db(b.gain),
+                pan: finite_pan(b.pan),
+                mute: b.mute,
+                rack: rack_json(&b.rack),
+            })
+            .collect(),
         markers: session
             .markers
             .iter()
@@ -458,9 +508,11 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
         };
         sources.push(peaks);
     }
-    let tracks: Vec<Track> = file.tracks.into_iter().map(|t| track(t, &sources)).collect::<Result<_, _>>()?;
+    let count = file.buses.len();
+    let tracks: Vec<Track> = file.tracks.into_iter().map(|t| track(t, &sources, count)).collect::<Result<_, _>>()?;
+    let buses: Vec<Bus> = file.buses.into_iter().map(bus).collect::<Result<_, _>>()?;
     let master_rack = rack(file.master_rack, "the master")?;
-    let racks = tracks.iter().map(|t| &t.rack).chain([&master_rack]);
+    let racks = tracks.iter().map(|t| &t.rack).chain(buses.iter().map(|b| &b.rack)).chain([&master_rack]);
     let mut ids: Vec<u64> = racks.flat_map(|r| r.slots.iter().map(|s| s.id)).collect();
     ids.sort_unstable();
     if let Some(w) = ids.windows(2).find(|w| w[0] == w[1]) {
@@ -468,6 +520,7 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
     }
     Ok(Session {
         tracks,
+        buses,
         master: from_db(file.master_db),
         master_rack,
         markers: markers(file.markers)?,
@@ -476,7 +529,12 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
     })
 }
 
-fn track(t: TrackJson, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
+fn bus(b: BusJson) -> Result<Bus, SessionError> {
+    let rack = rack(b.rack, &format!("\"{}\"", b.name))?;
+    Ok(Bus { gain: from_db(b.gain_db), pan: b.pan.clamp(-1.0, 1.0), mute: b.mute, rack, name: b.name })
+}
+
+fn track(t: TrackJson, sources: &[Arc<Peaks>], buses: usize) -> Result<Track, SessionError> {
     let mut clips = t
         .clips
         .into_iter()
@@ -516,6 +574,20 @@ fn track(t: TrackJson, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
         return Err(SessionError::Parse(format!("clips on \"{}\" overlap", t.name)));
     }
     let rack = rack(t.rack, &format!("\"{}\"", t.name))?;
+    let missing = || SessionError::Parse(format!("\"{}\" feeds a bus that is not in the session", t.name));
+    let output = match t.output {
+        None => Route::Master,
+        Some(b) if b < buses => Route::Bus(b),
+        Some(_) => return Err(missing()),
+    };
+    let sends = t
+        .sends
+        .into_iter()
+        .map(|s| {
+            let send = BusSend { bus: s.bus, level: from_db(s.level_db), pan: s.pan.clamp(-1.0, 1.0), pre_fader: s.pre_fader };
+            if s.bus < buses { Ok(send) } else { Err(missing()) }
+        })
+        .collect::<Result<_, _>>()?;
     Ok(Track {
         name: t.name,
         clips,
@@ -525,6 +597,8 @@ fn track(t: TrackJson, sources: &[Arc<Peaks>]) -> Result<Track, SessionError> {
         solo: t.solo,
         armed: t.armed,
         rack,
+        output,
+        sends,
     })
 }
 

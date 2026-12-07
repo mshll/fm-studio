@@ -851,6 +851,7 @@ pub fn rack_dialog_cancelled(s: &mut State) {
 pub fn target_name(session: &Session, target: RackTarget) -> String {
     match target {
         RackTarget::Track(t) => session.tracks.get(t).map_or_else(String::new, |t| t.name.clone()),
+        RackTarget::Bus(b) => session.buses.get(b).map_or_else(String::new, |b| b.name.clone()),
         RackTarget::Master => "Master".to_string(),
     }
 }

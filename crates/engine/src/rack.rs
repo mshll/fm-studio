@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RackTarget {
     Track(usize),
+    Bus(usize),
     Master,
 }
 
@@ -258,6 +259,7 @@ pub(crate) fn same_structure(a: &Session, b: &Session) -> bool {
     a.rate == b.rate
         && a.channels == b.channels
         && a.tracks.len() == b.tracks.len()
+        && a.buses.len() == b.buses.len()
         && a.racks().zip(b.racks()).all(|(x, y)| x.same_structure(y, a.rate))
 }
 
@@ -441,26 +443,39 @@ impl LiveRack {
 
 pub(crate) type Plugins<'p> = &'p mut dyn FnMut(&Slot) -> Option<Box<dyn RackEffect>>;
 
+pub(crate) struct BusLane {
+    pub(crate) rack: LiveRack,
+    pub(crate) sum: Vec<f32>,
+}
+
 pub(crate) struct Racks {
     pub(crate) tracks: Vec<LiveRack>,
+    pub(crate) buses: Vec<BusLane>,
     pub(crate) master: LiveRack,
 }
 
 impl Racks {
     pub(crate) fn new(session: &Session, channels: usize, max_block: usize, plugins: Plugins<'_>) -> Racks {
         let rate = session.rate;
+        let mut live = |rack: &Rack| LiveRack::new(rack, rate, channels, max_block, plugins);
         Racks {
-            tracks: session.tracks.iter().map(|t| LiveRack::new(&t.rack, rate, channels, max_block, plugins)).collect(),
-            master: LiveRack::new(&session.master_rack, rate, channels, max_block, plugins),
+            tracks: session.tracks.iter().map(|t| live(&t.rack)).collect(),
+            buses: session.buses.iter().map(|b| BusLane { rack: live(&b.rack), sum: vec![0.0; max_block * channels] }).collect(),
+            master: live(&session.master_rack),
         }
     }
 
+    fn all(&mut self) -> impl Iterator<Item = &mut LiveRack> {
+        let buses = self.buses.iter_mut().map(|b| &mut b.rack);
+        self.tracks.iter_mut().chain(buses).chain(std::iter::once(&mut self.master))
+    }
+
     pub(crate) fn reset(&mut self) {
-        self.tracks.iter_mut().chain(std::iter::once(&mut self.master)).for_each(LiveRack::reset);
+        self.all().for_each(LiveRack::reset);
     }
 
     pub(crate) fn update(&mut self, states: &[SlotState]) {
-        self.tracks.iter_mut().chain(std::iter::once(&mut self.master)).for_each(|r| r.update(states));
+        self.all().for_each(|r| r.update(states));
     }
 }
 
@@ -468,6 +483,7 @@ impl Session {
     pub fn rack(&self, target: RackTarget) -> Option<&Rack> {
         match target {
             RackTarget::Track(t) => self.tracks.get(t).map(|t| &t.rack),
+            RackTarget::Bus(b) => self.buses.get(b).map(|b| &b.rack),
             RackTarget::Master => Some(&self.master_rack),
         }
     }
@@ -475,18 +491,22 @@ impl Session {
     pub fn rack_mut(&mut self, target: RackTarget) -> Option<&mut Rack> {
         match target {
             RackTarget::Track(t) => self.tracks.get_mut(t).map(|t| &mut t.rack),
+            RackTarget::Bus(b) => self.buses.get_mut(b).map(|b| &mut b.rack),
             RackTarget::Master => Some(&mut self.master_rack),
         }
     }
 
     fn racks(&self) -> impl Iterator<Item = &Rack> {
-        self.tracks.iter().map(|t| &t.rack).chain(std::iter::once(&self.master_rack))
+        let buses = self.buses.iter().map(|b| &b.rack);
+        self.tracks.iter().map(|t| &t.rack).chain(buses).chain(std::iter::once(&self.master_rack))
     }
 
     pub fn slots(&self) -> impl Iterator<Item = (RackTarget, &Slot)> {
         let tracks = self.tracks.iter().enumerate();
         let tracks = tracks.flat_map(|(i, t)| t.rack.slots.iter().map(move |s| (RackTarget::Track(i), s)));
-        tracks.chain(self.master_rack.slots.iter().map(|s| (RackTarget::Master, s)))
+        let buses = self.buses.iter().enumerate();
+        let buses = buses.flat_map(|(i, b)| b.rack.slots.iter().map(move |s| (RackTarget::Bus(i), s)));
+        tracks.chain(buses).chain(self.master_rack.slots.iter().map(|s| (RackTarget::Master, s)))
     }
 
     pub(crate) fn warm_up_frames(&self) -> u64 {

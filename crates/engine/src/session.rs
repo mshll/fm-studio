@@ -69,6 +69,21 @@ impl Clip {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Route {
+    #[default]
+    Master,
+    Bus(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BusSend {
+    pub bus: usize,
+    pub level: f32,
+    pub pan: f32,
+    pub pre_fader: bool,
+}
+
 #[derive(Clone)]
 pub struct Track {
     pub name: String,
@@ -79,6 +94,23 @@ pub struct Track {
     pub solo: bool,
     pub armed: bool,
     pub rack: Rack,
+    pub output: Route,
+    pub sends: Vec<BusSend>,
+}
+
+#[derive(Clone)]
+pub struct Bus {
+    pub name: String,
+    pub gain: f32,
+    pub pan: f32,
+    pub mute: bool,
+    pub rack: Rack,
+}
+
+impl Bus {
+    pub fn new(name: impl Into<String>) -> Bus {
+        Bus { name: name.into(), gain: 1.0, pan: 0.0, mute: false, rack: Rack::default() }
+    }
 }
 
 impl Track {
@@ -92,6 +124,8 @@ impl Track {
             solo: false,
             armed: false,
             rack: Rack::default(),
+            output: Route::Master,
+            sends: Vec::new(),
         }
     }
 
@@ -120,6 +154,7 @@ pub struct Session {
     pub rate: u32,
     pub channels: usize,
     pub tracks: Vec<Track>,
+    pub buses: Vec<Bus>,
     pub master: f32,
     pub master_rack: Rack,
     pub markers: Vec<Marker>,
@@ -140,6 +175,7 @@ impl Session {
             rate,
             channels,
             tracks: Vec::new(),
+            buses: Vec::new(),
             master: 1.0,
             master_rack: Rack::default(),
             markers: Vec::new(),

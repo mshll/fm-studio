@@ -1,4 +1,4 @@
-use crate::mix::{self, Mixer, TrackGains};
+use crate::mix::{self, Mixer, Routing};
 use crate::rack::{self, Fitted, Racks, SharedPlugin, SlotState};
 use crate::record::Latency;
 use crate::{
@@ -111,7 +111,7 @@ pub struct CallbackStats {
 
 struct Params {
     generation: u64,
-    tracks: Vec<TrackGains>,
+    routing: Routing,
     master: f32,
     frames: u64,
     slots: Vec<SlotState>,
@@ -122,7 +122,7 @@ impl Params {
     fn of(session: &Session, generation: u64) -> Params {
         Params {
             generation,
-            tracks: mix::track_gains(session).collect(),
+            routing: mix::routing(session),
             master: session.master,
             frames: session.frames(),
             slots: Vec::new(),
@@ -384,10 +384,10 @@ impl Callback {
         let Feed { rings, owed, .. } = &mut **feed;
         let mut pull = |i: usize, layer: &mut [f32]| pop(&mut rings[i], &mut owed[i], layer);
         if self.warm {
-            self.mixer.warm_up(tracks, &mut pull, &params.tracks);
+            self.mixer.warm_up(tracks, &mut pull, &params.routing);
             self.warm = false;
         }
-        if !self.mixer.render(tracks, &mut pull, &params.tracks, params.master, mix) {
+        if !self.mixer.render(tracks, &mut pull, &params.routing, params.master, mix) {
             self.shared.underruns.fetch_add(1, Ordering::Relaxed);
         }
         let mut peak = [0.0f32; 2];
