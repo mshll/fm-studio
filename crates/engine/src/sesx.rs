@@ -1,5 +1,5 @@
 use crate::session_file::{MAX_FRAMES, MAX_RATE};
-use crate::sesx_effects::{RackEntry, SlotImport, entry};
+use crate::sesx_effects::{RackEntry, SlotImport, entry, param};
 use crate::{Bus, BusSend, Clip, Fade, FadeShape, Peaks, RackTarget, Route, Session, SessionError, Track, load};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::fmt;
@@ -203,16 +203,6 @@ fn frames(node: Node, attr: &str) -> u64 {
     node.attribute(attr).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).map_or(0, |v| v.round() as u64)
 }
 
-fn value(component: Node, index: &str) -> Option<f32> {
-    component
-        .children()
-        .find(|p| p.has_tag_name("parameter") && p.attribute("index") == Some(index))?
-        .attribute("parameterValue")?
-        .parse::<f32>()
-        .ok()
-        .filter(|v| v.is_finite())
-}
-
 fn pan(v: f32) -> f32 {
     (if v.abs() <= 1.0 { v } else { v / 100.0 }).clamp(-1.0, 1.0)
 }
@@ -244,9 +234,9 @@ fn levels(owner: Node, place: &str, scope: &str, notes: &mut Vec<ImportNote>) ->
         let automated = c.descendants().any(|n| n.has_tag_name("parameterKeyframe"));
         match kind {
             "Audition.Fader" if automated => mix.gain = 1.0,
-            "Audition.Fader" => mix.gain = value(c, "0").unwrap_or(1.0).max(0.0),
-            "Audition.Mute" => mix.mute = value(c, "1").is_some_and(|v| v != 0.0),
-            "Audition.StereoPanner" => mix.pan = pan(value(c, "0").unwrap_or(0.0)),
+            "Audition.Fader" => mix.gain = param(c, 0).unwrap_or(1.0).max(0.0),
+            "Audition.Mute" => mix.mute = param(c, 1).is_some_and(|v| v != 0.0),
+            "Audition.StereoPanner" => mix.pan = pan(param(c, 0).unwrap_or(0.0)),
             _ if c.attribute("powered") == Some("true") => unsupported(notes, capitalized(&format!("{scope}{label}")), place),
             _ => {}
         }
@@ -288,7 +278,7 @@ impl Routes<'_> {
             let Some(target) = slot.attribute("sendOutputID").filter(|o| *o != "0") else { continue };
             let part = |id| slot.children().find(|c| c.attribute("id") == Some(id));
             let Some(send) = part("sendComponent") else { continue };
-            if send.attribute("powered") != Some("true") || value(send, "0") == Some(0.0) {
+            if send.attribute("powered") != Some("true") || param(send, 0) == Some(0.0) {
                 continue;
             }
             if send.descendants().any(|n| n.has_tag_name("parameterKeyframe")) {
@@ -300,8 +290,8 @@ impl Routes<'_> {
             };
             sends.push(BusSend {
                 bus,
-                level: value(send, "1").unwrap_or(1.0).max(0.0),
-                pan: pan(part("sendPan").and_then(|p| value(p, "0")).unwrap_or(0.0)),
+                level: param(send, 1).unwrap_or(1.0).max(0.0),
+                pan: pan(part("sendPan").and_then(|p| param(p, 0)).unwrap_or(0.0)),
                 pre_fader: slot.attribute("preFader") == Some("true"),
             });
         }

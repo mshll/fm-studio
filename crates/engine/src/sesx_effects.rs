@@ -7,6 +7,8 @@ const PARAMETRIC_EQ: &str = "8edcd326-33de-4a4d-985b-f1bf48ed1427";
 const DYNAMICS: &str = "1eee85a7-3087-439e-906d-dc6204330e25";
 const MAX_HZ: f32 = 22_030.0;
 const RATE_SCALE: f32 = 192_000.0;
+const MIN_RATE: f32 = 8_000.0;
+const MAX_RATE: f32 = 768_000.0;
 const BAND_GAIN_DB: f32 = 95.0;
 const MASTER_GAIN_DB: (f32, f32) = (-96.0, 48.0);
 const Q_SCALE: f32 = 10_000.0;
@@ -50,7 +52,7 @@ pub(crate) fn entry(slot: Node, component: Node) -> RackEntry {
     RackEntry { effect, on }
 }
 
-fn param(component: Node, index: usize) -> Option<f32> {
+pub(crate) fn param(component: Node, index: usize) -> Option<f32> {
     let index = index.to_string();
     component
         .children()
@@ -63,7 +65,7 @@ fn param(component: Node, index: usize) -> Option<f32> {
 
 fn parametric_eq(component: Node) -> Option<SlotImport> {
     let p = |i: usize| param(component, i);
-    let span = p(31).filter(|r| *r > 0.0).map_or(MAX_HZ, |r| r * RATE_SCALE / 2.0 - 20.0);
+    let span = p(31).map(|r| r * RATE_SCALE).filter(|r| (MIN_RATE..=MAX_RATE).contains(r)).map_or(MAX_HZ, |r| r / 2.0 - 20.0);
     let hz = |i| p(i).map(|v| 20.0 + v.clamp(0.0, 1.0) * span);
     let gain = |i| p(i).map(|v| (v.clamp(0.0, 1.0) - 0.5) * BAND_GAIN_DB);
     let flag = |i| p(i).map(|v| v >= 0.5);
@@ -93,7 +95,7 @@ fn parametric_eq(component: Node) -> Option<SlotImport> {
     let (low, high) = MASTER_GAIN_DB;
     settings.values[EQ_BANDS * 3] = low + p(24)?.clamp(0.0, 1.0) * (high - low);
     let unmapped = if flag(26)? || flag(27)? { vec!["shelf order"] } else { Vec::new() };
-    Some(SlotImport::Mapped { settings, unmapped })
+    settings.values.iter().all(|v| v.is_finite()).then_some(SlotImport::Mapped { settings, unmapped })
 }
 
 struct Chunk<'a> {

@@ -898,3 +898,18 @@ fn a_send_or_output_to_a_missing_bus_is_a_parse_error() {
     assert!(parse_error("missing-output", &v2(&track_json(output, ""), bus)));
     assert!(!parse_error("present-send", &v2(&track_json(send, ""), bus)));
 }
+
+#[test]
+fn an_imported_eq_with_a_nan_q_saves_and_reopens() {
+    let dir = Dir::new("nan-eq");
+    let mut s = Session::empty(48_000, 2);
+    let mut eq = EffectSettings::of(EffectKind::Eq);
+    eq.values[8] = f32::NAN;
+    s.insert_slot(RackTarget::Master, 0, eq, None).unwrap();
+    let path = dir.0.join("song.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path);
+
+    assert!(loaded.is_ok(), "{:?}", loaded.err().map(|e| e.to_string()));
+}
