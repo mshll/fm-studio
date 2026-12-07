@@ -1,10 +1,9 @@
 use crate::app::State;
 use crate::dialog::{Configure, Dialog, EQ_BANDS, Kind, Param};
-use crate::{multi, sheet, theme};
+use crate::{effect_window, multi, sheet, theme};
 use fm_studio_engine::{BandKind, Eq};
 use rune::{El, Phase, TextEdit, Tx, col, el, row, text, text_input};
 
-const WIDTH: f32 = 440.0;
 const EQ_WIDTH: f32 = 600.0;
 const LABEL_W: f32 = 128.0;
 const SLIDER_W: f32 = 168.0;
@@ -12,37 +11,22 @@ const FIELD_W: f32 = 64.0;
 const EQ_FIELD_W: f32 = 76.0;
 
 pub fn view(s: &State, d: &Dialog) -> El {
-    let mut panel = col()
+    if d.kind != Kind::Eq {
+        return effect_window::view(s, d);
+    }
+    let panel = col()
         .key("effect-dialog")
         .role("dialog")
         .label(d.kind.name())
-        .w(if d.kind == Kind::Eq { EQ_WIDTH } else { WIDTH })
+        .w(EQ_WIDTH)
         .padding(20.0)
         .gap(16.0)
         .radius(theme::PANEL_RADIUS)
         .fill(theme::PANEL)
         .border(1.0, theme::HAIRLINE)
         .modal(false, |s: &mut State| s.close_dialog())
-        .child(text(d.kind.name()).font(theme::TITLE).color(theme::INK));
-    if let Some(note) = &d.note {
-        panel = panel.child(text(format!("Noise print: {note}")).font(theme::NUM).color(theme::INK_DIM).truncate());
-    }
-    if let Some(c) = &d.choice {
-        panel = panel.child(
-            row()
-                .items_center()
-                .child(text(c.label).font(theme::LABEL).color(theme::INK_DIM).w(LABEL_W))
-                .child(segmented(c.options, c.index)),
-        );
-    }
-    panel = if d.kind == Kind::Eq {
-        panel.child(eq_grid(d))
-    } else {
-        d.shown().into_iter().fold(panel, |p, i| match d.params.get(i) {
-            Some(param) => p.child(param_row(Access::dialog(i), param, LABEL_W)),
-            None => p,
-        })
-    };
+        .child(text(d.kind.name()).font(theme::TITLE).color(theme::INK))
+        .child(eq_grid(d));
     let footer = if d.configure.is_some() {
         row()
             .gap(8.0)
@@ -89,33 +73,6 @@ pub fn button(key: &str, label: &str, on: impl Fn(&mut State, &mut Tx) + 'static
         .child(text(label.to_string()).font(theme::LABEL).color(theme::INK))
 }
 
-fn segmented(options: &'static [&'static str], index: usize) -> El {
-    options.iter().enumerate().fold(
-        row().role("radiogroup").h(28.0).padding(2.0).gap(2.0).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
-        |r, (i, label)| {
-            let on = i == index;
-            let b = el()
-                .key(format!("choice-{i}"))
-                .role("radio")
-                .label(*label)
-                .checked(on)
-                .h(24.0)
-                .px(10.0)
-                .items_center()
-                .radius(theme::RADIUS - 2.0)
-                .focusable(true)
-                .child(text(label.to_string()).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }));
-            let b = if on { b.fill(theme::CONTROL_PRESS) } else { b.hover_fill(theme::CONTROL_HOVER) };
-            r.child(b.on_press(move |s: &mut State| {
-                if let Some(c) = s.dialog.as_mut().and_then(|d| d.choice.as_mut()) {
-                    c.index = i;
-                }
-                changed(s);
-            }))
-        },
-    )
-}
-
 #[derive(Clone, Copy)]
 pub struct Access {
     pub key: &'static str,
@@ -137,11 +94,11 @@ pub fn changed(s: &mut State) {
     }
 }
 
-fn dialog_param(s: &mut State, i: usize) -> Option<&mut Param> {
+pub fn dialog_param(s: &mut State, i: usize) -> Option<&mut Param> {
     s.dialog.as_mut().and_then(|d| d.params.get_mut(i))
 }
 
-fn dialog_edit(s: &mut State, i: usize) -> &mut TextEdit {
+pub fn dialog_edit(s: &mut State, i: usize) -> &mut TextEdit {
     let State { dialog, spare_edit, .. } = s;
     match dialog.as_mut().and_then(|d| d.params.get_mut(i)) {
         Some(p) => &mut p.edit,

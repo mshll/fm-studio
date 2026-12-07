@@ -1,4 +1,5 @@
 use crate::fx::{self, Outcome, Work};
+use crate::presets::Preset;
 pub use fm_studio_engine::{EQ_BANDS, EffectKind as Kind, EffectSettings as Values};
 use fm_studio_engine::{Amplify, NoisePrint, RackTarget, NormalizeTarget, Session, Span, normalize, preview};
 use rune::{PopupItem, PopupMenu, TextEdit};
@@ -82,8 +83,35 @@ impl Param {
     }
 
     pub fn set_frac(&mut self, frac: f32) {
+        self.slide(frac, false);
+    }
+
+    pub fn slide(&mut self, frac: f32, fine: bool) {
         let raw = self.min + frac.clamp(0.0, 1.0) * (self.max - self.min);
-        self.set((raw / self.step).round() * self.step);
+        self.set(self.snap(raw, fine));
+    }
+
+    pub fn fine(&self) -> f32 {
+        10f32.powi(-(self.decimals as i32)).min(self.step)
+    }
+
+    fn snap(&self, value: f32, fine: bool) -> f32 {
+        let grid = if fine { self.fine() } else { self.step };
+        (value / grid).round() * grid
+    }
+
+    pub fn nudge(&mut self, steps: i32, fine: bool) {
+        let by = if fine { self.fine() } else { self.step };
+        self.set(self.snap(self.current() + steps as f32 * by, true));
+    }
+
+    pub fn scrub(&mut self, from: f32, dx: f32, width: f32, fine: bool) {
+        let per_point = (self.max - self.min) / width.max(1.0) / if fine { 10.0 } else { 1.0 };
+        self.set(self.snap(from + dx * per_point, fine));
+    }
+
+    pub fn display(&self) -> String {
+        format_number(self.current(), self.decimals)
     }
 
     pub fn step_by(&mut self, steps: i32) {
@@ -116,19 +144,37 @@ pub struct Dialog {
     pub bands_on: [bool; EQ_BANDS],
     pub note: Option<String>,
     pub configure: Option<Configure>,
+    pub on: bool,
+    pub typing: Option<usize>,
+    pub naming: Option<TextEdit>,
+    pub preset: Option<(Preset, Values)>,
+    defaults: Values,
 }
 
-const DB: (f32, f32, f32) = (-48.0, 48.0, 0.1);
+pub const DEFAULT_PRESET: &str = "(Default)";
+const CUSTOM_PRESET: &str = "(Custom)";
 
 impl Dialog {
     pub fn new(kind: Kind) -> Dialog {
-        let mut d = Dialog { kind, params: Vec::new(), choice: None, bands_on: [true; EQ_BANDS], note: None, configure: None };
+        let mut d = Dialog {
+            kind,
+            params: Vec::new(),
+            choice: None,
+            bands_on: [true; EQ_BANDS],
+            note: None,
+            configure: None,
+            on: true,
+            typing: None,
+            naming: None,
+            preset: None,
+            defaults: Values::of(kind),
+        };
         match kind {
-            Kind::Amplify => d.params.push(Param::new("Gain", "dB", DB, 1, 0.0)),
+            Kind::Amplify => d.params.push(Param::new("Gain", "dB", (-48.0, 48.0, 0.5), 1, 0.0)),
             Kind::Normalize => {
                 d.choice = Some(Choice { label: "Normalize to", options: &["Peak", "Loudness"], index: 0 });
-                d.params.push(Param::new("Peak", "dBFS", (-60.0, 0.0, 0.1), 1, 0.0));
-                d.params.push(Param::new("Loudness", "LUFS", (-60.0, 0.0, 0.1), 1, 0.0));
+                d.params.push(Param::new("Peak", "dBFS", (-60.0, 0.0, 0.5), 1, 0.0));
+                d.params.push(Param::new("Loudness", "LUFS", (-60.0, 0.0, 0.5), 1, 0.0));
             }
             Kind::FadeIn | Kind::FadeOut => {
                 d.choice = Some(Choice { label: "Shape", options: &["Linear", "Logarithmic", "S-curve"], index: 0 });
@@ -141,7 +187,7 @@ impl Dialog {
                 d.params.push(Param::new("Output gain", "dB", (-24.0, 24.0, 0.5), 1, 0.0));
             }
             Kind::Limiter => {
-                d.params.push(Param::new("Maximum amplitude", "dB", (-30.0, 0.0, 0.1), 1, 0.0));
+                d.params.push(Param::new("Maximum amplitude", "dB", (-30.0, 0.0, 0.5), 1, 0.0));
                 d.params.push(Param::new("Input boost", "dB", (0.0, 30.0, 0.5), 1, 0.0));
                 d.params.push(Param::new("Look-ahead", "ms", (0.0, 20.0, 0.5), 1, 0.0));
                 d.params.push(Param::new("Release", "ms", (1.0, 1000.0, 5.0), 0, 0.0));
@@ -165,10 +211,11 @@ impl Dialog {
             _ => {}
         }
         d.load(&Values::of(kind));
+        d.defaults = d.values();
         d
     }
 
-    fn load(&mut self, values: &Values) {
+    pub fn load(&mut self, values: &Values) {
         for (p, v) in self.params.iter_mut().zip(&values.values) {
             p.set(*v);
         }
@@ -183,6 +230,30 @@ impl Dialog {
         d.load(values);
         d.configure = Some(configure);
         d
+    }
+
+    pub fn reset(&mut self, i: usize) {
+        let value = self.defaults.value(i);
+        if let Some(p) = self.params.get_mut(i) {
+            p.set(value);
+        }
+    }
+
+    pub fn defaults(&self) -> &Values {
+        &self.defaults
+    }
+
+    pub fn preset_name(&self) -> String {
+        let values = self.values();
+        match &self.preset {
+            Some((preset, saved)) if *saved == values => preset.name.clone(),
+            _ if values == self.defaults => DEFAULT_PRESET.to_string(),
+            _ => CUSTOM_PRESET.to_string(),
+        }
+    }
+
+    pub fn user_preset(&self) -> Option<&Preset> {
+        self.preset.as_ref().filter(|(_, saved)| *saved == self.values()).map(|(preset, _)| preset)
     }
 
     pub fn shown(&self) -> Vec<usize> {
@@ -239,6 +310,38 @@ pub fn parse_value(text: &str, min: f32, max: f32) -> Option<f32> {
 
 pub fn format_value(value: f32, decimals: usize) -> String {
     format!("{value:.decimals$}")
+}
+
+pub fn format_number(value: f32, decimals: usize) -> String {
+    format_value(value + 0.0, decimals).replace('-', "\u{2212}")
+}
+
+pub struct Ticks {
+    pub major: Vec<f32>,
+    pub minor: Vec<f32>,
+    pub decimals: usize,
+}
+
+pub fn ticks(min: f32, max: f32, count: usize, step: f32) -> Ticks {
+    let span = max - min;
+    if span.is_nan() || span <= 0.0 {
+        return Ticks { major: Vec::new(), minor: Vec::new(), decimals: 0 };
+    }
+    let raw = span / count.max(1) as f32;
+    let magnitude = 10f32.powf(raw.log10().floor());
+    let m = [1.0, 2.0, 5.0, 10.0].into_iter().find(|m| m * magnitude >= raw * 0.999).unwrap_or(10.0);
+    let major = m * magnitude;
+    let minor = (major / if m == 2.0 { 4.0 } else { 5.0 }).max(step);
+    let slack = span * 1e-4;
+    let along = |every: f32| {
+        let first = (min / every).floor() as i64;
+        let last = (max / every).ceil() as i64;
+        (first..=last).map(move |k| k as f32 * every).filter(move |v| *v >= min - slack && *v <= max + slack)
+    };
+    let majors: Vec<f32> = along(major).collect();
+    let minors = along(minor).filter(|v| majors.iter().all(|m| (m - v).abs() > minor * 0.01)).collect();
+    let decimals = (-major.log10().floor()).max(0.0) as usize;
+    Ticks { major: majors, minor: minors, decimals }
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use super::*;
 
-const ALL: [Glyph; 10] = [
+const ALL: [Glyph; 13] = [
     Glyph::Play,
     Glyph::Stop,
     Glyph::Record,
@@ -11,6 +11,9 @@ const ALL: [Glyph; 10] = [
     Glyph::Fit,
     Glyph::Spectral,
     Glyph::Power,
+    Glyph::Save,
+    Glyph::Delete,
+    Glyph::Chevron,
 ];
 
 #[test]

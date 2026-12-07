@@ -12,10 +12,7 @@ const STEP_W: f32 = 22.0;
 const CHECK: f32 = 12.0;
 
 pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
-    let name = match target {
-        RackTarget::Track(t) => session.tracks.get(t).map_or_else(String::new, |t| t.name.clone()),
-        RackTarget::Master => "Master".to_string(),
-    };
+    let name = multi::target_name(session, target);
     let slots = session.rack(target).map_or(&[][..], |r| &r.slots[..]);
     let head = row()
         .w_full()

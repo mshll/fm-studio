@@ -1241,6 +1241,81 @@ fn ok_on_an_insert_dialog_adds_the_slot_in_one_step() {
     assert!(kinds(&s.multi, t).is_empty());
 }
 
+fn power(s: &mut State) {
+    if let Some(d) = s.dialog.as_mut() {
+        d.on = !d.on;
+    }
+    rack_dialog_changed(s);
+}
+
+fn shown_bypass(s: &State, t: RackTarget) -> Option<bool> {
+    s.multi.shown().and_then(|x| x.rack(t).map(|r| r.slots[0].bypass))
+}
+
+#[test]
+fn power_in_a_rack_dialog_is_heard_and_cancel_turns_it_back() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+    s.multi.insert_effect(t, 0, Values::of(Kind::Amplify), None);
+    let id = ids(&s.multi, t)[0];
+
+    edit_effect(&mut s, t, id);
+    assert_eq!(s.dialog.as_ref().map(|d| d.on), Some(true));
+    power(&mut s);
+    let heard = shown_bypass(&s, t);
+    s.close_dialog();
+
+    assert_eq!(heard, Some(true));
+    assert_eq!(shown_bypass(&s, t), Some(false));
+}
+
+#[test]
+fn power_and_settings_from_a_rack_dialog_land_as_one_undo_step() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+    s.multi.insert_effect(t, 0, Values::of(Kind::Amplify), None);
+    let id = ids(&s.multi, t)[0];
+
+    edit_effect(&mut s, t, id);
+    if let Some(d) = s.dialog.as_mut() {
+        d.params[0].set(-3.0);
+    }
+    power(&mut s);
+    crate::sheet::confirm_configure(&mut s);
+    assert_eq!(kinds(&s.multi, t), vec![(Kind::Amplify, true)]);
+    s.multi.undo();
+
+    assert_eq!(kinds(&s.multi, t), vec![(Kind::Amplify, false)]);
+    assert_eq!(s.multi.shown().and_then(|x| x.rack(t).map(|r| r.slots[0].settings.value(0))), Some(0.0));
+}
+
+#[test]
+fn a_bypassed_slot_opens_its_dialog_with_power_off() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+    s.multi.insert_effect(t, 0, Values::of(Kind::Amplify), None);
+    let id = ids(&s.multi, t)[0];
+    s.multi.toggle_bypass(t, id);
+
+    edit_effect(&mut s, t, id);
+
+    assert_eq!(s.dialog.as_ref().map(|d| d.on), Some(false));
+    assert_eq!(shown_bypass(&s, t), Some(true));
+}
+
+#[test]
+fn an_insert_with_power_off_adds_a_bypassed_slot() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+
+    insert_kind(&mut s, t, Kind::Compressor);
+    power(&mut s);
+    assert_eq!(shown_bypass(&s, t), Some(true));
+    crate::sheet::confirm_configure(&mut s);
+
+    assert_eq!(kinds(&s.multi, t), vec![(Kind::Compressor, true)]);
+}
+
 #[test]
 fn an_opened_session_closes_an_open_rack_dialog() {
     let mut s = rack_shell();
