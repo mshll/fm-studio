@@ -11,7 +11,7 @@ tooling = ["rune/tooling"]
 [dependencies]
 fm-studio-engine.workspace = true
 fm-studio-native = { path = "../native" }
-rune.workspace = true
+rune = { workspace = true, features = ["native-file-dialog"] }
 log = "0.4.35"
 percent-encoding = "2.3.2"
 serde = { version = "1.0.229", features = ["derive"] }
