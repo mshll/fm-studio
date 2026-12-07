@@ -100,6 +100,7 @@ struct T {
     solo: bool,
     output: u32,
     rack: String,
+    effects: String,
     sends: String,
     clips: Vec<C>,
 }
@@ -116,16 +117,17 @@ impl T {
             solo: false,
             output: 10000,
             rack: EQ_OFF.into(),
+            effects: String::new(),
             sends: SENDS_OFF.into(),
             clips: Vec::new(),
         }
     }
 
     fn xml(&self) -> String {
-        let T { id, name, volume, volume_keys, mute: muted, pan, solo, output, rack, sends, clips } = self;
+        let T { id, name, volume, volume_keys, mute: muted, pan, solo, output, rack, effects, sends, clips } = self;
         let clips: String = clips.iter().map(C::xml).collect();
         format!(
-            r#"<audioTrack automationLaneOpenState="false" id="{id}" index="1" select="false" visible="true"><trackParameters trackHeight="134" trackHue="-1" trackMinimized="false"><name>{name}</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="true" solo="{solo}" soloSafe="false"><trackOutput outputID="{output}" type="trackID"/><trackInput inputID="1"/>{}{}{}{rack}</trackAudioParameters>{sends}<editParameter parameterIndex="0" slotIndex="4294967280"/>{clips}</audioTrack>"#,
+            r#"<audioTrack automationLaneOpenState="false" id="{id}" index="1" select="false" visible="true"><trackParameters trackHeight="134" trackHue="-1" trackMinimized="false"><name>{name}</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="true" solo="{solo}" soloSafe="false"><trackOutput outputID="{output}" type="trackID"/><trackInput inputID="1"/>{}{}{}{rack}</trackAudioParameters>{effects}{sends}<editParameter parameterIndex="0" slotIndex="4294967280"/>{clips}</audioTrack>"#,
             fader("trackFader", *volume, volume_keys),
             mute("trackMute", *muted),
             panner("trackPan", *pan)
@@ -390,11 +392,8 @@ fn features_in_use_are_reported_once_each() {
             note("Volume automation", "Track 1"),
             note("EQ", "Track 1"),
             note("Hard Limiter", "Track 1"),
-            note("Routing to a bus", "Track 2"),
-            note("Send", "Track 2"),
             note("Clip volume automation", "Track 2"),
             note("Clip pan", "Track 2"),
-            note("Bus track", "Bus A"),
         ]
     );
     let names: Vec<&str> = imported.session.tracks.iter().map(|t| t.name.as_str()).collect();
@@ -633,4 +632,67 @@ fn non_finite_values_read_as_defaults_and_odd_tags_read_as_words() {
     assert_eq!((track.gain, track.pan, track.clips[0].gain), (1.0, 0.0, 1.0));
     assert_eq!(track.clips[0].fade_in, faded(10, FadeShape::Linear));
     assert_eq!(imported.notes, vec![ImportNote::Unsupported { feature: "Midi track".into(), place: "Keys".into() }]);
+}
+
+fn send_slot(target: u32, pre_fader: bool, level: f64, pan: f64) -> String {
+    format!(
+        r#"<sendSlot preFader="{pre_fader}" sendOutputID="{target}" slotIndex="0"><component componentGuid="36c2" componentID="Audition.Send" id="sendComponent" powered="true"><parameter index="0" name="Power On/Off" parameterValue="1"/><parameter index="1" name="Level" parameterValue="{level}"/></component>{}</sendSlot>"#,
+        panner("sendPan", pan)
+    )
+}
+
+fn bus_xml(id: u32, name: &str, volume: f64, output: u32, sends: &str, effects: &str) -> String {
+    format!(
+        r#"<busTrack automationLaneOpenState="false" id="{id}" index="3" select="false" visible="true"><trackParameters trackHeight="253" trackHue="-1" trackMinimized="false"><name>{name}</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="false" solo="false" soloSafe="true"><trackOutput outputID="{output}" type="trackID"/><trackInput inputID="-1"/>{}{}{}{EQ_OFF}</trackAudioParameters>{effects}<editParameter parameterIndex="0" slotIndex="4294967280"/><sendList>{sends}</sendList></busTrack>"#,
+        fader("trackFader", volume, ""),
+        mute("trackMute", false),
+        panner("trackPan", 0.0)
+    )
+}
+
+#[test]
+fn bus_tracks_sends_and_outputs_import_as_routing() {
+    let dir = Dir::new("routing");
+    let mut voice = T::new(10001, "Voice Over");
+    voice.sends = format!("<sendList>{}</sendList>", send_slot(10003, true, 0.251_188_64, -0.5));
+    let mut music = T::new(10002, "Music");
+    music.output = 10004;
+    let mut s = S::new(vec![voice, music], vec![]);
+    let unassigned = send_slot(0, false, 0.32, 0.0);
+    s.extra_tracks = bus_xml(10003, "Reverb", 0.5, 10000, &unassigned, "") + &bus_xml(10004, "Stems", 1.0, 10000, "", "");
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    assert_eq!(imported.notes, vec![]);
+    let session = &imported.session;
+    let buses: Vec<(&str, f32)> = session.buses.iter().map(|b| (b.name.as_str(), b.gain)).collect();
+    assert_eq!(buses, [("Reverb", 0.5), ("Stems", 1.0)]);
+    let send = BusSend { bus: 0, level: 0.251_188_64, pan: -0.5, pre_fader: true };
+    assert_eq!((session.tracks[0].output, &session.tracks[0].sends), (Route::Master, &vec![send]));
+    assert_eq!((session.tracks[1].output, &session.tracks[1].sends), (Route::Bus(1), &vec![]));
+}
+
+#[test]
+fn routing_the_importer_cannot_follow_is_reported() {
+    let dir = Dir::new("routing-notes");
+    let mut voice = T::new(10001, "Voice Over");
+    voice.output = 10009;
+    voice.sends = format!("<sendList>{}</sendList>", send_slot(10008, false, 1.0, 0.0));
+    let mut s = S::new(vec![voice], vec![]);
+    s.extra_tracks = bus_xml(10003, "A", 1.0, 10004, &send_slot(10004, false, 1.0, 0.0), "") + &bus_xml(10004, "B", 1.0, 10000, "", "");
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    let note = |feature: &str, place: &str| ImportNote::Unsupported { feature: feature.into(), place: place.into() };
+    assert_eq!(
+        imported.notes,
+        vec![
+            note("Output to a missing track", "Voice Over"),
+            note("Send to a missing track", "Voice Over"),
+            note("Routing a bus to a bus", "A"),
+            note("Send from a bus", "A"),
+        ]
+    );
+    assert_eq!(imported.session.tracks[0].output, Route::Master);
+    assert!(imported.session.tracks[0].sends.is_empty());
 }
