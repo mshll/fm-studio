@@ -1371,3 +1371,8 @@ fn a_plugin_window_leaves_the_main_window_title_alone() {
 
     assert_ne!(rt.state.title, "FM Studio");
 }
+
+#[test]
+fn native_file_dialogs_are_compiled_in() {
+    let _ = rune::FileDialogs::native();
+}
