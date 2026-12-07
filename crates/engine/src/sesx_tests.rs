@@ -193,12 +193,13 @@ struct S {
     master: f64,
     tracks: Vec<T>,
     extra_tracks: String,
+    master_effects: String,
     files: Vec<(u32, String, Option<String>)>,
 }
 
 impl S {
     fn new(tracks: Vec<T>, files: Vec<(u32, String, Option<String>)>) -> S {
-        S { rate: 48_000, channels: "stereo", master: 1.0, tracks, extra_tracks: String::new(), files }
+        S { rate: 48_000, channels: "stereo", master: 1.0, tracks, extra_tracks: String::new(), master_effects: String::new(), files }
     }
 
     fn xml(&self) -> String {
@@ -212,14 +213,15 @@ impl S {
             })
             .collect();
         format!(
-            r#"<session appBuild="25.6.6.5" appVersion="25.6" audioChannelType="{}" bitDepth="16" duration="2000" sampleRate="{}"><tracks>{tracks}{}<masterTrack automationLaneOpenState="false" id="10000" index="9" select="false" visible="true"><trackParameters trackHeight="234" trackHue="-1" trackMinimized="false"><name>Master</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="false" solo="false" soloSafe="true"><trackOutput outputID="1" type="hardwareOutput"/><trackInput inputID="-1"/>{}{}{}{EQ_OFF}</trackAudioParameters></masterTrack></tracks><sessionState ctiPosition="0" smpteStart="0"><mixingOptionState defaultPanModeLogarithmic="false" panPower="-3"/></sessionState><metronome enabled="false" soundSet="sticks"><metronomeTrack automationLaneOpenState="false" id="40000" index="0" select="false" visible="false"><trackParameters><name>Metronome</name></trackParameters></metronomeTrack></metronome></session>
+            r#"<session appBuild="25.6.6.5" appVersion="25.6" audioChannelType="{}" bitDepth="16" duration="2000" sampleRate="{}"><tracks>{tracks}{}<masterTrack automationLaneOpenState="false" id="10000" index="9" select="false" visible="true"><trackParameters trackHeight="234" trackHue="-1" trackMinimized="false"><name>Master</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="false" solo="false" soloSafe="true"><trackOutput outputID="1" type="hardwareOutput"/><trackInput inputID="-1"/>{}{}{}{EQ_OFF}</trackAudioParameters>{}</masterTrack></tracks><sessionState ctiPosition="0" smpteStart="0"><mixingOptionState defaultPanModeLogarithmic="false" panPower="-3"/></sessionState><metronome enabled="false" soundSet="sticks"><metronomeTrack automationLaneOpenState="false" id="40000" index="0" select="false" visible="false"><trackParameters><name>Metronome</name></trackParameters></metronomeTrack></metronome></session>
 <files>{files}</files>"#,
             self.channels,
             self.rate,
             self.extra_tracks,
             fader("trackFader", self.master, ""),
             mute("trackMute", false),
-            panner("trackPan", 0.0)
+            panner("trackPan", 0.0),
+            self.master_effects
         )
     }
 }
@@ -371,7 +373,8 @@ fn features_in_use_are_reported_once_each() {
     let a = dir.wav("a.wav", 48_000, &[wave(500, 0.05)]);
     let mut one = T::new(10001, "Track 1");
     one.volume_keys = KEYS;
-    one.rack = r#"<component componentGuid="a3e2" componentID="Audition.EQ" id="trackEQ" name="EQ" powered="true"><parameter index="0" name="Low Shelf Frequency" parameterValue="0.0009"/></component><component componentGuid="77aa" componentID="Audition.HardLimiter" id="rack0" name="Hard Limiter" powered="true"><parameter index="0" name="Maximum Amplitude" parameterValue="0.5"/></component>"#.into();
+    one.rack = r#"<component componentGuid="a3e2" componentID="Audition.EQ" id="trackEQ" name="EQ" powered="true"><parameter index="0" name="Low Shelf Frequency" parameterValue="0.0009"/></component>"#.into();
+    one.effects = rack(false, &[HARD_LIMITER]);
     one.clips = vec![C::new(0, 0, 100, 0)];
     let mut two = T::new(10002, "Track 2");
     two.output = 10005;
@@ -391,7 +394,8 @@ fn features_in_use_are_reported_once_each() {
         vec![
             note("Volume automation", "Track 1"),
             note("EQ", "Track 1"),
-            note("Hard Limiter", "Track 1"),
+            note("Post-fader effects rack", "Track 1"),
+            ImportNote::Placeholder { effect: "Hard Limiter".into(), place: "Track 1".into() },
             note("Clip volume automation", "Track 2"),
             note("Clip pan", "Track 2"),
         ]
@@ -695,4 +699,46 @@ fn routing_the_importer_cannot_follow_is_reported() {
     );
     assert_eq!(imported.session.tracks[0].output, Route::Master);
     assert!(imported.session.tracks[0].sends.is_empty());
+}
+
+const HARD_LIMITER: &str = r#"<slot powered="false" slotIndex="2"><component componentID="ab6b0bca-0000-0000-0000-000000000000" name="Hard Limiter" presetName="(Custom)"><parameter index="0" name="Maximum Amplitude" parameterValue="0.99"/></component></slot>"#;
+
+fn rack(pre_fader: bool, slots: &[&str]) -> String {
+    let parts =
+        ["rackMix", "rackInput", "rackOutput"].map(|id| format!(r#"<component componentID="Audition.Fader" id="{id}" powered="true"/>"#));
+    format!(r#"<effectsRack preFader="{pre_fader}">{}{}</effectsRack>"#, parts.concat(), slots.concat())
+}
+
+fn rack_of(session: &Session, target: RackTarget) -> Vec<(String, bool)> {
+    let slots = &session.rack(target).unwrap().slots;
+    slots.iter().map(|s| (s.imported.as_ref().map_or_else(|| s.settings.kind.name().to_string(), |i| i.name.clone()), !s.bypass)).collect()
+}
+
+#[test]
+fn rack_slots_import_as_effects_or_placeholders() {
+    use crate::sesx_effects::tests::{dynamics_xml, eq_xml};
+    let dir = Dir::new("racks");
+    let mut voice = T::new(10001, "Voice Over");
+    voice.effects = rack(true, &[&eq_xml(&[(6, 0.6)]), &dynamics_xml(true, false, &[]), HARD_LIMITER]);
+    let reverb = r#"<slot powered="true" slotIndex="0"><component componentID="Audition.StudioReverb" name="Studio Reverb" presetName="Vocal"><parameter index="0" name="Decay" parameterValue="0.3"/></component></slot>"#;
+    let mut s = S::new(vec![voice], vec![]);
+    s.extra_tracks = bus_xml(10003, "Reverb", 1.0, 10000, "", &rack(true, &[reverb]));
+    s.master_effects = rack(true, &[&eq_xml(&[(43, 1.0)])]);
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    let held = |effect: &str, place: &str| ImportNote::Placeholder { effect: effect.into(), place: place.into() };
+    assert_eq!(imported.notes, vec![held("Dynamics", "Voice Over"), held("Hard Limiter", "Voice Over"), held("Studio Reverb", "Reverb")]);
+    let session = &imported.session;
+    let named = |list: &[(&str, bool)]| list.iter().map(|(n, on)| (n.to_string(), *on)).collect::<Vec<_>>();
+    assert_eq!(
+        rack_of(session, RackTarget::Track(0)),
+        named(&[("Parametric Equalizer", true), ("Dynamics", true), ("Hard Limiter", false)])
+    );
+    assert_eq!(rack_of(session, RackTarget::Bus(0)), named(&[("Studio Reverb", true)]));
+    assert_eq!(rack_of(session, RackTarget::Master), named(&[("Parametric Equalizer", false)]));
+    let eq = session.rack(RackTarget::Track(0)).unwrap().slots[0].settings.eq();
+    assert!((eq.bands[2].gain_db - 9.5).abs() < 1e-3);
+    let kept = session.rack(RackTarget::Bus(0)).unwrap().slots[0].imported.clone().unwrap();
+    assert_eq!((kept.preset.as_str(), kept.component.starts_with("<component")), ("Vocal", true));
 }

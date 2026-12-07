@@ -31,10 +31,11 @@ pub enum EffectKind {
     Reverse,
     Silence,
     Plugin,
+    Imported,
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 15] = [
+    pub const ALL: [EffectKind; 16] = [
         EffectKind::Amplify,
         EffectKind::Normalize,
         EffectKind::FadeIn,
@@ -50,6 +51,7 @@ impl EffectKind {
         EffectKind::Reverse,
         EffectKind::Silence,
         EffectKind::Plugin,
+        EffectKind::Imported,
     ];
 
     pub fn id(self) -> &'static str {
@@ -69,6 +71,7 @@ impl EffectKind {
             EffectKind::Reverse => "reverse",
             EffectKind::Silence => "silence",
             EffectKind::Plugin => "plugin",
+            EffectKind::Imported => "imported",
         }
     }
 
@@ -93,6 +96,7 @@ impl EffectKind {
             EffectKind::Reverse => "Reverse",
             EffectKind::Silence => "Silence",
             EffectKind::Plugin => "Plugin",
+            EffectKind::Imported => "Imported effect",
         }
     }
 
@@ -105,6 +109,7 @@ impl EffectKind {
                 | EffectKind::Reverse
                 | EffectKind::Silence
                 | EffectKind::Plugin
+                | EffectKind::Imported
         )
     }
 

@@ -1,6 +1,7 @@
 use crate::effects::{Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, lookahead_frames};
 use crate::session_file::MAX_ID;
 use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, PluginInfo, PluginProcessor, PluginState, Session};
+use serde::{Deserialize, Serialize};
 use std::cell::UnsafeCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,6 +20,14 @@ pub struct Slot {
     pub bypass: bool,
     pub print: Option<Arc<NoisePrint>>,
     pub plugin: Option<Arc<PluginSlot>>,
+    pub imported: Option<Arc<ImportedEffect>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedEffect {
+    pub name: String,
+    pub preset: String,
+    pub component: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -541,12 +550,17 @@ impl Session {
         if settings.kind == EffectKind::Plugin {
             return None;
         }
-        self.insert(target, index, Slot { id: 0, settings, bypass: false, print, plugin: None })
+        self.insert(target, index, Slot { id: 0, settings, bypass: false, print, plugin: None, imported: None })
     }
 
     pub fn insert_plugin(&mut self, target: RackTarget, index: usize, plugin: PluginSlot) -> Option<u64> {
         let settings = EffectSettings::of(EffectKind::Plugin);
-        self.insert(target, index, Slot { id: 0, settings, bypass: false, print: None, plugin: Some(Arc::new(plugin)) })
+        self.insert(target, index, Slot { id: 0, settings, bypass: false, print: None, plugin: Some(Arc::new(plugin)), imported: None })
+    }
+
+    pub fn insert_imported(&mut self, target: RackTarget, index: usize, effect: ImportedEffect) -> Option<u64> {
+        let settings = EffectSettings::of(EffectKind::Imported);
+        self.insert(target, index, Slot { id: 0, settings, bypass: false, print: None, plugin: None, imported: Some(Arc::new(effect)) })
     }
 
     fn insert(&mut self, target: RackTarget, index: usize, slot: Slot) -> Option<u64> {

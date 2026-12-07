@@ -22,6 +22,7 @@ mod resample;
 mod session;
 mod session_file;
 mod sesx;
+mod sesx_effects;
 mod span;
 mod spectrum;
 mod store;
@@ -54,7 +55,7 @@ pub use plugin::{
     EditorParent, Plugin, PluginControl, PluginError, PluginFormat, PluginInfo, PluginProcessor, PluginState, Precheck, ProcessMode,
     default_plugin_dirs, find_bundles, precheck, scan_bundle,
 };
-pub use rack::{PluginSlot, Rack, RackEffect, RackTarget, Slot, build};
+pub use rack::{ImportedEffect, PluginSlot, Rack, RackEffect, RackTarget, Slot, build};
 pub use record::{Input, InputInfo, Push, RecordError, Recorder, input_devices};
 pub use resample::{Resampler, resample};
 pub use session::{Bus, BusSend, Clip, Fade, Marker, Route, Session, Track};
