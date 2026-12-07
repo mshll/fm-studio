@@ -1,6 +1,6 @@
 use crate::{
-    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, LoadError, Marker, NoisePrint, Peaks, PluginInfo,
-    PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
+    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, ImportedEffect, LoadError, Marker, NoisePrint, Peaks,
+    PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
     save_wav,
 };
 use base64::Engine;
@@ -139,6 +139,8 @@ struct SlotJson {
     print: Option<PrintJson>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plugin: Option<PluginJson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    imported: Option<ImportedEffect>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -269,6 +271,7 @@ fn rack_json(rack: &Rack) -> Vec<SlotJson> {
                 .filter(|p| p.power().iter().flatten().all(|v| v.is_finite()))
                 .map(|p| PrintJson { rate: p.rate(), power: p.power().to_vec() }),
             plugin: s.plugin.as_deref().map(PluginJson::of),
+            imported: s.imported.as_deref().cloned(),
         })
         .collect()
 }
@@ -292,11 +295,12 @@ fn rack(slots: Vec<SlotJson>, owner: &str) -> Result<Rack, SessionError> {
                 || print.as_ref().is_some_and(Option::is_none)
                 || s.effect.values.iter().any(|v| !v.is_finite())
                 || !plugin.as_ref().map_or(!is_plugin, |p| is_plugin && p.is_some())
+                || s.imported.is_some() != (s.effect.kind == EffectKind::Imported)
             {
                 return Err(SessionError::Parse(format!("an effect on {owner} is damaged")));
             }
             let (print, plugin) = (print.flatten(), plugin.flatten());
-            Ok(Slot { id: s.id, settings: s.effect, bypass: s.bypass, print, plugin })
+            Ok(Slot { id: s.id, settings: s.effect, bypass: s.bypass, print, plugin, imported: s.imported.map(Arc::new) })
         })
         .collect::<Result<_, _>>()?;
     Ok(Rack { slots })

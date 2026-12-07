@@ -826,6 +826,8 @@ fn a_plugin_slot_whose_bundle_is_missing_keeps_its_state_through_save_and_load()
     assert_eq!(v["tracks"][0]["rack"][0]["plugin"]["latency"], 64);
 }
 
+const IMPORTED: &str = r#","imported":{"name":"DeEsser","preset":"","component":"<component/>"}"#;
+
 #[test]
 fn damaged_plugin_slots_are_parse_errors() {
     let effect = |kind: &str| format!(r#"{{"kind":"{kind}","values":[],"choice":0,"bands_on":[true,true,true,true,true]}}"#);
@@ -840,11 +842,14 @@ fn damaged_plugin_slots_are_parse_errors() {
         v2(&track_json(&rack, ""), "")
     };
     assert!(!parse_error("plugin-ok", &slot("plugin", &plugin("vst3", "AP8H"))));
+    assert!(!parse_error("imported-ok", &slot("imported", IMPORTED)));
     let cases = [
         ("plugin-without-data", slot("plugin", "")),
         ("plugin-bad-base64", slot("plugin", &plugin("vst3", "not base64!"))),
         ("plugin-format", slot("plugin", &plugin("vst2", "AP8H"))),
         ("plugin-on-amplify", slot("amplify", &plugin("vst3", "AP8H"))),
+        ("imported-without-data", slot("imported", "")),
+        ("imported-on-amplify", slot("amplify", IMPORTED)),
     ];
     for (name, body) in cases {
         assert!(parse_error(name, &body), "{name} loaded");
@@ -867,6 +872,9 @@ fn buses_sends_and_routing_round_trip() {
     s.tracks[0].sends = vec![crate::BusSend { bus: 0, level: crate::db_to_gain(-12.0), pan: 0.5, pre_fader: true }];
     s.tracks[1].output = crate::Route::Bus(1);
     s.insert_slot(RackTarget::Bus(0), 0, EffectSettings::of(EffectKind::Eq), None).unwrap();
+    let kept =
+        crate::ImportedEffect { name: "DeEsser".into(), preset: "(Custom)".into(), component: "<component name=\"DeEsser\"/>".into() };
+    s.insert_imported(RackTarget::Master, 0, kept).unwrap();
     let path = dir.0.join("s.fmsession");
 
     save_session(&s, &path).unwrap();

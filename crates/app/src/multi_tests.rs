@@ -1350,7 +1350,7 @@ fn print(rate: u32) -> Option<Arc<NoisePrint>> {
 }
 
 fn noise_slot(print: Option<Arc<NoisePrint>>) -> Slot {
-    Slot { id: 1, settings: Values::of(Kind::NoiseReduction), bypass: false, print, plugin: None }
+    Slot { id: 1, settings: Values::of(Kind::NoiseReduction), bypass: false, print, plugin: None, imported: None }
 }
 
 #[test]
@@ -1358,7 +1358,7 @@ fn a_noise_reduction_slot_runs_only_with_a_print_at_the_session_rate() {
     assert!(slot_runs(&noise_slot(print(48_000)), 48_000));
     assert!(!slot_runs(&noise_slot(print(44_100)), 48_000));
     assert!(!slot_runs(&noise_slot(None), 48_000));
-    assert!(slot_runs(&Slot { id: 2, settings: Values::of(Kind::Eq), bypass: false, print: None, plugin: None }, 48_000));
+    assert!(slot_runs(&Slot { id: 2, settings: Values::of(Kind::Eq), bypass: false, print: None, plugin: None, imported: None }, 48_000));
 }
 
 #[test]

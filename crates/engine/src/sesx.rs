@@ -1,5 +1,6 @@
 use crate::session_file::{MAX_FRAMES, MAX_RATE};
-use crate::{Bus, BusSend, Clip, Fade, FadeShape, Peaks, Route, Session, SessionError, Track, load};
+use crate::sesx_effects::{RackEntry, SlotImport, entry};
+use crate::{Bus, BusSend, Clip, Fade, FadeShape, Peaks, RackTarget, Route, Session, SessionError, Track, load};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::fmt;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
@@ -20,6 +21,7 @@ pub enum ImportNote {
     TooLate { track: String, clips: usize },
     Overlaps { track: String, to: String, clips: usize },
     Unsupported { feature: String, place: String },
+    Placeholder { effect: String, place: String },
 }
 
 impl fmt::Display for ImportNote {
@@ -45,6 +47,9 @@ impl fmt::Display for ImportNote {
                 write!(f, "Crossfaded clips moved from {track} to {to} ({})", count(*clips))
             }
             ImportNote::Unsupported { feature, place } => write!(f, "{feature} not imported ({place})"),
+            ImportNote::Placeholder { effect, place } => {
+                write!(f, "{effect} on {place} has no FM Studio equivalent yet: kept in the rack, audio passes through it")
+            }
         }
     }
 }
@@ -72,6 +77,7 @@ struct Raw {
 struct RawTrack {
     track: Track,
     clips: Vec<Raw>,
+    effects: Vec<RackEntry>,
 }
 
 pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
@@ -104,13 +110,14 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
     let master = elements().find(|t| t.has_tag_name("masterTrack"));
     let master_id = master.and_then(|m| m.attribute("id"));
     let mut out = Session::empty(rate, channels);
+    let mut master_effects = Vec::new();
     if let Some(m) = master {
         let mix = levels(m, "Master", "", &mut notes);
         out.master = if mix.mute { 0.0 } else { mix.gain };
         if mix.pan != 0.0 {
             unsupported(&mut notes, "Pan", "Master");
         }
-        effects(m, "Master", &mut notes);
+        master_effects = effects(m, "Master", &mut notes);
     }
     let bus_ids: Vec<&str> =
         elements().filter(|t| t.has_tag_name("busTrack")).map(|t| t.attribute("id").unwrap_or_default()).collect();
@@ -121,7 +128,12 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
         match t.tag_name().name() {
             "audioTrack" => raw.push(audio_track(t, name, &routes, &mut notes)),
             "masterTrack" => {}
-            "busTrack" => out.buses.push(bus_track(t, name, &routes, &mut notes)),
+            "busTrack" => {
+                let (bus, entries) = bus_track(t, name, &routes, &mut notes);
+                out.buses.push(bus);
+                let target = RackTarget::Bus(out.buses.len() - 1);
+                fill(&mut out, target, &entries);
+            }
             "videoTrack" if t.attribute("visible") == Some("false") => {}
             "videoTrack" => unsupported(&mut notes, "Video track", name),
             other => unsupported(&mut notes, readable(other), name),
@@ -154,13 +166,18 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
         let name = t.track.name.clone();
         let sibling = Track { name: format!("{name} 2"), ..t.track.clone() };
         out.tracks.push(t.track);
+        let target = RackTarget::Track(out.tracks.len() - 1);
+        fill(&mut out, target, &t.effects);
         place(&mut out, main);
         if !side.is_empty() {
             notes.push(ImportNote::Overlaps { track: name, to: sibling.name.clone(), clips: side.len() });
             out.tracks.push(sibling);
+            let target = RackTarget::Track(out.tracks.len() - 1);
+            fill(&mut out, target, &t.effects);
             place(&mut out, side);
         }
     }
+    fill(&mut out, RackTarget::Master, &master_effects);
     notes.extend(
         sources.into_iter().filter(|s| s.shortened > 0).map(|s| ImportNote::Shortened { path: s.path, clips: s.shortened }),
     );
@@ -292,19 +309,40 @@ impl Routes<'_> {
     }
 }
 
-fn effects(t: Node, place: &str, notes: &mut Vec<ImportNote>) {
-    let Some(rack) = child(t, "effectsRack") else { return };
+fn effects(t: Node, place: &str, notes: &mut Vec<ImportNote>) -> Vec<RackEntry> {
+    let Some(rack) = child(t, "effectsRack") else { return Vec::new() };
     let slots: Vec<Node> = rack.children().filter(|s| s.has_tag_name("slot")).collect();
     if rack.attribute("preFader") == Some("false") && !slots.is_empty() {
         unsupported(notes, "Post-fader effects rack", place);
     }
-    for slot in slots {
-        let Some(component) = child(slot, "component") else { continue };
-        unsupported(notes, component.attribute("name").unwrap_or("Effect"), place);
+    let entries: Vec<RackEntry> = slots.into_iter().filter_map(|s| Some(entry(s, child(s, "component")?))).collect();
+    for e in &entries {
+        match &e.effect {
+            SlotImport::Kept(kept) => notes.push(ImportNote::Placeholder { effect: kept.name.clone(), place: place.into() }),
+            SlotImport::Mapped { settings, unmapped } => {
+                for part in unmapped {
+                    unsupported(notes, format!("{} {part}", settings.kind.name()), place);
+                }
+            }
+        }
+    }
+    entries
+}
+
+fn fill(session: &mut Session, target: RackTarget, entries: &[RackEntry]) {
+    for e in entries {
+        let index = session.rack(target).map_or(0, |r| r.slots.len());
+        let id = match &e.effect {
+            SlotImport::Mapped { settings, .. } => session.insert_slot(target, index, settings.clone(), None),
+            SlotImport::Kept(kept) => session.insert_imported(target, index, kept.clone()),
+        };
+        if let Some(slot) = id.and_then(|id| session.slot_mut(target, id)) {
+            slot.bypass = !e.on;
+        }
     }
 }
 
-fn bus_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>) -> Bus {
+fn bus_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>) -> (Bus, Vec<RackEntry>) {
     let mix = levels(t, name, "", notes);
     if routes.output(t, name, notes) != Route::Master {
         unsupported(notes, "Routing a bus to a bus", name);
@@ -315,12 +353,12 @@ fn bus_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>) 
     if child(t, "trackAudioParameters").is_some_and(|p| p.attribute("solo") == Some("true")) {
         unsupported(notes, "Solo on a bus", name);
     }
-    effects(t, name, notes);
+    let entries = effects(t, name, notes);
     let mut bus = Bus::new(name);
     bus.gain = mix.gain;
     bus.pan = mix.pan;
     bus.mute = mix.mute;
-    bus
+    (bus, entries)
 }
 
 fn audio_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>) -> RawTrack {
@@ -329,7 +367,7 @@ fn audio_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>
     let mut track = Track::new(name);
     track.output = routes.output(t, name, notes);
     track.sends = routes.sends(t, name, notes);
-    effects(t, name, notes);
+    let effects = effects(t, name, notes);
     track.gain = mix.gain;
     track.pan = mix.pan;
     track.mute = mix.mute;
@@ -365,7 +403,7 @@ fn audio_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>
     if muted > 0 {
         notes.push(ImportNote::MutedClips { track: name.into(), clips: muted });
     }
-    RawTrack { track, clips }
+    RawTrack { track, clips, effects }
 }
 
 fn fade(node: Option<Node>, place: &str, notes: &mut Vec<ImportNote>) -> Fade {

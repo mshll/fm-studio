@@ -160,7 +160,7 @@ fn a_seek_resets_rack_state_and_realigns_latency() {
 #[test]
 fn only_live_kinds_with_what_they_need_build() {
     let session = stereo();
-    let slot = |kind, print| Slot { id: 1, settings: EffectSettings::of(kind), bypass: false, print, plugin: None };
+    let slot = |kind, print| Slot { id: 1, settings: EffectSettings::of(kind), bypass: false, print, plugin: None, imported: None };
     let built = |s: &Slot, rate| build(s, rate, 2, 512).map(|e| e.latency());
 
     assert_eq!(built(&slot(EffectKind::Reverse, None), RATE), None);
@@ -173,7 +173,8 @@ fn only_live_kinds_with_what_they_need_build() {
 #[test]
 fn a_limiter_look_ahead_change_moves_its_latency_without_a_rebuild() {
     let mut s = settings(EffectKind::Limiter);
-    let mut effect = build(&Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None }, RATE, 2, 512).expect("limiter");
+    let mut effect = build(&Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None, imported: None }, RATE, 2, 512)
+        .expect("limiter");
 
     s.values[2] = 20.0;
     effect.set(&s);
@@ -196,7 +197,14 @@ fn a_removed_slot_id_is_not_given_to_the_next_slot() {
 #[test]
 fn a_slot_with_the_largest_id_does_not_overflow_the_next_id() {
     let mut s = stereo();
-    s.master_rack.slots.push(Slot { id: u64::MAX, settings: settings(EffectKind::Amplify), bypass: false, print: None, plugin: None });
+    s.master_rack.slots.push(Slot {
+        id: u64::MAX,
+        settings: settings(EffectKind::Amplify),
+        bypass: false,
+        print: None,
+        plugin: None,
+        imported: None,
+    });
 
     assert_eq!(s.insert_slot(RackTarget::Track(0), 0, settings(EffectKind::Amplify), None), None);
     assert!(s.tracks[0].rack.slots.is_empty());
@@ -247,7 +255,7 @@ fn insert_slot_refuses_a_plugin_kind_without_plugin_data() {
 }
 
 fn one_slot(settings: EffectSettings, bypass: bool) -> Rack {
-    Rack { slots: vec![Slot { id: 1, settings, bypass, print: None, plugin: None }] }
+    Rack { slots: vec![Slot { id: 1, settings, bypass, print: None, plugin: None, imported: None }] }
 }
 
 fn live(rack: &Rack) -> LiveRack {
@@ -468,7 +476,7 @@ fn a_state_saved_with_the_plugin_bypassed_plays_wet_once_restored_with_power_on(
 #[test]
 fn processing_toggling_and_resetting_a_rack_does_not_allocate() {
     let mut rack = one_slot(settings(EffectKind::Limiter), false);
-    rack.slots.push(Slot { id: 2, settings: settings(EffectKind::Amplify), bypass: true, print: None, plugin: None });
+    rack.slots.push(Slot { id: 2, settings: settings(EffectKind::Amplify), bypass: true, print: None, plugin: None, imported: None });
     let mut live = live(&rack);
     let (off, on) = (bypassed(&rack, true), bypassed(&rack, false));
     let mut block = interleaved(&signal(1, 512), &signal(2, 512));
