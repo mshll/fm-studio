@@ -59,6 +59,10 @@ struct Face {
 }
 
 fn face(s: &State, slot: &Slot, rate: u32) -> Face {
+    if let Some(imported) = &slot.imported {
+        let help = "Not available in FM Studio yet: audio passes through".to_string();
+        return Face { name: imported.name.clone(), help, runs: false };
+    }
     let Some(plugin) = slot.plugin.as_ref() else {
         let runs = multi::slot_runs(slot, rate);
         let help = if runs { "Edit the effect" } else { multi::STALE_PRINT };
