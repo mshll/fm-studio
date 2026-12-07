@@ -84,7 +84,19 @@ impl Seen {
     }
 }
 
-type Sources = Arc<Mutex<Vec<(Weak<Peaks>, PathBuf)>>>;
+struct Source {
+    peaks: Weak<Peaks>,
+    path: PathBuf,
+    whole: bool,
+}
+
+impl Source {
+    fn holds(&self, peaks: &Arc<Peaks>) -> bool {
+        std::ptr::eq(self.peaks.as_ptr(), Arc::as_ptr(peaks))
+    }
+}
+
+type Sources = Arc<Mutex<Vec<Source>>>;
 
 type Landed = Vec<(u64, Arc<Peaks>)>;
 
@@ -160,15 +172,14 @@ impl Recovery {
     pub fn adopt_take(&mut self, take: &Arc<Peaks>) {
         let data = take.data();
         let bytes = (data.frames() * data.channels.len() * size_of::<f32>()) as u64;
-        if std::fs::metadata(self.dir.join(TAKE)).is_ok_and(|m| m.len() < bytes) {
-            self.end_take();
-            return;
-        }
+        let whole = std::fs::metadata(self.dir.join(TAKE)).is_ok_and(|m| m.len() >= bytes);
         let n = self.next.fetch_add(1, Ordering::Relaxed);
         let name = format!("src-{n}.wav");
         let path = self.dir.join(&name);
         let Some(mut meta) = self.take.take() else {
-            self.keep_backup(take, path);
+            if whole {
+                self.keep_backup(take, path, whole);
+            }
             self.end_take();
             return;
         };
@@ -176,7 +187,7 @@ impl Recovery {
         if let Err(e) = describe_take(&self.dir.join(TAKE_META), &meta) {
             log::warn!("recovery: could not describe the landed take: {e}");
         }
-        if self.keep_backup(take, path) {
+        if self.keep_backup(take, path, whole) {
             self.landing.lock().unwrap_or_else(PoisonError::into_inner).push((n, take.clone()));
             match describe_take(&self.dir.join(landed_meta(n)), &meta) {
                 Ok(()) => remove(&self.dir.join(TAKE_META)),
@@ -186,10 +197,10 @@ impl Recovery {
         self.force = true;
     }
 
-    fn keep_backup(&self, take: &Arc<Peaks>, path: PathBuf) -> bool {
+    fn keep_backup(&self, take: &Arc<Peaks>, path: PathBuf, whole: bool) -> bool {
         match std::fs::rename(self.dir.join(TAKE), &path) {
             Ok(()) => {
-                lock(&self.sources).push((Arc::downgrade(take), path));
+                lock(&self.sources).push(Source { peaks: Arc::downgrade(take), path, whole });
                 true
             }
             Err(e) => {
@@ -303,10 +314,10 @@ impl Job {
             Some((session, meta)) => self.snapshot(&session, MULTI, MULTI_META, &meta)?,
             None => [MULTI, MULTI_META].iter().for_each(|n| remove(&self.dir.join(n))),
         }
-        lock(&self.sources).retain(|(w, path)| {
-            let alive = w.strong_count() > 0;
+        lock(&self.sources).retain(|source| {
+            let alive = source.peaks.strong_count() > 0;
             if !alive {
-                remove(path);
+                remove(&source.path);
             }
             alive
         });
@@ -323,12 +334,18 @@ impl Job {
         if let Some(path) = peaks.data().origin.current() {
             return Ok(path);
         }
-        if let Some((_, path)) = lock(&self.sources).iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(peaks))) {
-            return Ok(path.clone());
-        }
-        let path = self.dir.join(format!("src-{}.wav", self.next.fetch_add(1, Ordering::Relaxed)));
+        let known = lock(&self.sources).iter().find(|s| s.holds(peaks)).map(|s| (s.path.clone(), s.whole));
+        let path = match known {
+            Some((path, true)) => return Ok(path),
+            Some((partial, false)) => partial,
+            None => self.dir.join(format!("src-{}.wav", self.next.fetch_add(1, Ordering::Relaxed))),
+        };
         save_wav(&Session::single(peaks.clone(), ""), WavFormat::Float32, &path)?;
-        lock(&self.sources).push((Arc::downgrade(peaks), path.clone()));
+        let mut sources = lock(&self.sources);
+        match sources.iter_mut().find(|s| s.holds(peaks)) {
+            Some(source) => source.whole = true,
+            None => sources.push(Source { peaks: Arc::downgrade(peaks), path: path.clone(), whole: true }),
+        }
         Ok(path)
     }
 }
@@ -356,7 +373,7 @@ fn forget_landed(dir: &Path, landing: &Mutex<Landed>, written: Option<&[u64]>) {
     });
 }
 
-fn lock(sources: &Sources) -> std::sync::MutexGuard<'_, Vec<(Weak<Peaks>, PathBuf)>> {
+fn lock(sources: &Sources) -> std::sync::MutexGuard<'_, Vec<Source>> {
     sources.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
