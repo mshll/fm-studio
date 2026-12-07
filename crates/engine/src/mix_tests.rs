@@ -489,3 +489,73 @@ fn a_bus_rack_processes_the_bus_sum() {
 
     assert!(out.iter().all(|v| (v - 0.5).abs() < 1e-5), "{out:?}");
 }
+
+fn impulse_track() -> Track {
+    let mut samples = vec![0.0; 2_000];
+    samples[100] = 0.1;
+    let mut track = Track::new("t");
+    track.clips.push(Clip::whole(source(samples), 0));
+    track
+}
+
+fn peak_at(out: &[f32]) -> usize {
+    out.chunks(2).enumerate().max_by(|a, b| a.1[0].abs().total_cmp(&b.1[0].abs())).unwrap().0
+}
+
+#[test]
+fn a_bus_rack_with_latency_stays_aligned_like_a_track_rack() {
+    let limiter = crate::EffectSettings::of(crate::EffectKind::Limiter);
+    let mut on_track = stereo_session(vec![impulse_track()]);
+    on_track.insert_slot(crate::RackTarget::Track(0), 0, limiter.clone(), None).unwrap();
+    let mut track = impulse_track();
+    track.output = crate::Route::Bus(0);
+    let mut on_bus = routed(track, crate::Bus::new("Bus"));
+    on_bus.insert_slot(crate::RackTarget::Bus(0), 0, limiter, None).unwrap();
+
+    let (a, b) = (peak_at(&mixed(&on_track, 2_000)), peak_at(&mixed(&on_bus, 2_000)));
+
+    assert_eq!(a, b, "impulse at frame {a} with the limiter on the track, {b} with it on the bus");
+}
+
+#[test]
+fn a_send_through_a_latent_bus_lines_up_with_the_dry_track() {
+    let mut track = impulse_track();
+    track.sends.push(send(1.0, true));
+    let mut session = routed(track, crate::Bus::new("Bus"));
+    session.insert_slot(crate::RackTarget::Bus(0), 0, crate::EffectSettings::of(crate::EffectKind::Limiter), None).unwrap();
+
+    let out = mixed(&session, 2_000);
+    let hot: Vec<usize> = out.chunks(2).enumerate().filter(|(_, f)| f[0].abs() > 0.01).map(|(i, _)| i).collect();
+
+    assert_eq!(hot, vec![100], "dry and wet copies at frames {hot:?}");
+}
+
+#[test]
+fn a_bus_plays_on_a_six_channel_device_like_the_player_builds_it() {
+    let mut track = flat(0.5);
+    track.output = crate::Route::Bus(0);
+    let session = routed(track, crate::Bus::new("Bus"));
+    let (device, block) = (6, 64);
+    let racks = crate::rack::Racks::new(&session, device.min(2), device, block, &mut |_| None);
+    let mut mixer = Mixer::new(racks, device, device.min(2), block);
+    let mut out = vec![0.0; block * device];
+
+    mixer.render(1, &mut |_, layer| { layer.fill(0.5); true }, &routing(&session), 1.0, &mut out);
+
+    assert_eq!(&out[..2], &[0.5, 0.5]);
+}
+
+#[test]
+fn export_keeps_the_last_frame_of_a_bus_routed_clip() {
+    let mut samples = vec![0.0; 2_000];
+    samples[1_999] = 0.1;
+    let mut track = Track::new("t");
+    track.clips.push(Clip::whole(source(samples), 0));
+    track.output = crate::Route::Bus(0);
+    let mut session = routed(track, crate::Bus::new("Bus"));
+    session.insert_slot(crate::RackTarget::Bus(0), 0, crate::EffectSettings::of(crate::EffectKind::Limiter), None).unwrap();
+
+    let out = mixed(&session, 2_000);
+
+    assert!(out.iter().any(|v| v.abs() > 0.01), "the last frame never reached the output");
+}

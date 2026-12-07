@@ -292,7 +292,7 @@ impl Callback {
             feed: None,
             shared,
             mixer: Mixer::new(
-                Racks::new(&Session::empty(rate, channels), channels.min(2), 0, &mut |_| None),
+                Racks::new(&Session::empty(rate, channels), channels.min(2), channels, 0, &mut |_| None),
                 channels,
                 channels.min(2),
                 MAX_BLOCK,
@@ -691,7 +691,7 @@ impl Player {
         let mut live = |slot: &Slot| plugins.iter().find(|p| p.slot == slot.id).map(|p| p.shared.claim());
         let params = Params {
             slots: slots.clone(),
-            racks: rebuild.then(|| Racks::new(&session, self.channels.min(2), MAX_BLOCK, &mut live)),
+            racks: rebuild.then(|| Racks::new(&session, self.channels.min(2), self.channels, MAX_BLOCK, &mut live)),
             ..Params::of(&session, generation)
         };
         if self.params.push(Box::new(params)).is_err() {

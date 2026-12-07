@@ -210,7 +210,7 @@ impl Mixer {
             }
         }
         let mut sum = std::mem::take(&mut self.sum);
-        let mut owed = self.racks.master.latency() as usize * self.channels;
+        let mut owed = (self.racks.bus_latency + self.racks.master.latency()) as usize * self.channels;
         while owed > 0 {
             let n = owed.min(block);
             self.sum_tracks(tracks, pull, routing, &mut sum[..n]);
@@ -265,9 +265,11 @@ impl Mixer {
                 None => add_layer(layer, out, channels, used, *gains),
             }
         }
+        self.racks.direct.run(out);
         for (bus, gains) in self.racks.buses.iter_mut().zip(&routing.buses) {
             let sum = &mut bus.sum[..n];
             bus.rack.process(sum, channels);
+            bus.lag.run(sum);
             if gains.audible {
                 add_layer(sum, out, channels, used, *gains);
             }
@@ -312,7 +314,7 @@ impl Renderer {
 fn offline_racks(session: &Session, channels: usize) -> Result<Racks, ExportError> {
     let width = plugin_width(session, channels);
     let mut failed = None;
-    let racks = Racks::new(session, channels, RENDER_BLOCK, &mut |slot| {
+    let racks = Racks::new(session, channels, channels, RENDER_BLOCK, &mut |slot| {
         if failed.is_some() {
             return None;
         }
