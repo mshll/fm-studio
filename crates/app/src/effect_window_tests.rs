@@ -33,14 +33,11 @@ fn keys(rt: &Runtime<State>) -> Vec<String> {
 }
 
 #[test]
-fn every_built_in_effect_but_the_eq_opens_in_the_effect_frame() {
-    for kind in [Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::Compressor, Kind::Limiter, Kind::NoiseReduction, Kind::Hum] {
+fn every_built_in_effect_opens_in_the_effect_frame() {
+    for kind in [Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::Compressor, Kind::Limiter, Kind::NoiseReduction, Kind::Hum, Kind::Eq] {
         let rt = runtime(Dialog::new(kind));
         assert!(keys(&rt).contains(&"effect-presets".to_string()), "{kind:?}");
     }
-    let rt = runtime(Dialog::new(Kind::Eq));
-    assert!(!keys(&rt).contains(&"effect-presets".to_string()));
-    assert!(keys(&rt).contains(&"band-0".to_string()));
 }
 
 #[test]

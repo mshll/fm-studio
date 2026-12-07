@@ -1,60 +1,13 @@
 use crate::app::State;
-use crate::dialog::{Configure, Dialog, EQ_BANDS, Kind, Param};
-use crate::{effect_window, multi, sheet, theme};
-use fm_studio_engine::{BandKind, Eq};
-use rune::{El, Phase, TextEdit, Tx, col, el, row, text, text_input};
+use crate::dialog::{Configure, Dialog, Param};
+use crate::{effect_window, multi, theme};
+use rune::{El, Phase, TextEdit, Tx, el, row, text, text_input};
 
-const EQ_WIDTH: f32 = 860.0;
-const LABEL_W: f32 = 128.0;
 const SLIDER_W: f32 = 168.0;
 const FIELD_W: f32 = 64.0;
-const EQ_FIELD_W: f32 = 68.0;
 
 pub fn view(s: &State, d: &Dialog) -> El {
-    if d.kind != Kind::Eq {
-        return effect_window::view(s, d);
-    }
-    let panel = col()
-        .key("effect-dialog")
-        .role("dialog")
-        .label(d.kind.name())
-        .w(EQ_WIDTH)
-        .padding(20.0)
-        .gap(16.0)
-        .radius(theme::PANEL_RADIUS)
-        .fill(theme::PANEL)
-        .border(1.0, theme::HAIRLINE)
-        .modal(false, |s: &mut State| s.close_dialog())
-        .child(text(d.kind.name()).font(theme::TITLE).color(theme::INK))
-        .child(eq_grid(d));
-    let footer = if d.configure.is_some() {
-        row()
-            .gap(8.0)
-            .items_center()
-            .child(el().grow(1.0))
-            .child(button("dialog-cancel", "Cancel", |s, _| s.close_dialog()))
-            .child(button("dialog-ok", "OK", |s, _| sheet::confirm_configure(s)).default_button())
-    } else {
-        let previewing = s.fx.previewing || s.fx.rendering_preview;
-        row()
-            .gap(8.0)
-            .items_center()
-            .child(button("dialog-preview", if previewing { "Stop" } else { "Preview" }, |s, _| s.toggle_preview()))
-            .child(el().grow(1.0))
-            .child(button("dialog-cancel", "Cancel", |s, _| s.close_dialog()))
-            .child(button("dialog-apply", "Apply", |s, tx| {
-                s.apply_dialog();
-                s.sync_title(tx);
-            })
-            .default_button())
-    };
-    el().key("effect-scrim")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(theme::SCRIM)
-        .center()
-        .child(panel.child(footer))
+    effect_window::view(s, d)
 }
 
 pub fn button(key: &str, label: &str, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
@@ -80,12 +33,6 @@ pub struct Access {
     pub param: fn(&mut State, usize) -> Option<&mut Param>,
     pub edit: fn(&mut State, usize) -> &mut TextEdit,
     pub changed: fn(&mut State),
-}
-
-impl Access {
-    fn dialog(i: usize) -> Access {
-        Access { key: "", i, param: dialog_param, edit: dialog_edit, changed }
-    }
 }
 
 pub fn changed(s: &mut State) {
@@ -163,70 +110,4 @@ pub fn param_row(a: Access, p: &Param, label_w: f32) -> El {
         .child(slider(a, p))
         .child(field(a, p, FIELD_W))
         .child(text(p.unit).font(theme::NUM).color(theme::INK_DIM))
-}
-
-fn band_names(kind: BandKind, peak: usize) -> (String, String) {
-    let (short, long) = match kind {
-        BandKind::HighPass => ("HP", "High-pass"),
-        BandKind::LowShelf => ("L", "Low shelf"),
-        BandKind::Peak => return (peak.to_string(), format!("Band {peak}")),
-        BandKind::HighShelf => ("H", "High shelf"),
-        BandKind::LowPass => ("LP", "Low-pass"),
-    };
-    (short.into(), long.into())
-}
-
-fn eq_grid(d: &Dialog) -> El {
-    let kinds = Eq::default().bands.map(|b| b.kind);
-    let names: Vec<(String, String)> = kinds.iter().enumerate().map(|(b, k)| band_names(*k, b.saturating_sub(1))).collect();
-    let header = (0..EQ_BANDS).fold(row().gap(8.0).child(el().w(LABEL_W - 8.0)), |r, b| {
-        let on = d.bands_on[b];
-        let check = el()
-            .w(12.0)
-            .h(12.0)
-            .radius(3.0)
-            .border(1.0, theme::INK_DIM)
-            .fill(if on { theme::WAVE } else { theme::LANE });
-        r.child(
-            row()
-                .key(format!("band-{b}"))
-                .role("checkbox")
-                .label(names[b].1.clone())
-                .checked(on)
-                .focusable(true)
-                .w(EQ_FIELD_W)
-                .gap(6.0)
-                .items_center()
-                .child(check)
-                .child(text(names[b].0.clone()).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }))
-                .on_press(move |s: &mut State| {
-                    if let Some(d) = &mut s.dialog {
-                        d.bands_on[b] = !d.bands_on[b];
-                    }
-                    changed(s);
-                }),
-        )
-    });
-    let rows = [("Frequency", "Hz"), ("Gain / slope", "dB"), ("Q", "")].into_iter().enumerate().map(|(k, (label, unit))| {
-        (0..EQ_BANDS).fold(
-            row().gap(8.0).items_center().child(
-                row()
-                    .w(LABEL_W - 8.0)
-                    .gap(4.0)
-                    .child(text(label).font(theme::LABEL).color(theme::INK_DIM))
-                    .child(text(unit).font(theme::NUM).color(theme::INK_DIM)),
-            ),
-            |r, b| match d.params.get(b * 3 + k) {
-                Some(_) if k == 2 && kinds[b].is_pass() => r.child(el().w(EQ_FIELD_W)),
-                Some(p) => r.child(field(Access::dialog(b * 3 + k), p, EQ_FIELD_W)),
-                None => r,
-            },
-        )
-    });
-    let grid = rows.fold(col().gap(8.0).child(header), El::child);
-    let master = EQ_BANDS * 3;
-    match d.params.get(master) {
-        Some(p) => col().gap(16.0).child(grid).child(param_row(Access::dialog(master), p, LABEL_W)),
-        None => grid,
-    }
 }

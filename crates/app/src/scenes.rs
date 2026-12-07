@@ -23,6 +23,8 @@ pub const SCENES: &[Scene] = &[
     ("record", record),
     ("record-resample", record_resample),
     ("effect", effect),
+    ("eq-rack", eq_rack),
+    ("eq-rack-voice", eq_rack_voice),
     ("multitrack", multitrack),
     ("mixing", mixing),
     ("mixing-rack", mixing_rack),
@@ -197,6 +199,53 @@ fn effect(s: &mut State) {
     dialog.params[13].set(3.0);
     dialog.bands_on[7] = false;
     s.dialog = Some(dialog);
+}
+
+fn open_eq_slot(s: &mut State, values: Values) {
+    s.audio = AudioMode::Simulated;
+    let mut session = show();
+    session.tracks[0].name = "Voice Over".into();
+    let target = RackTarget::Track(0);
+    let Some(id) = session.insert_slot(target, 0, values, None) else { return };
+    s.multi.set_session(session, None);
+    s.set_mode(Mode::Multitrack);
+    crate::multi::edit_effect(s, target, id);
+}
+
+fn eq_rack(s: &mut State) {
+    open_eq_slot(s, Values::of(Kind::Eq));
+}
+
+fn eq_rack_voice(s: &mut State) {
+    let mut values = tuned(
+        Kind::Eq,
+        &[
+            (0, 60.0),
+            (1, 24.0),
+            (3, 100.0),
+            (4, 4.0),
+            (6, 160.0),
+            (7, -2.0),
+            (8, 1.4),
+            (9, 420.0),
+            (10, -4.5),
+            (12, 1_500.0),
+            (13, 1.5),
+            (15, 4_000.0),
+            (16, 3.0),
+            (17, 1.2),
+            (18, 9_000.0),
+            (19, 2.0),
+            (21, 6_000.0),
+            (22, 3.0),
+            (24, 15_000.0),
+            (25, 12.0),
+            (27, -0.7),
+        ],
+    );
+    values.bands_on[0] = true;
+    values.bands_on[8] = true;
+    open_eq_slot(s, values);
 }
 
 fn clip(source: &Arc<Peaks>, at: f32, fade_in: f32, fade_out: f32) -> Clip {

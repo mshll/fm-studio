@@ -201,6 +201,19 @@ impl Live for Eq {
 }
 
 impl Eq {
+    pub fn response_db(&self, rate: u32, freqs: &[f32]) -> Vec<f32> {
+        let mut db = vec![self.gain_db; freqs.len()];
+        let mut filters = [Biquad::identity(); MAX_SECTIONS];
+        for band in self.bands.iter().filter(|b| b.enabled) {
+            let used = band.tune(rate, &mut filters);
+            for (d, freq) in db.iter_mut().zip(freqs) {
+                let gain: f64 = filters[..used].iter().map(|f| f.gain_at(rate, *freq)).product();
+                *d += (20.0 * gain.max(1e-12).log10()) as f32;
+            }
+        }
+        db
+    }
+
     fn settle(&mut self) {
         let fade = self.fade;
         for (band, lane) in self.bands.iter().zip(&mut self.lanes) {
