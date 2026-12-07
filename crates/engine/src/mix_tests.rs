@@ -446,22 +446,45 @@ fn a_pre_fader_send_ignores_the_track_fader_and_pan() {
 }
 
 #[test]
-fn a_post_fader_send_follows_the_track_fader_and_pan() {
+fn a_post_fader_send_follows_the_track_fader_but_not_its_pan() {
     let mut track = flat(0.5);
     track.gain = 0.5;
     track.pan = -1.0;
     track.sends.push(send(0.5, false));
 
-    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 1), vec![0.25 + 0.125, 0.0]);
+    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 1), vec![0.25 + 0.125, 0.125]);
 }
 
 #[test]
-fn a_muted_track_feeds_no_send() {
+fn a_muted_track_keeps_feeding_its_pre_fader_send() {
     let mut track = flat(0.5);
     track.mute = true;
     track.sends.push(send(1.0, true));
 
+    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 2), vec![0.5; 4]);
+}
+
+#[test]
+fn a_muted_track_feeds_no_post_fader_send() {
+    let mut track = flat(0.5);
+    track.mute = true;
+    track.sends.push(send(1.0, false));
+
     assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 2), vec![0.0; 4]);
+}
+
+#[test]
+fn a_track_silenced_by_another_solo_keeps_only_its_pre_fader_send() {
+    let mut music = flat(0.5);
+    music.sends.push(send(1.0, true));
+    music.sends.push(crate::BusSend { bus: 1, ..send(1.0, false) });
+    let mut voice = flat(0.0);
+    voice.solo = true;
+    let mut session = routed(music, crate::Bus::new("Pre"));
+    session.buses.push(crate::Bus::new("Post"));
+    session.tracks.push(voice);
+
+    assert_eq!(mixed(&session, 1), vec![0.5, 0.5]);
 }
 
 #[test]
