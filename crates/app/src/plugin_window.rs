@@ -2,28 +2,27 @@ use crate::app::State;
 use crate::icons::{self, Glyph};
 use crate::multi;
 use crate::plugins::{self, Status};
+use crate::preset_bar::{self, Actions, Bar, CONTROL_H};
 use crate::presets;
 use crate::theme;
 use fm_studio_engine::{EditorParent, PluginControl, PluginInfo, RackTarget};
 use rune::raw_window_handle::RawWindowHandle;
 use rune::{
-    AppHandle, Chrome, ColorScheme, Cx, El, Key, KeyEvent, MessageButton, MessageDialog, MessageResult, PopupItem, PopupMenu, SharedWindowSpec, TextEdit,
-    Tx, WindowHandle, WindowOptions, WindowPlacement, canvas, col, el, row, text, text_input,
+    AppHandle, Chrome, ColorScheme, Cx, El, KeyEvent, PopupItem, PopupMenu, SharedWindowSpec, TextEdit, Tx, WindowHandle, WindowOptions, WindowPlacement,
+    canvas, col, el, row, text,
 };
 use std::cell::OnceCell;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 pub const HEADER_H: f32 = 36.0;
+pub const FOOTER_H: f32 = 40.0;
+const CHROME_H: f32 = HEADER_H + FOOTER_H;
 const MIN_W: f32 = 360.0;
-const CONTROL_H: f32 = 28.0;
 const KEY: &str = "plugin-";
-const NAME_FIELD: &str = "plugin-preset-name";
-const PRESETS: &str = "plugin-presets";
 const FACTORY: &str = "factory:";
 const USER: &str = "user:";
-const DELETE: &str = "delete:";
-const SAVE: &str = "save";
+const PLACEHOLDER: &str = "Presets";
 
 thread_local! {
     static APP: OnceCell<AppHandle<State>> = const { OnceCell::new() };
@@ -53,6 +52,7 @@ struct Window {
     editor: Option<(i32, i32)>,
     resizable: bool,
     naming: Option<TextEdit>,
+    preset: Option<(String, Option<PathBuf>)>,
 }
 
 impl Windows {
@@ -86,7 +86,7 @@ pub fn open(s: &mut State, slot: u64, title: String, report: bool) {
         return;
     }
     let shared = s.shared.clone();
-    let spec = SharedWindowSpec::new(format!("{KEY}{slot}"), title, (MIN_W, HEADER_H), view)
+    let spec = SharedWindowSpec::new(format!("{KEY}{slot}"), title, (MIN_W, CHROME_H), view)
         .options(WindowOptions { visible: cfg!(not(target_os = "windows")), ..WindowOptions::default() })
         .chrome(Chrome { full_size_content: false, ..Chrome::DEFAULT })
         .color_scheme(ColorScheme::Dark)
@@ -96,7 +96,19 @@ pub fn open(s: &mut State, slot: u64, title: String, report: bool) {
         .on_placement(on_placement);
     let handle = APP.with(|cell| cell.get().map(|app| app.open_shared_window(spec)));
     let generation = s.multi.generation();
-    s.plugin_windows.open.push(Window { slot, generation, handle, attached: false, hosting: false, report, scale: 1.0, editor: None, resizable: false, naming: None });
+    s.plugin_windows.open.push(Window {
+        slot,
+        generation,
+        handle,
+        attached: false,
+        hosting: false,
+        report,
+        scale: 1.0,
+        editor: None,
+        resizable: false,
+        naming: None,
+        preset: None,
+    });
 }
 
 pub fn poll(s: &mut State) -> bool {
@@ -228,15 +240,15 @@ fn physical(logical: f32, scale: f64) -> i32 {
 
 fn size(w: &Window) -> (f32, f32) {
     match w.editor {
-        Some((width, height)) => (((f64::from(width) / w.scale) as f32).max(MIN_W), HEADER_H + (f64::from(height) / w.scale) as f32),
-        None => (MIN_W, HEADER_H),
+        Some((width, height)) => (((f64::from(width) / w.scale) as f32).max(MIN_W), CHROME_H + (f64::from(height) / w.scale) as f32),
+        None => (MIN_W, CHROME_H),
     }
 }
 
 fn fit(w: &Window, handle: &WindowHandle) {
     let size = size(w);
     if w.resizable {
-        handle.set_size_limits(Some((MIN_W, HEADER_H)), None);
+        handle.set_size_limits(Some((MIN_W, CHROME_H)), None);
     } else {
         handle.set_size_limits(Some(size), Some(size));
     }
@@ -265,7 +277,7 @@ fn on_placement(s: &mut State, placement: WindowPlacement, tx: &mut Tx) -> bool 
     let Some(w) = s.plugin_windows.get_mut(slot) else { return false };
     w.scale = placement.scale;
     let (width, height) = placement.content_size;
-    let offered = (width as i32, height as i32 - physical(HEADER_H, placement.scale));
+    let offered = (width as i32, height as i32 - physical(CHROME_H, placement.scale));
     if !w.resizable || placement.minimized || offered.0 <= 0 || offered.1 <= 0 || w.editor == Some(offered) {
         return false;
     }
@@ -283,23 +295,54 @@ fn on_placement(s: &mut State, placement: WindowPlacement, tx: &mut Tx) -> bool 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let page = col().w_full().h_full().fill(theme::GROUND);
     let Some(slot) = cx.window_key().and_then(slot_of) else { return page };
-    let Some(x) = s.multi.session().and_then(|x| x.slots().find(|(_, x)| x.id == slot).map(|(_, x)| x.clone())) else { return page };
+    let Some(session) = s.multi.session() else { return page };
+    let Some((target, x)) = session.slots().find(|(_, x)| x.id == slot) else { return page };
     let Some(plugin) = x.plugin.as_ref() else { return page };
-    page.child(header(&plugin.info.name, !x.bypass, slot, s.plugin_windows.get(slot).and_then(|w| w.naming.as_ref())))
+    let index = session.rack(target).and_then(|r| r.slots.iter().position(|x| x.id == slot)).unwrap_or_default();
+    let place = format!("{} · Slot {}", multi::target_name(session, target), index + 1);
+    page.child(header(s, slot))
+        .child(el().w_full().grow(1.0))
+        .child(footer(&plugin.info.name, !x.bypass, slot, place))
 }
 
-pub fn header(name: &str, on: bool, slot: u64, naming: Option<&TextEdit>) -> El {
-    let bar = row().key("plugin-header").w_full().h(HEADER_H - 1.0).px(6.0).gap(6.0).items_center().child(power(name, on, slot));
-    let bar = match naming {
-        Some(edit) => bar
-            .child(name_field(edit, slot))
-            .child(button("plugin-preset-save", "Save", !edit.text.trim().is_empty(), move |s, _| save(s, slot)))
-            .child(button("plugin-preset-cancel", "Cancel", true, move |s, _| stop_naming(s, slot))),
-        None => bar
-            .child(el().grow(1.0).min_w(0.0).child(text(name.to_string()).font(theme::TITLE).color(theme::INK).truncate()))
-            .child(button(PRESETS, "Presets", true, move |s, tx| show_presets(s, slot, tx))),
+fn header(s: &State, slot: u64) -> El {
+    let w = s.plugin_windows.get(slot);
+    let preset = w.and_then(|w| w.preset.as_ref());
+    let bar = Bar {
+        prefix: KEY,
+        current: preset.map_or(PLACEHOLDER, |(name, _)| name.as_str()),
+        placeholder: preset.is_none(),
+        naming: w.and_then(|w| w.naming.as_ref()),
+        can_save: s.data_dir.is_some(),
+        can_delete: preset.is_some_and(|(_, path)| path.is_some()),
     };
+    let actions = Actions {
+        owner: slot,
+        menu: show_presets,
+        name: |s, slot, tx| {
+            start_naming(s, slot);
+            tx.focus_when_shown(preset_bar::name_key(KEY), true);
+        },
+        delete: |s, slot| delete_current(s, slot, preset_bar::confirm),
+        edit: naming,
+        save,
+        cancel: stop_naming,
+    };
+    let bar = row().key("plugin-header").w_full().h(HEADER_H - 1.0).px(6.0).items_center().child(preset_bar::view(bar, actions));
     col().w_full().child(bar).child(el().w_full().h(1.0).fill(theme::HAIRLINE))
+}
+
+fn footer(name: &str, on: bool, slot: u64, place: String) -> El {
+    let bar = row()
+        .key("plugin-footer")
+        .w_full()
+        .h(FOOTER_H - 1.0)
+        .px(6.0)
+        .gap(6.0)
+        .items_center()
+        .child(power(name, on, slot))
+        .child(text(place).font(theme::LABEL).color(theme::INK_DIM).truncate());
+    col().w_full().child(el().w_full().h(1.0).fill(theme::HAIRLINE)).child(bar)
 }
 
 fn power(name: &str, on: bool, slot: u64) -> El {
@@ -325,37 +368,6 @@ pub fn toggle(s: &mut State, slot: u64) {
     }
 }
 
-fn button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let b = el().key(key).role("button").label(label).h(CONTROL_H).px(10.0).items_center().radius(theme::RADIUS).fill(theme::CONTROL);
-    if !enabled {
-        return b.disabled(true).child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DIM));
-    }
-    b.focusable(true)
-        .keyboard_focus_only()
-        .hover_fill(theme::CONTROL_HOVER)
-        .press_fill(theme::CONTROL_PRESS)
-        .on_press_tx(on)
-        .child(text(label.to_string()).font(theme::LABEL).color(theme::INK))
-}
-
-fn name_field(edit: &TextEdit, slot: u64) -> El {
-    let field = text_input(edit, theme::BODY)
-        .key(NAME_FIELD)
-        .single_line()
-        .w_full()
-        .placeholder("Preset name", theme::INK_DIM)
-        .on_edit(move |s: &mut State| naming(s, slot))
-        .on_submit(move |s: &mut State, _: &mut Tx| save(s, slot))
-        .on_input_key(move |s: &mut State, e: &KeyEvent, _: &mut Tx| {
-            let escape = e.key == Key::Escape;
-            if escape {
-                stop_naming(s, slot);
-            }
-            escape
-        });
-    el().grow(1.0).min_w(0.0).h(CONTROL_H).px(8.0).items_center().radius(theme::RADIUS).fill(theme::CONTROL).clip_rounded(theme::RADIUS).child(field)
-}
-
 fn naming(s: &mut State, slot: u64) -> &mut TextEdit {
     match s.plugin_windows.open.iter_mut().find(|w| w.slot == slot).and_then(|w| w.naming.as_mut()) {
         Some(edit) => edit,
@@ -365,7 +377,8 @@ fn naming(s: &mut State, slot: u64) -> &mut TextEdit {
 
 pub fn start_naming(s: &mut State, slot: u64) {
     if let Some(w) = s.plugin_windows.get_mut(slot) {
-        w.naming = Some(TextEdit::new(""));
+        let name = w.preset.as_ref().filter(|(_, path)| path.is_some()).map(|(name, _)| name.clone()).unwrap_or_default();
+        w.naming = Some(TextEdit::new(name));
     }
 }
 
@@ -381,40 +394,39 @@ fn user_folder(s: &State, info: &PluginInfo) -> Option<PathBuf> {
 
 fn show_presets(s: &mut State, slot: u64, tx: &mut Tx) {
     let Some(menu) = menu(s, slot) else { return };
-    tx.popup_menu(menu, PRESETS, move |s: &mut State, picked, tx| {
+    tx.popup_menu(menu, preset_bar::menu_key(KEY), move |s: &mut State, picked, _| {
         if let Some(id) = picked {
-            pick(s, slot, id, tx);
+            pick(s, slot, id);
         }
     });
 }
 
 pub fn menu(s: &mut State, slot: u64) -> Option<PopupMenu> {
     let info = control(s, slot)?.info().clone();
-    let folder = user_folder(s, &info);
     let factory = control(s, slot)?.factory_presets();
-    let user = folder.as_deref().map(|f| presets::list(f, info.format().preset_extension())).unwrap_or_default();
-    let separated = factory.is_empty();
+    let user = user_folder(s, &info).map(|f| presets::list(&f, info.format().preset_extension())).unwrap_or_default();
+    let separated = factory.is_empty() || user.is_empty();
     let menu = PopupMenu::new().items(factory.into_iter().enumerate().map(|(i, name)| PopupItem::new(format!("{FACTORY}{i}"), name)));
     let menu = if separated { menu } else { menu.separator() };
-    let menu = menu.items(user.iter().map(|p| PopupItem::new(format!("{USER}{}", p.path.display()), p.name.clone())));
-    let menu = if user.is_empty() { menu } else { menu.separator() };
-    let menu = menu.item(PopupItem::new(SAVE, "Save Preset…").enabled(folder.is_some()));
-    let deletes = user.iter().map(|p| PopupItem::new(format!("{DELETE}{}", p.path.display()), p.name.clone()));
-    Some(if user.is_empty() { menu } else { menu.submenu("Delete Preset", PopupMenu::new().items(deletes)) })
+    Some(menu.items(user.into_iter().map(|p| PopupItem::new(format!("{USER}{}", p.path.display()), p.name))))
 }
 
-pub fn pick(s: &mut State, slot: u64, id: &str, tx: &mut Tx) {
-    if id == SAVE {
-        start_naming(s, slot);
-        tx.focus_when_shown(NAME_FIELD, true);
-    } else if let Some(index) = id.strip_prefix(FACTORY).and_then(|i| i.parse().ok()) {
+fn shown(s: &mut State, slot: u64, preset: Option<(String, Option<PathBuf>)>) {
+    if let Some(w) = s.plugin_windows.get_mut(slot) {
+        w.preset = preset;
+    }
+}
+
+pub fn pick(s: &mut State, slot: u64, id: &str) {
+    if let Some(index) = id.strip_prefix(FACTORY).and_then(|i| i.parse::<usize>().ok()) {
         let Some(control) = control(s, slot) else { return };
+        let preset = control.factory_presets().get(index).cloned();
         let (name, loaded) = (control.info().name.clone(), control.load_factory_preset(index));
-        report(s, &name, loaded);
+        if report(s, &name, loaded) {
+            shown(s, slot, preset.map(|p| (p, None)));
+        }
     } else if let Some(preset) = id.strip_prefix(USER) {
         load(s, slot, Path::new(preset));
-    } else if let Some(preset) = id.strip_prefix(DELETE) {
-        delete(s, slot, Path::new(preset), confirm);
     }
 }
 
@@ -437,24 +449,32 @@ fn load(s: &mut State, slot: u64, preset: &Path) {
     };
     let Some(control) = control(s, slot) else { return };
     let loaded = control.load_preset(&bytes);
-    report(s, &info.name, loaded);
+    if report(s, &info.name, loaded) {
+        shown(s, slot, Some((stem(preset), Some(preset.to_path_buf()))));
+    }
 }
 
-fn confirm(question: String, action: &str) -> bool {
-    let answer = MessageDialog::warning(question).button(MessageButton::destructive(action)).button(MessageButton::cancel("Cancel")).try_show();
-    answer == MessageResult::Clicked(0)
+fn stem(path: &Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+pub fn delete_current(s: &mut State, slot: u64, confirm: impl FnOnce(String, &str) -> bool) {
+    let Some(path) = s.plugin_windows.get(slot).and_then(|w| w.preset.as_ref()?.1.clone()) else { return };
+    delete(s, slot, &path, confirm);
 }
 
 pub fn delete(s: &mut State, slot: u64, preset: &Path, confirm: impl FnOnce(String, &str) -> bool) {
     let Some(info) = control(s, slot).map(|c| c.info().clone()) else { return };
-    let name = preset.file_stem().unwrap_or_default().to_string_lossy();
-    if confirm(format!("Delete {name}?"), "Delete") {
-        report(s, &info.name, std::fs::remove_file(preset));
+    if !confirm(format!("Delete {}?", stem(preset)), "Delete") || !report(s, &info.name, std::fs::remove_file(preset)) {
+        return;
+    }
+    if let Some(w) = s.plugin_windows.get_mut(slot).filter(|w| w.preset.as_ref().and_then(|(_, p)| p.as_deref()) == Some(preset)) {
+        w.preset = None;
     }
 }
 
 fn save(s: &mut State, slot: u64) {
-    save_as(s, slot, confirm);
+    save_as(s, slot, preset_bar::confirm);
 }
 
 pub fn save_as(s: &mut State, slot: u64, confirm: impl FnOnce(String, &str) -> bool) {
@@ -470,8 +490,14 @@ pub fn save_as(s: &mut State, slot: u64, confirm: impl FnOnce(String, &str) -> b
     }
     let Some(control) = control(s, slot) else { return };
     let saved = control.save_preset().map_err(|e| e.to_string()).and_then(|bytes| presets::save(&folder, &name, extension, &bytes).map_err(|e| e.to_string()));
-    if report(s, &info.name, saved.map(drop)) {
-        stop_naming(s, slot);
+    match saved {
+        Ok(path) => {
+            shown(s, slot, Some((stem(&path), Some(path))));
+            stop_naming(s, slot);
+        }
+        Err(e) => {
+            report::<String>(s, &info.name, Err(e));
+        }
     }
 }
 

@@ -2,7 +2,7 @@ use super::*;
 use crate::app::AudioMode;
 use crate::test_plugin;
 use fm_studio_engine::scan_bundle;
-use rune::Mods;
+use rune::{Key, Mods};
 
 const NAME: &str = "FM Studio Test Filter";
 
@@ -97,13 +97,16 @@ fn another_session_closes_the_windows_even_when_its_slot_ids_repeat() {
 }
 
 #[test]
-fn without_a_data_folder_user_presets_cannot_be_saved() {
+fn without_a_data_folder_a_preset_is_not_saved() {
     let (mut s, slot) = loaded("no-data");
     s.data_dir = None;
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    start_naming(&mut s, slot);
+    naming(&mut s, slot).text = "Warm".into();
 
-    let menu = menu(&mut s, slot).expect("a menu");
+    save_as(&mut s, slot, |_, _| panic!("nothing to replace"));
 
-    assert_eq!(menu.find(SAVE).map(PopupItem::is_enabled), Some(false));
+    assert_eq!(s.plugin_windows.get(slot).and_then(|w| w.preset.clone()), None);
 }
 
 #[test]
@@ -118,10 +121,43 @@ fn the_menu_lists_user_presets_of_this_format_to_load_and_delete() {
 
     let menu = menu(&mut s, slot).expect("a menu");
 
-    assert_eq!(menu.find(SAVE).map(PopupItem::is_enabled), Some(true));
     assert_eq!(menu.find(&format!("user:{}", warm.display())).map(PopupItem::title), Some("Warm"));
-    assert!(menu.find(&format!("delete:{}", warm.display())).is_some());
     assert!(menu.find(&format!("user:{}", other.display())).is_none());
+}
+
+#[test]
+fn a_loaded_user_preset_is_shown_and_delete_removes_it() {
+    let (mut s, slot) = loaded("shown");
+    let data = temp("shown-data");
+    s.data_dir = Some(data.clone());
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    let ext = extension(&mut s, slot);
+    let file = presets::folder(&data, NAME).join(format!("Warm.{ext}"));
+    std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+    std::fs::write(&file, control(&mut s, slot).expect("live").save_preset().expect("preset bytes")).expect("write");
+
+    pick(&mut s, slot, &format!("{USER}{}", file.display()));
+    assert_eq!(s.plugin_windows.get(slot).and_then(|w| w.preset.clone()), Some(("Warm".into(), Some(file.clone()))));
+    delete_current(&mut s, slot, |question, _| {
+        assert_eq!(question, "Delete Warm?");
+        true
+    });
+
+    assert!(!file.exists());
+    assert_eq!(s.plugin_windows.get(slot).and_then(|w| w.preset.clone()), None);
+}
+
+#[test]
+fn a_saved_preset_is_shown() {
+    let (mut s, slot) = loaded("shown-save");
+    s.data_dir = Some(temp("shown-save-data"));
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    start_naming(&mut s, slot);
+    naming(&mut s, slot).text = "Warm".into();
+
+    save_as(&mut s, slot, |_, _| true);
+
+    assert_eq!(s.plugin_windows.get(slot).and_then(|w| w.preset.as_ref()).map(|(name, _)| name.as_str()), Some("Warm"));
 }
 
 #[test]
@@ -223,7 +259,7 @@ fn app_shortcuts_work_while_the_plugin_window_has_focus() {
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     toggle(&mut s, slot);
     let undo = KeyEvent { key: Key::Command('z'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } };
-    let mut rt = rune::Runtime::new(s, view, (MIN_W, HEADER_H), rune::Env::new(true, 1.0));
+    let mut rt = rune::Runtime::new(s, view, (MIN_W, CHROME_H), rune::Env::new(true, 1.0));
 
     let mut handled = false;
     rt.update(|s, tx| handled = on_key(s, &undo, tx));
@@ -240,7 +276,7 @@ fn keys_stay_with_the_preset_name_field_while_it_has_focus() {
     start_naming(&mut s, slot);
     naming(&mut s, slot).focused = true;
     let undo = KeyEvent { key: Key::Command('z'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } };
-    let mut rt = rune::Runtime::new(s, view, (MIN_W, HEADER_H), rune::Env::new(true, 1.0));
+    let mut rt = rune::Runtime::new(s, view, (MIN_W, CHROME_H), rune::Env::new(true, 1.0));
 
     let mut handled = true;
     rt.update(|s, tx| handled = on_key(s, &undo, tx));
