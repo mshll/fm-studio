@@ -742,3 +742,70 @@ fn rack_slots_import_as_effects_or_placeholders() {
     let kept = session.rack(RackTarget::Bus(0)).unwrap().slots[0].imported.clone().unwrap();
     assert_eq!((kept.preset.as_str(), kept.component.starts_with("<component")), ("Vocal", true));
 }
+
+fn describe(slot: &crate::Slot) -> String {
+    let on = if slot.bypass { "off" } else { "on" };
+    let Some(kept) = &slot.imported else {
+        let s = &slot.settings;
+        if s.kind != crate::EffectKind::Eq {
+            return format!("{} [{on}] {:?}", s.kind.name(), s.values);
+        }
+        let eq = s.eq();
+        let bands = eq.bands.iter().map(|b| {
+            let shape = if b.kind.is_pass() { format!("{} dB/oct", b.slope) } else { format!("{:+.2} dB Q {:.2}", b.gain_db, b.q) };
+            format!("\n      {:?} {:.1} Hz {shape}{}", b.kind, b.freq, if b.enabled { "" } else { " (off)" })
+        });
+        return format!("{} [{on}] master {:+.2} dB{}", s.kind.name(), eq.gain_db, bands.collect::<String>());
+    };
+    let doc = roxmltree::Document::parse(&kept.component).unwrap();
+    let component = doc.root_element();
+    let params: Vec<String> = component
+        .children()
+        .filter(|p| p.has_tag_name("parameter"))
+        .map(|p| format!("{}={}", p.attribute("index").unwrap_or("?"), p.attribute("parameterValue").unwrap_or("?")))
+        .collect();
+    let mut out = format!("{} \"{}\" [{on}] placeholder, {} bytes of XML", kept.name, kept.preset, kept.component.len());
+    if !params.is_empty() {
+        out += &format!("\n      params {}", params.join(" "));
+    }
+    if let Some(sections) = crate::sesx_effects::dynamics_sections(component) {
+        for (name, s) in ["gate", "compressor", "expander", "limiter"].iter().zip(sections) {
+            out += &format!("\n      {name} {} {:?}", if s.on { "on" } else { "off" }, s.values);
+        }
+        return out;
+    }
+    let data = component.children().find(|n| n.has_tag_name("presetChunkData")).and_then(|n| n.text());
+    if let Some(bytes) = data.and_then(|d| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, d.trim()).ok()) {
+        let head: String = bytes.iter().take(16).map(|b| format!("{b:02x}")).collect();
+        let words = bytes.get(12..).unwrap_or_default().as_chunks::<4>().0.iter().take(24);
+        let floats: Vec<String> = words.map(|c| format!("{:.4}", f32::from_le_bytes(*c))).collect();
+        out += &format!("\n      chunk {} bytes, head {head}\n      f32 from byte 12: {}", bytes.len(), floats.join(" "));
+    }
+    out
+}
+
+#[test]
+fn the_session_named_in_fm_studio_sesx_prints_its_mapping() {
+    let Some(path) = std::env::var_os("FM_STUDIO_SESX") else { return };
+    let imported = import_sesx(Path::new(&path)).unwrap();
+    let s = &imported.session;
+    let rack = |target| s.rack(target).map_or_else(String::new, |r| r.slots.iter().map(|x| format!("\n    {}", describe(x))).collect());
+    for (i, t) in s.tracks.iter().enumerate() {
+        let db = crate::gain_to_db(t.gain);
+        let (pan, mute, solo, output, clips) = (t.pan, t.mute, t.solo, t.output, t.clips.len());
+        println!("track {i} \"{}\": {db:+.2} dB, pan {pan:+.2}, mute {mute}, solo {solo}, output {output:?}, {clips} clips", t.name);
+        for send in &t.sends {
+            let bus = &s.buses[send.bus].name;
+            println!("  send to \"{bus}\": {:+.2} dB, pan {:+.2}, pre-fader {}", crate::gain_to_db(send.level), send.pan, send.pre_fader);
+        }
+        println!("  rack:{}", rack(RackTarget::Track(i)));
+    }
+    for (i, b) in s.buses.iter().enumerate() {
+        println!("bus {i} \"{}\": {:+.2} dB, pan {:+.2}, mute {}", b.name, crate::gain_to_db(b.gain), b.pan, b.mute);
+        println!("  rack:{}", rack(RackTarget::Bus(i)));
+    }
+    println!("master: {:+.2} dB\n  rack:{}", crate::gain_to_db(s.master), rack(RackTarget::Master));
+    for note in &imported.notes {
+        println!("note: {note}");
+    }
+}
