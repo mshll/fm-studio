@@ -364,3 +364,11 @@ fn hard_limiter_controls_follow_audition_scales() {
 
     assert_close(&mapped(&entry).0.values, &[-10.0, 20.0, 12.5, 200.0]);
 }
+
+#[test]
+fn a_wide_boost_q_past_our_range_is_reported() {
+    let entry = parsed(&eq_xml(&[(13, 0.1 / Q_SCALE), (14, gain(12.0))]));
+    let (settings, unmapped) = mapped(&entry);
+    assert_eq!(settings.eq().bands[4].q, 0.1);
+    assert!(matches!(unmapped, [Unmapped::Clamped { setting: "band 3 Q", used, .. }] if *used == 0.1), "{unmapped:?}");
+}

@@ -25,6 +25,10 @@ pub enum ImportNote {
     Clamped { effect: String, setting: String, place: String, value: f32, used: f32, unit: String },
 }
 
+fn amount(v: f32) -> String {
+    if v.abs() < 1.0 { format!("{v:.2}") } else { format!("{v:.1}") }
+}
+
 impl fmt::Display for ImportNote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -53,7 +57,8 @@ impl fmt::Display for ImportNote {
                 decoded.as_ref().map_or(Ok(()), |d| write!(f, " (Audition settings: {d})"))
             }
             ImportNote::Clamped { effect, setting, place, value, used, unit } => {
-                write!(f, "{effect} {setting} on {place} set to {used:.1}{unit}: Audition's {value:.1}{unit} is past FM Studio's range")
+                let (used, value) = (amount(*used), amount(*value));
+                write!(f, "{effect} {setting} on {place} set to {used}{unit}: Audition's {value}{unit} is past FM Studio's range")
             }
         }
     }
