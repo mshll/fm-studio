@@ -919,6 +919,21 @@ fn a_multiband_on_the_master_rack_imports_as_our_multiband_without_notes() {
 }
 
 #[test]
+fn a_mastering_on_the_master_rack_imports_as_our_mastering_without_notes() {
+    use crate::sesx_effects::tests::{FHD_MASTERING, FHD_MASTERING_SETTINGS, mastering_xml};
+    let dir = Dir::new("mastering");
+    let mut s = S::new(vec![T::new(10001, "Voice Over")], vec![]);
+    s.master_effects = rack(true, &[&mastering_xml(&FHD_MASTERING)]);
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    assert!(imported.notes.is_empty(), "{:?}", imported.notes);
+    let slot = &imported.session.rack(RackTarget::Master).unwrap().slots[0];
+    assert_eq!((slot.settings.kind, slot.imported.is_none(), slot.bypass), (crate::EffectKind::Mastering, true, false));
+    assert_eq!((slot.settings.values.as_slice(), slot.settings.choice), (&FHD_MASTERING_SETTINGS[..], 1));
+}
+
+#[test]
 fn a_studio_reverb_slot_on_a_bus_imports_as_our_reverb_without_notes() {
     use crate::sesx_effects::tests::{GREAT_HALL, delay_xml, reverb_xml};
     let dir = Dir::new("reverb");

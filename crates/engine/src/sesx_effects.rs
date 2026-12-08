@@ -1,4 +1,4 @@
-use crate::{EQ_BANDS, EffectKind, EffectSettings, ImportedEffect, MAX_DELAY_MS, MAX_SLOPE};
+use crate::{EQ_BANDS, EffectKind, ExciterMode, EffectSettings, ImportedEffect, MAX_DELAY_MS, MAX_SLOPE};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use roxmltree::Node;
@@ -11,6 +11,7 @@ const DELAY: &str = "5e85f068-b39d-4c63-9912-2030f6f0041e";
 const MULTIBAND: &str = "3981e750-c8ae-40a2-889f-41a01c7efa03";
 const DEESSER: &str = "ffbe710f-cd69-4139-ad26-65603616d9d4";
 const STUDIO_REVERB: &str = "7ea99d31-ca8f-454f-acd7-81a258efb336";
+const MASTERING: &str = "094e8ed0-1fcc-4bec-ac4a-b358c4ce1f27";
 const BAND_GAIN_DB: f32 = 96.0;
 const MASTER_GAIN_DB: (f32, f32) = (-96.0, 48.0);
 const Q_SCALE: f32 = 10_000.0;
@@ -110,6 +111,25 @@ const DEESSER_CONTROLS: [Control; 3] = [
     Control { name: "DeEsser bandwidth", unit: " Hz", min: 100.0, max: 7_500.0 },
 ];
 
+const MASTERING_FIELDS: u32 = 18;
+const MASTERING_LEN: usize = 79;
+const MASTERING_CONTROLS: [Control; 14] = [
+    Control { name: "Mastering low shelf frequency", unit: " Hz", min: 20.0, max: 20_000.0 },
+    Control { name: "Mastering low shelf gain", unit: " dB", min: -30.0, max: 15.0 },
+    Control { name: "Mastering low shelf Q", unit: "", min: 0.2, max: 12.0 },
+    Control { name: "Mastering peak frequency", unit: " Hz", min: 20.0, max: 20_000.0 },
+    Control { name: "Mastering peak gain", unit: " dB", min: -30.0, max: 15.0 },
+    Control { name: "Mastering peak Q", unit: "", min: 0.2, max: 12.0 },
+    Control { name: "Mastering high shelf frequency", unit: " Hz", min: 20.0, max: 20_000.0 },
+    Control { name: "Mastering high shelf gain", unit: " dB", min: -30.0, max: 15.0 },
+    Control { name: "Mastering high shelf Q", unit: "", min: 0.2, max: 12.0 },
+    Control { name: "Mastering reverb amount", unit: "%", min: 0.0, max: 100.0 },
+    Control { name: "Mastering exciter amount", unit: "%", min: 0.0, max: 100.0 },
+    Control { name: "Mastering widener", unit: "%", min: -100.0, max: 100.0 },
+    Control { name: "Mastering loudness maximizer amount", unit: "%", min: 0.0, max: 100.0 },
+    Control { name: "Mastering output gain", unit: " dB", min: -30.0, max: 15.0 },
+];
+
 struct Control {
     name: &'static str,
     unit: &'static str,
@@ -149,6 +169,7 @@ pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
         MULTIBAND => multiband(component),
         DEESSER => deesser(component),
         STUDIO_REVERB => reverb(component),
+        MASTERING => mastering(component),
         _ => None,
     };
     let effect = mapped.unwrap_or_else(|| SlotImport::Kept {
@@ -361,6 +382,32 @@ fn deesser(component: Node) -> Option<SlotImport> {
     settings.values.push(f32::from(u8::from(only >= 0.5)));
     settings.choice = usize::from(mode >= 0.5);
     Some(SlotImport::Mapped { settings, unmapped })
+}
+
+fn mastering(component: Node) -> Option<SlotImport> {
+    let bytes = STANDARD.decode(child_text(component, "presetChunkData")?.trim()).ok()?;
+    (bytes.len() == MASTERING_LEN).then_some(())?;
+    let mut chunk = Chunk { bytes: &bytes, at: 0 };
+    (chunk.take::<8>()?[2..] == *b"nafetS").then_some(())?;
+    (chunk.take().map(u32::from_le_bytes)? == MASTERING_FIELDS).then_some(())?;
+    chunk.take::<4>()?;
+    let mut settings = EffectSettings::of(EffectKind::Mastering);
+    let mut unmapped = Vec::new();
+    settings.values.clear();
+    for (band, controls) in MASTERING_CONTROLS[..9].chunks(3).enumerate() {
+        let values = [chunk.float()?, chunk.float()?, chunk.float()?];
+        let on = chunk.take::<1>()?[0] != 0;
+        let mut notes = Vec::new();
+        settings.values.extend(within(&values, controls, &mut notes));
+        if on {
+            unmapped.append(&mut notes);
+        }
+        settings.bands_on[band] = on;
+    }
+    let [reverb, widener, exciter, maximizer, output] = [chunk.float()?, chunk.float()?, chunk.float()?, chunk.float()?, chunk.float()?];
+    settings.values.extend(within(&[reverb, exciter, widener, maximizer, output], &MASTERING_CONTROLS[9..], &mut unmapped));
+    settings.choice = usize::from(chunk.take::<1>()?[0]);
+    (settings.choice < ExciterMode::ALL.len()).then_some(SlotImport::Mapped { settings, unmapped })
 }
 
 fn reverb(component: Node) -> Option<SlotImport> {
