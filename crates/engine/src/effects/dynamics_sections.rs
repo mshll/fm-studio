@@ -1,0 +1,428 @@
+use super::dynamics::{coefficient, lookahead_frames};
+use super::{Effect, Live, Planar, settle};
+use crate::{EffectSettings, db_to_gain, gain_to_db};
+
+const GATE_LOOKAHEAD_MS: f32 = 10.0;
+const GATE_CLOSED_SLOPE: f32 = 99.0;
+const COMPRESSOR_LOOKAHEAD_MS: f32 = 1.0;
+const COMPRESSOR_PEAK_RELEASE_MS: f32 = 14.29;
+const COMPRESSOR_LEVEL_SCALE: f32 = 0.238;
+const COMPRESSOR_ATTACK_SCALE: f32 = 0.53;
+const COMPRESSOR_FLOOR_DB: f32 = -60.0;
+const EXPANDER_WINDOW_MS: f32 = 10.0;
+const EXPANDER_SMOOTHING_MS: f32 = 5.0;
+const LIMITER_LOOKAHEAD_MS: f32 = 7.1;
+const LIMITER_RELEASE_SCALE: f32 = 0.527;
+const QUIET: f32 = 1e-10;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GateSection {
+    pub on: bool,
+    pub threshold_db: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    pub hold_ms: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompressorSection {
+    pub on: bool,
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    pub makeup_db: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExpanderSection {
+    pub on: bool,
+    pub threshold_db: f32,
+    pub ratio: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimiterSection {
+    pub on: bool,
+    pub threshold_db: f32,
+    pub release_ms: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Dynamics {
+    pub gate: GateSection,
+    pub compressor: CompressorSection,
+    pub expander: ExpanderSection,
+    pub limiter: LimiterSection,
+    stages: Stages,
+}
+
+impl Default for Dynamics {
+    fn default() -> Dynamics {
+        Dynamics::new(
+            GateSection { on: false, threshold_db: -50.0, attack_ms: 1.0, release_ms: 100.0, hold_ms: 1.0 },
+            CompressorSection { on: true, threshold_db: -20.0, ratio: 1.0, attack_ms: 1.0, release_ms: 50.0, makeup_db: 0.0 },
+            ExpanderSection { on: false, threshold_db: -20.0, ratio: 1.0 },
+            LimiterSection { on: false, threshold_db: -1.0, release_ms: 50.0 },
+        )
+    }
+}
+
+impl Dynamics {
+    pub fn new(gate: GateSection, compressor: CompressorSection, expander: ExpanderSection, limiter: LimiterSection) -> Dynamics {
+        Dynamics { gate, compressor, expander, limiter, stages: Stages::default() }
+    }
+}
+
+pub(crate) fn dynamics_latency(rate: u32) -> u64 {
+    [GATE_LOOKAHEAD_MS, COMPRESSOR_LOOKAHEAD_MS, LIMITER_LOOKAHEAD_MS].into_iter().map(|ms| lookahead_frames(ms, rate) as u64).sum()
+}
+
+fn level(block: &Planar, i: usize) -> f32 {
+    (0..block.channels()).map(|c| block.channel(c)[i].abs()).fold(0.0, f32::max)
+}
+
+fn level_db(level: f32) -> f32 {
+    gain_to_db(level.max(QUIET))
+}
+
+fn toward(from: f32, target: f32, coefficient: f32) -> f32 {
+    target + coefficient * (from - target)
+}
+
+#[derive(Debug, Clone, Default)]
+struct Line {
+    lines: Vec<Vec<f32>>,
+    at: usize,
+}
+
+impl Line {
+    fn new(channels: usize, len: usize) -> Line {
+        Line { lines: vec![vec![0.0; len]; channels], at: 0 }
+    }
+
+    fn len(&self) -> usize {
+        self.lines.first().map_or(0, Vec::len)
+    }
+
+    fn clear(&mut self) {
+        self.lines.iter_mut().for_each(|l| l.fill(0.0));
+        self.at = 0;
+    }
+
+    fn pass(&mut self, block: &mut Planar, i: usize, gain: f32) {
+        for (c, line) in self.lines.iter_mut().enumerate().take(block.channels()) {
+            let v = &mut block.channel_mut(c)[i];
+            *v = std::mem::replace(&mut line[self.at], *v) * gain;
+        }
+        self.at = (self.at + 1) % self.len();
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Gate {
+    line: Line,
+    threshold_db: f32,
+    attack: f32,
+    release: f32,
+    hold: u32,
+    held: u32,
+    gain: f32,
+}
+
+impl Gate {
+    fn new(channels: usize, rate: u32) -> Gate {
+        Gate { line: Line::new(channels, lookahead_frames(GATE_LOOKAHEAD_MS, rate)), ..Gate::default() }
+    }
+
+    fn tune(&mut self, s: &GateSection, rate: u32) {
+        self.threshold_db = s.threshold_db;
+        self.attack = coefficient(s.attack_ms / 2.0, rate);
+        self.release = coefficient(s.release_ms / 2.0, rate);
+        self.hold = (s.hold_ms.max(0.0) * 0.001 * rate as f32).round() as u32;
+    }
+
+    fn clear(&mut self) {
+        self.line.clear();
+        (self.held, self.gain) = (0, 0.0);
+    }
+
+    fn frame(&mut self, on: bool, block: &mut Planar, i: usize) {
+        if !on {
+            self.line.pass(block, i, 1.0);
+            return;
+        }
+        let under = level_db(level(block, i)) - self.threshold_db;
+        let open = if under >= 0.0 {
+            self.held = self.hold;
+            true
+        } else if self.held > 0 {
+            self.held -= 1;
+            true
+        } else {
+            false
+        };
+        self.gain = if open {
+            toward(self.gain, 1.0, self.attack)
+        } else {
+            toward(self.gain, db_to_gain(GATE_CLOSED_SLOPE * under), self.release)
+        };
+        self.line.pass(block, i, self.gain);
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Compression {
+    line: Line,
+    threshold_db: f32,
+    slope: f32,
+    makeup: f32,
+    peak_release: f32,
+    smoothing: f32,
+    attack: f32,
+    release: f32,
+    peak: f32,
+    level_db: f32,
+    gain: f32,
+}
+
+impl Compression {
+    fn new(channels: usize, rate: u32) -> Compression {
+        Compression {
+            line: Line::new(channels, lookahead_frames(COMPRESSOR_LOOKAHEAD_MS, rate)),
+            peak_release: coefficient(COMPRESSOR_PEAK_RELEASE_MS, rate),
+            level_db: COMPRESSOR_FLOOR_DB,
+            gain: 1.0,
+            makeup: 1.0,
+            ..Compression::default()
+        }
+    }
+
+    fn tune(&mut self, s: &CompressorSection, rate: u32) {
+        self.threshold_db = s.threshold_db;
+        self.slope = 1.0 - 1.0 / s.ratio.max(1.0);
+        self.makeup = db_to_gain(s.makeup_db);
+        self.smoothing = coefficient(s.attack_ms * COMPRESSOR_LEVEL_SCALE, rate);
+        self.attack = coefficient(s.attack_ms * COMPRESSOR_ATTACK_SCALE, rate);
+        self.release = coefficient(s.release_ms / 2.0, rate);
+    }
+
+    fn clear(&mut self) {
+        self.line.clear();
+        (self.peak, self.level_db, self.gain) = (0.0, COMPRESSOR_FLOOR_DB, 1.0);
+    }
+
+    fn frame(&mut self, on: bool, block: &mut Planar, i: usize) {
+        if !on {
+            self.line.pass(block, i, 1.0);
+            return;
+        }
+        self.peak = level(block, i).max(self.peak * self.peak_release);
+        self.level_db = toward(self.level_db, level_db(self.peak).max(COMPRESSOR_FLOOR_DB), self.smoothing);
+        let target = db_to_gain(-(self.level_db - self.threshold_db).max(0.0) * self.slope);
+        self.gain = if target < self.gain {
+            toward(self.gain, target, self.attack)
+        } else {
+            toward(self.gain, 1.0, self.release).min(target)
+        };
+        self.line.pass(block, i, self.makeup * self.gain);
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct WindowMax {
+    window: Vec<(u64, f32)>,
+    front: usize,
+    count: usize,
+    frame: u64,
+}
+
+impl WindowMax {
+    fn new(len: usize) -> WindowMax {
+        WindowMax { window: vec![(0, 0.0); len], front: 0, count: 0, frame: 0 }
+    }
+
+    fn clear(&mut self) {
+        (self.front, self.count, self.frame) = (0, 0, 0);
+    }
+
+    fn push(&mut self, level: f32) -> f32 {
+        let cap = self.window.len();
+        let oldest = (self.frame + 1).saturating_sub(cap as u64);
+        while self.count > 0 && self.window[self.front].0 < oldest {
+            self.front = (self.front + 1) % cap;
+            self.count -= 1;
+        }
+        while self.count > 0 && self.window[(self.front + self.count - 1) % cap].1 <= level {
+            self.count -= 1;
+        }
+        self.window[(self.front + self.count) % cap] = (self.frame, level);
+        self.count += 1;
+        self.frame += 1;
+        self.window[self.front].1
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Expansion {
+    peak: WindowMax,
+    threshold_db: f32,
+    slope: f32,
+    smoothing: f32,
+    gain: f32,
+}
+
+impl Expansion {
+    fn new(rate: u32) -> Expansion {
+        Expansion {
+            peak: WindowMax::new(lookahead_frames(EXPANDER_WINDOW_MS, rate)),
+            smoothing: coefficient(EXPANDER_SMOOTHING_MS, rate),
+            gain: 1.0,
+            ..Expansion::default()
+        }
+    }
+
+    fn tune(&mut self, s: &ExpanderSection) {
+        self.threshold_db = s.threshold_db;
+        self.slope = s.ratio.max(1.0) - 1.0;
+    }
+
+    fn clear(&mut self) {
+        self.peak.clear();
+        self.gain = 1.0;
+    }
+
+    fn frame(&mut self, on: bool, block: &mut Planar, i: usize) {
+        if !on {
+            return;
+        }
+        let peak = self.peak.push(level(block, i));
+        let target = db_to_gain((level_db(peak) - self.threshold_db).min(0.0) * self.slope);
+        self.gain = toward(self.gain, target, self.smoothing);
+        for c in 0..block.channels() {
+            block.channel_mut(c)[i] *= self.gain;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Ceiling {
+    line: Line,
+    overs: Vec<f32>,
+    at: usize,
+    busy: usize,
+    threshold: f32,
+    release: f32,
+    over: f32,
+}
+
+impl Ceiling {
+    fn new(channels: usize, rate: u32) -> Ceiling {
+        let len = lookahead_frames(LIMITER_LOOKAHEAD_MS, rate);
+        Ceiling { line: Line::new(channels, len), overs: vec![0.0; len + 1], ..Ceiling::default() }
+    }
+
+    fn tune(&mut self, s: &LimiterSection, rate: u32) {
+        self.threshold = db_to_gain(s.threshold_db);
+        self.release = coefficient(s.release_ms * LIMITER_RELEASE_SCALE, rate);
+    }
+
+    fn clear(&mut self) {
+        self.line.clear();
+        self.overs.fill(0.0);
+        (self.at, self.busy, self.over) = (0, 0, 0.0);
+    }
+
+    fn ramp(&self) -> f32 {
+        if self.busy == 0 {
+            return 0.0;
+        }
+        let n = self.overs.len();
+        let span = (n - 1) as f32;
+        (1..=n).fold(0.0, |most, age| most.max(self.overs[(self.at + n - age) % n] * (age - 1) as f32 / span))
+    }
+
+    fn frame(&mut self, on: bool, block: &mut Planar, i: usize) {
+        let over = if on { (level(block, i) / self.threshold - 1.0).max(0.0) } else { 0.0 };
+        let n = self.overs.len();
+        self.busy = self.busy + usize::from(over > 0.0) - usize::from(self.overs[self.at] > 0.0);
+        self.overs[self.at] = over;
+        self.at = (self.at + 1) % n;
+        self.over = self.ramp().max(self.over * self.release);
+        self.line.pass(block, i, 1.0 / (1.0 + self.over));
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Stages {
+    gate: Gate,
+    compression: Compression,
+    expansion: Expansion,
+    ceiling: Ceiling,
+}
+
+impl Dynamics {
+    fn tune(&mut self, rate: u32) {
+        let s = &mut self.stages;
+        s.gate.tune(&self.gate, rate);
+        s.compression.tune(&self.compressor, rate);
+        s.expansion.tune(&self.expander);
+        s.ceiling.tune(&self.limiter, rate);
+    }
+}
+
+impl Effect for Dynamics {
+    fn name(&self) -> &str {
+        "Dynamics"
+    }
+
+    fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
+        self.stages = Stages {
+            gate: Gate::new(channels, rate),
+            compression: Compression::new(channels, rate),
+            expansion: Expansion::new(rate),
+            ceiling: Ceiling::new(channels, rate),
+        };
+        self.tune(rate);
+    }
+
+    fn latency(&self) -> u64 {
+        let s = &self.stages;
+        (s.gate.line.len() + s.compression.line.len() + s.ceiling.line.len()) as u64
+    }
+
+    fn preroll(&self, rate: u32) -> u64 {
+        let time = |ms: f32| settle(f64::from(coefficient(ms, rate)));
+        time(self.compressor.release_ms / 2.0).max(time(self.gate.release_ms / 2.0)).max(time(self.limiter.release_ms * LIMITER_RELEASE_SCALE))
+    }
+
+    fn process(&mut self, _pos: u64, block: &mut Planar) {
+        let s = &mut self.stages;
+        for i in 0..block.frames() {
+            s.gate.frame(self.gate.on, block, i);
+            s.compression.frame(self.compressor.on, block, i);
+            s.expansion.frame(self.expander.on, block, i);
+            s.ceiling.frame(self.limiter.on, block, i);
+        }
+    }
+}
+
+impl Live for Dynamics {
+    fn retune(&mut self, settings: &EffectSettings, rate: u32) {
+        let from = settings.dynamics();
+        (self.gate, self.compressor, self.expander, self.limiter) = (from.gate, from.compressor, from.expander, from.limiter);
+        self.tune(rate);
+    }
+
+    fn clear(&mut self) {
+        let s = &mut self.stages;
+        s.gate.clear();
+        s.compression.clear();
+        s.expansion.clear();
+        s.ceiling.clear();
+    }
+}
+
+#[cfg(test)]
+#[path = "dynamics_sections_tests.rs"]
+mod tests;

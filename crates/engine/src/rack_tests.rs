@@ -36,6 +36,10 @@ fn settings(kind: EffectKind) -> EffectSettings {
         EffectKind::Amplify => s.values = vec![-4.5],
         EffectKind::Compressor => s.values = vec![-24.0, 6.0, 2.0, 80.0, 3.0],
         EffectKind::Limiter => s.values = vec![-6.0, 3.0, 7.0, 40.0],
+        EffectKind::Dynamics => {
+            s.values = vec![-40.0, 1.0, 100.0, 1.0, -24.0, 4.0, 2.0, 80.0, 3.0, -30.0, 2.0, -6.0, 50.0];
+            s.bands_on[..4].copy_from_slice(&[true; 4]);
+        }
         EffectKind::NoiseReduction => s.values = vec![18.0, 60.0],
         EffectKind::Hum => s.values = vec![8.0, 20.0],
         EffectKind::Delay => s.values = vec![-120.0, 0.0, 40.0, 80.0, 1.0, 60.0],

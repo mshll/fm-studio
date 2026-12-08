@@ -83,6 +83,7 @@ fn only_effects_that_keep_no_whole_file_state_run_live() {
             EffectKind::Amplify,
             EffectKind::Compressor,
             EffectKind::Limiter,
+            EffectKind::Dynamics,
             EffectKind::NoiseReduction,
             EffectKind::Hum,
             EffectKind::Eq,

@@ -37,9 +37,10 @@ pub use document::Document;
 pub use duck::{Duck, auto_duck, duck_regions};
 pub use edit::{Clipboard, EditError};
 pub use effects::{
-    Amplify, BandKind, Biquad, Compressor, DcRemove, Delay, Effect, Eq, EqBand, MAX_SLOPE, FadeIn, FadeOut, HumRemoval, Invert, Limiter,
-    MAX_DELAY_MS, Mains, NoisePrint, NoiseReduction, NormalizeTarget, Planar, Tap, TruePeakLimiter, apply, apply_cancellable, dc_offset,
-    loudness, normalize, peak_db, preview, reverse, reverse_cancellable, true_peak_db,
+    Amplify, BandKind, Biquad, Compressor, CompressorSection, DcRemove, Delay, Dynamics, Effect, Eq, EqBand, ExpanderSection, MAX_SLOPE,
+    FadeIn, FadeOut, GateSection, HumRemoval, Invert, Limiter, LimiterSection, MAX_DELAY_MS, Mains, NoisePrint, NoiseReduction,
+    NormalizeTarget, Planar, Tap, TruePeakLimiter, apply, apply_cancellable, dc_offset, loudness, normalize, peak_db, preview, reverse,
+    reverse_cancellable, true_peak_db,
 };
 pub use export::{
     DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings, LoudnessPreset, LoudnessTarget, Mp3Mode, export,
