@@ -146,7 +146,7 @@ jobs:
 
   pack-osx:
     needs: version
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS, ARM64, fm-mac]
     env:
       VERSION: ${{ needs.version.outputs.version }}
       GITHUB_TOKEN: ${{ github.token }}
@@ -157,7 +157,10 @@ jobs:
       - name: Install Rust toolchain
         run: rustup toolchain install
 
+      # cache-bin would delete rustup from the self-hosted Mac's CARGO_HOME/bin.
       - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          cache-bin: false
 
       - name: Build
         run: cargo build --release -p fm-studio
@@ -168,8 +171,8 @@ jobs:
 
       - name: Install vpk
         run: |
-          dotnet tool install -g vpk --version "$VPK_VERSION"
-          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+          dotnet tool install vpk --version "$VPK_VERSION" --tool-path "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
 
       - name: Download previous release
         run: bash .github/scripts/fetch-previous-release.sh osx "$VERSION" releases
@@ -247,7 +250,9 @@ jobs:
           fi
           echo "SMOKE_PID=$pid" >> "$GITHUB_ENV"
 
+      # On the self-hosted Mac this would capture the owner's desktop into a public artifact.
       - name: Screenshot
+        if: runner.environment == 'github-hosted'
         continue-on-error: true
         run: screencapture -x screenshot.png
 

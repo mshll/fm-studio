@@ -11,7 +11,8 @@ permissions:
 jobs:
   check:
     name: check (${{ matrix.id }})
-    runs-on: ${{ matrix.os }}
+    # Same-repo pushes and PRs use the self-hosted Mac (RELEASING.md). PRs from forks stay on hosted runners.
+    runs-on: ${{ matrix.self-hosted && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(matrix.self-hosted) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +20,7 @@ jobs:
           - os: windows-latest
             id: windows
           - os: macos-latest
+            self-hosted: '["self-hosted", "macOS", "ARM64", "fm-mac"]'
             id: macos
           - os: ubuntu-latest
             id: linux
@@ -41,7 +43,10 @@ jobs:
           rustup toolchain install
           rustc -vV
 
+      # cache-bin would delete rustup from the self-hosted Mac's CARGO_HOME/bin.
       - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          cache-bin: false
 
       - name: Test
         run: cargo test --workspace

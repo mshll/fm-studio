@@ -50,13 +50,19 @@ Run the workflow by hand to test the packs without a release:
 gh workflow run release.yml --ref <branch>
 ```
 
-A manual run packs all three platforms and uploads the workflow artifacts `release-win`, `release-osx` and `release-linux` (plus `screenshot-*`). It publishes nothing.
+A manual run packs all three platforms and uploads the workflow artifacts `release-win`, `release-osx` and `release-linux` (plus `screenshot-win` and `screenshot-linux`). It publishes nothing.
 
 While `release.yml` is not on the default branch, `gh` cannot find it by name. Use the workflow id:
 
 ```
 gh workflow run 441432819 --ref <branch>
 ```
+
+## macOS runner
+
+The macOS jobs run on a self-hosted Mac, runner `mbp-14` with the label `fm-mac`: `pack-osx` in `release.yml`, and `check (macos)` in `ci.yml` for pushes and same-repo PRs. PRs from forks run `check (macos)` on a hosted `macos-latest` runner.
+
+If `mbp-14` is offline, these jobs wait in the queue until it is back. To use hosted runners instead, set `runs-on: macos-latest` on `pack-osx`, and remove the `self-hosted` key from the `macos` matrix entry in `ci.yml`.
 
 ## Fallback: pack on Windows
 
