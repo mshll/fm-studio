@@ -1,15 +1,18 @@
 use crate::app::State;
-use crate::multi::{self, Multi};
+use crate::multi::{self, Multi, RackDrag};
 use crate::plugins::{self, Status};
 use crate::theme;
 use crate::view::button;
 use fm_studio_engine::{RackTarget, Session, Slot};
-use rune::{El, Tx, col, el, row, text};
+use rune::{Drag, El, Phase, PopupItem, PopupMenu, Tx, col, el, row, text};
 
 pub const RACK_W: f32 = 264.0;
 const ROW_H: f32 = 28.0;
 const STEP_W: f32 = 22.0;
 const CHECK: f32 = 12.0;
+const LIST_GAP: f32 = 2.0;
+const PITCH: f32 = ROW_H + LIST_GAP;
+const LINE: f32 = 2.0;
 
 pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
     let name = multi::target_name(session, target);
@@ -27,9 +30,15 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
                 .child(text("Effects Rack").font(theme::LABEL).color(theme::INK_DIM)),
         )
         .child(button("rack-close", "Close", true, |s, _| s.multi.rack = None));
-    let list = slots.iter().enumerate().fold(col().w_full().gap(2.0), |list, (i, slot)| {
-        list.child(slot_row(target, slot, i, slots.len(), face(s, slot, session.rate)))
+    let drag = s.multi.rack_drag.filter(|d| d.target == target);
+    let list = slots.iter().enumerate().fold(col().w_full().gap(LIST_GAP), |list, (i, slot)| {
+        let lifted = drag.is_some_and(|d| d.id == slot.id);
+        list.child(slot_row(target, slot, i, slots.len(), face(s, slot, session.rate), lifted))
     });
+    let list = match drag.filter(|d| multi::drop_index(d.from, d.gap).is_some()) {
+        Some(d) => list.child(insert_line(d.gap, slots.len())),
+        None => list,
+    };
     let print = multi::rack_print(s).is_some();
     let add = button("rack-add", "Add effect", true, move |s: &mut State, tx: &mut Tx| {
         let menu = multi::rack_menu(print, &s.settings.favorites, plugins::menu(&s.plugins));
@@ -75,7 +84,13 @@ fn face(s: &State, slot: &Slot, rate: u32) -> Face {
     }
 }
 
-fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face) -> El {
+fn insert_line(gap: usize, count: usize) -> El {
+    let height = count as f32 * PITCH - LIST_GAP;
+    let top = (gap as f32 * PITCH - LIST_GAP).clamp(0.0, (height - LINE).max(0.0));
+    el().key("rack-insert").absolute(0.0, top).w_full().h(LINE).fill(theme::WAVE)
+}
+
+fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face, lifted: bool) -> El {
     let id = slot.id;
     let on = !slot.bypass;
     let check = el()
@@ -108,13 +123,25 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face)
         .hover_fill(theme::CONTROL_HOVER)
         .on_press(move |s: &mut State| multi::edit_effect(s, target, id))
         .child(text(face.name).font(theme::LABEL).color(ink).truncate());
-    row()
+    let row = row()
         .key(format!("rack-row-{i}"))
         .w_full()
         .h(ROW_H)
         .gap(2.0)
         .items_center()
-        .child(check)
+        .radius(4.0)
+        .claims_drag_axis(false)
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag_slot(s, d, tx, RackDrag { target, id, from: i, gap: i }, count))
+        .on_secondary_press(move |_: &mut State, at, tx: &mut Tx| {
+            tx.popup_menu(slot_menu(i, count), at, move |s: &mut State, picked, tx| {
+                if let Some(item) = picked {
+                    slot_pick(s, target, id, i, item);
+                    s.sync_title(tx);
+                }
+            });
+        });
+    let row = if lifted { row.fill(theme::CONTROL) } else { row };
+    row.child(check)
         .child(name)
         .child(step(format!("rack-up-{i}"), "↑", "Move up", (i > 0).then(|| i - 1), target, id))
         .child(step(format!("rack-down-{i}"), "↓", "Move down", (i + 1 < count).then_some(i + 1), target, id))
@@ -147,6 +174,45 @@ fn remove(i: usize, target: RackTarget, id: u64) -> El {
         .hover_fill(theme::CONTROL_HOVER)
         .on_press_tx(change(move |m| m.remove_effect(target, id)))
         .child(text("×").font(theme::LABEL).color(theme::INK_DIM))
+}
+
+fn drag_slot(s: &mut State, d: &mut Drag, tx: &mut Tx, start: RackDrag, count: usize) {
+    let gap = (((start.from as f32 + 0.5) + d.dy / PITCH).round().max(0.0) as usize).min(count);
+    match d.phase {
+        Phase::Down => s.multi.rack_drag = Some(start),
+        Phase::Move => {
+            if let Some(drag) = s.multi.rack_drag.as_mut() {
+                drag.gap = gap;
+            }
+        }
+        Phase::Up => {
+            let Some(drag) = s.multi.rack_drag.take() else { return };
+            if d.cancelled() {
+                return;
+            }
+            if let Some(index) = multi::drop_index(drag.from, gap) {
+                multi::rack_edit(s, |m| m.move_effect(drag.target, drag.id, index));
+                s.sync_title(tx);
+            }
+        }
+    }
+}
+
+pub(crate) fn slot_menu(i: usize, count: usize) -> PopupMenu {
+    PopupMenu::new()
+        .item(PopupItem::new("up", "Move Up").enabled(i > 0))
+        .item(PopupItem::new("down", "Move Down").enabled(i + 1 < count))
+}
+
+pub(crate) fn slot_pick(s: &mut State, target: RackTarget, id: u64, i: usize, item: &str) {
+    let index = match item {
+        "up" => i.checked_sub(1),
+        "down" => Some(i + 1),
+        _ => None,
+    };
+    if let Some(index) = index {
+        multi::rack_edit(s, |m| m.move_effect(target, id, index));
+    }
 }
 
 fn change(edit: impl Fn(&mut Multi) -> bool + 'static) -> impl Fn(&mut State, &mut Tx) + 'static {

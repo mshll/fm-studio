@@ -300,6 +300,20 @@ fn a_clip_drag_moves_one_track_per_lane_height() {
 }
 
 #[test]
+fn a_rack_drop_gap_names_the_index_the_slot_lands_at() {
+    assert_eq!(drop_index(2, 1), Some(1));
+    assert_eq!(drop_index(1, 3), Some(2));
+    assert_eq!(drop_index(3, 0), Some(0));
+    assert_eq!(drop_index(0, 4), Some(3));
+}
+
+#[test]
+fn the_gaps_on_either_side_of_a_dragged_slot_move_nothing() {
+    assert_eq!(drop_index(2, 2), None);
+    assert_eq!(drop_index(2, 3), None);
+}
+
+#[test]
 fn a_click_on_a_clip_selects_it_without_an_undo_step() {
     let mut s = session(1);
     s.place(0, clip(peaks(NEW_RATE, 100), 0));
