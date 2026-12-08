@@ -43,10 +43,9 @@ jobs:
           rustup toolchain install
           rustc -vV
 
-      # cache-bin would delete rustup from the self-hosted Mac's CARGO_HOME/bin.
+      # The self-hosted Mac builds cold: saving the cache from its uplink can stall the job.
       - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          cache-bin: false
+        if: runner.environment == 'github-hosted'
 
       - name: Test
         run: cargo test --workspace
