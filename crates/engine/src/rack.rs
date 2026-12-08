@@ -1,5 +1,6 @@
 use crate::effects::{
-    Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, compressor_latency, dynamics_latency, lookahead_frames, multiband_latency,
+    Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, compressor_latency, dynamics_latency, lookahead_frames, mastering_latency,
+    multiband_latency,
 };
 use crate::session_file::MAX_ID;
 use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, PluginInfo, PluginProcessor, PluginState, Session};
@@ -102,6 +103,7 @@ pub fn build(slot: &Slot, rate: u32, channels: usize, width: usize, max_block: u
         EffectKind::Eq => adapt(s.eq(), rate),
         EffectKind::Delay => adapt(s.delay().narrowed(width), rate),
         EffectKind::Reverb => adapt(s.reverb().narrowed(width), rate),
+        EffectKind::Mastering => adapt(s.mastering(), rate),
         EffectKind::Invert => adapt(Invert, rate),
         _ => return None,
     };
@@ -248,6 +250,7 @@ fn latency(slot: &Slot, rate: u32) -> u64 {
         EffectKind::Multiband => multiband_latency(slot.settings.multiband().limiter.attack_ms, rate),
         EffectKind::NoiseReduction if slot.print.as_ref().is_some_and(|p| live_print(p, rate)) => NOISE_LATENCY,
         EffectKind::Delay => slot.settings.delay().latency_at(rate),
+        EffectKind::Mastering => mastering_latency(rate),
         EffectKind::Plugin => slot.plugin.as_ref().map_or(0, |p| p.latency),
         _ => 0,
     }

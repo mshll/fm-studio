@@ -1,7 +1,7 @@
 use crate::effects::{dc_offset_cancellable, normalize_cancellable};
 use crate::{
     Amplify, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, Delay, Dynamics, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
-    GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction,
+    ExciterMode, GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Mastering, MasteringBand, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction,
     NormalizeTarget, Reverb, ReverbParams, Session, Span, Tap,
     apply_cancellable, reverse_cancellable,
 };
@@ -33,6 +33,7 @@ pub enum EffectKind {
     Eq,
     Delay,
     Reverb,
+    Mastering,
     Invert,
     Reverse,
     Silence,
@@ -41,7 +42,7 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 21] = [
+    pub const ALL: [EffectKind; 22] = [
         EffectKind::Amplify,
         EffectKind::Normalize,
         EffectKind::FadeIn,
@@ -58,6 +59,7 @@ impl EffectKind {
         EffectKind::Eq,
         EffectKind::Delay,
         EffectKind::Reverb,
+        EffectKind::Mastering,
         EffectKind::Invert,
         EffectKind::Reverse,
         EffectKind::Silence,
@@ -83,6 +85,7 @@ impl EffectKind {
             EffectKind::Eq => "eq",
             EffectKind::Delay => "delay",
             EffectKind::Reverb => "reverb",
+            EffectKind::Mastering => "mastering",
             EffectKind::Invert => "invert",
             EffectKind::Reverse => "reverse",
             EffectKind::Silence => "silence",
@@ -113,6 +116,7 @@ impl EffectKind {
             EffectKind::Eq => "Parametric Equalizer",
             EffectKind::Delay => "Delay",
             EffectKind::Reverb => "Studio Reverb",
+            EffectKind::Mastering => "Mastering",
             EffectKind::Invert => "Invert",
             EffectKind::Reverse => "Reverse",
             EffectKind::Silence => "Silence",
@@ -148,6 +152,7 @@ impl EffectKind {
                 | EffectKind::Eq
                 | EffectKind::Delay
                 | EffectKind::Reverb
+                | EffectKind::Mastering
                 | EffectKind::Invert
                 | EffectKind::Plugin
         )
@@ -225,6 +230,13 @@ impl EffectSettings {
                 (0, tap(d.left).into_iter().chain(tap(d.right)).collect())
             }
             EffectKind::Reverb => (0, ReverbParams::default().values().to_vec()),
+            EffectKind::Mastering => {
+                let m = Mastering::default();
+                let band = |b: MasteringBand| [b.freq, b.gain_db, b.q];
+                let bands = [m.low_shelf, m.peak, m.high_shelf].into_iter().flat_map(band);
+                let rest = [m.reverb, m.exciter, m.widener, m.maximizer, m.output_db];
+                (m.exciter_mode as usize, bands.chain(rest).collect())
+            }
             _ => (0, Vec::new()),
         };
         let bands_on = match kind {
@@ -241,6 +253,11 @@ impl EffectSettings {
                     4..8 => m.bands[i - 4].solo,
                     _ => m.limiter.on,
                 })
+            }
+            EffectKind::Mastering => {
+                let m = Mastering::default();
+                let on = [m.low_shelf.on, m.peak.on, m.high_shelf.on];
+                std::array::from_fn(|i| on.get(i).copied().unwrap_or(true))
             }
             _ => [true; EQ_BANDS],
         };
@@ -303,6 +320,24 @@ impl EffectSettings {
         let mut d = Delay::default();
         (d.left, d.right) = (tap(0), tap(3));
         d
+    }
+
+    pub fn mastering(&self) -> Mastering {
+        let band = |b: usize| MasteringBand {
+            on: self.bands_on[b],
+            freq: self.value(b * 3),
+            gain_db: self.value(b * 3 + 1),
+            q: self.value(b * 3 + 2),
+        };
+        let mut m = Mastering::default();
+        (m.low_shelf, m.peak, m.high_shelf) = (band(0), band(1), band(2));
+        m.reverb = self.value(9);
+        m.exciter = self.value(10);
+        m.widener = self.value(11);
+        m.maximizer = self.value(12);
+        m.output_db = self.value(13);
+        m.exciter_mode = ExciterMode::ALL.get(self.choice).copied().unwrap_or(ExciterMode::Tube);
+        m
     }
 
     pub(crate) fn reverb(&self) -> Reverb {
@@ -374,6 +409,7 @@ impl EffectSettings {
             EffectKind::Eq => Box::new(self.eq()),
             EffectKind::Delay => Box::new(self.delay()),
             EffectKind::Reverb => Box::new(self.reverb()),
+            EffectKind::Mastering => Box::new(self.mastering()),
             EffectKind::Invert => Box::new(Invert),
             _ => return None,
         })
