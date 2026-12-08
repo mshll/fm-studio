@@ -14,6 +14,7 @@ const RELEASE_TOLERANCE_DB: f32 = 0.15;
 const IMPULSE_TOLERANCE_DB: f32 = 0.3;
 const GATE_TOLERANCE_DB: f32 = 0.2;
 const LIMITER_TOLERANCE_DB: f32 = 0.1;
+const FULL_SCALE_TOLERANCE_DB: f32 = 0.2;
 
 fn off() -> Dynamics {
     let mut d = Dynamics::default();
@@ -308,6 +309,58 @@ fn silence_leaves_no_subnormal_state() {
     let s = &effect.stages;
     for (what, v) in [("gate", s.gate.gain), ("peak", s.compression.peak), ("expander", s.expansion.gain), ("limiter", s.ceiling.over)] {
         assert!(!v.is_subnormal(), "{what} parked at {v:e}");
+    }
+}
+
+fn stereo_gains_db(effect: Dynamics) -> [f32; 2] {
+    let second = RATE as usize;
+    let (left, right) = (sine(&[(0.0, second)]), sine(&[(-20.0, second)]));
+    let out = rendered(effect, RATE, &left, &right);
+    let window = second / 2..second * 19 / 20;
+    [peak_db(&out[0][window.clone()]), peak_db(&out[1][window]) + 20.0]
+}
+
+#[test]
+fn every_section_links_the_channels_as_audition_does() {
+    let [left, right] = stereo_gains_db(compressor(-30.0, 4.0, 1.0, 50.0, 0.0));
+    assert_near(left, -22.30, FULL_SCALE_TOLERANCE_DB, "compressor left");
+    assert_near(right, left, 0.01, "compressor right");
+    let [left, right] = stereo_gains_db(limiter(-10.0));
+    assert_near(left, -10.0, 0.01, "limiter left");
+    assert_near(right, -10.0, 0.01, "limiter right");
+    for (what, effect) in [("gate", gate(-10.0)), ("expander", expander(-10.0, 4.0))] {
+        assert_near(stereo_gains_db(effect)[1], 0.0, 0.01, what);
+    }
+}
+
+#[test]
+fn sections_run_in_series_as_audition_measured() {
+    let mut squeeze = compressor(-30.0, 4.0, 1.0, 50.0, 20.0);
+    squeeze.limiter = LimiterSection { on: true, threshold_db: -10.0, release_ms: 50.0 };
+    let out = processed(squeeze, &staircase());
+    for (input, want) in [(-40.0, -20.0), (-34.0, -14.0), (-24.0, -10.0), (-2.0, -10.0)] {
+        assert_near(stair_peak_db(&out, input), want, STATIC_TOLERANCE_DB, &format!("compressor then limiter at {input} dBFS"));
+    }
+    let mut floor = expander(-30.0, 4.0);
+    floor.limiter = LimiterSection { on: true, threshold_db: -40.0, release_ms: 50.0 };
+    let out = processed(floor, &staircase());
+    assert_near(stair_peak_db(&out, -10.0), -40.0, STATIC_TOLERANCE_DB, "limiter after the expander");
+}
+
+#[test]
+fn the_sections_hold_their_curves_at_44_1_and_96_khz() {
+    for rate in [44_100, 96_000] {
+        let second = rate as usize;
+        let wave: Vec<f32> = (0..second).map(|i| db_to_gain(-2.0) * (TAU * i as f32 * 1_000.0 / rate as f32).sin()).collect();
+        let middle = second / 2..second * 19 / 20;
+        let [out, _] = rendered(compressor(-20.0, 4.0, 1.0, 50.0, 0.0), rate, &wave, &wave);
+        assert_near(peak_db(&out[middle.clone()]), -15.31, STATIC_TOLERANCE_DB, &format!("compressor at {rate} Hz"));
+        let [out, _] = rendered(limiter(-10.0), rate, &wave, &wave);
+        assert_near(peak_db(&out[middle]), -10.0, 0.01, &format!("limiter at {rate} Hz"));
+        assert!(unchanged(&wave, &rendered(off(), rate, &wave, &wave)[0]), "off at {rate} Hz");
+        let mut effect = off();
+        effect.prepare(rate, 2, 0, 512);
+        assert_eq!(effect.latency(), dynamics_latency(rate));
     }
 }
 
