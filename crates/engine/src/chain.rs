@@ -1,6 +1,6 @@
 use crate::effects::{dc_offset_cancellable, normalize_cancellable};
 use crate::{
-    Amplify, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, Delay, Dynamics, DynamicsProcessing, DynamicsProcessingParams, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
+    Amplify, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, DeReverb, DeReverbFocus, Delay, Dynamics, DynamicsProcessing, DynamicsProcessingParams, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
     ExciterMode, GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Mastering, MasteringBand, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction,
     NormalizeTarget, Reverb, ReverbParams, Session, Span, Tap,
     apply_cancellable, reverse_cancellable,
@@ -29,6 +29,7 @@ pub enum EffectKind {
     DeEsser,
     CapturePrint,
     NoiseReduction,
+    DeReverb,
     Hum,
     Dc,
     Eq,
@@ -43,7 +44,7 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 23] = [
+    pub const ALL: [EffectKind; 24] = [
         EffectKind::Amplify,
         EffectKind::Normalize,
         EffectKind::FadeIn,
@@ -56,6 +57,7 @@ impl EffectKind {
         EffectKind::DeEsser,
         EffectKind::CapturePrint,
         EffectKind::NoiseReduction,
+        EffectKind::DeReverb,
         EffectKind::Hum,
         EffectKind::Dc,
         EffectKind::Eq,
@@ -83,6 +85,7 @@ impl EffectKind {
             EffectKind::DeEsser => "deesser",
             EffectKind::CapturePrint => "capture-print",
             EffectKind::NoiseReduction => "noise-reduction",
+            EffectKind::DeReverb => "dereverb",
             EffectKind::Hum => "hum",
             EffectKind::Dc => "dc",
             EffectKind::Eq => "eq",
@@ -115,6 +118,7 @@ impl EffectKind {
             EffectKind::DeEsser => "DeEsser",
             EffectKind::CapturePrint => "Capture Noise Print",
             EffectKind::NoiseReduction => "Noise Reduction",
+            EffectKind::DeReverb => "DeReverb",
             EffectKind::Hum => "Hum Removal",
             EffectKind::Dc => "DC Offset",
             EffectKind::Eq => "Parametric Equalizer",
@@ -153,6 +157,7 @@ impl EffectKind {
                 | EffectKind::Multiband
                 | EffectKind::DeEsser
                 | EffectKind::NoiseReduction
+                | EffectKind::DeReverb
                 | EffectKind::Hum
                 | EffectKind::Eq
                 | EffectKind::Delay
@@ -219,6 +224,10 @@ impl EffectSettings {
             EffectKind::NoiseReduction => {
                 let n = NoiseReduction::default();
                 (0, vec![n.reduction_db, n.sensitivity * 100.0])
+            }
+            EffectKind::DeReverb => {
+                let d = DeReverb::default();
+                (d.focus as usize, vec![d.amount, d.gain_db, f32::from(u8::from(d.auto_gain))])
             }
             EffectKind::Hum => {
                 let h = HumRemoval::default();
@@ -396,6 +405,16 @@ impl EffectSettings {
         NoiseReduction::new(print, self.value(0), self.value(1) / 100.0)
     }
 
+    pub(crate) fn dereverb(&self) -> DeReverb {
+        DeReverb {
+            amount: self.value(0),
+            focus: DeReverbFocus::ALL.get(self.choice).copied().unwrap_or_default(),
+            gain_db: self.value(1),
+            auto_gain: self.value(2) >= 0.5,
+            ..DeReverb::default()
+        }
+    }
+
     pub(crate) fn hum(&self) -> HumRemoval {
         let mut h = HumRemoval::default();
         h.mains = if self.choice == 1 { Mains::Hz60 } else { Mains::Hz50 };
@@ -416,6 +435,7 @@ impl EffectSettings {
             EffectKind::Multiband => Box::new(self.multiband()),
             EffectKind::DeEsser => Box::new(self.deesser()),
             EffectKind::NoiseReduction => Box::new(self.noise(print?)),
+            EffectKind::DeReverb => Box::new(self.dereverb()),
             EffectKind::Hum => Box::new(self.hum()),
             EffectKind::Eq => Box::new(self.eq()),
             EffectKind::Delay => Box::new(self.delay()),

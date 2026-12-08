@@ -89,6 +89,7 @@ fn only_effects_that_keep_no_whole_file_state_run_live() {
             EffectKind::Multiband,
             EffectKind::DeEsser,
             EffectKind::NoiseReduction,
+            EffectKind::DeReverb,
             EffectKind::Hum,
             EffectKind::Eq,
             EffectKind::Delay,

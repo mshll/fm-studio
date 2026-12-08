@@ -1,5 +1,5 @@
 use crate::effects::{
-    Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, compressor_latency, dynamics_latency, dynamics_processing_latency, lookahead_frames, mastering_latency,
+    Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, compressor_latency, dereverb_latency, dynamics_latency, dynamics_processing_latency, lookahead_frames, mastering_latency,
     multiband_latency,
 };
 use crate::session_file::MAX_ID;
@@ -100,6 +100,7 @@ pub fn build(slot: &Slot, rate: u32, channels: usize, width: usize, max_block: u
         EffectKind::Multiband => adapt(s.multiband(), rate),
         EffectKind::DeEsser => adapt(s.deesser(), rate),
         EffectKind::NoiseReduction => adapt(s.noise(slot.print.clone().filter(|p| live_print(p, rate))?), rate),
+        EffectKind::DeReverb => adapt(s.dereverb(), rate),
         EffectKind::Hum => adapt(s.hum(), rate),
         EffectKind::Eq => adapt(s.eq(), rate),
         EffectKind::Delay => adapt(s.delay().narrowed(width), rate),
@@ -251,6 +252,7 @@ fn latency(slot: &Slot, rate: u32) -> u64 {
         EffectKind::DynamicsProcessing => dynamics_processing_latency(&slot.settings, rate),
         EffectKind::Multiband => multiband_latency(slot.settings.multiband().limiter.attack_ms, rate),
         EffectKind::NoiseReduction if slot.print.as_ref().is_some_and(|p| live_print(p, rate)) => NOISE_LATENCY,
+        EffectKind::DeReverb => dereverb_latency(rate),
         EffectKind::Delay => slot.settings.delay().latency_at(rate),
         EffectKind::Mastering => mastering_latency(rate),
         EffectKind::Plugin => slot.plugin.as_ref().map_or(0, |p| p.latency),
