@@ -123,3 +123,17 @@ fn a_plugin_has_no_settings_and_cannot_run_in_a_chain() {
     assert!(plugin.values.is_empty() && plugin.effect(None).is_none());
     assert_eq!(refused.to_string(), "Plugin cannot run in an effect chain");
 }
+
+#[test]
+fn dereverb_settings_hold_amount_gain_auto_gain_and_focus() {
+    let fresh = EffectSettings::of(EffectKind::DeReverb);
+    let mut dad = fresh.clone();
+    dad.values = vec![15.41, -3.0, 1.0];
+    dad.choice = 1;
+
+    let (default, read) = (fresh.dereverb(), dad.dereverb());
+
+    assert_eq!((fresh.values.clone(), fresh.choice), (vec![50.0, 0.0, 0.0], 0));
+    assert_eq!((default.amount, default.gain_db, default.auto_gain, default.focus), (50.0, 0.0, false, DeReverbFocus::None));
+    assert_eq!((read.amount, read.gain_db, read.auto_gain, read.focus), (15.41, -3.0, true, DeReverbFocus::Low));
+}

@@ -1,0 +1,453 @@
+use super::*;
+use crate::EffectKind;
+use std::f64::consts::{PI, TAU as TAU64};
+
+const RATE: u32 = 48_000;
+const SECONDS: f64 = 10.0;
+const END_SILENCE: f64 = 1.5;
+const RAMP_SECONDS: f64 = 0.01;
+const TAIL_GUARD: f64 = 0.05;
+const BLOCK: usize = 512;
+const SHADOW: f32 = 1.0 / 64.0;
+const RT60S: [f32; 3] = [0.3, 0.6, 1.0];
+const ANALYSIS: usize = 2_048;
+const ANALYSIS_HOP: usize = 512;
+const BAND_HZ: (f32, f32) = (100.0, 8_000.0);
+const DAD: f32 = 15.41;
+
+struct Rng(u64);
+
+impl Rng {
+    fn unit(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.unit()
+    }
+
+    fn gauss(&mut self) -> f64 {
+        let (u, v) = (1.0 - self.unit(), self.unit());
+        (-2.0 * u.ln()).sqrt() * (TAU64 * v).cos()
+    }
+}
+
+struct Resonator {
+    a: f64,
+    b: f64,
+    c: f64,
+    y1: f64,
+    y2: f64,
+}
+
+impl Resonator {
+    fn new(hz: f64, bandwidth: f64) -> Resonator {
+        let t = 1.0 / f64::from(RATE);
+        let c = -(-TAU64 * bandwidth * t).exp();
+        let b = 2.0 * (-PI * bandwidth * t).exp() * (TAU64 * hz * t).cos();
+        Resonator { a: 1.0 - b - c, b, c, y1: 0.0, y2: 0.0 }
+    }
+
+    fn run(&mut self, x: f64) -> f64 {
+        let y = self.a * x + self.b * self.y1 + self.c * self.y2;
+        (self.y2, self.y1) = (self.y1, y);
+        y
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Syllable {
+    start: usize,
+    end: usize,
+}
+
+fn vowel(rng: &mut Rng, len: usize) -> Vec<f64> {
+    let (from, to) = (rng.range(100.0, 160.0), rng.range(100.0, 160.0));
+    let harmonics = (4_000.0 / from.max(to)).floor();
+    let mut formants = [
+        Resonator::new(rng.range(300.0, 800.0), 80.0),
+        Resonator::new(rng.range(900.0, 2_300.0), 100.0),
+        Resonator::new(rng.range(2_400.0, 3_200.0), 150.0),
+    ];
+    let tilt = 1.0 - (-TAU64 * 300.0 / f64::from(RATE)).exp();
+    let (mut phase, mut tilted) = (0.0f64, 0.0);
+    (0..len)
+        .map(|i| {
+            phase = (phase + TAU64 * (from + (to - from) * i as f64 / len as f64) / f64::from(RATE)) % TAU64;
+            let den = (phase / 2.0).sin();
+            let source = if den.abs() < 1e-9 { harmonics } else { (((harmonics + 0.5) * phase).sin() / den - 1.0) / 2.0 };
+            tilted += (source - tilted) * tilt;
+            formants.iter_mut().fold(tilted, |x, f| f.run(x))
+        })
+        .collect()
+}
+
+fn fricative(rng: &mut Rng, len: usize) -> Vec<f64> {
+    let mut hiss = Resonator::new(rng.range(3_500.0, 5_500.0), 2_000.0);
+    (0..len).map(|_| hiss.run(rng.gauss())).collect()
+}
+
+fn speech() -> (Vec<f32>, Vec<Syllable>) {
+    let rate = f64::from(RATE);
+    let mut rng = Rng(0x005e_ed0f_d1c7_10a5);
+    let mut out = vec![0.0f32; (SECONDS * rate) as usize];
+    let last = out.len() - (END_SILENCE * rate) as usize;
+    let ramp = (RAMP_SECONDS * rate) as usize;
+    let mut syllables = Vec::new();
+    let mut at = (0.25 * rate) as usize;
+    for i in 0.. {
+        let hissed = i % 5 == 3;
+        let seconds = match (hissed, i % 3 == 1) {
+            (true, _) => rng.range(0.12, 0.25),
+            (false, true) => rng.range(0.3, 0.6),
+            (false, false) => rng.range(0.12, 0.3),
+        };
+        let len = (seconds * rate) as usize;
+        if at + len > last {
+            break;
+        }
+        let sound = if hissed { fricative(&mut rng, len) } else { vowel(&mut rng, len) };
+        let target = if hissed { 0.03 } else { 0.1 * 10f64.powf(rng.range(-3.0, 3.0) / 20.0) };
+        let rms = (sound.iter().map(|v| v * v).sum::<f64>() / len as f64).sqrt();
+        for (i, v) in sound.iter().enumerate() {
+            let edge = i.min(len - 1 - i);
+            let fade = if edge < ramp { 0.5 - 0.5 * (PI * edge as f64 / ramp as f64).cos() } else { 1.0 };
+            out[at + i] = (v / rms * target * fade) as f32;
+        }
+        syllables.push(Syllable { start: at, end: at + len });
+        at += len + (rng.range(0.25, 0.6) * rate) as usize;
+    }
+    (out, syllables)
+}
+
+fn rir(rt60: f32, seed: u64) -> Vec<f32> {
+    let rate = f64::from(RATE);
+    let rt60 = f64::from(rt60);
+    let first = (0.0025 * rate).round() as usize;
+    let len = (4.0 / 3.0 * rt60 * rate).ceil() as usize;
+    let mut rng = Rng(seed);
+    let mut h: Vec<f64> = (0..len).map(|n| if n < first { 0.0 } else { rng.gauss() * (-6.9078 * n as f64 / (rt60 * rate)).exp() }).collect();
+    let energy: f64 = h.iter().map(|v| v * v).sum();
+    let scale = (rt60 / 0.6 / energy).sqrt();
+    h.iter_mut().for_each(|v| *v *= scale);
+    h[0] = 1.0;
+    h.iter().map(|v| *v as f32).collect()
+}
+
+fn convolve(x: &[f32], h: &[f32]) -> Vec<f32> {
+    let n = (x.len() + h.len()).next_power_of_two();
+    let mut planner = RealFftPlanner::<f64>::new();
+    let (forward, inverse) = (planner.plan_fft_forward(n), planner.plan_fft_inverse(n));
+    let spectrum = |v: &[f32]| {
+        let mut time: Vec<f64> = v.iter().map(|s| f64::from(*s)).chain(std::iter::repeat(0.0)).take(n).collect();
+        let mut out = forward.make_output_vec();
+        forward.process(&mut time, &mut out).expect("forward");
+        out
+    };
+    let mut product: Vec<Complex<f64>> = spectrum(x).iter().zip(&spectrum(h)).map(|(a, b)| a * b).collect();
+    let mut time = inverse.make_output_vec();
+    inverse.process(&mut product, &mut time).expect("inverse");
+    time.iter().take(x.len()).map(|v| (v / n as f64) as f32).collect()
+}
+
+fn reverberant(rt60: f32) -> Vec<f32> {
+    let r = RT60S.iter().position(|r| *r == rt60).unwrap_or(0);
+    convolve(&speech().0, &rir(rt60, 0x0dd_ba11 + r as u64))
+}
+
+fn tails(syllables: &[Syllable], len: usize) -> Vec<(usize, usize)> {
+    let guard = (TAIL_GUARD * f64::from(RATE)) as usize;
+    syllables
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.end + guard, syllables.get(i + 1).map_or(len, |n| n.start)))
+        .collect()
+}
+
+fn energy(v: &[f32], windows: &[(usize, usize)]) -> f64 {
+    windows.iter().flat_map(|&(a, b)| &v[a..b]).map(|s| f64::from(*s).powi(2)).sum()
+}
+
+fn kurtosis(v: &[f32], windows: &[(usize, usize)]) -> f64 {
+    let forward = RealFftPlanner::<f32>::new().plan_fft_forward(ANALYSIS);
+    let window: Vec<f32> = (0..ANALYSIS).map(|i| 0.5 - 0.5 * (TAU * i as f32 / ANALYSIS as f32).cos()).collect();
+    let bin = |hz: f32| (hz * ANALYSIS as f32 / RATE as f32).round() as usize;
+    let mut spectrum = forward.make_output_vec();
+    let (mut sum, mut squares, mut count) = (0.0f64, 0.0f64, 0.0f64);
+    for &(a, b) in windows {
+        let mut at = a;
+        while at + ANALYSIS <= b {
+            let mut time: Vec<f32> = v[at..at + ANALYSIS].iter().zip(&window).map(|(s, w)| s * w).collect();
+            forward.process(&mut time, &mut spectrum).expect("forward");
+            for x in &spectrum[bin(BAND_HZ.0)..bin(BAND_HZ.1)] {
+                let p = f64::from(x.norm_sqr());
+                (sum, squares, count) = (sum + p, squares + p * p, count + 1.0);
+            }
+            at += ANALYSIS_HOP;
+        }
+    }
+    squares * count / (sum * sum)
+}
+
+fn processed(mut effect: DeReverb, inputs: &[Vec<f32>], block: usize) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
+    let len = inputs[0].len();
+    effect.prepare(RATE, inputs.len(), len as u64, block);
+    let latency = effect.latency() as usize;
+    let total = len + latency;
+    let mut out = vec![vec![0.0; total]; inputs.len()];
+    let mut planar = Planar::new(inputs.len(), block);
+    let mut masks = Vec::new();
+    let mut at = 0;
+    while at < total {
+        let n = (total - at).min(block);
+        planar.set_frames(n);
+        for (c, input) in inputs.iter().enumerate() {
+            planar.channel_mut(c).iter_mut().enumerate().for_each(|(i, v)| *v = input.get(at + i).copied().unwrap_or(0.0));
+        }
+        effect.process(at as u64, &mut planar);
+        for (c, o) in out.iter_mut().enumerate() {
+            o[at..at + n].copy_from_slice(planar.channel(c));
+        }
+        masks.push(effect.mask().to_vec());
+        at += n;
+    }
+    (out.into_iter().map(|o| o[latency..].to_vec()).collect(), masks)
+}
+
+fn flux(masks: &[Vec<f32>], from: usize) -> f64 {
+    let bin = |hz: f32| (hz * (masks[0].len() - 1) as f32 * 2.0 / RATE as f32).round() as usize;
+    let (lo, hi) = (bin(BAND_HZ.0), bin(BAND_HZ.1));
+    let (mut sum, mut count) = (0.0f64, 0.0f64);
+    for pair in masks[(from / BLOCK).max(1) - 1..].windows(2) {
+        for (before, after) in pair[0][lo..hi].iter().zip(&pair[1][lo..hi]) {
+            sum += f64::from((20.0 * (after / before).log10()).abs());
+            count += 1.0;
+        }
+    }
+    sum / count
+}
+
+struct Measured {
+    tail_db: f64,
+    direct_db: f64,
+    kurtosis: f64,
+    flux_db: f64,
+}
+
+fn measure(effect: DeReverb, rt60: f32) -> Measured {
+    let (dry, syllables) = speech();
+    let wet = reverberant(rt60);
+    let plus = wet.iter().zip(&dry).map(|(x, d)| x + SHADOW * d).collect();
+    let minus = wet.iter().zip(&dry).map(|(x, d)| x - SHADOW * d).collect();
+    let (out, masks) = processed(effect, &[plus, minus], BLOCK);
+    let output: Vec<f32> = out[0].iter().zip(&out[1]).map(|(a, b)| (a + b) / 2.0).collect();
+    let shadow: Vec<f32> = out[0].iter().zip(&out[1]).map(|(a, b)| (a - b) / (2.0 * SHADOW)).collect();
+    let tail = tails(&syllables, wet.len());
+    let direct: Vec<(usize, usize)> = syllables.iter().map(|s| (s.start, s.end)).collect();
+    Measured {
+        tail_db: 10.0 * (energy(&wet, &tail) / energy(&output, &tail)).log10(),
+        direct_db: 10.0 * (energy(&shadow, &direct) / energy(&dry, &direct)).log10(),
+        kurtosis: (kurtosis(&output, &tail) / kurtosis(&wet, &tail)).ln(),
+        flux_db: flux(&masks, syllables[0].start),
+    }
+}
+
+fn dereverb(amount: f32, focus: DeReverbFocus) -> DeReverb {
+    DeReverb { amount, focus, ..DeReverb::default() }
+}
+
+fn check(amount: f32, focus: DeReverbFocus, tail_db: f64) {
+    for rt60 in RT60S {
+        let m = measure(dereverb(amount, focus), rt60);
+        println!(
+            "RT60 {rt60} s, Amount {amount}, {}: tail {:.2} dB, direct {:.2} dB, ln K {:.3}, flux {:.3} dB",
+            focus.name(),
+            m.tail_db,
+            m.direct_db,
+            m.kurtosis,
+            m.flux_db
+        );
+        assert!(m.tail_db >= tail_db, "RT60 {rt60} s: the late tail dropped {} dB", m.tail_db);
+        assert!(m.direct_db.abs() < 1.5, "RT60 {rt60} s: the direct sound changed {} dB", m.direct_db);
+        assert!(m.kurtosis < MAX_LOG_KURTOSIS, "RT60 {rt60} s: log kurtosis ratio {}", m.kurtosis);
+        assert!(m.flux_db < MAX_FLUX_DB, "RT60 {rt60} s: mask flux {} dB", m.flux_db);
+    }
+}
+
+const MAX_LOG_KURTOSIS: f64 = 0.5;
+const MAX_FLUX_DB: f64 = 1.5;
+
+#[test]
+fn dads_settings_cut_the_late_tail_by_6_db_and_keep_the_direct_sound() {
+    check(DAD, DeReverbFocus::Low, 6.0);
+}
+
+#[test]
+fn full_amount_cuts_the_late_tail_by_12_db_with_low_focus() {
+    check(100.0, DeReverbFocus::Low, 12.0);
+}
+
+#[test]
+fn full_amount_cuts_the_late_tail_by_12_db_with_no_focus() {
+    check(100.0, DeReverbFocus::None, 12.0);
+}
+
+#[test]
+fn dry_speech_passes_at_dads_settings_within_1_db() {
+    let (dry, _) = speech();
+    let (out, _) = processed(dereverb(DAD, DeReverbFocus::Low), std::slice::from_ref(&dry), BLOCK);
+
+    let change = 10.0 * (energy(&out[0], &[(0, dry.len())]) / energy(&dry, &[(0, dry.len())])).log10();
+
+    assert!(change.abs() < 1.0, "the dry speech changed {change} dB");
+}
+
+#[test]
+fn zero_amount_outputs_the_input_delayed_by_the_latency_bit_for_bit() {
+    let wet = reverberant(0.6);
+    for auto_gain in [false, true] {
+        let effect = DeReverb { amount: 0.0, auto_gain, focus: DeReverbFocus::Low, ..DeReverb::default() };
+
+        let (out, _) = processed(effect, std::slice::from_ref(&wet), 480);
+
+        assert!(out[0].iter().zip(&wet).all(|(y, x)| y.to_bits() == x.to_bits()), "auto gain {auto_gain}");
+    }
+}
+
+#[test]
+fn gain_scales_the_output_and_zero_db_is_exact() {
+    let wet = reverberant(0.6);
+    let effect = DeReverb { amount: 0.0, gain_db: 6.0, ..DeReverb::default() };
+
+    let (out, _) = processed(effect, std::slice::from_ref(&wet), BLOCK);
+
+    let scale = db_to_gain(6.0);
+    assert!(out[0].iter().zip(&wet).all(|(y, x)| *y == x * scale));
+}
+
+#[test]
+fn the_reported_latency_is_the_frame_size_at_every_rate_and_ignores_settings() {
+    for rate in [22_050, 44_100, 48_000, 96_000] {
+        for amount in [0.0, DAD, 100.0] {
+            let mut effect = dereverb(amount, DeReverbFocus::High);
+            effect.prepare(rate, 2, 0, BLOCK);
+            assert_eq!(effect.latency(), dereverb_latency(rate), "{rate} Hz");
+        }
+    }
+    assert_eq!(dereverb_latency(48_000), 2_048);
+    assert_eq!(dereverb_latency(44_100), 2_048);
+    assert_eq!(dereverb_latency(96_000), 4_096);
+}
+
+#[test]
+fn the_output_does_not_depend_on_the_block_size() {
+    let wet = reverberant(0.6);
+    let input = [wet.clone(), wet.iter().map(|v| v * 0.5).collect()];
+    let (want, _) = processed(dereverb(DAD, DeReverbFocus::Low), &input, 512);
+
+    for block in [64, 480, 1_000] {
+        let (got, _) = processed(dereverb(DAD, DeReverbFocus::Low), &input, block);
+        assert_eq!(got, want, "{block}-frame blocks");
+    }
+}
+
+#[test]
+fn both_channels_share_one_mask() {
+    let wet = reverberant(0.6);
+    let (out, _) = processed(dereverb(100.0, DeReverbFocus::None), &[wet.clone(), wet.iter().map(|v| -v).collect()], BLOCK);
+
+    assert!(out[0].iter().zip(&out[1]).all(|(a, b)| *a == -*b));
+}
+
+#[test]
+fn clear_returns_to_the_state_after_prepare() {
+    let wet = reverberant(1.0);
+    let mut effect = dereverb(DAD, DeReverbFocus::Low);
+    effect.prepare(RATE, 1, 0, BLOCK);
+    let mut block = Planar::new(1, BLOCK);
+    let mut run = |effect: &mut DeReverb| {
+        let mut out = Vec::new();
+        for chunk in wet.chunks(BLOCK) {
+            block.set_frames(chunk.len());
+            block.channel_mut(0).copy_from_slice(chunk);
+            effect.process(0, &mut block);
+            out.extend_from_slice(block.channel(0));
+        }
+        out
+    };
+
+    let first = run(&mut effect);
+    effect.clear();
+    let second = run(&mut effect);
+
+    assert_eq!(first, second);
+}
+
+#[test]
+fn auto_gain_makes_up_most_of_the_removed_level() {
+    let wet = reverberant(1.0);
+    let level = |auto_gain| {
+        let (out, _) = processed(DeReverb { amount: 100.0, auto_gain, ..DeReverb::default() }, std::slice::from_ref(&wet), BLOCK);
+        10.0 * (energy(&out[0], &[(0, wet.len())]) / energy(&wet, &[(0, wet.len())])).log10()
+    };
+
+    let (plain, made_up) = (level(false), level(true));
+
+    assert!(plain < -1.0 && made_up.abs() < plain.abs() / 2.0, "auto gain moved the level from {plain} dB to {made_up} dB");
+}
+
+#[test]
+fn auto_gain_ramps_over_a_hop_and_stops_at_12_db() {
+    let mut effect = DeReverb { amount: 100.0, auto_gain: true, ..DeReverb::default() };
+    effect.prepare(RATE, 1, 0, BLOCK);
+    let engine = effect.engine.as_mut().expect("prepared");
+    engine.makeup.heard = 1.0;
+
+    engine.track();
+    let halfway = engine.makeup.gain + engine.makeup.step * (engine.hop / 2) as f32;
+    let reached = engine.makeup.gain + engine.makeup.step * engine.hop as f32;
+
+    let ceiling = db_to_gain(MAX_MAKEUP_DB);
+    assert!((halfway - (1.0 + ceiling) / 2.0).abs() < 1e-3, "halfway {halfway}");
+    assert!((reached - ceiling).abs() < 1e-3, "reached {reached}");
+}
+
+#[test]
+fn focus_weights_shape_the_depth_across_frequency() {
+    let at = |focus: DeReverbFocus, hz: f32| focus.weight(hz);
+
+    assert!([100.0, 1_000.0, 8_000.0].iter().all(|hz| at(DeReverbFocus::None, *hz) == 1.0));
+    assert_eq!(at(DeReverbFocus::Low, 300.0), 1.0);
+    assert!(at(DeReverbFocus::Low, 8_000.0) < at(DeReverbFocus::Low, 2_000.0));
+    assert_eq!(at(DeReverbFocus::High, 3_000.0), 1.0);
+    assert!(at(DeReverbFocus::High, 125.0) < at(DeReverbFocus::High, 500.0));
+    assert!(at(DeReverbFocus::Mid, 1_000.0) > at(DeReverbFocus::Mid, 150.0).max(at(DeReverbFocus::Mid, 6_000.0)));
+    assert!(at(DeReverbFocus::InverseMid, 1_000.0) < at(DeReverbFocus::InverseMid, 150.0).min(at(DeReverbFocus::InverseMid, 6_000.0)));
+}
+
+#[test]
+fn processing_retuning_and_clearing_do_not_allocate() {
+    let mut on = EffectSettings::of(EffectKind::DeReverb);
+    on.values = vec![DAD, 3.0, 1.0];
+    on.choice = 1;
+    let mut off = on.clone();
+    off.values[0] = 0.0;
+    off.choice = 4;
+    let mut effect = on.dereverb();
+    effect.prepare_live(RATE, 2, BLOCK);
+    let mut block = Planar::new(2, BLOCK);
+    block.channel_mut(0).iter_mut().enumerate().for_each(|(i, v)| *v = (i as f32 * 0.05).sin());
+
+    let before = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
+    for i in 0..40 {
+        effect.retune(if i % 3 == 0 { &off } else { &on }, RATE);
+        effect.process(0, &mut block);
+    }
+    effect.clear();
+    let after = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
+
+    assert_eq!(after, before);
+}

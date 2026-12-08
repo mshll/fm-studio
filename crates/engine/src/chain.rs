@@ -406,13 +406,12 @@ impl EffectSettings {
     }
 
     pub(crate) fn dereverb(&self) -> DeReverb {
-        DeReverb {
-            amount: self.value(0),
-            focus: DeReverbFocus::ALL.get(self.choice).copied().unwrap_or_default(),
-            gain_db: self.value(1),
-            auto_gain: self.value(2) >= 0.5,
-            ..DeReverb::default()
-        }
+        let mut d = DeReverb::default();
+        d.amount = self.value(0);
+        d.focus = DeReverbFocus::ALL.get(self.choice).copied().unwrap_or_default();
+        d.gain_db = self.value(1);
+        d.auto_gain = self.value(2) >= 0.5;
+        d
     }
 
     pub(crate) fn hum(&self) -> HumRemoval {
