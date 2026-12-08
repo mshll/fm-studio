@@ -617,7 +617,9 @@ fn a_deesser_chunk_that_is_not_seven_finite_floats_is_kept() {
     long.push(0);
     let mut not_finite = DADS_DEESSER;
     not_finite[3] = f32::NAN;
-    for bytes in [long, deesser_chunk(&DADS_DEESSER[..6], 6), deesser_chunk(&DADS_DEESSER[..6], 7), deesser_chunk(&not_finite, 7)] {
+    let mut foreign = deesser_chunk(&DADS_DEESSER, 7);
+    foreign[2..8].copy_from_slice(b"other!");
+    for bytes in [long, foreign, deesser_chunk(&DADS_DEESSER[..6], 6), deesser_chunk(&DADS_DEESSER[..6], 7), deesser_chunk(&not_finite, 7)] {
         let entry = parsed(&deesser_slot(&bytes));
         assert!(matches!(entry.effect, SlotImport::Kept { decoded: None, .. }), "{bytes:?}");
     }
