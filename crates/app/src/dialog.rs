@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const GROUPS: [(&str, &[Kind]); 5] = [
-    ("Amplitude and Compression", &[Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::FadeOut, Kind::Compressor, Kind::Limiter, Kind::Dynamics, Kind::Multiband]),
+    ("Amplitude and Compression", &[Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::FadeOut, Kind::Compressor, Kind::Limiter, Kind::Dynamics, Kind::DeEsser, Kind::Multiband]),
     ("Noise Reduction / Restoration", &[Kind::CapturePrint, Kind::NoiseReduction, Kind::Hum, Kind::Dc]),
     ("Delay and Echo", &[Kind::Delay]),
     ("Filter and EQ", &[Kind::Eq]),
@@ -243,6 +243,13 @@ impl Dialog {
                     d.params.extend([ms("Attack", 500.0), ms("Release", 5000.0), db("Gain", (-18.0, 18.0))]);
                 }
                 d.params.extend([db("Threshold", (-60.0, 0.0)), db("Margin", (-60.0, 0.0)), ms("Attack", 20.0), ms("Release", 5000.0)]);
+            }
+            Kind::DeEsser => {
+                d.choice = Some(Choice { label: "Mode", options: &["Broadband", "Multiband"], index: 0 });
+                d.params.push(Param::new("Threshold", "dB", (-80.0, 0.0, 0.1), 1, 0.0));
+                d.params.push(Param::new("Center Frequency", "Hz", (500.0, 12_000.0, 1.0), 0, 0.0).log());
+                d.params.push(Param::new("Bandwidth", "Hz", (100.0, 7_500.0, 1.0), 0, 0.0).log());
+                d.params.push(Param::new("Output Sibilance Only", "", (0.0, 1.0, 1.0), 0, 0.0));
             }
             Kind::NoiseReduction => {
                 d.params.push(Param::new("Reduce by", "dB", (0.0, 60.0, 1.0), 0, 0.0));
