@@ -149,9 +149,8 @@ pub struct Marker {
     pub len: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanLaw {
-    #[default]
     Balance,
     ConstantPower,
 }
