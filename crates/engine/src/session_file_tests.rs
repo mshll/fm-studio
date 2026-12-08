@@ -987,7 +987,7 @@ fn kept_session(dereverb: [f32; 7]) -> (Session, Vec<u64>) {
     (s, ids)
 }
 
-fn saved_and_loaded(name: &str, s: &Session) -> crate::Imported {
+fn saved_and_loaded(name: &str, s: &Session) -> crate::Opened {
     let dir = Dir::new(name);
     let path = dir.0.join("show.fmsession");
     save_session(s, &path).unwrap();

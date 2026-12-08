@@ -352,26 +352,27 @@ fn mapped_notes(settings: &EffectSettings, unmapped: &[Unmapped], place: &str, n
     }
 }
 
-pub(crate) fn resolve_kept(session: &mut Session) -> Vec<ImportNote> {
+pub(crate) fn resolve_kept(session: &mut Session, notes: &mut Vec<ImportNote>) -> usize {
     let rate = session.rate;
     let tracks = session.tracks.iter_mut().map(|t| (t.name.as_str(), &mut t.rack));
     let buses = session.buses.iter_mut().map(|b| (b.name.as_str(), &mut b.rack));
-    let mut notes = Vec::new();
+    let mut resolved = 0;
     for (place, rack) in tracks.chain(buses).chain([("Master", &mut session.master_rack)]) {
         for slot in &mut rack.slots {
-            resolve(slot, place, rate, &mut notes);
+            resolved += usize::from(resolve(slot, place, rate, notes));
         }
     }
-    notes
+    resolved
 }
 
-fn resolve(slot: &mut Slot, place: &str, rate: u32, notes: &mut Vec<ImportNote>) {
-    let Some(kept) = &slot.imported else { return };
-    let Ok(doc) = Document::parse(&kept.component) else { return };
-    let Some(SlotImport::Mapped { settings, unmapped }) = mapped_effect(doc.root_element(), rate) else { return };
+fn resolve(slot: &mut Slot, place: &str, rate: u32, notes: &mut Vec<ImportNote>) -> bool {
+    let Some(kept) = &slot.imported else { return false };
+    let Ok(doc) = Document::parse(&kept.component) else { return false };
+    let Some(SlotImport::Mapped { settings, unmapped }) = mapped_effect(doc.root_element(), rate) else { return false };
     mapped_notes(&settings, &unmapped, place, notes);
     slot.settings = settings;
     slot.imported = None;
+    true
 }
 
 fn fill(session: &mut Session, target: RackTarget, entries: &[RackEntry]) {

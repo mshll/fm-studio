@@ -1,5 +1,5 @@
 use crate::{
-    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, Height, Imported, ImportedEffect, LoadError, Marker, NoisePrint,
+    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, Height, ImportNote, ImportedEffect, LoadError, Marker, NoisePrint,
     Peaks, PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load,
     resample, save_wav,
 };
@@ -502,10 +502,17 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
     load_session_with_notes(path).map(|loaded| loaded.session)
 }
 
-pub fn load_session_with_notes(path: &Path) -> Result<Imported, SessionError> {
+pub struct Opened {
+    pub session: Session,
+    pub notes: Vec<ImportNote>,
+    pub resolved: usize,
+}
+
+pub fn load_session_with_notes(path: &Path) -> Result<Opened, SessionError> {
     let mut session = read_session(path)?;
-    let notes = resolve_kept(&mut session);
-    Ok(Imported { session, notes })
+    let mut notes = Vec::new();
+    let resolved = resolve_kept(&mut session, &mut notes);
+    Ok(Opened { session, notes, resolved })
 }
 
 fn read_session(path: &Path) -> Result<Session, SessionError> {
