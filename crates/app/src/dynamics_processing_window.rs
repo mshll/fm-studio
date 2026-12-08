@@ -37,7 +37,7 @@ const ROWS: [[Group; 2]; 2] = [
         Group { title: "Level Detector", sliders: &[5, 0, 1], toggle: Some(RMS) },
         Group { title: "Gain Processor", sliders: &[6, 2, 3], toggle: Some(9) },
     ],
-    [Group { title: "General", sliders: &[4], toggle: Some(12) }, Group { title: "Frequency Range", sliders: &[7, 8], toggle: None }],
+    [Group { title: "General", sliders: &[4, 13], toggle: Some(12) }, Group { title: "Frequency Range", sliders: &[7, 8], toggle: None }],
 ];
 
 pub fn body(d: &Dialog) -> El {

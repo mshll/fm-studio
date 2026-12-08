@@ -75,6 +75,8 @@ fn an_interior_point_stays_between_its_neighbours() {
     assert!(near(place(&DEFAULT, 1, (5.0, -20.0)).0, -0.1));
     let crowded = [(-100.0, -100.0), (-99.95, -50.0), (-99.9, -40.0), (0.0, 0.0)];
     assert!(place(&crowded, 1, (-50.0, -50.0)).0.is_finite());
+    let stacked = [(-100.0, -100.0), (-50.0, -60.0), (-50.0, -50.0), (-50.0, -40.0), (0.0, 0.0)];
+    assert_eq!(place(&stacked, 2, (-90.0, -50.0)).0, -50.0);
 }
 
 #[test]
