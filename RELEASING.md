@@ -20,6 +20,11 @@ You need git and push rights to `mshll/fm-studio`. CI uses the built-in `GITHUB_
    git push origin main v<version>
    ```
 4. Watch the `Release` run in GitHub Actions.
+5. When the run is green, add release notes. Write them for the person using the app, not from commit subjects: a `## New` and a `## Fixed` list, one plain line per change, skipping internal changes. Then:
+   ```
+   gh release edit v<version> -R mshll/fm-studio --notes-file notes.md
+   ```
+   The download page (https://fm-studio.mshl.me) links to these notes.
 
 The tag must equal `version` in `Cargo.toml`, or the run fails.
 
