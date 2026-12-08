@@ -13,6 +13,7 @@ const EXPANDER_WINDOW_MS: f32 = 10.0;
 const EXPANDER_SMOOTHING_MS: f32 = 5.0;
 const LIMITER_LOOKAHEAD_MS: f32 = 7.1;
 const LIMITER_RELEASE_SCALE: f32 = 0.527;
+const LIMITER_MAX_OVER: f32 = 1e12;
 const QUIET: f32 = 1e-10;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,7 +80,11 @@ pub(crate) fn dynamics_latency(rate: u32) -> u64 {
 }
 
 fn level(block: &Planar, i: usize) -> f32 {
-    (0..block.channels()).map(|c| block.channel(c)[i].abs()).fold(0.0, f32::max)
+    (0..block.channels()).map(|c| block.channel(c)[i].abs()).filter(|v| v.is_finite()).fold(0.0, f32::max)
+}
+
+fn flush(value: f32) -> f32 {
+    if value.abs() < f32::MIN_POSITIVE { 0.0 } else { value }
 }
 
 fn level_db(level: f32) -> f32 {
@@ -162,11 +167,11 @@ impl Gate {
         } else {
             false
         };
-        self.gain = if open {
+        self.gain = flush(if open {
             toward(self.gain, 1.0, self.attack)
         } else {
             toward(self.gain, db_to_gain(GATE_CLOSED_SLOPE * under), self.release)
-        };
+        });
         self.line.pass(block, i, self.gain);
     }
 }
@@ -217,14 +222,14 @@ impl Compression {
             self.line.pass(block, i, 1.0);
             return;
         }
-        self.peak = level(block, i).max(self.peak * self.peak_release);
+        self.peak = flush(level(block, i).max(self.peak * self.peak_release));
         self.level_db = toward(self.level_db, level_db(self.peak).max(COMPRESSOR_FLOOR_DB), self.smoothing);
         let target = db_to_gain(-(self.level_db - self.threshold_db).max(0.0) * self.slope);
-        self.gain = if target < self.gain {
+        self.gain = flush(if target < self.gain {
             toward(self.gain, target, self.attack)
         } else {
             toward(self.gain, 1.0, self.release).min(target)
-        };
+        });
         self.line.pass(block, i, self.makeup * self.gain);
     }
 }
@@ -298,7 +303,7 @@ impl Expansion {
         }
         let peak = self.peak.push(level(block, i));
         let target = db_to_gain((level_db(peak) - self.threshold_db).min(0.0) * self.slope);
-        self.gain = toward(self.gain, target, self.smoothing);
+        self.gain = flush(toward(self.gain, target, self.smoothing));
         for c in 0..block.channels() {
             block.channel_mut(c)[i] *= self.gain;
         }
@@ -433,9 +438,15 @@ impl Ceiling {
     }
 
     fn frame(&mut self, on: bool, block: &mut Planar, i: usize) {
-        let over = if on { (level(block, i) / self.threshold - 1.0).max(0.0) } else { 0.0 };
-        self.over = self.ramp.push(over).max(self.over * self.release);
+        let over = if on { (level(block, i) / self.threshold - 1.0).clamp(0.0, LIMITER_MAX_OVER) } else { 0.0 };
+        self.over = flush(self.ramp.push(over).max(self.over * self.release));
         self.line.pass(block, i, 1.0 / (1.0 + self.over));
+        if on {
+            for c in 0..block.channels() {
+                let v = &mut block.channel_mut(c)[i];
+                *v = v.clamp(-self.threshold, self.threshold);
+            }
+        }
     }
 }
 
