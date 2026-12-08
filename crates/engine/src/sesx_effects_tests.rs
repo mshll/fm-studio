@@ -247,17 +247,35 @@ fn kept_dynamics_carry_their_decoded_sections() {
     assert_eq!(decoded(&none), Some("every section off"));
 }
 
-fn delay_xml(values: [f32; 8]) -> String {
+pub(crate) fn delay_xml(values: [f32; 8]) -> String {
     let params: String =
         values.iter().enumerate().map(|(i, v)| format!(r#"<parameter index="{i}" name="p{i}" parameterValue="{v}"/>"#)).collect();
     format!(r#"<slot powered="true" slotIndex="3"><component componentID="{DELAY}" name="Delay" presetName="(Custom)">{params}</component></slot>"#)
 }
 
 #[test]
-fn a_kept_delay_carries_its_times_mixes_and_polarity() {
-    let entry = parsed(&delay_xml([0.75, 0.0, 0.5, 0.25, 1.0, 0.2, 0.0, 0.0]));
+fn a_delay_becomes_ours_with_its_times_mixes_and_polarity() {
+    let entry = parsed(&delay_xml([0.75, 0.0, 0.5, 0.25, 1.0, 0.2, 0.5, 0.0625]));
 
-    assert_eq!(decoded(&entry), Some("left 250.0 ms, mix 50.0%; right -250.0 ms, mix 20.0%, inverted"));
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.kind, EffectKind::Delay);
+    assert_close(&settings.values, &[250.0, 0.0, 50.0, -250.0, 1.0, 20.0]);
+    assert!(unmapped.is_empty());
+}
+
+#[test]
+fn delay_values_past_audition_scales_are_clamped_and_reported() {
+    let entry = parsed(&delay_xml([1.2, 0.0, -0.1, 0.0, 0.0, 1.0, 0.0, 0.0]));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_close(&settings.values, &[500.0, 0.0, 0.0, -500.0, 0.0, 100.0]);
+    assert_eq!(unmapped.len(), 2, "{unmapped:?}");
+    let Unmapped::Clamped { setting: "left delay time", unit: " ms", value, used: 500.0 } = unmapped[0] else { panic!("{unmapped:?}") };
+    assert!((value - 700.0).abs() < 1e-3);
+    let Unmapped::Clamped { setting: "left mix", unit: "%", value, used: 0.0 } = unmapped[1] else { panic!("{unmapped:?}") };
+    assert!((value + 10.0).abs() < 1e-3);
 }
 
 #[test]
