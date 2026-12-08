@@ -61,25 +61,16 @@ impl PanLaw {
             _ => gains,
         }
     }
+}
 
-    fn send(self, send: &BusSend, track: &Track, audible: bool, stereo: bool) -> TrackGains {
-        match self {
-            PanLaw::Balance => {
-                let (fader, pan) = if send.pre_fader { (1.0, [1.0; 2]) } else { (track.gain, balance(track.pan, stereo)) };
-                let own = balance(send.pan, stereo);
-                TrackGains { audible, gain: send.level * fader, pan: [own[0] * pan[0], own[1] * pan[1]], bus: None }
-            }
-            PanLaw::ConstantPower => {
-                let fader = match (send.pre_fader, stereo) {
-                    (true, true) => 2.0,
-                    (true, false) => 1.0,
-                    (false, _) => track.gain,
-                };
-                let audible = send.pre_fader || audible;
-                TrackGains { audible, gain: send.level * fader, pan: self.track(send.pan, stereo), bus: None }
-            }
-        }
-    }
+fn send_gains(send: &BusSend, track: &Track, audible: bool, stereo: bool) -> TrackGains {
+    let fader = match (send.pre_fader, stereo) {
+        (true, true) => 2.0,
+        (true, false) => 1.0,
+        (false, _) => track.gain,
+    };
+    let audible = send.pre_fader || audible;
+    TrackGains { audible, gain: send.level * fader, pan: PanLaw::ConstantPower.track(send.pan, stereo), bus: None }
 }
 
 pub(crate) fn routing(session: &Session) -> Routing {
@@ -99,7 +90,7 @@ pub(crate) fn routing(session: &Session) -> Routing {
         t.sends
             .iter()
             .filter(|s| s.bus < count)
-            .map(move |s| SendGains { track: i, bus: s.bus, gains: law.send(s, t, session.audible(i), stereo) })
+            .map(move |s| SendGains { track: i, bus: s.bus, gains: send_gains(s, t, session.audible(i), stereo) })
     });
     let buses = session.buses.iter().map(|b| TrackGains { audible: !b.mute, gain: b.gain, pan: law.bus(b.pan, stereo), bus: None });
     Routing { tracks: tracks.collect(), sends: sends.collect(), buses: buses.collect() }
