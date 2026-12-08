@@ -323,6 +323,42 @@ fn dry_speech_passes_at_dads_settings_within_1_db() {
 }
 
 #[test]
+fn every_dry_syllable_passes_within_1_5_db_vowel_or_fricative() {
+    let (dry, syllables) = speech();
+    for (amount, focus) in [(DAD, DeReverbFocus::Low), (100.0, DeReverbFocus::None)] {
+        let (out, _) = processed(dereverb(amount, focus), std::slice::from_ref(&dry), BLOCK);
+        for s in &syllables {
+            let window = [(s.start, s.end)];
+
+            let change = 10.0 * (energy(&out[0], &window) / energy(&dry, &window)).log10();
+
+            assert!(change.abs() < 1.5, "Amount {amount}, {focus:?}, syllable at {} (voiced {}): {change} dB", s.start, s.voiced);
+        }
+    }
+}
+
+#[test]
+fn a_non_finite_or_huge_sample_does_not_spoil_what_follows() {
+    let (_, syllables) = speech();
+    let wet = reverberant(1.0);
+    let clean = processed(dereverb(100.0, DeReverbFocus::None), std::slice::from_ref(&wet), BLOCK).0.remove(0);
+    let after = syllables[3].start;
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30] {
+        let mut input = wet.clone();
+        input[syllables[1].start] = bad;
+        let mut effect = dereverb(100.0, DeReverbFocus::None);
+        effect.auto_gain = true;
+
+        let out = processed(effect, std::slice::from_ref(&input), BLOCK).0.remove(0);
+
+        assert!(out[after..].iter().all(|v| v.is_finite()), "{bad}: the output stayed non-finite");
+        let tail = tails(&syllables[3..], out.len());
+        let (got, want) = (energy(&out, &tail), energy(&clean, &tail));
+        assert!(got > 0.0 && (bad.is_finite() || got < want * 4.0), "{bad}: tail energy {got} against {want} without the bad sample");
+    }
+}
+
+#[test]
 fn a_held_10_db_drop_in_dry_vowels_keeps_the_quiet_halves_within_1_5_db() {
     let (dry, syllables) = speech();
     let input = stepped(&dry, &syllables);

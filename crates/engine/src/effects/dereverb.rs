@@ -52,6 +52,7 @@ const SPAN_DB: f32 = 6.0;
 const FALLING: (f32, f32) = (0.0, 0.25);
 const BUDGET_DB: (f32, f32) = (3.0, 9.0);
 const LEARN_BUDGET_DB: (f32, f32) = (12.0, 18.0);
+const MAX_INPUT: f32 = 1e6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeReverbFocus {
@@ -89,6 +90,10 @@ impl DeReverbFocus {
         };
         FOCUS_MIN + (1.0 - FOCUS_MIN) * shaped
     }
+}
+
+fn finite(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(-MAX_INPUT, MAX_INPUT) } else { 0.0 }
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -302,8 +307,8 @@ impl Engine {
             let delayed = lane.delayed[self.at];
             let wet = lane.output[read];
             lane.delayed[self.at] = *v;
-            lane.input[self.fill] = *v;
-            self.makeup.heard += delayed * delayed;
+            lane.input[self.fill] = finite(*v);
+            self.makeup.heard += finite(delayed).powi(2);
             self.makeup.made += wet * wet;
             *v = if out.dry { delayed * out.gain } else { wet * makeup * out.gain };
         }
@@ -538,7 +543,7 @@ impl Late {
     }
 
     fn fit(&mut self, slopes: &mut [f32]) {
-        slopes.sort_by(f32::total_cmp);
+        slopes.sort_unstable_by(f32::total_cmp);
         let rt60 = (60.0 * self.hop_seconds / -slopes[slopes.len() / 2]).clamp(RT60_RANGE.0, RT60_RANGE.1);
         self.set_rt60(self.rt60 + (rt60 - self.rt60) * RT60_RATE);
     }
