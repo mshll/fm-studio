@@ -111,6 +111,10 @@ fn stereo_session(tracks: Vec<Track>) -> Session {
     Session { tracks, master: 1.0, ..Session::empty(48_000, 2) }
 }
 
+fn multitrack(tracks: Vec<Track>) -> Session {
+    Session { tracks, master: 1.0, ..Session::multitrack(48_000, 2) }
+}
+
 fn panned(pan: f32) -> Session {
     let mut track = Track::new("a");
     track.clips.push(Clip::whole(source(vec![1.0]), 0));
@@ -402,7 +406,7 @@ fn an_exported_plugin_slot_that_is_on_plays_wet_when_its_stored_state_has_its_by
 }
 
 fn routed(track: Track, bus: crate::Bus) -> Session {
-    Session { buses: vec![bus], ..stereo_session(vec![track]) }
+    Session { buses: vec![bus], ..multitrack(vec![track]) }
 }
 
 fn mixed(session: &Session, frames: usize) -> Vec<f32> {
@@ -423,7 +427,8 @@ fn a_track_routed_to_a_bus_takes_the_bus_fader_and_pan() {
     bus.gain = 0.5;
     bus.pan = 1.0;
 
-    assert_eq!(mixed(&routed(track, bus), 2), vec![0.0, 0.25, 0.0, 0.25]);
+    let out = mixed(&routed(track, bus), 2);
+    assert!(close(&out, &[0.0, 0.25, 0.0, 0.25]), "{out:?}");
 }
 
 #[test]
@@ -434,39 +439,6 @@ fn a_muted_bus_silences_what_it_receives() {
     bus.mute = true;
 
     assert_eq!(mixed(&routed(track, bus), 2), vec![0.0; 4]);
-}
-
-#[test]
-fn a_pre_fader_send_ignores_the_track_fader_and_pan() {
-    let mut track = flat(0.5);
-    track.gain = 0.0;
-    track.pan = -1.0;
-    track.sends.push(send(0.5, true));
-
-    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 2), vec![0.25; 4]);
-}
-
-#[test]
-fn a_post_fader_send_follows_the_track_fader_and_pan() {
-    let mut track = flat(0.5);
-    track.gain = 0.5;
-    track.pan = -1.0;
-    track.sends.push(send(0.5, false));
-
-    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 1), vec![0.25 + 0.125, 0.0]);
-}
-
-#[test]
-fn a_muted_track_feeds_no_send() {
-    let mut track = flat(0.5);
-    track.mute = true;
-    track.sends.push(send(1.0, true));
-
-    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 2), vec![0.0; 4]);
-}
-
-fn audition(session: Session) -> Session {
-    Session { pan_law: PanLaw::ConstantPower, ..session }
 }
 
 fn close(a: &[f32], b: &[f32]) -> bool {
@@ -481,7 +453,7 @@ fn under_the_constant_power_law_a_post_fader_send_follows_the_track_fader_but_no
     track.sends.push(send(0.5, false));
     let send = 0.125 * FRAC_1_SQRT_2;
 
-    let out = mixed(&audition(routed(track, crate::Bus::new("Bus"))), 1);
+    let out = mixed(&routed(track, crate::Bus::new("Bus")), 1);
     assert!(close(&out, &[0.25 + send, send]), "{out:?}");
 }
 
@@ -491,7 +463,7 @@ fn under_the_constant_power_law_a_muted_track_keeps_feeding_its_pre_fader_send()
     track.mute = true;
     track.sends.push(send(1.0, true));
 
-    let out = mixed(&audition(routed(track, crate::Bus::new("Bus"))), 2);
+    let out = mixed(&routed(track, crate::Bus::new("Bus")), 2);
     assert!(close(&out, &[FRAC_1_SQRT_2; 4]), "{out:?}");
 }
 
@@ -501,7 +473,7 @@ fn under_the_constant_power_law_a_muted_track_feeds_no_post_fader_send() {
     track.mute = true;
     track.sends.push(send(1.0, false));
 
-    assert_eq!(mixed(&audition(routed(track, crate::Bus::new("Bus"))), 2), vec![0.0; 4]);
+    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 2), vec![0.0; 4]);
 }
 
 #[test]
@@ -515,7 +487,7 @@ fn under_the_constant_power_law_a_track_silenced_by_another_solo_keeps_only_its_
     session.buses.push(crate::Bus::new("Post"));
     session.tracks.push(voice);
 
-    let out = mixed(&audition(session), 1);
+    let out = mixed(&session, 1);
     assert!(close(&out, &[FRAC_1_SQRT_2; 2]), "{out:?}");
 }
 
@@ -528,7 +500,8 @@ fn soloing_a_track_keeps_the_bus_it_sends_to() {
     let mut session = routed(voice, crate::Bus::new("Bus"));
     session.tracks.push(flat(0.25));
 
-    assert_eq!(mixed(&session, 1), vec![0.5, 0.5]);
+    let out = mixed(&session, 1);
+    assert!(close(&out, &[FRAC_1_SQRT_2; 2]), "{out:?}");
 }
 
 #[test]
@@ -542,7 +515,7 @@ fn a_bus_rack_processes_the_bus_sum() {
 
     let out = mixed(&session, 2);
 
-    assert!(out.iter().all(|v| (v - 0.5).abs() < 1e-5), "{out:?}");
+    assert!(out.iter().all(|v| (v - 0.5 * FRAC_1_SQRT_2).abs() < 1e-5), "{out:?}");
 }
 
 fn impulse_track() -> Track {
@@ -560,7 +533,7 @@ fn peak_at(out: &[f32]) -> usize {
 #[test]
 fn a_bus_rack_with_latency_stays_aligned_like_a_track_rack() {
     let limiter = crate::EffectSettings::of(crate::EffectKind::Limiter);
-    let mut on_track = stereo_session(vec![impulse_track()]);
+    let mut on_track = multitrack(vec![impulse_track()]);
     on_track.insert_slot(crate::RackTarget::Track(0), 0, limiter.clone(), None).unwrap();
     let mut track = impulse_track();
     track.output = crate::Route::Bus(0);
@@ -597,7 +570,7 @@ fn a_bus_plays_on_a_six_channel_device_like_the_player_builds_it() {
 
     mixer.render(1, &mut |_, layer| { layer.fill(0.5); true }, &routing(&session), 1.0, &mut out);
 
-    assert_eq!(&out[..2], &[0.5, 0.5]);
+    assert!(close(&out[..2], &[0.5 * FRAC_1_SQRT_2; 2]), "{:?}", &out[..2]);
 }
 
 #[test]
@@ -615,10 +588,6 @@ fn export_keeps_the_last_frame_of_a_bus_routed_clip() {
     assert!(out.iter().any(|v| v.abs() > 0.01), "the last frame never reached the output");
 }
 
-fn constant_power(session: Session) -> Session {
-    Session { pan_law: crate::PanLaw::ConstantPower, ..session }
-}
-
 fn assert_db(out: &[f32], want: [f32; 2]) {
     let got = [crate::gain_to_db(out[0]), crate::gain_to_db(out[1])];
     let near = |g: f32, w: f32| (g == w) || (g - w).abs() < 0.01;
@@ -631,7 +600,7 @@ fn the_constant_power_law_matches_audition_track_pans() {
         let mut track = flat(1.0);
         track.pan = pan;
 
-        assert_db(&mixed(&constant_power(stereo_session(vec![track])), 1), want);
+        assert_db(&mixed(&multitrack(vec![track]), 1), want);
     }
 }
 
@@ -644,7 +613,7 @@ fn under_the_constant_power_law_a_pre_fader_send_plays_6_db_above_a_post_fader_s
         let mut session = routed(track, crate::Bus::new("Send"));
         session.buses.push(crate::Bus { mute: true, ..crate::Bus::new("Silent") });
 
-        assert_db(&mixed(&constant_power(session), 1), want);
+        assert_db(&mixed(&session, 1), want);
     }
 }
 
@@ -655,5 +624,5 @@ fn under_the_constant_power_law_a_hard_panned_bus_gains_3_db() {
     let mut bus = crate::Bus::new("Bus");
     bus.pan = -1.0;
 
-    assert_db(&mixed(&constant_power(routed(track, bus)), 1), [0.0, f32::NEG_INFINITY]);
+    assert_db(&mixed(&routed(track, bus), 1), [0.0, f32::NEG_INFINITY]);
 }
