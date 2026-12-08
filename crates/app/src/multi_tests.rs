@@ -891,7 +891,10 @@ fn an_opened_session_whose_kept_effect_now_maps_reports_its_import_notes_once() 
     assert_eq!(s.multi.path(), Some(path.as_path()));
     assert!(s.multi.session().is_some_and(|x| x.master_rack.slots[0].imported.is_none()));
     let note = ImportNote::Unsupported { feature: "Hard Limiter unlinked channels".into(), place: "Master".into() };
-    let detail = s.multi.take_notice().and_then(|n| n.detail_text().map(str::to_string));
+    let notice = s.multi.take_notice();
+    let title = notice.as_ref().map(|n| n.message_text().to_string());
+    let detail = notice.and_then(|n| n.detail_text().map(str::to_string));
+    assert_eq!(title.as_deref(), Some("Show was opened with these differences"));
     assert_eq!(detail, Some(note.to_string()));
     assert!(s.multi.take_notice().is_none());
 }

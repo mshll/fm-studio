@@ -237,8 +237,9 @@ impl Multi {
             return None;
         }
         let lines: Vec<String> = std::mem::take(&mut self.notes).iter().map(ToString::to_string).collect();
-        let name = self.name().unwrap_or_default();
-        Some(MessageDialog::info(format!("{name} was imported with these differences")).detail(lines.join("\n")))
+        let name = self.base_name();
+        let verb = if self.imported.is_some() { "imported" } else { "opened" };
+        Some(MessageDialog::info(format!("{name} was {verb} with these differences")).detail(lines.join("\n")))
     }
 
     pub fn path(&self) -> Option<&Path> {
