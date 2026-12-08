@@ -114,8 +114,8 @@ pub(crate) fn lookahead_frames(ms: f32, rate: u32) -> usize {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Lookahead {
-    input: f32,
-    ceiling: f32,
+    pub(super) input: f32,
+    pub(super) ceiling: f32,
     release: f32,
     gain: f32,
     frame: u64,
@@ -135,7 +135,7 @@ impl Lookahead {
         Lookahead::with_capacity(limiter, rate, channels, lookahead_frames(limiter.lookahead_ms, rate))
     }
 
-    fn with_capacity(limiter: &Limiter, rate: u32, channels: usize, capacity: usize) -> Lookahead {
+    pub(super) fn with_capacity(limiter: &Limiter, rate: u32, channels: usize, capacity: usize) -> Lookahead {
         let len = lookahead_frames(limiter.lookahead_ms, rate).min(capacity);
         let capacity = capacity.max(len);
         Lookahead {
@@ -160,7 +160,7 @@ impl Lookahead {
         self.len
     }
 
-    fn retune(&mut self, limiter: &Limiter, rate: u32) {
+    pub(super) fn retune(&mut self, limiter: &Limiter, rate: u32) {
         self.input = db_to_gain(limiter.input_gain_db);
         self.ceiling = db_to_gain(limiter.ceiling_db);
         self.release = coefficient(limiter.release_ms, rate);
@@ -171,7 +171,7 @@ impl Lookahead {
         }
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.gain = 1.0;
         self.frame = 0;
         self.at = 0;
@@ -215,6 +215,17 @@ impl Lookahead {
 
     pub(super) fn limit(&mut self, need: f32, block: &mut Planar, i: usize) {
         let gain = self.step(need);
+        self.pass(gain, block, i);
+    }
+
+    pub(super) fn hold(&mut self, need: f32, block: &mut Planar, i: usize) {
+        let hold = self.minimum(need);
+        self.gain = if hold < self.gain { hold } else { hold + self.release * (self.gain - hold) };
+        self.frame += 1;
+        self.pass(self.gain, block, i);
+    }
+
+    fn pass(&mut self, gain: f32, block: &mut Planar, i: usize) {
         for (c, line) in self.lines.iter_mut().enumerate().take(block.channels()) {
             let v = &mut block.channel_mut(c)[i];
             *v = std::mem::replace(&mut line[self.at], *v * self.input) * gain;

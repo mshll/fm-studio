@@ -1,4 +1,6 @@
-use crate::effects::{Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, compressor_latency, dynamics_latency, lookahead_frames};
+use crate::effects::{
+    Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, compressor_latency, dynamics_latency, lookahead_frames, multiband_latency,
+};
 use crate::session_file::MAX_ID;
 use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, PluginInfo, PluginProcessor, PluginState, Session};
 use serde::{Deserialize, Serialize};
@@ -93,6 +95,7 @@ pub fn build(slot: &Slot, rate: u32, channels: usize, width: usize, max_block: u
         EffectKind::Compressor => adapt(s.compressor(), rate),
         EffectKind::Limiter => adapt(s.limiter(), rate),
         EffectKind::Dynamics => adapt(s.dynamics(), rate),
+        EffectKind::Multiband => adapt(s.multiband(), rate),
         EffectKind::NoiseReduction => adapt(s.noise(slot.print.clone().filter(|p| live_print(p, rate))?), rate),
         EffectKind::Hum => adapt(s.hum(), rate),
         EffectKind::Eq => adapt(s.eq(), rate),
@@ -240,6 +243,7 @@ fn latency(slot: &Slot, rate: u32) -> u64 {
         EffectKind::Limiter => lookahead_frames(slot.settings.limiter().lookahead_ms.min(MAX_LOOKAHEAD_MS), rate) as u64,
         EffectKind::Compressor => compressor_latency(rate),
         EffectKind::Dynamics => dynamics_latency(rate),
+        EffectKind::Multiband => multiband_latency(slot.settings.multiband().limiter.attack_ms, rate),
         EffectKind::NoiseReduction if slot.print.as_ref().is_some_and(|p| live_print(p, rate)) => NOISE_LATENCY,
         EffectKind::Delay => slot.settings.delay().latency_at(rate),
         EffectKind::Plugin => slot.plugin.as_ref().map_or(0, |p| p.latency),

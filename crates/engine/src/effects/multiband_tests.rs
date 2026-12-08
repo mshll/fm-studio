@@ -1,0 +1,568 @@
+use super::*;
+use crate::effects::apply;
+use crate::{AudioData, EffectKind, Peaks, Session, Span, gain_to_db, render_all};
+use std::sync::Arc;
+use std::f64::consts::TAU;
+
+const RATE: u32 = 48_000;
+const BLOCK: usize = 1_000;
+const FLAT_TOLERANCE_DB: f64 = 0.01;
+const XOVER_TOLERANCE_DB: f64 = 0.3;
+const XOVER_300_HZ_TOLERANCE_DB: f64 = 0.35;
+const PEAK_TOLERANCE_DB: f32 = 0.01;
+const B1_TOLERANCE_DB: f64 = 0.4;
+const DAD_TONE_TOLERANCES_DB: [f64; 4] = [0.3, 0.3, 0.3, 0.35];
+const PINK_TOLERANCE_DB: f64 = 0.3;
+const BAND_LOOKAHEAD_FRAMES: usize = 220;
+const FHD_PREROLL: u64 = 30_139;
+const TONES: [f32; 4] = [60.0, 600.0, 5_000.0, 15_000.0];
+
+fn inert() -> Multiband {
+    let mut m = Multiband::default();
+    m.bands.iter_mut().for_each(|b| b.ratio = 1.0);
+    m
+}
+
+fn isolated(threshold_db: f32, ratio: f32, gain_db: f32) -> Multiband {
+    let d = Multiband::default();
+    let mut bands = d.bands;
+    bands[1] = MultibandBand { threshold_db, ratio, attack_ms: 0.0, release_ms: 50_000.0, gain_db, ..bands[1] };
+    Multiband::new([20.0, 20_000.0, 21_000.0], bands, d.output_db, d.limiter)
+}
+
+fn rendered(mut m: Multiband, rate: u32, input: [&[f32]; 2]) -> [Vec<f32>; 2] {
+    let frames = input[0].len();
+    m.prepare(rate, 2, frames as u64, BLOCK);
+    let latency = m.latency() as usize;
+    let mut out = [Vec::new(), Vec::new()];
+    let mut block = Planar::new(2, BLOCK);
+    let mut at = 0;
+    while at < frames + latency {
+        let n = (frames + latency - at).min(BLOCK);
+        block.set_frames(n);
+        for (c, samples) in input.iter().enumerate() {
+            for (i, v) in block.channel_mut(c).iter_mut().enumerate() {
+                *v = samples.get(at + i).copied().unwrap_or(0.0);
+            }
+        }
+        m.process(0, &mut block);
+        for (c, o) in out.iter_mut().enumerate() {
+            o.extend_from_slice(block.channel(c));
+        }
+        at += n;
+    }
+    out.map(|o| o[latency..].to_vec())
+}
+
+fn mono(m: Multiband, rate: u32, input: &[f32]) -> Vec<f32> {
+    let [left, _] = rendered(m, rate, [input, input]);
+    left
+}
+
+fn impulse(amplitude: f32, frames: usize) -> Vec<f32> {
+    let mut v = vec![0.0; frames];
+    v[0] = amplitude;
+    v
+}
+
+fn response_db(output: &[f32], amplitude: f32, rate: u32, hz: f64) -> f64 {
+    let w = TAU * hz / f64::from(rate);
+    let (re, im) = output.iter().enumerate().fold((0.0, 0.0), |(re, im), (n, v)| {
+        let (s, c) = (w * n as f64).sin_cos();
+        (re + f64::from(*v) * c, im - f64::from(*v) * s)
+    });
+    20.0 * (re.hypot(im) / f64::from(amplitude)).log10()
+}
+
+fn sine(hz: f32, levels_db: &[f32], frames_each: usize) -> Vec<f32> {
+    (0..levels_db.len() * frames_each)
+        .map(|i| db_to_gain(levels_db[i / frames_each]) * (std::f32::consts::TAU * hz * i as f32 / RATE as f32).sin())
+        .collect()
+}
+
+fn peak_db(samples: &[f32]) -> f32 {
+    gain_to_db(samples.iter().fold(0.0, |m, v| m.max(v.abs())))
+}
+
+fn settled_peaks_db(output: &[f32], steps: usize, frames_each: usize) -> Vec<f32> {
+    (0..steps).map(|k| peak_db(&output[k * frames_each + frames_each / 2..(k + 1) * frames_each])).collect()
+}
+
+fn max_error(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+}
+
+fn fhd() -> EffectSettings {
+    let mut s = EffectSettings::of(EffectKind::Multiband);
+    s.values = vec![
+        0.0, 120.0, 2_000.0, 10_000.0, -22.0, 2.3, 2.0, 100.0, 0.0, -22.0, 2.6, 3.0, 100.0, 0.0, -22.0, 2.6, 2.5, 100.0, 0.0, -30.0, 3.0,
+        3.0, 100.0, 0.0, -6.0, -1.0, 2.0, 500.0,
+    ];
+    s
+}
+
+#[test]
+fn the_default_settings_are_auditions_defaults_and_map_back_to_the_effect() {
+    let s = EffectSettings::of(EffectKind::Multiband);
+    let band = [0.0, 2.0, 10.0, 100.0, 0.0];
+    let want = [&[0.0, 120.0, 2_000.0, 10_000.0][..], &band, &band, &band, &band, &[0.0, 0.0, 4.0, 500.0]].concat();
+
+    let m = s.multiband();
+
+    assert_eq!(s.values, want);
+    assert_eq!(s.bands_on, [true, true, true, true, false, false, false, false, true]);
+    let d = Multiband::default();
+    assert_eq!((m.crossovers_hz, m.bands, m.output_db, m.limiter), (d.crossovers_hz, d.bands, d.output_db, d.limiter));
+}
+
+#[test]
+fn the_settings_layout_fills_every_band_and_the_limiter() {
+    let mut s = fhd();
+    s.values[0] = 4.5;
+    s.bands_on[2] = false;
+    s.bands_on[7] = true;
+    s.bands_on[8] = false;
+
+    let m = s.multiband();
+
+    assert_eq!((m.output_db, m.crossovers_hz), (4.5, [120.0, 2_000.0, 10_000.0]));
+    assert_eq!(m.bands[3], MultibandBand { on: true, solo: true, threshold_db: -30.0, ratio: 3.0, attack_ms: 3.0, release_ms: 100.0, gain_db: 0.0 });
+    assert!(!m.bands[2].on && !m.bands[2].solo);
+    assert_eq!(m.limiter, MultibandLimiter { on: false, threshold_db: -6.0, margin_db: -1.0, attack_ms: 2.0, release_ms: 500.0 });
+}
+
+#[test]
+fn unity_bands_sum_to_a_flat_response_at_every_rate() {
+    let mut off = Multiband::default();
+    off.limiter.on = false;
+    let mut worst: f64 = 0.0;
+    for rate in [44_100, 48_000, 96_000] {
+        for m in [Multiband::default(), off.clone()] {
+            let output = mono(m, rate, &impulse(0.5, 1 << 15));
+            for k in 0..=60 {
+                let hz = 20.0 * 1_000f64.powf(f64::from(k) / 60.0);
+                let db = response_db(&output, 0.5, rate, hz);
+                worst = worst.max(db.abs());
+                assert!(db.abs() <= FLAT_TOLERANCE_DB, "{rate} Hz, {hz:.0} Hz: {db:.4} dB, want 0 within {FLAT_TOLERANCE_DB} dB");
+            }
+        }
+    }
+    println!("max flat ripple {worst:e} dB");
+}
+
+#[test]
+fn a_band_boost_follows_auditions_crossover_shape() {
+    let mut m = Multiband::default();
+    m.bands[1].gain_db = 12.0;
+    let audition = [
+        (60.0, 1.55, XOVER_TOLERANCE_DB),
+        (90.0, 4.69, XOVER_TOLERANCE_DB),
+        (120.0, 7.93, XOVER_TOLERANCE_DB),
+        (160.0, 10.35, XOVER_TOLERANCE_DB),
+        (300.0, 12.15, XOVER_300_HZ_TOLERANCE_DB),
+        (600.0, 11.96, XOVER_TOLERANCE_DB),
+        (1_000.0, 11.61, XOVER_TOLERANCE_DB),
+        (1_500.0, 10.26, XOVER_TOLERANCE_DB),
+        (2_000.0, 7.85, XOVER_TOLERANCE_DB),
+        (2_700.0, 4.50, XOVER_TOLERANCE_DB),
+    ];
+
+    let output = mono(m, RATE, &impulse(0.05, 1 << 15));
+
+    for (hz, want, tolerance) in audition {
+        let got = response_db(&output, 0.05, RATE, hz);
+        println!("{hz} Hz: got {got:.2} dB, Audition {want:.2} dB");
+        assert!((got - want).abs() <= tolerance, "{hz} Hz: got {got:.2} dB, want {want:.2} dB within {tolerance} dB");
+    }
+}
+
+#[test]
+fn the_limiter_raises_by_margin_minus_threshold_and_holds_peaks_at_the_margin() {
+    let mut m = inert();
+    (m.limiter.threshold_db, m.limiter.margin_db) = (-6.0, -1.0);
+    let levels = [-20.0, -14.0, -10.0, -8.0, -6.0, -5.0, -4.0, -2.0, 0.0];
+    let step = RATE as usize / 2;
+
+    let output = mono(m.clone(), RATE, &sine(100.0, &levels, step));
+    let single = mono(m, RATE, &sine(100.0, &[-3.0], step));
+
+    for (level, got) in levels.iter().zip(settled_peaks_db(&output, levels.len(), step)) {
+        let want = (level + 5.0).min(-1.0);
+        assert!((got - want).abs() <= PEAK_TOLERANCE_DB, "{level} dBFS in: got {got:.3} dB, want {want:.2} dB within {PEAK_TOLERANCE_DB} dB");
+    }
+    let got = settled_peaks_db(&single, 1, step)[0];
+    assert!((got + 1.0).abs() <= PEAK_TOLERANCE_DB, "-3 dBFS in: got {got:.3} dB, want -1.00 dB within {PEAK_TOLERANCE_DB} dB");
+}
+
+#[test]
+fn a_limiter_at_zero_threshold_and_margin_is_unity_below_full_scale() {
+    let levels = [-30.0, -20.0, -10.0, -6.0, -3.0, -1.0, -0.5];
+    let step = RATE as usize / 2;
+
+    let output = mono(inert(), RATE, &sine(100.0, &levels, step));
+
+    for (level, got) in levels.iter().zip(settled_peaks_db(&output, levels.len(), step)) {
+        assert!((got - level).abs() <= PEAK_TOLERANCE_DB, "{level} dBFS in: got {got:.3} dB within {PEAK_TOLERANCE_DB} dB");
+    }
+}
+
+#[test]
+fn output_gain_comes_before_the_limiter() {
+    let mut m = inert();
+    m.output_db = 6.0;
+    let levels = [-12.0, -3.0];
+    let step = RATE as usize / 2;
+
+    let output = mono(m, RATE, &sine(100.0, &levels, step));
+
+    for (level, (got, want)) in levels.iter().zip(settled_peaks_db(&output, 2, step).into_iter().zip([-6.0, 0.0])) {
+        assert!((got - want).abs() <= PEAK_TOLERANCE_DB, "{level} dBFS in: got {got:.3} dB, want {want:.2} dB within {PEAK_TOLERANCE_DB} dB");
+    }
+}
+
+#[test]
+fn a_bypassed_limiter_neither_raises_nor_limits() {
+    let mut m = inert();
+    m.limiter = MultibandLimiter { on: false, threshold_db: -6.0, margin_db: -1.0, ..m.limiter };
+    let levels = [-12.0, -0.5];
+    let step = RATE as usize / 2;
+
+    let output = mono(m, RATE, &sine(100.0, &levels, step));
+
+    for (level, got) in levels.iter().zip(settled_peaks_db(&output, 2, step)) {
+        assert!((got - level).abs() <= PEAK_TOLERANCE_DB, "{level} dBFS in: got {got:.3} dB within {PEAK_TOLERANCE_DB} dB");
+    }
+}
+
+#[test]
+fn crossovers_are_sorted_and_clamped_to_the_audible_range() {
+    let input: Vec<f32> = sine(90.0, &[-12.0], 4_800).iter().zip(sine(7_000.0, &[-12.0], 4_800)).map(|(a, b)| a + b).collect();
+    let with = |crossovers_hz: [f32; 3], rate: u32| {
+        let d = Multiband::default();
+        let mut bands = d.bands;
+        (bands[1].gain_db, bands[3].gain_db) = (9.0, -9.0);
+        mono(Multiband::new(crossovers_hz, bands, d.output_db, d.limiter), rate, &input)
+    };
+
+    assert_eq!(with([10_000.0, 120.0, 2_000.0], RATE), with([120.0, 2_000.0, 10_000.0], RATE));
+    assert_eq!(with([5.0, 2_000.0, 30_000.0], 44_100), with([20.0, 2_000.0, 19_845.0], 44_100));
+}
+
+fn tones(level_db: f32, frames: usize) -> Vec<f32> {
+    let amplitude = db_to_gain(level_db);
+    (0..frames)
+        .map(|i| TONES.iter().map(|hz| amplitude * (std::f32::consts::TAU * hz * i as f32 / RATE as f32).sin()).sum())
+        .collect()
+}
+
+fn tone_db(samples: &[f32], hz: f32) -> f64 {
+    let w = TAU * f64::from(hz) / f64::from(RATE);
+    let (re, im) = samples.iter().enumerate().fold((0.0, 0.0), |(re, im), (n, v)| {
+        let (s, c) = (w * n as f64).sin_cos();
+        (re + f64::from(*v) * c, im - f64::from(*v) * s)
+    });
+    20.0 * (2.0 * re.hypot(im) / samples.len() as f64).log10()
+}
+
+fn tone_gains_db(m: &Multiband, level_db: f32) -> [f64; 4] {
+    let (settle, frames) = (RATE as usize / 5, RATE as usize * 2 / 5);
+    let input = tones(level_db, frames);
+    let output = mono(m.clone(), RATE, &input);
+    TONES.map(|hz| tone_db(&output[settle..], hz) - tone_db(&input[settle..], hz))
+}
+
+fn rms_db(samples: &[f32]) -> f64 {
+    10.0 * (samples.iter().map(|v| f64::from(v * v)).sum::<f64>() / samples.len() as f64).log10()
+}
+
+fn pink(rms_db: f32, frames: usize) -> Vec<f32> {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut b = [0.0f32; 3];
+    let mut uniform = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        ((state >> 40) as f32 + 0.5) / (1u64 << 24) as f32
+    };
+    let raw: Vec<f32> = (0..frames)
+        .map(|_| {
+            let white = (-2.0 * uniform().ln()).sqrt() * (std::f32::consts::TAU * uniform()).cos();
+            b = [0.99765 * b[0] + white * 0.099_046, 0.963 * b[1] + white * 0.296_516_4, 0.57 * b[2] + white * 1.052_691_3];
+            b.iter().sum::<f32>() + white * 0.1848
+        })
+        .collect();
+    let scale = db_to_gain(rms_db) / 10f64.powf(self::rms_db(&raw) / 20.0) as f32;
+    raw.iter().map(|v| v * scale).collect()
+}
+
+#[test]
+fn a_low_band_at_minus_40_and_4_to_1_compresses_its_tone_like_audition() {
+    let mut s = EffectSettings::of(EffectKind::Multiband);
+    for (b, (threshold_db, ratio, attack_ms)) in [(-40.0, 4.0, 2.0), (0.0, 2.6, 3.0), (0.0, 2.6, 2.5), (0.0, 3.0, 3.0)].into_iter().enumerate() {
+        s.values[4 + 5 * b..4 + 5 * b + 3].copy_from_slice(&[threshold_db, ratio, attack_ms]);
+    }
+    let m = s.multiband();
+    let audition = [(-38.0, -0.85), (-34.0, -3.37), (-30.0, -5.84), (-26.0, -8.21), (-22.0, -10.48), (-18.0, -12.67), (-14.0, -14.59)];
+
+    for (level, want) in audition {
+        let got = tone_gains_db(&m, level)[0];
+        println!("{level} dBFS @60: got {got:+.2} dB, Audition {want:+.2} dB");
+        assert!((got - want).abs() <= B1_TOLERANCE_DB, "{level} dBFS @60 Hz: got {got:+.2} dB, want {want:+.2} dB within {B1_TOLERANCE_DB} dB");
+    }
+}
+
+#[test]
+fn dads_preset_compresses_four_tones_like_audition() {
+    let m = fhd().multiband();
+    let audition = [
+        (-26.0, [5.00, 5.00, 4.92, 2.66]),
+        (-22.0, [4.98, 4.73, 4.73, 0.20]),
+        (-18.0, [3.24, 2.50, 2.33, -2.43]),
+        (-14.0, [1.13, 0.14, -0.11, -5.06]),
+    ];
+
+    for (level, want) in audition {
+        let got = tone_gains_db(&m, level);
+        for ((hz, got), (want, tolerance)) in TONES.iter().zip(got).zip(want.into_iter().zip(DAD_TONE_TOLERANCES_DB)) {
+            println!("{level} dBFS @{hz}: got {got:+.2} dB, Audition {want:+.2} dB");
+            assert!((got - want).abs() <= tolerance, "{level} dBFS @{hz} Hz: got {got:+.2} dB, want {want:+.2} dB within {tolerance} dB");
+        }
+    }
+}
+
+#[test]
+fn dads_preset_changes_pink_noise_loudness_like_audition() {
+    let (settle, frames) = (RATE as usize, RATE as usize * 4);
+    for (level, want) in [(-20.0, 2.93), (-10.0, -2.11)] {
+        let input = pink(level, frames);
+
+        let output = mono(fhd().multiband(), RATE, &input);
+
+        let got = rms_db(&output[settle..]) - rms_db(&input[settle..]);
+        println!("pink at {level} dBFS RMS: got {got:+.2} dB, Audition {want:+.2} dB");
+        assert!((got - want).abs() <= PINK_TOLERANCE_DB, "pink at {level} dBFS RMS: got {got:+.2} dB, want {want:+.2} dB within {PINK_TOLERANCE_DB} dB");
+    }
+}
+
+#[test]
+fn a_bypassed_band_passes_at_unity_while_its_settings_would_compress() {
+    let input = sine(600.0, &[-6.0], RATE as usize / 4);
+    let mut heavy = Multiband::default();
+    heavy.bands[1] = MultibandBand { threshold_db: -40.0, ratio: 10.0, gain_db: 6.0, ..heavy.bands[1] };
+    let mut bypassed = heavy.clone();
+    bypassed.bands[1].on = false;
+
+    let unity = mono(Multiband::default(), RATE, &input);
+
+    assert_eq!(mono(bypassed, RATE, &input), unity);
+    assert!(max_error(&mono(heavy, RATE, &input), &unity) > 0.1);
+}
+
+#[test]
+fn soloed_bands_alone_reach_the_output() {
+    let (low, high) = (sine(80.0, &[-12.0], 9_600), sine(5_000.0, &[-12.0], 9_600));
+    let input: Vec<f32> = low.iter().zip(&high).map(|(a, b)| a + b).collect();
+    let solo = |bands: &[usize], input: &[f32]| {
+        let mut m = Multiband::default();
+        bands.iter().for_each(|&b| m.bands[b].solo = true);
+        mono(m, RATE, input)
+    };
+
+    let all = solo(&[], &input);
+    let parts: Vec<Vec<f32>> = (0..BANDS).map(|b| solo(&[b], &input)).collect();
+
+    let sum: Vec<f32> = (0..input.len()).map(|i| parts.iter().map(|p| p[i]).sum()).collect();
+    assert!(max_error(&sum, &all) <= 1e-6, "{}", max_error(&sum, &all));
+    assert_eq!(solo(&[0, 1, 2, 3], &input), all);
+    assert!(peak_db(&solo(&[0], &high)[4_800..]) < -80.0);
+}
+
+#[test]
+fn a_loud_channel_sets_the_gain_of_a_quiet_one() {
+    let s = sine(1_000.0, &[0.0], RATE as usize / 4);
+    let (left, right): (Vec<f32>, Vec<f32>) = s.iter().map(|v| (0.5 * v, 0.01 * v)).unzip();
+    let m = isolated(-20.0, 4.0, 0.0);
+
+    let [l, r] = rendered(m.clone(), RATE, [&left, &right]);
+
+    let scaled: Vec<f32> = l.iter().map(|v| v * 0.02).collect();
+    assert!(max_error(&r, &scaled) <= 1e-7, "{}", max_error(&r, &scaled));
+    let alone = mono(m, RATE, &right);
+    assert!(peak_db(&r[RATE as usize / 8..]) < peak_db(&alone[RATE as usize / 8..]) - 9.0);
+}
+
+#[test]
+fn the_latency_never_moves_when_bands_solos_or_the_limiter_toggle() {
+    let mut live = fhd().multiband();
+    live.prepare_live(RATE, 2, BLOCK);
+    let want = multiband_latency(2.0, RATE);
+    for mask in 0..1u32 << 9 {
+        let mut s = fhd();
+        s.bands_on = std::array::from_fn(|i| mask & (1 << i) != 0);
+        let mut offline = s.multiband();
+        offline.prepare(RATE, 2, 0, BLOCK);
+        live.retune(&s, RATE);
+        assert_eq!((offline.latency(), live.latency()), (want, want), "{:?}", s.bands_on);
+    }
+    assert_eq!(want, (lookahead_frames(220.0 / 48.0, RATE) + lookahead_frames(4.0, RATE)) as u64);
+}
+
+#[test]
+fn non_finite_input_is_heard_as_silence_and_the_state_recovers() {
+    let mut input = sine(300.0, &[-3.0], RATE as usize / 4);
+    let mut zeroed = input.clone();
+    for (i, bad) in [(1_000, f32::NAN), (1_001, f32::INFINITY), (5_000, f32::NEG_INFINITY)] {
+        input[i] = bad;
+        zeroed[i] = 0.0;
+    }
+
+    let got = mono(fhd().multiband(), RATE, &input);
+
+    assert!(got.iter().all(|v| v.is_finite()));
+    assert_eq!(got, mono(fhd().multiband(), RATE, &zeroed));
+}
+
+#[test]
+fn silence_after_a_signal_settles_to_exact_zero() {
+    let mut input = sine(100.0, &[-6.0], RATE as usize / 4);
+    input.resize(RATE as usize, 0.0);
+
+    let got = mono(fhd().multiband(), RATE, &input);
+
+    assert!(got[RATE as usize * 3 / 4..].iter().all(|v| *v == 0.0));
+}
+
+#[test]
+fn retuning_to_the_same_settings_keeps_the_filter_and_gain_state() {
+    let input = sine(150.0, &[-6.0], 4_800);
+    let s = fhd();
+    let run = |retune: bool| {
+        let mut m = s.multiband();
+        m.prepare_live(RATE, 2, BLOCK);
+        let mut out = Vec::new();
+        for (k, chunk) in input.chunks(480).enumerate() {
+            if retune && k == 5 {
+                m.retune(&s, RATE);
+            }
+            let mut block = Planar::new(2, chunk.len());
+            block.channel_mut(0).copy_from_slice(chunk);
+            m.process(0, &mut block);
+            out.extend_from_slice(block.channel(0));
+        }
+        out
+    };
+
+    assert_eq!(run(true), run(false));
+}
+
+#[test]
+fn retuning_processing_and_clearing_live_does_not_allocate() {
+    let mut moved = fhd();
+    moved.values[1] = 300.0;
+    moved.values[26] = 12.0;
+    moved.bands_on[1] = false;
+    moved.bands_on[6] = true;
+    moved.bands_on[8] = false;
+    let (a, b) = (fhd(), moved);
+    let mut m = a.multiband();
+    m.prepare_live(RATE, 2, 512);
+    let mut block = Planar::new(2, 512);
+    block.channel_mut(0).copy_from_slice(&sine(200.0, &[-3.0], 512));
+
+    let before = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
+    for i in 0..20 {
+        m.retune(if i % 3 == 0 { &a } else { &b }, RATE);
+        m.process(0, &mut block);
+    }
+    m.clear();
+    let after = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
+
+    assert_eq!(after, before);
+}
+
+fn mid_file_errors(m: &Multiband, input: &[f32]) -> (f32, f32) {
+    let session = Session::single(Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(RATE, vec![input.to_vec()])))), "input");
+    let (from, to) = (RATE as usize, RATE as usize * 3 / 2);
+    let selected = |span: Span| {
+        let (applied, _) = apply(&session, span, &mut m.clone()).expect("applies");
+        let mut out = vec![0.0; to - from];
+        render_all(&applied, from as u64, &mut out, 1);
+        out
+    };
+    let head = (to - from) / 2;
+    let whole = &selected(Span::between(0, input.len() as u64))[..head];
+    let warm = &selected(Span::between(from as u64, to as u64))[..head];
+    let cold = &mono(m.clone(), RATE, &input[from..to])[..head];
+    (max_error(warm, whole), max_error(cold, whole))
+}
+
+#[test]
+fn an_apply_on_a_mid_file_selection_starts_warm() {
+    let m = fhd().multiband();
+
+    let (warm, cold) = mid_file_errors(&m, &pink(-10.0, RATE as usize * 2));
+
+    assert_eq!(m.preroll(RATE), FHD_PREROLL);
+    assert!(warm <= 1e-6, "warm: {warm}");
+    assert!(cold > 1e-2, "cold: {cold}");
+}
+
+#[test]
+fn a_preroll_with_short_releases_still_covers_the_lowest_crossover_tail() {
+    let d = Multiband::default();
+    let mut bands = d.bands.map(|b| MultibandBand { release_ms: 10.0, ..b });
+    bands[1].solo = true;
+    let limiter = MultibandLimiter { release_ms: 10.0, ..d.limiter };
+    let m = Multiband::new([20.0, 2_000.0, 10_000.0], bands, d.output_db, limiter);
+    let input: Vec<f32> = (0..RATE as usize * 2)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            0.5 * (std::f32::consts::TAU * 25.0 * t).sin() + 0.4 * (std::f32::consts::TAU * 41.0 * t).sin()
+        })
+        .collect();
+
+    let (warm, cold) = mid_file_errors(&m, &input);
+
+    assert!(warm <= 1e-3, "warm: {warm} with a preroll of {} frames", m.preroll(RATE));
+    assert!(cold > 1e-2, "cold: {cold}");
+}
+
+#[test]
+fn band_gain_reduction_starts_exactly_one_look_ahead_before_a_step() {
+    let step = RATE as usize / 4;
+    let input: Vec<f32> = (0..step * 2)
+        .map(|i| {
+            let level = if i < step { -40.0 } else { -6.0 };
+            db_to_gain(level) * (std::f32::consts::TAU * (i as f32 - step as f32 + 12.0) / 48.0).sin()
+        })
+        .collect();
+    let compressing = |ratio| {
+        let mut m = isolated(-30.0, ratio, 0.0);
+        m.limiter.on = false;
+        mono(m, RATE, &input)
+    };
+
+    let (got, unity) = (compressing(4.0), compressing(1.0));
+
+    let first = got.iter().zip(&unity).position(|(a, b)| a != b).expect("the band compresses");
+    assert_eq!(step - first, BAND_LOOKAHEAD_FRAMES, "gain reduction starts {} frames before the step", step - first);
+}
+
+#[test]
+fn no_output_sample_passes_the_limiter_margin_after_a_spike_or_a_burst() {
+    let mut m = inert();
+    m.limiter = MultibandLimiter { threshold_db: -30.0, margin_db: -1.0, release_ms: 0.0, ..m.limiter };
+    let mut spike = vec![0.0; RATE as usize / 4];
+    spike[4_000] = 0.9;
+    let mut burst = vec![0.0; RATE as usize / 4];
+    for (i, v) in burst[4_000..4_030].iter_mut().enumerate() {
+        *v = if i % 3 == 0 { 0.8 } else { -0.6 };
+    }
+
+    for (name, input) in [("spike", spike), ("burst", burst)] {
+        let got = peak_db(&mono(m.clone(), RATE, &input));
+
+        assert!(got <= -1.0 + PEAK_TOLERANCE_DB, "{name}: peak {got:.4} dBFS, want at most -1.00 dBFS within {PEAK_TOLERANCE_DB} dB");
+        assert!(got >= -1.0 - PEAK_TOLERANCE_DB, "{name}: peak {got:.4} dBFS never reached the margin");
+    }
+}

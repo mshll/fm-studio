@@ -1,7 +1,8 @@
 use crate::effects::{dc_offset_cancellable, normalize_cancellable};
 use crate::{
     Amplify, Compressor, CompressorSection, DcRemove, Delay, Dynamics, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
-    GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, NoisePrint, NoiseReduction, NormalizeTarget, Session, Span, Tap,
+    GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction,
+    NormalizeTarget, Session, Span, Tap,
     apply_cancellable, reverse_cancellable,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -23,6 +24,7 @@ pub enum EffectKind {
     Compressor,
     Limiter,
     Dynamics,
+    Multiband,
     CapturePrint,
     NoiseReduction,
     Hum,
@@ -37,7 +39,7 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 18] = [
+    pub const ALL: [EffectKind; 19] = [
         EffectKind::Amplify,
         EffectKind::Normalize,
         EffectKind::FadeIn,
@@ -45,6 +47,7 @@ impl EffectKind {
         EffectKind::Compressor,
         EffectKind::Limiter,
         EffectKind::Dynamics,
+        EffectKind::Multiband,
         EffectKind::CapturePrint,
         EffectKind::NoiseReduction,
         EffectKind::Hum,
@@ -67,6 +70,7 @@ impl EffectKind {
             EffectKind::Compressor => "compressor",
             EffectKind::Limiter => "limiter",
             EffectKind::Dynamics => "dynamics",
+            EffectKind::Multiband => "multiband",
             EffectKind::CapturePrint => "capture-print",
             EffectKind::NoiseReduction => "noise-reduction",
             EffectKind::Hum => "hum",
@@ -94,6 +98,7 @@ impl EffectKind {
             EffectKind::Compressor => "Single-band Compressor",
             EffectKind::Limiter => "Hard Limiter",
             EffectKind::Dynamics => "Dynamics",
+            EffectKind::Multiband => "Multiband Compressor",
             EffectKind::CapturePrint => "Capture Noise Print",
             EffectKind::NoiseReduction => "Noise Reduction",
             EffectKind::Hum => "Hum Removal",
@@ -128,6 +133,7 @@ impl EffectKind {
                 | EffectKind::Compressor
                 | EffectKind::Limiter
                 | EffectKind::Dynamics
+                | EffectKind::Multiband
                 | EffectKind::NoiseReduction
                 | EffectKind::Hum
                 | EffectKind::Eq
@@ -178,6 +184,13 @@ impl EffectSettings {
                 let compressor = [c.threshold_db, c.ratio, c.attack_ms, c.release_ms, c.makeup_db];
                 (0, [&gate[..], &compressor, &[e.threshold_db, e.ratio], &[l.threshold_db, l.release_ms]].concat())
             }
+            EffectKind::Multiband => {
+                let m = Multiband::default();
+                let bands = m.bands.iter().flat_map(|b| [b.threshold_db, b.ratio, b.attack_ms, b.release_ms, b.gain_db]);
+                let l = m.limiter;
+                let limiter = [l.threshold_db, l.margin_db, l.attack_ms, l.release_ms];
+                (0, [m.output_db].into_iter().chain(m.crossovers_hz).chain(bands).chain(limiter).collect())
+            }
             EffectKind::NoiseReduction => {
                 let n = NoiseReduction::default();
                 (0, vec![n.reduction_db, n.sensitivity * 100.0])
@@ -204,6 +217,14 @@ impl EffectSettings {
                 let d = Dynamics::default();
                 let on = [d.gate.on, d.compressor.on, d.expander.on, d.limiter.on];
                 std::array::from_fn(|i| on.get(i).copied().unwrap_or(true))
+            }
+            EffectKind::Multiband => {
+                let m = Multiband::default();
+                std::array::from_fn(|i| match i {
+                    0..4 => m.bands[i].on,
+                    4..8 => m.bands[i - 4].solo,
+                    _ => m.limiter.on,
+                })
             }
             _ => [true; EQ_BANDS],
         };
@@ -278,6 +299,24 @@ impl EffectSettings {
         )
     }
 
+    pub(crate) fn multiband(&self) -> Multiband {
+        let (v, on) = (|i| self.value(i), |i: usize| self.bands_on[i]);
+        let band = |b: usize| {
+            let at = 4 + 5 * b;
+            MultibandBand {
+                on: on(b),
+                solo: on(4 + b),
+                threshold_db: v(at),
+                ratio: v(at + 1),
+                attack_ms: v(at + 2),
+                release_ms: v(at + 3),
+                gain_db: v(at + 4),
+            }
+        };
+        let limiter = MultibandLimiter { on: on(8), threshold_db: v(24), margin_db: v(25), attack_ms: v(26), release_ms: v(27) };
+        Multiband::new([v(1), v(2), v(3)], std::array::from_fn(band), v(0), limiter)
+    }
+
     pub(crate) fn noise(&self, print: Arc<NoisePrint>) -> NoiseReduction {
         NoiseReduction::new(print, self.value(0), self.value(1) / 100.0)
     }
@@ -298,6 +337,7 @@ impl EffectSettings {
             EffectKind::Compressor => Box::new(self.compressor()),
             EffectKind::Limiter => Box::new(self.limiter()),
             EffectKind::Dynamics => Box::new(self.dynamics()),
+            EffectKind::Multiband => Box::new(self.multiband()),
             EffectKind::NoiseReduction => Box::new(self.noise(print?)),
             EffectKind::Hum => Box::new(self.hum()),
             EffectKind::Eq => Box::new(self.eq()),
