@@ -216,6 +216,154 @@ fn the_gate_opens_ahead_of_a_rise_and_closes_after_hold_and_release() {
     assert_trace(&gains_db(&probe, &out, fall, &after), &want, GATE_TOLERANCE_DB, "closing");
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Probe {
+    Sine(f64),
+    Square(f64),
+    Pulses,
+}
+
+impl Probe {
+    fn sample(self, n: usize, rate: u32) -> f32 {
+        let wave = |f: f64, at: f64| (std::f64::consts::TAU * f * at / f64::from(rate)).sin();
+        match self {
+            Probe::Sine(f) => wave(f, n as f64) as f32,
+            Probe::Square(f) => {
+                if wave(f, n as f64 + 0.5) >= 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }
+            Probe::Pulses => f32::from(u8::from(n.is_multiple_of((0.005 * f64::from(rate)) as usize))),
+        }
+    }
+}
+
+const EDGE_DB: [f32; 9] = [6.0, 0.5, 0.25, 0.0, -0.25, -0.5, -0.75, -1.0, -2.0];
+const FLOOR: f32 = f32::NEG_INFINITY;
+const FLOOR_DB: f64 = -280.0;
+const EDGE_TOLERANCE_DB: f64 = 0.3;
+const EDGES: [(u32, f32, Probe, [f32; 9]); 9] = [
+    (48_000, -30.0, Probe::Sine(50.0), [-0.08, -0.80, -1.15, -22.12, -46.87, -71.62, -96.37, -121.12, -220.12]),
+    (48_000, -30.0, Probe::Sine(100.0), [-0.05, -0.52, -0.83, -22.67, -47.42, -72.17, -96.92, -121.67, -220.67]),
+    (48_000, -30.0, Probe::Sine(1_000.0), [-0.00, -0.08, -44.75, -69.50, -94.25, -119.00, -143.75, -168.51, -267.51]),
+    (48_000, -30.0, Probe::Sine(5_000.0), [-0.07, -165.57, -190.32, -215.07, -239.82, -264.57, -289.32, FLOOR, FLOOR]),
+    (48_000, -30.0, Probe::Square(1_000.0), [-0.00, -0.00, -0.00, -0.07, -24.84, -49.59, -74.34, -99.09, -198.09]),
+    (48_000, -30.0, Probe::Pulses, [-14.45, -253.66, FLOOR, FLOOR, FLOOR, FLOOR, FLOOR, FLOOR, FLOOR]),
+    (48_000, -50.0, Probe::Sine(1_000.0), [-0.00, -0.08, -44.75, -69.50, -94.25, -119.00, -143.75, -168.51, -267.50]),
+    (44_100, -30.0, Probe::Sine(1_000.0), [-0.00, -0.26, -44.65, -69.40, -94.15, -118.90, -143.65, -168.40, -267.40]),
+    (44_100, -30.0, Probe::Square(1_000.0), [-0.00, -0.00, -0.00, -0.07, -24.84, -49.59, -74.34, -99.09, -198.09]),
+];
+
+fn seconds(s: f64, rate: u32) -> usize {
+    (s * f64::from(rate)) as usize
+}
+
+fn edge_probe(probe: Probe, rate: u32, threshold_db: f32) -> Vec<f32> {
+    let mut wave = Vec::new();
+    for d in EDGE_DB {
+        let raw: Vec<f32> = (0..seconds(0.8, rate)).map(|n| probe.sample(n, rate)).collect();
+        let scale = db_to_gain(threshold_db + d) / raw.iter().fold(0.0, |m: f32, v| m.max(v.abs()));
+        wave.extend(raw.iter().map(|v| v * scale));
+    }
+    wave.resize(wave.len() + seconds(0.3, rate), 0.0);
+    wave
+}
+
+fn energy(samples: &[f32]) -> f64 {
+    samples.iter().map(|&v| f64::from(v).powi(2)).sum()
+}
+
+fn gain_db_over(input: &[f32], output: &[f32], span: std::ops::Range<usize>) -> f64 {
+    10.0 * (energy(&output[span.clone()]) / energy(&input[span])).log10()
+}
+
+fn edge_gains_db(probe: Probe, rate: u32, threshold_db: f32) -> Vec<f64> {
+    let wave = edge_probe(probe, rate, threshold_db);
+    let mut effect = gate(threshold_db);
+    effect.gate.release_ms = 50.0;
+    let [out, _] = rendered(effect, rate, &wave, &wave);
+    let (step, tail) = (seconds(0.8, rate), seconds(0.15, rate));
+    (1..=EDGE_DB.len()).map(|k| gain_db_over(&wave, &out, k * step - tail..k * step)).collect()
+}
+
+#[test]
+fn the_gate_reads_each_signal_at_its_threshold_edge_as_audition_does() {
+    let mut misses = Vec::new();
+    for (rate, threshold_db, probe, want) in EDGES {
+        let got = edge_gains_db(probe, rate, threshold_db);
+        println!("{rate} Hz, threshold {threshold_db} dB, {probe:?}: {got:.2?}");
+        for ((&g, &w), d) in got.iter().zip(&want).zip(EDGE_DB) {
+            let hit = if w == FLOOR { g <= FLOOR_DB } else { (g - f64::from(w)).abs() <= EDGE_TOLERANCE_DB };
+            if !hit {
+                misses.push(format!("{rate} Hz, threshold {threshold_db} dB, {probe:?}, {d:+} dB: got {g:.2}, want {w:.2}"));
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+const SPEECH: [(f32, f32); 13] = [
+    (1.0, -55.0),
+    (0.30, -20.0),
+    (0.10, -55.0),
+    (0.15, -20.0),
+    (0.25, -55.0),
+    (0.60, -20.0),
+    (0.50, -55.0),
+    (0.05, -20.0),
+    (1.0, -55.0),
+    (0.30, -26.0),
+    (0.08, -55.0),
+    (0.30, -40.0),
+    (0.6, -55.0),
+];
+const SPEECH_FLOOR_DB: f32 = -55.0;
+
+fn pink(frames: usize) -> Vec<f32> {
+    let mut b = [0.0f32; 3];
+    noise(frames, 1.0)
+        .into_iter()
+        .map(|white| {
+            b[0] = 0.997_65 * b[0] + white * 0.099_046;
+            b[1] = 0.963 * b[1] + white * 0.296_516_4;
+            b[2] = 0.57 * b[2] + white * 1.052_691_3;
+            b[0] + b[1] + b[2] + white * 0.1848
+        })
+        .collect()
+}
+
+#[test]
+fn dads_gate_passes_speech_bursts_and_dips_the_floor_as_audition_does() {
+    let mut at = 0;
+    let spans: Vec<std::ops::Range<usize>> = SPEECH
+        .iter()
+        .map(|&(seconds, _)| {
+            at += (seconds * RATE as f32).round() as usize;
+            at - (seconds * RATE as f32).round() as usize..at
+        })
+        .collect();
+    let mut wave = pink(spans.last().map_or(0, |s| s.end));
+    for (&(_, rms_db), span) in SPEECH.iter().zip(&spans) {
+        let segment = &mut wave[span.clone()];
+        let scale = db_to_gain(rms_db) / (energy(segment) / span.len() as f64).sqrt() as f32;
+        segment.iter_mut().for_each(|v| *v *= scale);
+    }
+    let out = processed(gate(-50.0), &wave);
+    let gains: Vec<f64> = spans.iter().map(|span| gain_db_over(&wave, &out, span.clone())).collect();
+    for (&(seconds, rms_db), got) in SPEECH.iter().zip(&gains) {
+        println!("{seconds} s at {rms_db} dBFS RMS: {got:.2} dB");
+    }
+    for (&(seconds, rms_db), &got) in SPEECH.iter().zip(&gains) {
+        if rms_db > SPEECH_FLOOR_DB {
+            assert!(got.abs() <= 0.25, "burst of {seconds} s at {rms_db} dBFS: {got:.2} dB");
+        } else if seconds >= 0.25 {
+            assert!((-4.0..=-0.5).contains(&got), "floor of {seconds} s: {got:.2} dB");
+        }
+    }
+}
+
 fn expander(threshold_db: f32, ratio: f32) -> Dynamics {
     let mut d = off();
     d.expander = ExpanderSection { on: true, threshold_db, ratio };
@@ -316,9 +464,23 @@ fn a_non_finite_sample_does_not_latch_any_section() {
 }
 
 #[test]
+fn a_huge_finite_sample_does_not_latch_the_gate() {
+    let second = RATE as usize;
+    let after = second * 3 / 2..second * 19 / 10;
+    for (threshold_db, level_db) in [(-30.0, -20.0), (-10.0, -20.0)] {
+        let mut wave = sine(&[(level_db, 2 * second)]);
+        let before = peak_db(&processed(gate(threshold_db), &wave)[after.clone()]);
+        wave[second / 2] = 1e30;
+        let got = peak_db(&processed(gate(threshold_db), &wave)[after.clone()]);
+        println!("gate {threshold_db} dB on {level_db} dBFS: {before:.2} dBFS without the spike, {got:.2} dBFS after it");
+        assert_near(got.max(-150.0), before.max(-150.0), 0.01, &format!("gate {threshold_db} dB after a huge sample"));
+    }
+}
+
+#[test]
 fn silence_leaves_no_subnormal_state() {
     let mut effect = Dynamics::default();
-    (effect.gate.on, effect.expander.on, effect.limiter.on) = (true, true, true);
+    (effect.gate.on, effect.compressor.on, effect.expander.on, effect.limiter.on) = (true, true, true, true);
     effect.prepare(RATE, 2, 0, 512);
     let loud = sine(&[(-6.0, 512)]);
     let mut block = Planar::new(2, 512);
@@ -329,7 +491,8 @@ fn silence_leaves_no_subnormal_state() {
         effect.process(0, &mut block);
     }
     let s = &effect.stages;
-    for (what, v) in [("gate", s.gate.gain), ("peak", s.compression.peak), ("expander", s.expansion.gain), ("limiter", s.ceiling.over)] {
+    let parked = [("gate", s.gate.gain), ("gate detector", s.gate.power), ("peak", s.compression.peak)];
+    for (what, v) in parked.into_iter().chain([("expander", s.expansion.gain), ("limiter", s.ceiling.over)]) {
         assert!(!v.is_subnormal(), "{what} parked at {v:e}");
     }
 }

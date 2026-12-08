@@ -4,6 +4,7 @@ use crate::{EffectSettings, db_to_gain, gain_to_db};
 
 const GATE_LOOKAHEAD_MS: f32 = 10.0;
 const GATE_CLOSED_SLOPE: f32 = 99.0;
+const GATE_DETECTOR_MS: f32 = 0.0625;
 const COMPRESSOR_LOOKAHEAD_MS: f32 = 1.0;
 const COMPRESSOR_PEAK_RELEASE_MS: f32 = 14.29;
 const COMPRESSOR_LEVEL_SCALE: f32 = 0.238;
@@ -131,11 +132,13 @@ impl Line {
 #[derive(Debug, Clone, Default)]
 struct Gate {
     line: Line,
-    threshold_db: f32,
+    threshold: f32,
+    detector: f32,
     attack: f32,
     release: f32,
     hold: u32,
     held: u32,
+    power: f32,
     gain: f32,
 }
 
@@ -145,7 +148,8 @@ impl Gate {
     }
 
     fn tune(&mut self, s: &GateSection, rate: u32) {
-        self.threshold_db = s.threshold_db;
+        self.threshold = db_to_gain(s.threshold_db).powi(2);
+        self.detector = coefficient(GATE_DETECTOR_MS, rate);
         self.attack = coefficient(s.attack_ms / 2.0, rate);
         self.release = coefficient(s.release_ms / 2.0, rate);
         self.hold = (s.hold_ms.max(0.0) * 0.001 * rate as f32).round() as u32;
@@ -153,7 +157,7 @@ impl Gate {
 
     fn clear(&mut self) {
         self.line.clear();
-        (self.held, self.gain) = (0, 0.0);
+        (self.held, self.power, self.gain) = (0, 0.0, 0.0);
     }
 
     fn frame(&mut self, on: bool, block: &mut Planar, i: usize) {
@@ -161,22 +165,18 @@ impl Gate {
             self.line.pass(block, i, 1.0);
             return;
         }
-        let under = level_db(level(block, i)) - self.threshold_db;
-        let open = if under >= 0.0 {
+        let power = level(block, i).powi(2).min(f32::MAX);
+        self.line.pass(block, i, self.gain);
+        self.power = flush(power + self.detector * (self.power - power));
+        if self.power >= self.threshold {
             self.held = self.hold;
-            true
+            self.gain = toward(self.gain, 1.0, self.attack);
         } else if self.held > 0 {
             self.held -= 1;
-            true
         } else {
-            false
-        };
-        self.gain = flush(if open {
-            toward(self.gain, 1.0, self.attack)
-        } else {
-            toward(self.gain, db_to_gain(GATE_CLOSED_SLOPE * under), self.release)
-        });
-        self.line.pass(block, i, self.gain);
+            self.gain = toward(self.gain, (self.power / self.threshold).powf(GATE_CLOSED_SLOPE / 2.0), self.release);
+        }
+        self.gain = flush(self.gain);
     }
 }
 
