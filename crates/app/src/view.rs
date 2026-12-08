@@ -3,6 +3,7 @@ use crate::dialog::{self, Kind};
 use crate::editor::{Side, timecode};
 use crate::handles::{self, Edge};
 use crate::icons::{self, Glyph};
+use crate::keys::VerticalZoom;
 use crate::record::{self, METER_W, Target};
 use crate::wave::{self, WaveView};
 use crate::{dialog_view, favorites, marker_view, multi, multi_view, sheet, theme};
@@ -33,12 +34,12 @@ const TOOLBAR_ZOOM_MIN_W: f32 = 1120.0;
 const TOOLBAR_SPECTRAL_MIN_W: f32 = 1020.0;
 const TOOLBAR_CLIPBOARD_MIN_W: f32 = 1280.0;
 const TOOLBAR_DELETE_MIN_W: f32 = 1340.0;
-const TOOLBAR_MULTI_UNDO_MIN_W: f32 = 720.0;
-const TOOLBAR_MULTI_MIXDOWN_MIN_W: f32 = 780.0;
-const TOOLBAR_MULTI_SAVE_SESSION_MIN_W: f32 = 880.0;
-const TOOLBAR_MULTI_TIME_MIN_W: f32 = 1040.0;
-const TOOLBAR_MULTI_ZOOM_MIN_W: f32 = 1300.0;
-const TOOLBAR_MULTI_INPUT_MIN_W: f32 = 1180.0;
+const TOOLBAR_MULTI_UNDO_MIN_W: f32 = 772.0;
+const TOOLBAR_MULTI_MIXDOWN_MIN_W: f32 = 832.0;
+const TOOLBAR_MULTI_SAVE_SESSION_MIN_W: f32 = 932.0;
+const TOOLBAR_MULTI_TIME_MIN_W: f32 = 1092.0;
+const TOOLBAR_MULTI_ZOOM_MIN_W: f32 = 1352.0;
+const TOOLBAR_MULTI_INPUT_MIN_W: f32 = 1232.0;
 const STATUS_UPDATE_NOTE_MIN_W: f32 = 760.0;
 const STATUS_UPDATE_SELECTION_BUTTON_MIN_W: f32 = 960.0;
 const STATUS_UPDATE_SELECTION_NOTE_MIN_W: f32 = 1100.0;
@@ -203,7 +204,7 @@ fn toolbar(s: &State) -> El {
     let file = file_button();
     bar = match s.mode {
         Mode::Waveform => bar.child(group([file, edit_button(), save_button(s)]).key("file-group")),
-        Mode::Multitrack => bar.child(file),
+        Mode::Multitrack => bar.child(group([file, view_button(s)]).key("file-group")),
     };
     bar = bar.child(views(s)).child(transport(s, shown.time));
     if shown.input {
@@ -268,6 +269,28 @@ fn file_button() -> El {
         tx.popup_menu(file_menu(s), "file", |s: &mut State, picked, tx| {
             if let Some(id) = picked {
                 file_command(s, id, tx);
+                s.sync_title(tx);
+            }
+        });
+    })
+}
+
+pub const VERTICAL_ZOOM: [(&str, &str, &str, VerticalZoom); 3] = [
+    ("zoom-in-vertically", "Zoom In Vertically", "alt+=", VerticalZoom::In),
+    ("zoom-out-vertically", "Zoom Out Vertically", "alt+-", VerticalZoom::Out),
+    ("fit-vertically", "Fit Tracks Vertically", "alt+backslash", VerticalZoom::Fit),
+];
+
+pub fn view_menu(s: &State) -> PopupMenu {
+    let on = s.multi.session().is_some() && !s.rec.is_recording();
+    VERTICAL_ZOOM.iter().fold(PopupMenu::new(), |menu, (id, label, keys, _)| menu.item(shortcut(PopupItem::new(*id, *label).enabled(on), keys)))
+}
+
+fn view_button(s: &State) -> El {
+    button("view", "View", s.multi.session().is_some(), |s, tx| {
+        tx.popup_menu(view_menu(s), "view", |s: &mut State, picked, tx| {
+            if let Some((.., zoom)) = VERTICAL_ZOOM.iter().find(|x| Some(x.0) == picked) {
+                s.multi.vertical_zoom(*zoom);
                 s.sync_title(tx);
             }
         });

@@ -1,6 +1,8 @@
 use crate::app::{Mode, State, file_name};
 use crate::editor::Viewport;
+use crate::icons::{self, Glyph};
 use crate::multi::envelope_edit::{self, Line};
+use crate::multi::track_height::{self, Row};
 use crate::multi::{self, Gesture, MAX_DB, MIN_DB, Param, Part, Toggle};
 use crate::view::{Shown, button, shortcut_tip, tip};
 use crate::{marker_view, sheet, theme};
@@ -13,9 +15,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const HEADER_W: f32 = 216.0;
-pub const LANE_H: f32 = 76.0;
-const MASTER_H: f32 = 48.0;
-const BUS_H: f32 = 56.0;
+pub const LANE_H: f32 = track_height::TRACK_H;
+const CONTROLS_MIN_H: f32 = 56.0;
+const ROUTING_MIN_H: f32 = 74.0;
+const METER_SCALE_MIN_H: f32 = 48.0;
 const PAD: f32 = 2.0;
 const NAME_H: f32 = 16.0;
 const RADIUS: f32 = 4.0;
@@ -47,7 +50,7 @@ pub fn hit(track: &Track, v: &Viewport, x: f32, y: f32, lane_h: f32) -> Option<(
         if x < x0 || x > x1 {
             return None;
         }
-        if y <= PAD + HANDLE + HANDLE_SLOP {
+        if !track_height::is_strip(lane_h) && y <= PAD + HANDLE + HANDLE_SLOP {
             let [a, b] = handles(c, v);
             if (x - a).abs() <= HANDLE / 2.0 + HANDLE_SLOP {
                 return Some((i, Part::FadeIn));
@@ -76,6 +79,9 @@ pub enum Target {
 }
 
 pub fn target(track: &Track, v: &Viewport, x: f32, y: f32, lane_h: f32, stereo: bool) -> Target {
+    if track_height::is_strip(lane_h) {
+        return Target::Clip(hit(track, v, x, y, lane_h));
+    }
     let line = envelope_edit::hit(track, v, x, y, lane_h, stereo);
     let clip = hit(track, v, x, y, lane_h);
     match (line, clip) {
@@ -266,6 +272,7 @@ fn tracks(s: &State, session: &Arc<Session>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .on_layout(|s: &mut State, rect: [f32; 4]| s.multi.tracks_h = rect[3])
         .on_drag(|s: &mut State, d: &mut Drag, _| {
             let x = d.x - HEADER_W - 1.0;
             multi::ground_drag(s, d, x);
@@ -275,18 +282,19 @@ fn tracks(s: &State, session: &Arc<Session>) -> El {
     }
     let stereo = session.channels >= 2;
     let list = session.tracks.iter().enumerate().fold(list, |list, (t, track)| {
+        let size = Lane { h: s.multi.row_h(session, Row::Track(t)), collapsed: s.multi.height(session, Row::Track(t)).collapsed };
         list.child(
             row()
                 .key(format!("track-{t}"))
                 .w_full()
-                .h(LANE_H)
-                .child(header(s, session, t, track))
+                .h(size.h)
+                .child(header(s, session, t, track, size))
                 .child(vline())
-                .child(lane(s, t, track, stereo)),
+                .child(lane(s, t, track, stereo, size)),
         )
         .child(hairline())
     });
-    let list = session.buses.iter().enumerate().fold(list, |list, (b, bus)| list.child(bus_row(s, b, bus)).child(hairline()));
+    let list = session.buses.iter().enumerate().fold(list, |list, (b, bus)| list.child(bus_row(s, session, b, bus)).child(hairline()));
     let marks = el()
         .absolute(HEADER_W + 1.0, 0.0)
         .w(s.multi.viewport.width.max(1.0))
@@ -296,9 +304,10 @@ fn tracks(s: &State, session: &Arc<Session>) -> El {
     el().w_full().grow(1.0).min_h(0.0).child(list.h_full()).child(marks)
 }
 
-fn header(s: &State, session: &Session, t: usize, track: &Track) -> El {
+fn header(s: &State, session: &Session, t: usize, track: &Track, lane: Lane) -> El {
     let tracks = session.tracks.len();
     let toggles = row()
+        .ml(4.0)
         .gap(2.0)
         .child(toggle(format!("mute-{t}"), "M", "Mute", track.mute, theme::INK, track_toggle(t, Toggle::Mute)))
         .child(toggle(format!("solo-{t}"), "S", "Solo", track.solo, theme::INK, track_toggle(t, Toggle::Solo)))
@@ -309,7 +318,7 @@ fn header(s: &State, session: &Session, t: usize, track: &Track) -> El {
         .w(HEADER_W)
         .h_full()
         .px(10.0)
-        .py(6.0)
+        .py(5.0)
         .gap(4.0)
         .fill(theme::GROUND)
         .on_secondary_press(move |_: &mut State, p, tx: &mut Tx| {
@@ -323,23 +332,74 @@ fn header(s: &State, session: &Session, t: usize, track: &Track) -> El {
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(4.0)
                 .items_center()
+                .child(collapse(format!("collapse-{t}"), Row::Track(t), lane.collapsed))
                 .child(text(track.name.clone()).font(theme::LABEL).color(theme::INK).truncate().grow(1.0))
                 .child(toggles),
-        )
-        .child(
+        );
+    let head = if lane.h >= CONTROLS_MIN_H {
+        head.child(
             row()
                 .gap(6.0)
                 .items_center()
                 .child(value(s, Param::Volume(t), VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]))
                 .child(value(s, Param::Pan(t), PAN_W, multi::pan_label(pan), pan_span(pan)))
                 .child(fx_button(s, RackTarget::Track(t), track.rack.slots.len())),
-        );
-    match routing(session, track) {
+        )
+    } else {
+        head
+    };
+    let head = match routing(session, track).filter(|_| lane.h >= ROUTING_MIN_H) {
         Some(line) => head.child(text(line).font(theme::SMALL).color(theme::INK_DIM).truncate()),
         None => head,
-    }
+    };
+    head.child(resize_handle(format!("resize-{t}"), Row::Track(t)))
+}
+
+fn collapse(key: String, row: Row, collapsed: bool) -> El {
+    let label = if collapsed { "Expand" } else { "Minimize" };
+    let glyph = canvas(icons::glyph(Glyph::Chevron, theme::INK_DIM))
+        .w(icons::SIZE)
+        .h(icons::SIZE)
+        .rotate(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 });
+    el().key(key)
+        .role("button")
+        .label(label)
+        .help(label)
+        .w(CONTROL_H)
+        .h(CONTROL_H)
+        .center()
+        .radius(RADIUS)
+        .focusable(true)
+        .keyboard_focus_only()
+        .hover_fill(theme::CONTROL_HOVER)
+        .press_fill(theme::CONTROL_PRESS)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            s.multi.toggle_collapsed(row);
+            s.sync_title(tx);
+        })
+        .child(glyph)
+}
+
+fn resize_handle(key: String, row: Row) -> El {
+    let top = row == Row::Master;
+    let grow = move |d: &Drag| if top { -d.dy } else { d.dy };
+    let handle = el()
+        .key(key)
+        .h(EDGE)
+        .cursor(Cursor::ResizeNs)
+        .hover_fill(theme::CONTROL_HOVER)
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+            Phase::Down => s.multi.begin_resize(row),
+            Phase::Move => s.multi.resize_by(grow(d)),
+            Phase::Up => {
+                s.multi.resize_by(grow(d));
+                s.multi.end_resize(d.cancelled());
+                s.sync_title(tx);
+            }
+        });
+    if top { handle.pin(Some(0.0), Some(0.0), Some(0.0), None) } else { handle.pin(Some(0.0), None, Some(0.0), Some(0.0)) }
 }
 
 fn routing(session: &Session, track: &Track) -> Option<String> {
@@ -356,7 +416,9 @@ fn routing(session: &Session, track: &Track) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-fn bus_row(s: &State, b: usize, bus: &Bus) -> El {
+fn bus_row(s: &State, session: &Session, b: usize, bus: &Bus) -> El {
+    let row_h = s.multi.row_h(session, Row::Bus(b));
+    let collapsed = s.multi.height(session, Row::Bus(b)).collapsed;
     let db = multi::gain_db(bus.gain);
     let pan = (bus.pan * 100.0).round();
     let mute = toggle(format!("bus-mute-{b}"), "M", "Mute", bus.mute, theme::INK, move |s: &mut State, tx: &mut Tx| {
@@ -367,26 +429,32 @@ fn bus_row(s: &State, b: usize, bus: &Bus) -> El {
         .w(HEADER_W)
         .h_full()
         .px(10.0)
-        .py(6.0)
+        .py(5.0)
         .gap(4.0)
         .fill(theme::GROUND)
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(4.0)
                 .items_center()
+                .child(collapse(format!("collapse-bus-{b}"), Row::Bus(b), collapsed))
                 .child(text(bus.name.clone()).font(theme::LABEL).color(theme::INK).truncate().grow(1.0))
-                .child(mute),
-        )
-        .child(
+                .child(mute.ml(4.0)),
+        );
+    let head = if row_h >= CONTROLS_MIN_H {
+        head.child(
             row()
                 .gap(6.0)
                 .items_center()
                 .child(value(s, Param::BusVolume(b), VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]))
                 .child(value(s, Param::BusPan(b), PAN_W, multi::pan_label(pan), pan_span(pan)))
                 .child(fx_button(s, RackTarget::Bus(b), bus.rack.slots.len())),
-        );
-    row().key(format!("bus-{b}")).w_full().h(BUS_H).child(head).child(vline())
+        )
+    } else {
+        head
+    };
+    let head = head.child(resize_handle(format!("resize-bus-{b}"), Row::Bus(b)));
+    row().key(format!("bus-{b}")).w_full().h(row_h).child(head).child(vline())
 }
 
 fn track_toggle(t: usize, which: Toggle) -> impl Fn(&mut State, &mut Tx) + 'static {
@@ -495,13 +563,17 @@ fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
         .child(text(label).font(theme::NUM).color(theme::INK))
 }
 
+fn lane_h(s: &State, t: usize) -> f32 {
+    s.multi.shown().map_or(LANE_H, |session| s.multi.row_h(session, Row::Track(t)))
+}
+
 fn lane_target(s: &State, t: usize, x: f32, y: f32) -> Target {
     let Some(session) = s.multi.shown() else { return Target::Clip(None) };
     let Some(track) = session.tracks.get(t) else { return Target::Clip(None) };
-    target(track, &s.multi.viewport, x, y, LANE_H, session.channels >= 2)
+    target(track, &s.multi.viewport, x, y, lane_h(s, t), session.channels >= 2)
 }
 
-fn lane(s: &State, t: usize, track: &Track, stereo: bool) -> El {
+fn lane(s: &State, t: usize, track: &Track, stereo: bool, size: Lane) -> El {
     let m = &s.multi;
     let v = &m.viewport;
     let mut lane = el()
@@ -537,8 +609,11 @@ fn lane(s: &State, t: usize, track: &Track, stereo: bool) -> El {
                 },
             };
             match pressed {
-                Target::Envelope(h) => multi::envelope_drag(s, t, h, d, LANE_H),
-                Target::Clip(found) => multi::lane_drag(s, t, found, d, LANE_H),
+                Target::Envelope(h) => {
+                    let lane_h = lane_h(s, t);
+                    multi::envelope_drag(s, t, h, d, lane_h);
+                }
+                Target::Clip(found) => multi::lane_drag(s, t, found, d),
             }
             if d.phase == Phase::Up {
                 s.sync_title(tx);
@@ -552,14 +627,14 @@ fn lane(s: &State, t: usize, track: &Track, stereo: bool) -> El {
             selected: m.point.filter(|p| p.track == t && p.clip == c).map(|p| (p.line, p.index)),
             hover: m.hover_line.filter(|(h, x)| *h == t && x.clip == c).map(|(_, x)| (x.line, x.point)),
         };
-        if let Some(view) = clip_el(clip, t, c, track, v, m.highlighted() == Some((t, c)), marks) {
+        if let Some(view) = clip_el(clip, (t, c), track, v, m.highlighted() == Some((t, c)), marks, size) {
             lane = lane.child(view);
         }
     }
     if let Some(sel) = m.selection.filter(|x| !x.is_empty()) {
         let a = v.x_of(sel.start as f64).clamp(0.0, v.width);
         let b = v.x_of(sel.end as f64).clamp(0.0, v.width);
-        lane = lane.child(el().absolute(a, 0.0).w((b - a).max(1.0)).h(LANE_H).fill(theme::SELECTION));
+        lane = lane.child(el().absolute(a, 0.0).w((b - a).max(1.0)).h(size.h).fill(theme::SELECTION));
     }
     lane.child(marker(s))
 }
@@ -576,6 +651,12 @@ fn wheel(s: &mut State, e: WheelEvent, _: &mut Tx) -> bool {
         s.multi.viewport.zoom_at(e.x, factor, frames);
     }
     true
+}
+
+#[derive(Clone, Copy)]
+struct Lane {
+    h: f32,
+    collapsed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Hash)]
@@ -599,6 +680,7 @@ struct ClipView {
     selected: bool,
     viewport: Viewport,
     left: f32,
+    lane: Lane,
 }
 
 fn clip_name(clip: &Clip, track: &Track) -> String {
@@ -612,7 +694,7 @@ fn envelope_key(env: &Envelope) -> Vec<(u64, u32)> {
     env.points.iter().map(|p| (p.pos, p.value.to_bits())).collect()
 }
 
-fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selected: bool, marks: Marks) -> Option<El> {
+fn clip_el(clip: &Clip, (t, c): (usize, usize), track: &Track, v: &Viewport, selected: bool, marks: Marks, lane: Lane) -> Option<El> {
     let source = clip.source.clone()?;
     let x0 = v.x_of(clip.at as f64);
     let x1 = v.x_of(clip.end() as f64);
@@ -622,7 +704,8 @@ fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selecte
     let left = x0.max(-RADIUS);
     let right = x1.min(v.width + RADIUS);
     let w = (right - left).max(1.0);
-    let h = LANE_H - PAD * 2.0;
+    let h = lane.h - PAD * 2.0;
+    let strip = lane.collapsed || track_height::is_strip(lane.h);
     let version = (
         Arc::as_ptr(&source) as usize,
         clip.offset,
@@ -634,6 +717,7 @@ fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selecte
         selected,
         (v.start.to_bits(), v.frames_per_point.to_bits(), v.width.to_bits()),
         (envelope_key(&clip.volume), envelope_key(&clip.pan), marks),
+        (lane.h.to_bits(), lane.collapsed),
     );
     let name = clip_name(clip, track);
     let view = ClipView {
@@ -650,10 +734,13 @@ fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selecte
         selected,
         viewport: v.clone(),
         left,
+        lane,
     };
-    let [fade_in, fade_out] = handles(clip, v);
-    let name_x = x0.max(0.0).max(fade_in) - left + HANDLE / 2.0 + 6.0;
-    let name_w = x1.min(v.width).min(fade_out) - left - name_x - HANDLE / 2.0 - 6.0;
+    let [fade_in, fade_out] = if strip { [x0, x1] } else { handles(clip, v) };
+    let inset = if strip { 6.0 } else { HANDLE / 2.0 + 6.0 };
+    let name_x = x0.max(0.0).max(fade_in) - left + inset;
+    let name_w = x1.min(v.width).min(fade_out) - left - name_x - inset;
+    let name_y = if lane.collapsed { ((h - NAME_H) / 2.0).max(0.0) } else { 1.0 };
     Some(memo(format!("clip-{t}-{c}"), version, move || {
         let mut e = el()
             .key(format!("clip-{t}-{c}"))
@@ -668,7 +755,7 @@ fn clip_el(clip: &Clip, t: usize, c: usize, track: &Track, v: &Viewport, selecte
                     .color(if selected { theme::INK } else { theme::INK_DIM })
                     .truncate()
                     .max_w(name_w)
-                    .absolute(name_x, 1.0),
+                    .absolute(name_x, name_y),
             );
         }
         e
@@ -681,6 +768,9 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
     let x1 = v.x_of((c.at + c.len) as f64) - c.left;
     let step = 1.0 / scale;
     let mut s = Shape::new().rounded_rect([x0, 0.0, x1 - x0, h], RADIUS, if c.selected { theme::CLIP_SELECTED } else { theme::CLIP });
+    if c.lane.collapsed {
+        return s;
+    }
 
     let data = c.source.data();
     let channels = data.channels.len().clamp(1, 2);
@@ -700,6 +790,9 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
             let lo = (mid - (p.min * c.gain).clamp(-1.0, 1.0) * amp).max(hi + step);
             s = s.rect([from + i as f32 * step, hi, step, lo - hi], theme::WAVE);
         }
+    }
+    if track_height::is_strip(c.lane.h) {
+        return s;
     }
 
     let line = theme::INK.alpha(0.7);
@@ -748,9 +841,9 @@ fn envelope_shape(mut s: Shape, clip: &Clip, line: Line, c: &ClipView, scale: f3
     let local = |[x, y]: [f32; 2]| [x - c.left, y - PAD];
     let hovered = c.marks.hover.filter(|(l, _)| *l == line);
     let width: f32 = if hovered.is_some_and(|(_, p)| p.is_none()) { 2.0 } else { 1.25 };
-    let path: Vec<[f32; 2]> = envelope_edit::polyline(line, clip, v, LANE_H).into_iter().map(local).collect();
+    let path: Vec<[f32; 2]> = envelope_edit::polyline(line, clip, v, c.lane.h).into_iter().map(local).collect();
     s = s.stroke(path, width.max(1.0 / scale), color);
-    for (i, p) in envelope_edit::points(line, clip, v, LANE_H) {
+    for (i, p) in envelope_edit::points(line, clip, v, c.lane.h) {
         let [x, y] = local(p);
         let size = if hovered.is_some_and(|(_, h)| h == Some(i)) { POINT_HOVER } else { POINT };
         let fill = if c.marks.selected == Some((line, i)) { theme::INK } else { color };
@@ -761,26 +854,36 @@ fn envelope_shape(mut s: Shape, clip: &Clip, line: Line, c: &ClipView, scale: f3
 
 fn master(s: &State, session: &Session) -> El {
     let db = multi::get_param(session, Param::Master).unwrap_or(0.0);
+    let h = s.multi.row_h(session, Row::Master);
+    let collapsed = s.multi.height(session, Row::Master).collapsed;
+    let name = row()
+        .grow(1.0)
+        .gap(4.0)
+        .items_center()
+        .child(collapse("collapse-master".to_string(), Row::Master, collapsed))
+        .child(text("Master").font(theme::LABEL).color(theme::INK));
     let head = row()
         .w(HEADER_W)
         .h_full()
         .px(10.0)
+        .pt(((h.min(Row::Master.default_h()) - CONTROL_H) / 2.0).max(0.0))
         .gap(8.0)
-        .items_center()
+        .items_start()
         .fill(theme::GROUND)
-        .child(text("Master").font(theme::LABEL).color(theme::INK).grow(1.0))
+        .child(name)
         .child(fx_button(s, RackTarget::Master, session.master_rack.slots.len()))
-        .child(value(s, Param::Master, VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]));
+        .child(value(s, Param::Master, VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]))
+        .child(resize_handle("resize-master".to_string(), Row::Master));
     row()
         .w_full()
-        .h(MASTER_H)
+        .h(h)
         .fill(theme::GROUND)
         .child(head)
         .child(vline())
-        .child(meter(s))
+        .child(meter(s, h))
 }
 
-fn meter(s: &State) -> El {
+fn meter(s: &State, h: f32) -> El {
     let bar = |c: usize| {
         el().w_full().h(5.0).radius(1.0).fill(theme::CONTROL).child(
             el().w_full().h_full().radius(1.0).fill(theme::WAVE).origin(0.0, 0.5).live_w_frac(&s.multi.meter[c]),
@@ -793,16 +896,8 @@ fn meter(s: &State) -> El {
         let x = if db == 0.0 { x - 8.0 } else { x - 6.0 };
         row.child(text(label).font(theme::SMALL).color(theme::INK_DIM).absolute(x.max(0.0), 0.0))
     });
-    col()
-        .key("meter")
-        .grow(1.0)
-        .h_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(3.0)
-        .child(bar(0))
-        .child(bar(1))
-        .child(scale)
+    let meter = col().key("meter").grow(1.0).h_full().px(12.0).py(8.0).gap(3.0).child(bar(0)).child(bar(1));
+    if h >= METER_SCALE_MIN_H { meter.child(scale) } else { meter }
 }
 
 #[path = "duck_view.rs"]
