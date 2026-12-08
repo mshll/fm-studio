@@ -62,8 +62,8 @@ pub struct Dynamics {
 impl Default for Dynamics {
     fn default() -> Dynamics {
         Dynamics::new(
-            GateSection { on: false, threshold_db: -50.0, attack_ms: 1.0, release_ms: 100.0, hold_ms: 1.0 },
-            CompressorSection { on: true, threshold_db: -20.0, ratio: 1.0, attack_ms: 1.0, release_ms: 50.0, makeup_db: 0.0 },
+            GateSection { on: false, threshold_db: -20.0, attack_ms: 1.0, release_ms: 100.0, hold_ms: 1.0 },
+            CompressorSection { on: false, threshold_db: -20.0, ratio: 1.0, attack_ms: 1.0, release_ms: 50.0, makeup_db: 0.0 },
             ExpanderSection { on: false, threshold_db: -20.0, ratio: 1.0 },
             LimiterSection { on: false, threshold_db: -1.0, release_ms: 50.0 },
         )

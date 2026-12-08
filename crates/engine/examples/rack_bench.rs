@@ -40,6 +40,7 @@ fn settings(kind: EffectKind) -> EffectSettings {
         EffectKind::Amplify => s.values = vec![-3.0],
         EffectKind::Compressor => s.values = vec![-24.0, 4.0, 5.0, 120.0, 3.0],
         EffectKind::Limiter => s.values = vec![-3.0, 2.0, 5.0, 50.0],
+        EffectKind::Dynamics => s.bands_on[..4].copy_from_slice(&[true; 4]),
         EffectKind::Eq => {
             for (i, v) in [(4, 3.0), (10, -2.0), (13, 2.0), (16, -3.0), (22, 2.0)] {
                 s.values[i] = v;

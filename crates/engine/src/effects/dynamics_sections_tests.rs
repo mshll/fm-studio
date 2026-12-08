@@ -364,6 +364,15 @@ fn dads_gate_passes_speech_bursts_and_dips_the_floor_as_audition_does() {
     }
 }
 
+#[test]
+fn the_defaults_are_auditions_with_every_section_off() {
+    let d = Dynamics::default();
+    assert_eq!(d.gate, GateSection { on: false, threshold_db: -20.0, attack_ms: 1.0, release_ms: 100.0, hold_ms: 1.0 });
+    assert_eq!(d.compressor, CompressorSection { on: false, threshold_db: -20.0, ratio: 1.0, attack_ms: 1.0, release_ms: 50.0, makeup_db: 0.0 });
+    assert_eq!(d.expander, ExpanderSection { on: false, threshold_db: -20.0, ratio: 1.0 });
+    assert_eq!(d.limiter, LimiterSection { on: false, threshold_db: -1.0, release_ms: 50.0 });
+}
+
 fn expander(threshold_db: f32, ratio: f32) -> Dynamics {
     let mut d = off();
     d.expander = ExpanderSection { on: true, threshold_db, ratio };
