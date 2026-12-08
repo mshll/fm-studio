@@ -75,8 +75,12 @@ impl Dynamics {
     }
 }
 
+pub(crate) fn compressor_latency(rate: u32) -> u64 {
+    lookahead_frames(COMPRESSOR_LOOKAHEAD_MS, rate) as u64
+}
+
 pub(crate) fn dynamics_latency(rate: u32) -> u64 {
-    [GATE_LOOKAHEAD_MS, COMPRESSOR_LOOKAHEAD_MS, LIMITER_LOOKAHEAD_MS].into_iter().map(|ms| lookahead_frames(ms, rate) as u64).sum()
+    [GATE_LOOKAHEAD_MS, LIMITER_LOOKAHEAD_MS].into_iter().map(|ms| lookahead_frames(ms, rate) as u64).sum::<u64>() + compressor_latency(rate)
 }
 
 fn level(block: &Planar, i: usize) -> f32 {
@@ -177,7 +181,7 @@ impl Gate {
 }
 
 #[derive(Debug, Clone, Default)]
-struct Compression {
+pub(super) struct Compression {
     line: Line,
     threshold_db: f32,
     slope: f32,
@@ -192,9 +196,9 @@ struct Compression {
 }
 
 impl Compression {
-    fn new(channels: usize, rate: u32) -> Compression {
+    pub(super) fn new(channels: usize, rate: u32) -> Compression {
         Compression {
-            line: Line::new(channels, lookahead_frames(COMPRESSOR_LOOKAHEAD_MS, rate)),
+            line: Line::new(channels, compressor_latency(rate) as usize),
             peak_release: coefficient(COMPRESSOR_PEAK_RELEASE_MS, rate),
             level_db: COMPRESSOR_FLOOR_DB,
             gain: 1.0,
@@ -203,21 +207,32 @@ impl Compression {
         }
     }
 
-    fn tune(&mut self, s: &CompressorSection, rate: u32) {
+    fn coefficients(s: &CompressorSection, rate: u32) -> [f32; 3] {
+        [s.attack_ms * COMPRESSOR_LEVEL_SCALE, s.attack_ms * COMPRESSOR_ATTACK_SCALE, s.release_ms / 2.0].map(|ms| coefficient(ms, rate))
+    }
+
+    pub(super) fn preroll(s: &CompressorSection, rate: u32) -> u64 {
+        let peak_release = coefficient(COMPRESSOR_PEAK_RELEASE_MS, rate);
+        Compression::coefficients(s, rate).into_iter().chain([peak_release]).map(|c| settle(f64::from(c))).sum()
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.line.len()
+    }
+
+    pub(super) fn tune(&mut self, s: &CompressorSection, rate: u32) {
         self.threshold_db = s.threshold_db;
         self.slope = 1.0 - 1.0 / s.ratio.max(1.0);
         self.makeup = db_to_gain(s.makeup_db);
-        self.smoothing = coefficient(s.attack_ms * COMPRESSOR_LEVEL_SCALE, rate);
-        self.attack = coefficient(s.attack_ms * COMPRESSOR_ATTACK_SCALE, rate);
-        self.release = coefficient(s.release_ms / 2.0, rate);
+        [self.smoothing, self.attack, self.release] = Compression::coefficients(s, rate);
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.line.clear();
         (self.peak, self.level_db, self.gain) = (0.0, COMPRESSOR_FLOOR_DB, 1.0);
     }
 
-    fn frame(&mut self, on: bool, block: &mut Planar, i: usize) {
+    pub(super) fn frame(&mut self, on: bool, block: &mut Planar, i: usize) {
         if !on {
             self.line.pass(block, i, 1.0);
             return;
@@ -485,7 +500,7 @@ impl Effect for Dynamics {
 
     fn latency(&self) -> u64 {
         let s = &self.stages;
-        (s.gate.line.len() + s.compression.line.len() + s.ceiling.line.len()) as u64
+        (s.gate.line.len() + s.compression.len() + s.ceiling.line.len()) as u64
     }
 
     fn preroll(&self, rate: u32) -> u64 {
