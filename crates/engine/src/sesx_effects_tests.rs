@@ -311,6 +311,66 @@ fn a_reverb_missing_a_setting_is_kept() {
     assert!(matches!(entry.effect, SlotImport::Kept { .. }));
 }
 
+pub(crate) const MUSIC_UNDER_VOICE: [f32; 32] = [
+    0.030_155_2, 0.041_946_5, 0.001, 0.045_013, 0.006, 0.5, 0.5, 0.0, 1.0, 1.0, 0.428_571, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.75,
+    0.75, 1.0, 0.75, 0.3, 0.6, 0.2, 0.9, 0.4, 0.1, 0.8, 0.5, 0.0,
+];
+
+pub(crate) fn dynamics_processing_xml(values: &[f32], powered: bool) -> String {
+    let params: String =
+        values.iter().enumerate().map(|(i, v)| format!(r#"<parameter index="{i}" name="p{i}" parameterValue="{v}"/>"#)).collect();
+    format!(
+        r#"<slot powered="{powered}" slotIndex="0"><component componentID="{DYNAMICS_PROCESSING}" name="Dynamics Processing" presetName="MUSIC UNDER VOICE">{params}</component></slot>"#
+    )
+}
+
+pub(crate) const MUSIC_UNDER_VOICE_SETTINGS: [f32; 29] = [
+    15.0776, 83.893, 0.5, 90.026, 3.0, 0.0, 0.0, 20.0, 24_000.0, 0.0, 1.0, 0.0, 0.0, 0.0, 3.0, -100.0, -100.0, -25.0, -25.0, 0.0, -25.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+];
+
+#[test]
+fn a_dynamics_processing_becomes_ours_at_audition_scales() {
+    let entry = parsed(&dynamics_processing_xml(&MUSIC_UNDER_VOICE, true));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.kind, EffectKind::DynamicsProcessing);
+    assert_eq!(settings.values.len(), MUSIC_UNDER_VOICE_SETTINGS.len());
+    assert!(settings.values.iter().zip(MUSIC_UNDER_VOICE_SETTINGS).all(|(v, w)| (v - w).abs() < 1e-2), "{:?}", settings.values);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn dynamics_processing_cutoffs_scale_to_the_session_rate() {
+    let mut values = MUSIC_UNDER_VOICE;
+    values[7] = 0.5;
+
+    let entry = parsed_at(&dynamics_processing_xml(&values, true), 44_100);
+
+    let (settings, unmapped) = mapped(&entry);
+    assert_eq!((settings.values[7], settings.values[8]), (11_035.0, 22_050.0));
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn a_dynamics_processing_missing_a_used_setting_is_kept() {
+    let mut xml = dynamics_processing_xml(&MUSIC_UNDER_VOICE, true);
+    xml = xml.replace(r#"<parameter index="21" name="p21" parameterValue="1"/>"#, "");
+
+    assert!(matches!(parsed(&xml).effect, SlotImport::Kept { .. }));
+}
+
+#[test]
+fn a_dynamics_processing_reports_envelope_only() {
+    let mut values = MUSIC_UNDER_VOICE;
+    values[13] = 1.0;
+
+    let entry = parsed(&dynamics_processing_xml(&values, true));
+
+    assert_eq!(mapped(&entry).1, [Unmapped::Feature("envelope only")]);
+}
+
 #[test]
 fn an_effect_without_an_equivalent_is_kept_whole() {
     let component = r#"<component componentID="aeb0b5ea" name="DeReverb" presetName="(Custom)"><presetChunkData><![CDATA[AiBu]]></presetChunkData></component>"#;

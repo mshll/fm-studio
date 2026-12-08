@@ -1,4 +1,4 @@
-use crate::{EQ_BANDS, EffectKind, ExciterMode, EffectSettings, ImportedEffect, MAX_DELAY_MS, MAX_SLOPE};
+use crate::{CURVE_MAX_DB, CURVE_MIN_DB, EQ_BANDS, EffectKind, ExciterMode, EffectSettings, ImportedEffect, MAX_DELAY_MS, MAX_POINTS, MAX_SLOPE, MIN_POINTS};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use roxmltree::Node;
@@ -12,6 +12,7 @@ const MULTIBAND: &str = "3981e750-c8ae-40a2-889f-41a01c7efa03";
 const DEESSER: &str = "ffbe710f-cd69-4139-ad26-65603616d9d4";
 const STUDIO_REVERB: &str = "7ea99d31-ca8f-454f-acd7-81a258efb336";
 const MASTERING: &str = "094e8ed0-1fcc-4bec-ac4a-b358c4ce1f27";
+const DYNAMICS_PROCESSING: &str = "f76dad9c-77da-477a-9939-eefefc5c23bd";
 const BAND_GAIN_DB: f32 = 96.0;
 const MASTER_GAIN_DB: (f32, f32) = (-96.0, 48.0);
 const Q_SCALE: f32 = 10_000.0;
@@ -102,6 +103,22 @@ const MULTIBAND_CONTROLS: [Control; 28] = [
     Control { name: "limiter attack", unit: " ms", min: 0.0, max: 20.0 },
     Control { name: "limiter release", unit: " ms", min: 0.0, max: 5000.0 },
 ];
+const DYNAMICS_PROCESSING_SCALES: [f32; 5] = [500.0, 2000.0, 500.0, 2000.0, 500.0];
+const DYNAMICS_PROCESSING_GAIN_DB: f32 = 48.0;
+const DYNAMICS_PROCESSING_CONTROLS: [Control; 7] = [
+    Control { name: "level detector attack", unit: " ms", min: 0.0, max: 500.0 },
+    Control { name: "level detector release", unit: " ms", min: 0.0, max: 2000.0 },
+    Control { name: "gain processor attack", unit: " ms", min: 0.0, max: 500.0 },
+    Control { name: "gain processor release", unit: " ms", min: 0.0, max: 2000.0 },
+    Control { name: "look-ahead", unit: " ms", min: 0.0, max: 500.0 },
+    Control { name: "input gain", unit: " dB", min: -DYNAMICS_PROCESSING_GAIN_DB, max: DYNAMICS_PROCESSING_GAIN_DB },
+    Control { name: "output gain", unit: " dB", min: -DYNAMICS_PROCESSING_GAIN_DB, max: DYNAMICS_PROCESSING_GAIN_DB },
+];
+const MAKE_UP_CONTROL: Control = Control { name: "make-up", unit: " dB", min: 0.0, max: 100.0 };
+const CURVE_POINT_CONTROLS: [Control; 2] = [
+    Control { name: "curve point input", unit: " dB", min: CURVE_MIN_DB, max: CURVE_MAX_DB },
+    Control { name: "curve point output", unit: " dB", min: CURVE_MIN_DB, max: CURVE_MAX_DB },
+];
 
 const DEESSER_FIELDS: usize = 7;
 const DEESSER_TIMING_MS: f32 = 100.0;
@@ -170,6 +187,7 @@ pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
         DEESSER => deesser(component),
         STUDIO_REVERB => reverb(component),
         MASTERING => mastering(component),
+        DYNAMICS_PROCESSING => dynamics_processing(component, rate),
         _ => None,
     };
     let effect = mapped.unwrap_or_else(|| SlotImport::Kept {
@@ -413,6 +431,35 @@ fn mastering(component: Node) -> Option<SlotImport> {
 fn reverb(component: Node) -> Option<SlotImport> {
     let values = REVERB_CONTROLS.iter().enumerate().map(|(i, c)| Some(c.min + param(component, i)? * (c.max - c.min))).collect::<Option<Vec<f32>>>()?;
     Some(fitted(EffectKind::Reverb, &values, &REVERB_CONTROLS, Vec::new()))
+}
+
+fn dynamics_processing(component: Node, rate: u32) -> Option<SlotImport> {
+    let p = |i: usize| param(component, i);
+    let flag = |i: usize| p(i).map(|v| f32::from(u8::from(v >= 0.5)));
+    let mut unmapped = if p(13).is_some_and(|v| v >= 0.5) { vec![Unmapped::Feature("envelope only")] } else { Vec::new() };
+    let times = DYNAMICS_PROCESSING_SCALES.iter().enumerate().map(|(i, scale)| Some(p(i)? * scale));
+    let gains = [5, 6].map(|i| Some(-DYNAMICS_PROCESSING_GAIN_DB + p(i)? * 2.0 * DYNAMICS_PROCESSING_GAIN_DB));
+    let raw = times.chain(gains).collect::<Option<Vec<f32>>>()?;
+    let mut values = within(&raw, &DYNAMICS_PROCESSING_CONTROLS, &mut unmapped);
+    let nyquist = rate as f32 / 2.0;
+    let edges = ["low cutoff", "high cutoff"].map(|name| Control { name, unit: " Hz", min: 20.0, max: nyquist });
+    let cutoffs = [7, 8].map(|i| p(i).map(|v| 20.0 + v * (nyquist - 20.0)));
+    values.extend(within(&[cutoffs[0]?, cutoffs[1]?], &edges, &mut unmapped));
+    values.extend([flag(11)?, flag(12)?, flag(14)?, flag(15)?]);
+    values.extend(within(&[p(31)? * 100.0], &[MAKE_UP_CONTROL], &mut unmapped));
+    let count = (p(10)? * MAX_POINTS as f32).round().clamp(MIN_POINTS as f32, MAX_POINTS as f32);
+    values.push(count);
+    for k in 0..MAX_POINTS {
+        if k < count as usize {
+            let point = [17 + 2 * k, 18 + 2 * k].map(|i| p(i).map(|v| (v - 1.0) * 100.0));
+            values.extend(within(&[point[0]?, point[1]?], &CURVE_POINT_CONTROLS, &mut unmapped));
+        } else {
+            values.extend([0.0; 2]);
+        }
+    }
+    let mut settings = EffectSettings::of(EffectKind::DynamicsProcessing);
+    settings.values = values;
+    Some(SlotImport::Mapped { settings, unmapped })
 }
 
 fn hard_limiter(component: Node) -> Option<SlotImport> {
