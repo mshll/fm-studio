@@ -5,6 +5,7 @@ mod app;
 #[cfg(windows)]
 mod assoc;
 mod crash;
+mod deesser_window;
 mod delay_window;
 mod dialog;
 mod dialog_view;

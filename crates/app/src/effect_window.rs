@@ -1,10 +1,10 @@
 use crate::app::State;
-use crate::dialog::{Configure, Dialog, Kind};
+use crate::dialog::{Choice, Configure, Dialog, Kind};
 use crate::dialog_view::{button, changed};
 use crate::param_control::{DIALOG, control};
 use crate::icons::{self, Glyph};
 use crate::preset_bar::{self, Actions, Bar};
-use crate::{delay_window, dynamics_window, effect_presets, eq_window, multi, multiband_window, sheet, theme};
+use crate::{deesser_window, delay_window, dynamics_window, effect_presets, eq_window, multi, multiband_window, sheet, theme};
 use rune::{El, Tx, canvas, col, el, row, text};
 
 const WIDTH: f32 = 560.0;
@@ -16,6 +16,7 @@ pub fn view(s: &State, d: &Dialog) -> El {
         Kind::Delay => (WIDTH, delay_window::body(d)),
         Kind::Dynamics => (dynamics_window::WIDTH, dynamics_window::body(d)),
         Kind::Multiband => (multiband_window::WIDTH, multiband_window::body(d)),
+        Kind::DeEsser => (WIDTH, deesser_window::body(d)),
         _ => (WIDTH, params(d)),
     };
     let panel = col()
@@ -41,17 +42,19 @@ fn params(d: &Dialog) -> El {
         body = body.child(text(format!("Noise print: {note}")).font(theme::NUM).color(theme::INK_DIM).truncate());
     }
     if let Some(c) = &d.choice {
-        body = body.child(
-            row()
-                .items_center()
-                .child(text(c.label).font(theme::LABEL).color(theme::INK_DIM).w(DIALOG.label_w))
-                .child(segmented(c.options, c.index)),
-        );
+        body = body.child(choice(c));
     }
     d.shown().into_iter().fold(body, |b, i| match d.params.get(i) {
         Some(p) => b.child(control(DIALOG, i, p, d.typing == Some(i))),
         None => b,
     })
+}
+
+pub(crate) fn choice(c: &Choice) -> El {
+    row()
+        .items_center()
+        .child(text(c.label).font(theme::LABEL).color(theme::INK_DIM).w(DIALOG.label_w))
+        .child(segmented(c.options, c.index))
 }
 
 fn header(s: &State, d: &Dialog) -> El {

@@ -34,7 +34,7 @@ fn keys(rt: &Runtime<State>) -> Vec<String> {
 
 #[test]
 fn every_built_in_effect_opens_in_the_effect_frame() {
-    for kind in [Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::Compressor, Kind::Limiter, Kind::Dynamics, Kind::Multiband, Kind::NoiseReduction, Kind::Hum, Kind::Eq, Kind::Delay] {
+    for kind in [Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::Compressor, Kind::Limiter, Kind::Dynamics, Kind::Multiband, Kind::NoiseReduction, Kind::Hum, Kind::Eq, Kind::Delay, Kind::DeEsser] {
         let rt = runtime(Dialog::new(kind));
         assert!(keys(&rt).contains(&"effect-presets".to_string()), "{kind:?}");
     }
@@ -156,4 +156,29 @@ fn the_delay_window_flips_each_channel_invert_on_its_own() {
 
     let values = rt.state.dialog.as_ref().map(Dialog::values).expect("dialog");
     assert_eq!((values.values[1], values.values[4]), (0.0, 1.0));
+}
+
+#[test]
+fn the_deesser_checkbox_flips_only_output_sibilance_only() {
+    let mut rt = runtime(Dialog::new(Kind::DeEsser));
+    let before = rt.state.dialog.as_ref().map(Dialog::values).expect("dialog");
+    let (x, y) = rt.find("deesser-sibilance-only").expect("checkbox");
+
+    click(&mut rt, x, y);
+
+    let after = rt.state.dialog.as_ref().map(Dialog::values).expect("dialog");
+    assert_eq!(after.values[..3], before.values[..3]);
+    assert_eq!((before.values[3], after.values[3]), (0.0, 1.0));
+}
+
+#[test]
+fn picking_broadband_sets_the_deesser_mode() {
+    let mut rt = runtime(Dialog::new(Kind::DeEsser));
+    let mode = |rt: &Runtime<State>| rt.state.dialog.as_ref().map(|d| d.values().choice);
+    assert_eq!(mode(&rt), Some(1));
+    let (x, y) = rt.find("choice-0").expect("broadband");
+
+    click(&mut rt, x, y);
+
+    assert_eq!(mode(&rt), Some(0));
 }

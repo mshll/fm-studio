@@ -28,6 +28,7 @@ pub const SCENES: &[Scene] = &[
     ("delay-rack", delay_rack),
     ("dynamics-rack", dynamics_rack),
     ("multiband-rack", multiband_rack),
+    ("deesser-rack", deesser_rack),
     ("multitrack", multitrack),
     ("mixing", mixing),
     ("mixing-rack", mixing_rack),
@@ -270,6 +271,10 @@ fn multiband_rack(s: &mut State) {
     let limiter = [(24, -6.0), (25, -1.0), (26, 2.0), (27, 500.0)];
     let changes: Vec<(usize, f32)> = bands.chain(limiter).collect();
     open_slot(s, tuned(Kind::Multiband, &changes));
+}
+
+fn deesser_rack(s: &mut State) {
+    open_slot(s, tuned(Kind::DeEsser, &[(0, -26.3), (1, 6828.4), (2, 6744.4)]));
 }
 
 fn clip(source: &Arc<Peaks>, at: f32, fade_in: f32, fade_out: f32) -> Clip {
