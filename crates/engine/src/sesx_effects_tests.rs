@@ -371,3 +371,179 @@ fn a_wide_boost_q_past_our_range_is_reported() {
     assert_eq!(settings.eq().bands[4].q, 0.1);
     assert!(matches!(unmapped, [Unmapped::Clamped { setting: "band 3 Q", used, .. }] if *used == 0.1), "{unmapped:?}");
 }
+
+fn audition_multiband() -> Vec<f32> {
+    let mut floats = vec![0.0; 104];
+    floats[5..9].fill(2.0);
+    floats[9..13].fill(10.0);
+    floats[13..17].fill(100.0);
+    floats[33..36].copy_from_slice(&[120.0, 2000.0, 10_000.0]);
+    floats[50..52].copy_from_slice(&[4.0, 500.0]);
+    floats
+}
+
+pub(crate) fn fhd_multiband() -> Vec<f32> {
+    let mut floats = audition_multiband();
+    floats[1..5].copy_from_slice(&[-22.0, -22.0, -22.0, -30.0]);
+    floats[5..9].copy_from_slice(&[2.3, 2.6, 2.6, 3.0]);
+    floats[9..13].copy_from_slice(&[2.0, 3.0, 2.5, 3.0]);
+    floats[47..49].copy_from_slice(&[-6.0, -1.0]);
+    floats[50] = 2.0;
+    floats[57] = 1.0;
+    floats
+}
+
+pub(crate) const FHD_SETTINGS: [f32; 28] = [
+    0.0, 120.0, 2000.0, 10_000.0, -22.0, 2.3, 2.0, 100.0, 0.0, -22.0, 2.6, 3.0, 100.0, 0.0, -22.0, 2.6, 2.5, 100.0, 0.0, -30.0, 3.0, 3.0, 100.0,
+    0.0, -6.0, -1.0, 2.0, 500.0,
+];
+
+fn multiband_chunk_xml(bytes: &[u8]) -> String {
+    format!(
+        r#"<slot powered="true" slotIndex="2"><component componentID="{MULTIBAND}" name="Multiband Compressor" presetName="(Custom)"><presetChunkData><![CDATA[{}]]></presetChunkData></component></slot>"#,
+        STANDARD.encode(bytes)
+    )
+}
+
+fn multiband_bytes(count: u32, floats: &[f32]) -> Vec<u8> {
+    let mut bytes = MULTIBAND_HEADER.to_vec();
+    bytes.extend(count.to_le_bytes());
+    floats.iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+    bytes
+}
+
+pub(crate) fn multiband_xml(floats: &[f32]) -> String {
+    multiband_chunk_xml(&multiband_bytes(u32::try_from(floats.len()).unwrap(), floats))
+}
+
+#[test]
+fn dads_fhd_multiband_maps_exactly_without_notes() {
+    let entry = parsed(&multiband_xml(&fhd_multiband()));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.kind, EffectKind::Multiband);
+    assert_eq!(settings.values, FHD_SETTINGS);
+    assert_eq!(settings.bands_on, EffectSettings::of(EffectKind::Multiband).bands_on);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn every_multiband_field_lands_in_its_own_place() {
+    let mut floats = fhd_multiband();
+    floats[0] = 1.5;
+    floats[1..21].copy_from_slice(&[
+        -21.0, -22.0, -23.0, -24.0, 2.1, 2.2, 2.3, 2.4, 1.1, 1.2, 1.3, 1.4, 101.0, 102.0, 103.0, 104.0, 0.5, -0.5, 1.5, -1.5,
+    ]);
+    floats[33..36].copy_from_slice(&[110.0, 2100.0, 9900.0]);
+    floats[47..52].copy_from_slice(&[-7.0, -2.0, 0.0, 3.0, 600.0]);
+
+    let entry = parsed(&multiband_xml(&floats));
+
+    assert_eq!(
+        mapped(&entry).0.values,
+        [
+            1.5, 110.0, 2100.0, 9900.0, -21.0, 2.1, 1.1, 101.0, 0.5, -22.0, 2.2, 1.2, 102.0, -0.5, -23.0, 2.3, 1.3, 103.0, 1.5, -24.0, 2.4,
+            1.4, 104.0, -1.5, -7.0, -2.0, 3.0, 600.0,
+        ]
+    );
+}
+
+#[test]
+fn audition_multiband_defaults_map_onto_ours_and_report_the_missing_brickwall() {
+    let entry = parsed(&multiband_xml(&audition_multiband()));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(*settings, EffectSettings::of(EffectKind::Multiband));
+    assert_eq!(unmapped, [Unmapped::Feature("limiter without brickwall")]);
+}
+
+#[test]
+fn multiband_bypass_solo_and_limiter_bypass_land_in_bands_on() {
+    let mut floats = audition_multiband();
+    floats[25] = 1.0;
+    floats[30] = 1.0;
+    floats[52] = 1.0;
+
+    let entry = parsed(&multiband_xml(&floats));
+
+    let (settings, unmapped) = mapped(&entry);
+    assert_eq!(settings.bands_on, [true, false, true, true, false, false, true, false, false]);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn a_multiband_value_past_our_range_is_reported_only_for_a_part_that_is_on() {
+    let mut floats = fhd_multiband();
+    floats[0] = 30.0;
+    floats[33] = 10.0;
+    floats[1] = -90.0;
+    floats[6] = 50.0;
+    floats[25] = 1.0;
+    floats[48] = 5.0;
+    floats[50] = 50.0;
+
+    let entry = parsed(&multiband_xml(&floats));
+
+    let (settings, unmapped) = mapped(&entry);
+    assert_eq!((settings.values[0], settings.values[1], settings.values[4], settings.values[10]), (18.0, 20.0, -60.0, 30.0));
+    assert_eq!((settings.values[25], settings.values[26]), (0.0, 20.0));
+    let clamped = |setting, unit, value, used| Unmapped::Clamped { setting, unit, value, used };
+    assert_eq!(
+        unmapped,
+        [
+            clamped("output gain", " dB", 30.0, 18.0),
+            clamped("crossover low", " Hz", 10.0, 20.0),
+            clamped("band 1 threshold", " dB", -90.0, -60.0),
+            clamped("limiter margin", " dB", 5.0, 0.0),
+            clamped("limiter attack", " ms", 50.0, 20.0),
+        ]
+    );
+}
+
+#[test]
+fn a_bypassed_multiband_limiter_reports_neither_its_range_nor_its_brickwall() {
+    let mut floats = audition_multiband();
+    floats[50] = 50.0;
+    floats[52] = 1.0;
+
+    let entry = parsed(&multiband_xml(&floats));
+
+    let (settings, unmapped) = mapped(&entry);
+    assert_eq!(settings.values[26], 20.0);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn a_malformed_multiband_chunk_is_kept() {
+    let floats = fhd_multiband();
+    let mut extra = multiband_bytes(104, &floats);
+    extra.push(0);
+    let mut header = multiband_bytes(104, &floats);
+    header[2] = b'N';
+    let mut nan = floats.clone();
+    nan[3] = f32::NAN;
+    let mut infinite = floats.clone();
+    infinite[90] = f32::INFINITY;
+    let cases = [
+        ("extra byte", extra),
+        ("count disagrees with length", multiband_bytes(103, &floats)),
+        ("short count", multiband_bytes(57, &floats[..57])),
+        ("header", header),
+        ("nan", multiband_bytes(104, &nan)),
+        ("infinity", multiband_bytes(104, &infinite)),
+        ("truncated header", MULTIBAND_HEADER.to_vec()),
+    ];
+    for (case, bytes) in cases {
+        let entry = parsed(&multiband_chunk_xml(&bytes));
+        assert!(matches!(entry.effect, SlotImport::Kept { decoded: None, .. }), "{case}");
+    }
+}
+
+#[test]
+fn the_shortest_multiband_chunk_we_read_maps() {
+    let entry = parsed(&multiband_xml(&fhd_multiband()[..58]));
+
+    assert_eq!(mapped(&entry).0.values, FHD_SETTINGS);
+}

@@ -901,3 +901,18 @@ fn a_delay_slot_imports_as_our_delay_without_notes() {
     let want = [500.0, 0.0, 64.1, 205.1, 0.0, 50.6];
     assert!(slot.settings.values.iter().zip(want).all(|(v, w)| (v - w).abs() < 1e-3), "{:?}", slot.settings.values);
 }
+
+#[test]
+fn a_multiband_on_the_master_rack_imports_as_our_multiband_without_notes() {
+    use crate::sesx_effects::tests::{FHD_SETTINGS, fhd_multiband, multiband_xml};
+    let dir = Dir::new("multiband");
+    let mut s = S::new(vec![T::new(10001, "Voice Over")], vec![]);
+    s.master_effects = rack(true, &[&multiband_xml(&fhd_multiband())]);
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    assert!(imported.notes.is_empty(), "{:?}", imported.notes);
+    let slot = &imported.session.rack(RackTarget::Master).unwrap().slots[0];
+    assert_eq!((slot.settings.kind, slot.imported.is_none(), slot.bypass), (crate::EffectKind::Multiband, true, false));
+    assert_eq!(slot.settings.values, FHD_SETTINGS);
+}

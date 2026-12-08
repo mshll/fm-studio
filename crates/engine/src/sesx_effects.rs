@@ -8,6 +8,7 @@ const PARAMETRIC_EQ: &str = "8edcd326-33de-4a4d-985b-f1bf48ed1427";
 const DYNAMICS: &str = "1eee85a7-3087-439e-906d-dc6204330e25";
 const HARD_LIMITER: &str = "57c2006b-d675-40bc-a1aa-f7764ef79959";
 const DELAY: &str = "5e85f068-b39d-4c63-9912-2030f6f0041e";
+const MULTIBAND: &str = "3981e750-c8ae-40a2-889f-41a01c7efa03";
 const BAND_GAIN_DB: f32 = 96.0;
 const MASTER_GAIN_DB: (f32, f32) = (-96.0, 48.0);
 const Q_SCALE: f32 = 10_000.0;
@@ -47,6 +48,45 @@ const DELAY_CONTROLS: [Control; 6] = [
     Control { name: "right mix", unit: "%", min: 0.0, max: 100.0 },
 ];
 
+const MULTIBAND_HEADER: [u8; 8] = [0x02, 0x20, b'n', b'a', b'f', b'e', b't', b'S'];
+const MULTIBAND_FLOATS: usize = 58;
+const MULTIBAND_SOURCES: [usize; 28] = [0, 33, 34, 35, 1, 5, 9, 13, 17, 2, 6, 10, 14, 18, 3, 7, 11, 15, 19, 4, 8, 12, 16, 20, 47, 48, 50, 51];
+const MULTIBAND_SECTIONS: [usize; 6] = [4, 5, 5, 5, 5, 4];
+const MULTIBAND_BYPASS: usize = 24;
+const MULTIBAND_SOLO: usize = 28;
+const MULTIBAND_LIMITER_BYPASS: usize = 52;
+const MULTIBAND_BRICKWALL: usize = 57;
+const MULTIBAND_CONTROLS: [Control; 28] = [
+    Control { name: "output gain", unit: " dB", min: -18.0, max: 18.0 },
+    Control { name: "crossover low", unit: " Hz", min: 20.0, max: 20_000.0 },
+    Control { name: "crossover mid", unit: " Hz", min: 20.0, max: 20_000.0 },
+    Control { name: "crossover high", unit: " Hz", min: 20.0, max: 20_000.0 },
+    Control { name: "band 1 threshold", unit: " dB", min: -60.0, max: 0.0 },
+    Control { name: "band 1 ratio", unit: ":1", min: 1.0, max: 30.0 },
+    Control { name: "band 1 attack", unit: " ms", min: 0.0, max: 500.0 },
+    Control { name: "band 1 release", unit: " ms", min: 0.0, max: 5000.0 },
+    Control { name: "band 1 gain", unit: " dB", min: -18.0, max: 18.0 },
+    Control { name: "band 2 threshold", unit: " dB", min: -60.0, max: 0.0 },
+    Control { name: "band 2 ratio", unit: ":1", min: 1.0, max: 30.0 },
+    Control { name: "band 2 attack", unit: " ms", min: 0.0, max: 500.0 },
+    Control { name: "band 2 release", unit: " ms", min: 0.0, max: 5000.0 },
+    Control { name: "band 2 gain", unit: " dB", min: -18.0, max: 18.0 },
+    Control { name: "band 3 threshold", unit: " dB", min: -60.0, max: 0.0 },
+    Control { name: "band 3 ratio", unit: ":1", min: 1.0, max: 30.0 },
+    Control { name: "band 3 attack", unit: " ms", min: 0.0, max: 500.0 },
+    Control { name: "band 3 release", unit: " ms", min: 0.0, max: 5000.0 },
+    Control { name: "band 3 gain", unit: " dB", min: -18.0, max: 18.0 },
+    Control { name: "band 4 threshold", unit: " dB", min: -60.0, max: 0.0 },
+    Control { name: "band 4 ratio", unit: ":1", min: 1.0, max: 30.0 },
+    Control { name: "band 4 attack", unit: " ms", min: 0.0, max: 500.0 },
+    Control { name: "band 4 release", unit: " ms", min: 0.0, max: 5000.0 },
+    Control { name: "band 4 gain", unit: " dB", min: -18.0, max: 18.0 },
+    Control { name: "limiter threshold", unit: " dB", min: -60.0, max: 0.0 },
+    Control { name: "limiter margin", unit: " dB", min: -60.0, max: 0.0 },
+    Control { name: "limiter attack", unit: " ms", min: 0.0, max: 20.0 },
+    Control { name: "limiter release", unit: " ms", min: 0.0, max: 5000.0 },
+];
+
 struct Control {
     name: &'static str,
     unit: &'static str,
@@ -83,6 +123,7 @@ pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
         DYNAMICS => dynamics(component),
         HARD_LIMITER => hard_limiter(component),
         DELAY => delay(component),
+        MULTIBAND => multiband(component),
         _ => None,
     };
     let effect = mapped.unwrap_or_else(|| SlotImport::Kept {
@@ -230,6 +271,42 @@ fn dynamics(component: Node) -> Option<SlotImport> {
         }
         settings.bands_on[k] = section.on;
         controls = rest;
+    }
+    Some(SlotImport::Mapped { settings, unmapped })
+}
+
+fn multiband_floats(component: Node) -> Option<Vec<f32>> {
+    let bytes = STANDARD.decode(child_text(component, "presetChunkData")?.trim()).ok()?;
+    let mut chunk = Chunk { bytes: &bytes, at: 0 };
+    (chunk.take::<8>()? == MULTIBAND_HEADER).then_some(())?;
+    let count = usize::try_from(u32::from_le_bytes(chunk.take()?)).ok()?;
+    (count >= MULTIBAND_FLOATS && count.checked_mul(4) == Some(bytes.len() - chunk.at)).then_some(())?;
+    (0..count).map(|_| chunk.float()).collect()
+}
+
+fn multiband(component: Node) -> Option<SlotImport> {
+    let raw = multiband_floats(component)?;
+    let flag = |i: usize| raw[i] >= 0.5;
+    let mut settings = EffectSettings::of(EffectKind::Multiband);
+    for b in 0..4 {
+        settings.bands_on[b] = !flag(MULTIBAND_BYPASS + b);
+        settings.bands_on[4 + b] = flag(MULTIBAND_SOLO + b);
+    }
+    let limiter_on = !flag(MULTIBAND_LIMITER_BYPASS);
+    settings.bands_on[8] = limiter_on;
+    let mut unmapped =
+        if limiter_on && !flag(MULTIBAND_BRICKWALL) { vec![Unmapped::Feature("limiter without brickwall")] } else { Vec::new() };
+    let sources = MULTIBAND_SOURCES.map(|i| raw[i]);
+    let on = [true, settings.bands_on[0], settings.bands_on[1], settings.bands_on[2], settings.bands_on[3], limiter_on];
+    settings.values.clear();
+    let mut at = 0;
+    for (n, on) in MULTIBAND_SECTIONS.into_iter().zip(on) {
+        let mut notes = Vec::new();
+        settings.values.extend(within(&sources[at..at + n], &MULTIBAND_CONTROLS[at..at + n], &mut notes));
+        if on {
+            unmapped.append(&mut notes);
+        }
+        at += n;
     }
     Some(SlotImport::Mapped { settings, unmapped })
 }
