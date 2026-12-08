@@ -16,6 +16,14 @@ const BAND_HZ: (f32, f32) = (100.0, 8_000.0);
 const DAD: f32 = 15.41;
 const STEP_DB: f64 = 10.0;
 const MAX_QUIET_LOSS_DB: f64 = 1.5;
+const ROOM_DBFS: [f64; 3] = [-60.0, -50.0, -40.0];
+const MAX_ROOM_CHANGE_DB: f64 = 1.0;
+const MASKED_ROOM: (f32, f64) = (1.0, -60.0);
+const MAX_MASKED_ROOM_CHANGE_DB: f64 = 1.5;
+const LIVE_BLOCK: usize = 480;
+const CHANGE_WINDOW: usize = 2_400;
+const CLICK_MARGIN: f32 = 1.1;
+const CLICK_TOLERANCE: f32 = 2e-3;
 
 struct Rng(u64);
 
@@ -126,6 +134,23 @@ fn speech() -> (Vec<f32>, Vec<Syllable>) {
     (out, syllables)
 }
 
+fn pink(len: usize, dbfs: f64) -> Vec<f32> {
+    let mut rng = Rng(0x0000_9e37_79b9_7f4a);
+    let (mut b0, mut b1, mut b2) = (0.0f64, 0.0f64, 0.0f64);
+    let raw: Vec<f64> = (0..len)
+        .map(|_| {
+            let w = rng.gauss();
+            b0 = 0.99765 * b0 + w * 0.099_046_0;
+            b1 = 0.963 * b1 + w * 0.296_516_4;
+            b2 = 0.57 * b2 + w * 1.052_691_3;
+            b0 + b1 + b2 + w * 0.1848
+        })
+        .collect();
+    let rms = (raw.iter().map(|v| v * v).sum::<f64>() / len as f64).sqrt();
+    let target = 10f64.powf(dbfs / 20.0);
+    raw.iter().map(|v| (v / rms * target) as f32).collect()
+}
+
 fn stepped(dry: &[f32], syllables: &[Syllable]) -> Vec<f32> {
     let ramp = (RAMP_SECONDS * f64::from(RATE)) as usize;
     let depth = 1.0 - 10f64.powf(-STEP_DB / 20.0);
@@ -181,6 +206,16 @@ fn tails(syllables: &[Syllable], len: usize) -> Vec<(usize, usize)> {
         .iter()
         .enumerate()
         .map(|(i, s)| (s.end + guard, syllables.get(i + 1).map_or(len, |n| n.start)))
+        .collect()
+}
+
+fn decayed(syllables: &[Syllable], len: usize, rt60: f32) -> Vec<(usize, usize)> {
+    let decay = (f64::from(rt60) * f64::from(RATE)).round() as usize;
+    syllables
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.end + decay, syllables.get(i + 1).map_or(len, |n| n.start)))
+        .filter(|(a, b)| a < b)
         .collect()
 }
 
@@ -518,3 +553,136 @@ fn processing_retuning_and_clearing_do_not_allocate() {
 
     assert_eq!(after, before);
 }
+
+struct Room {
+    tail_db: f64,
+    late_db: f64,
+    cut_db: f64,
+}
+
+fn room(effect: DeReverb, rt60: f32, dbfs: f64) -> Room {
+    let (_, syllables) = speech();
+    let wet = reverberant(rt60);
+    let noise = pink(wet.len(), dbfs);
+    let noisy: Vec<f32> = wet.iter().zip(&noise).map(|(x, n)| x + n).collect();
+    let inputs: Vec<Vec<f32>> = [&noise, &wet]
+        .into_iter()
+        .flat_map(|part| [SHADOW, -SHADOW].map(|e| noisy.iter().zip(part).map(|(x, d)| x + e * d).collect()))
+        .collect();
+    let (out, _) = processed(effect, &inputs, BLOCK);
+    let shadow = |pair: &[Vec<f32>]| -> Vec<f32> { pair[0].iter().zip(&pair[1]).map(|(a, b)| (a - b) / (2.0 * SHADOW)).collect() };
+    let (noise_out, wet_out) = (shadow(&out[..2]), shadow(&out[2..]));
+    let change = |after: &[f32], before: &[f32], windows: &[(usize, usize)]| 10.0 * (energy(after, windows) / energy(before, windows)).log10();
+    let (tail, late) = (tails(&syllables, wet.len()), decayed(&syllables, wet.len(), rt60));
+    Room { tail_db: change(&noise_out, &noise, &tail), late_db: change(&noise_out, &noise, &late), cut_db: -change(&wet_out, &wet, &tail) }
+}
+
+#[test]
+fn steady_room_tone_passes_within_1_db_while_the_reverb_over_it_drops_6_db() {
+    for rt60 in RT60S {
+        for dbfs in ROOM_DBFS {
+            let m = room(dereverb(DAD, DeReverbFocus::Low), rt60, dbfs);
+            println!("RT60 {rt60} s, room tone {dbfs} dBFS: tail {:.2} dB, decayed {:.2} dB, reverb cut {:.2} dB", m.tail_db, m.late_db, m.cut_db);
+
+            assert!(m.cut_db >= 6.0, "RT60 {rt60} s, {dbfs} dBFS: the reverb dropped {} dB", m.cut_db);
+            assert!(m.late_db.abs() < MAX_ROOM_CHANGE_DB, "RT60 {rt60} s, {dbfs} dBFS: the decayed gaps changed {} dB", m.late_db);
+            let most = if (rt60, dbfs) == MASKED_ROOM { MAX_MASKED_ROOM_CHANGE_DB } else { MAX_ROOM_CHANGE_DB };
+            if dbfs < -45.0 {
+                assert!(m.tail_db.abs() < most, "RT60 {rt60} s, {dbfs} dBFS: the room tone changed {} dB", m.tail_db);
+            }
+        }
+    }
+}
+
+fn live_settings(amount: f32, gain_db: f32, auto_gain: bool) -> EffectSettings {
+    let mut s = EffectSettings::of(EffectKind::DeReverb);
+    s.values = vec![amount, gain_db, if auto_gain { 1.0 } else { 0.0 }];
+    s
+}
+
+struct Played {
+    out: Vec<f32>,
+    settled: bool,
+}
+
+fn played(input: &[f32], from: &EffectSettings, to: &EffectSettings, at: Option<usize>) -> Played {
+    let mut effect = from.dereverb();
+    effect.prepare_live(RATE, 1, LIVE_BLOCK);
+    let latency = effect.latency() as usize;
+    let mut block = Planar::new(1, LIVE_BLOCK);
+    let (mut out, mut settled) = (Vec::new(), false);
+    for (n, chunk) in input.chunks(LIVE_BLOCK).enumerate() {
+        if Some(n * LIVE_BLOCK) == at {
+            effect.retune(to, RATE);
+        }
+        block.set_frames(chunk.len());
+        block.channel_mut(0).copy_from_slice(chunk);
+        effect.process(0, &mut block);
+        out.extend_from_slice(block.channel(0));
+        if Some((n + 1) * LIVE_BLOCK) == at.map(|at| at + CHANGE_WINDOW) {
+            let engine = effect.engine.as_ref().expect("prepared");
+            settled = [engine.wet, engine.gain, engine.auto].iter().all(|g| g.left == 0 && g.value == g.target);
+        }
+    }
+    Played { out: out.split_off(latency), settled }
+}
+
+fn largest_jump(v: &[f32]) -> f32 {
+    v.windows(2).fold(0.0, |a, w| a.max((w[1] - w[0]).abs()))
+}
+
+fn largest_excess_jump(v: &[f32], still: [&[f32]; 2]) -> f32 {
+    let jump = |v: &[f32], n: usize| (v[n] - v[n - 1]).abs();
+    (1..v.len()).map(|n| jump(v, n) - CLICK_MARGIN * jump(still[0], n).max(jump(still[1], n))).fold(f32::MIN, f32::max)
+}
+
+fn loudest_boundary(input: &[f32], from: usize, to: usize) -> usize {
+    let latency = dereverb_latency(RATE) as usize;
+    ((from + latency).div_ceil(LIVE_BLOCK) * LIVE_BLOCK..to + latency)
+        .step_by(LIVE_BLOCK)
+        .max_by(|a, b| input[a - latency].abs().total_cmp(&input[b - latency].abs()))
+        .expect("a block boundary")
+}
+
+#[test]
+fn live_steps_in_amount_gain_and_auto_gain_ramp_without_a_click() {
+    let (_, syllables) = speech();
+    let wet = reverberant(0.6);
+    let latency = dereverb_latency(RATE) as usize;
+    let loud = syllables.iter().filter(|s| s.voiced).nth(4).expect("a voiced syllable");
+    let in_vowel = loudest_boundary(&wet, loud.start + CHANGE_WINDOW, loud.end - CHANGE_WINDOW);
+    let in_tail = loudest_boundary(&wet, loud.end + CHANGE_WINDOW / 2, loud.end + 3 * CHANGE_WINDOW);
+    let steps = [
+        ("Amount 100 to 0", live_settings(100.0, 0.0, false), live_settings(0.0, 0.0, false), in_tail),
+        ("Amount 0 to 100", live_settings(0.0, 0.0, false), live_settings(100.0, 0.0, false), in_tail),
+        ("Gain 0 to +12 dB", live_settings(100.0, 0.0, false), live_settings(100.0, 12.0, false), in_vowel),
+        ("Auto Gain off to on", live_settings(100.0, 0.0, false), live_settings(100.0, 0.0, true), in_vowel),
+    ];
+    for (name, from, to, at) in steps {
+        let window = at - latency - CHANGE_WINDOW..at - latency + CHANGE_WINDOW;
+        let still = |s: &EffectSettings| played(&wet, s, s, None).out[window.clone()].to_vec();
+        let (before, after) = (still(&from), still(&to));
+
+        let run = played(&wet, &from, &to, Some(at));
+
+        let changed = &run.out[window.clone()];
+        let (jump, allowed) = (largest_jump(changed), CLICK_MARGIN * largest_jump(&before).max(largest_jump(&after)));
+        let excess = largest_excess_jump(changed, [&before, &after]);
+        assert!(jump <= allowed, "{name}: a {jump} jump against {allowed} allowed");
+        assert!(excess <= CLICK_TOLERANCE, "{name}: a jump {excess} past what either steady setting makes at that sample");
+        assert!(run.settled, "{name}: the ramp ran past 50 ms");
+    }
+}
+
+#[test]
+fn zero_amount_is_bit_exact_once_a_live_ramp_finishes() {
+    let wet = reverberant(0.6);
+    let latency = dereverb_latency(RATE) as usize;
+    let at = 4 * RATE as usize / LIVE_BLOCK * LIVE_BLOCK;
+
+    let run = played(&wet, &live_settings(100.0, 0.0, true), &live_settings(0.0, 0.0, true), Some(at));
+
+    let after = at - latency + CHANGE_WINDOW;
+    assert!(run.out[after..].iter().zip(&wet[after..]).all(|(y, x)| y.to_bits() == x.to_bits()));
+}
+

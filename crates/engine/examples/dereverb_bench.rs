@@ -18,7 +18,8 @@ const ANALYSIS: usize = 2_048;
 const ANALYSIS_HOP: usize = 512;
 const BAND_HZ: (f32, f32) = (100.0, 8_000.0);
 const STEP_DB: f64 = 10.0;
-const NOISE_RMS: f64 = 0.003_162_277_7;
+const NOISE_DBFS: f64 = -50.0;
+const NOISE_LEVELS_DBFS: [f64; 3] = [-60.0, -50.0, -40.0];
 const LATE_SECONDS: f64 = 0.05;
 
 struct Rng(u64);
@@ -148,7 +149,7 @@ fn quiet_halves(syllables: &[Syllable]) -> Vec<(usize, usize)> {
     syllables.iter().filter(|s| s.voiced).map(|s| ((s.start + s.end) / 2, s.end)).collect()
 }
 
-fn pink(len: usize) -> Vec<f32> {
+fn pink(len: usize, dbfs: f64) -> Vec<f32> {
     let mut rng = Rng(0x0000_9e37_79b9_7f4a);
     let (mut b0, mut b1, mut b2) = (0.0f64, 0.0f64, 0.0f64);
     let raw: Vec<f64> = (0..len)
@@ -161,7 +162,8 @@ fn pink(len: usize) -> Vec<f32> {
         })
         .collect();
     let rms = (raw.iter().map(|v| v * v).sum::<f64>() / len as f64).sqrt();
-    raw.iter().map(|v| (v / rms * NOISE_RMS) as f32).collect()
+    let target = 10f64.powf(dbfs / 20.0);
+    raw.iter().map(|v| (v / rms * target) as f32).collect()
 }
 
 fn late_only(h: &[f32]) -> Vec<f32> {
@@ -193,7 +195,7 @@ fn report(dry: &[f32], syllables: &[Syllable]) {
         let (out, _) = processed(effect, std::slice::from_ref(&step));
         println!("stepped dry input, {name}: quiet halves {:.2} dB, whole {:.2} dB", change_db(&out[0], &step, &quiet), change_db(&out[0], &step, &[(0, step.len())]));
     }
-    let noise = pink(dry.len());
+    let noise = pink(dry.len(), NOISE_DBFS);
     println!("report only, per RT60 and setting:");
     println!(
         "{:>6} {:>14} {:>13} {:>11} {:>12} {:>13}",
@@ -217,6 +219,44 @@ fn report(dry: &[f32], syllables: &[Syllable]) {
                 -change_db(&noise_shadow[0], &noise, &tail),
                 -change_db(&late_shadow[0], &late, &direct)
             );
+        }
+    }
+}
+
+fn decayed(syllables: &[Syllable], len: usize, rt60: f32) -> Vec<(usize, usize)> {
+    let decay = (f64::from(rt60) * f64::from(RATE)).round() as usize;
+    syllables
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.end + decay, syllables.get(i + 1).map_or(len, |n| n.start)))
+        .filter(|(a, b)| a < b)
+        .collect()
+}
+
+fn noise_floor(dry: &[f32], syllables: &[Syllable], out_dir: Option<&str>) {
+    let tail = tails(syllables, dry.len());
+    println!("steady room tone added, shadow-filtered over the tail windows (and after a 60 dB decay):");
+    println!("{:>6} {:>6} {:>14} {:>13} {:>13} {:>14} {:>9}", "RT60 s", "dBFS", "setting", "room tail dB", "room late dB", "reverb cut dB", "late ms");
+    for (r, rt60) in RT60S.into_iter().enumerate() {
+        let wet = convolve(dry, &rir(rt60, 0x0dd_ba11 + r as u64));
+        let late = decayed(syllables, dry.len(), rt60);
+        let late_ms = late.iter().map(|(a, b)| b - a).sum::<usize>() as f64 * 1e3 / f64::from(RATE);
+        for dbfs in NOISE_LEVELS_DBFS {
+            let noise = pink(dry.len(), dbfs);
+            let noisy: Vec<f32> = wet.iter().zip(&noise).map(|(x, n)| x + n).collect();
+            for (name, effect) in settings() {
+                let (output, shadows) = shadowed(effect, &noisy, &[&noise, &wet]);
+                println!(
+                    "{rt60:>6.1} {dbfs:>6.0} {name:>14} {:>13.2} {:>13.2} {:>14.2} {late_ms:>9.0}",
+                    change_db(&shadows[0], &noise, &tail),
+                    change_db(&shadows[0], &noise, &late),
+                    -change_db(&shadows[1], &wet, &tail)
+                );
+                if let (Some(dir), 1.0, NOISE_DBFS, "dad 15.41 Low") = (out_dir, rt60, dbfs, name) {
+                    write(&Path::new(dir).join("noisy_before.wav"), &noisy);
+                    write(&Path::new(dir).join("noisy_after.wav"), &output);
+                }
+            }
         }
     }
 }
@@ -422,6 +462,7 @@ fn main() {
         before = wet;
     }
     report(&dry, &syllables);
+    noise_floor(&dry, &syllables, out_dir.as_deref());
     let (out, _) = processed(dereverb(15.41, DeReverbFocus::Low), std::slice::from_ref(&dry));
     let whole = [(0, dry.len())];
     println!("dry input at dad's settings: {:.2} dB", 10.0 * (energy(&out[0], &whole) / energy(&dry, &whole)).log10());
@@ -433,6 +474,6 @@ fn main() {
     println!("CPU: {us:.2} us per {BLOCK}-frame stereo block at {RATE} Hz ({:.2}% of block time)", 100.0 * us / (BLOCK as f64 / f64::from(RATE) * 1e6));
     if let Some(dir) = out_dir {
         write(&Path::new(&dir).join("before.wav"), &before);
-        println!("wrote before.wav (RT60 1.0 s), after.wav (dad's settings) and after_100.wav (Amount 100, Low) to {dir}");
+        println!("wrote before.wav (RT60 1.0 s), after.wav (dad's settings), after_100.wav (Amount 100, Low), noisy_before.wav and noisy_after.wav (-50 dBFS room tone, dad's settings) to {dir}");
     }
 }

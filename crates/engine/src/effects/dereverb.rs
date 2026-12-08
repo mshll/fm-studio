@@ -53,6 +53,14 @@ const FALLING: (f32, f32) = (0.0, 0.25);
 const BUDGET_DB: (f32, f32) = (3.0, 9.0);
 const LEARN_BUDGET_DB: (f32, f32) = (12.0, 18.0);
 const MAX_INPUT: f32 = 1e6;
+const NOISE_SMOOTH_SECONDS: f32 = 0.07;
+const NOISE_WINDOW_SECONDS: f32 = 5.0;
+const NOISE_SECONDS: f32 = 0.2;
+const PRESENCE_SECONDS: f32 = 0.01;
+const PRESENCE_RATIO: f32 = 5.0;
+const ONSET_RATIO: f32 = 10.0;
+const ROOM_MARGIN: f32 = 4.0;
+const GLIDE_SECONDS: f32 = 0.03;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeReverbFocus {
@@ -137,6 +145,11 @@ impl DeReverb {
     fn depth_db(&self) -> f32 {
         MAX_DEPTH_DB * (self.amount.clamp(DEREVERB_AMOUNT.0, DEREVERB_AMOUNT.1) / 100.0).powf(DEPTH_CURVE)
     }
+
+    fn output(&self) -> Output {
+        let on = |yes: bool| if yes { 1.0 } else { 0.0 };
+        Output { wet: on(self.amount > 0.0), gain: db_to_gain(self.gain_db), auto: on(self.auto_gain) }
+    }
 }
 
 impl Effect for DeReverb {
@@ -147,6 +160,8 @@ impl Effect for DeReverb {
     fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
         let mut engine = Engine::new(rate, channels.max(1));
         engine.tune(self.depth_db(), self.focus);
+        engine.aim(self.output());
+        engine.settle();
         self.engine = Some(engine);
     }
 
@@ -155,12 +170,12 @@ impl Effect for DeReverb {
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
-        let dry = self.amount <= 0.0;
-        let out = Output { gain: db_to_gain(self.gain_db), dry, auto: self.auto_gain && !dry };
+        let out = self.output();
         if let Some(engine) = &mut self.engine {
+            engine.aim(out);
             let channels = block.channels().min(engine.lanes.len());
             for i in 0..block.frames() {
-                engine.tick(block, i, channels, out);
+                engine.tick(block, i, channels);
             }
         }
     }
@@ -185,9 +200,37 @@ impl Live for DeReverb {
 
 #[derive(Clone, Copy)]
 struct Output {
+    wet: f32,
     gain: f32,
-    dry: bool,
-    auto: bool,
+    auto: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Glide {
+    value: f32,
+    target: f32,
+    step: f32,
+    left: usize,
+}
+
+impl Glide {
+    fn at(value: f32) -> Glide {
+        Glide { value, target: value, step: 0.0, left: 0 }
+    }
+
+    fn aim(&mut self, target: f32, frames: usize) {
+        if target != self.target {
+            *self = Glide { value: self.value, target, step: (target - self.value) / frames as f32, left: frames };
+        }
+    }
+
+    fn next(&mut self) -> f32 {
+        if self.left > 0 {
+            self.left -= 1;
+            self.value = if self.left == 0 { self.target } else { self.value + self.step };
+        }
+        self.value
+    }
 }
 
 #[derive(Clone)]
@@ -204,10 +247,15 @@ struct Engine {
     power: Vec<f32>,
     floor: Vec<f32>,
     mask: Vec<f32>,
+    noise: Noise,
     late: Late,
     fill: usize,
     at: usize,
     makeup: Makeup,
+    glide: usize,
+    wet: Glide,
+    gain: Glide,
+    auto: Glide,
 }
 
 #[derive(Clone)]
@@ -262,6 +310,7 @@ impl Engine {
             power: vec![0.0; bins],
             floor: vec![1.0; bins],
             mask: vec![1.0; bins],
+            noise: Noise::new(rate as f32, size),
             late: Late::new(rate as f32, size),
             fill: 0,
             at: 0,
@@ -274,6 +323,10 @@ impl Engine {
                 gain: 1.0,
                 step: 0.0,
             },
+            glide: ((GLIDE_SECONDS * rate as f32).round() as usize).max(1),
+            wet: Glide::at(1.0),
+            gain: Glide::at(1.0),
+            auto: Glide::at(0.0),
         };
         engine.clear();
         engine
@@ -285,11 +338,25 @@ impl Engine {
             lane.output.fill(0.0);
             lane.delayed.fill(0.0);
         }
+        self.noise.clear();
         self.late.clear();
         self.mask.fill(1.0);
         (self.fill, self.at) = (self.size - self.hop, 0);
         let m = &mut self.makeup;
         (m.heard, m.made, m.sum_heard, m.sum_made, m.gain, m.step) = (0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+        self.settle();
+    }
+
+    fn aim(&mut self, out: Output) {
+        self.wet.aim(out.wet, self.glide);
+        self.gain.aim(out.gain, self.glide);
+        self.auto.aim(out.auto, self.glide);
+    }
+
+    fn settle(&mut self) {
+        for glide in [&mut self.wet, &mut self.gain, &mut self.auto] {
+            *glide = Glide::at(glide.target);
+        }
     }
 
     fn tune(&mut self, depth_db: f32, focus: DeReverbFocus) {
@@ -299,9 +366,10 @@ impl Engine {
         }
     }
 
-    fn tick(&mut self, block: &mut Planar, i: usize, channels: usize, out: Output) {
+    fn tick(&mut self, block: &mut Planar, i: usize, channels: usize) {
         let read = self.fill - (self.size - self.hop);
-        let makeup = if out.auto { self.makeup.gain } else { 1.0 };
+        let (share, gain, auto) = (self.wet.next(), self.gain.next(), self.auto.next());
+        let makeup = self.makeup.gain * auto + (1.0 - auto);
         for (c, lane) in self.lanes.iter_mut().enumerate().take(channels) {
             let v = &mut block.channel_mut(c)[i];
             let delayed = lane.delayed[self.at];
@@ -310,7 +378,13 @@ impl Engine {
             lane.input[self.fill] = finite(*v);
             self.makeup.heard += finite(delayed).powi(2);
             self.makeup.made += wet * wet;
-            *v = if out.dry { delayed * out.gain } else { wet * makeup * out.gain };
+            *v = if share <= 0.0 {
+                delayed * gain
+            } else if share >= 1.0 {
+                wet * makeup * gain
+            } else {
+                (share * wet * makeup + (1.0 - share) * finite(delayed)) * gain
+            };
         }
         self.makeup.gain += self.makeup.step;
         self.at = (self.at + 1) % self.size;
@@ -323,7 +397,8 @@ impl Engine {
 
     fn frame(&mut self) {
         if self.analyze().is_some() {
-            self.late.update(&self.power);
+            self.noise.update(&self.power, self.late.falling);
+            self.late.update(&self.power, &self.noise.clean);
             self.shape();
             self.synthesize();
         }
@@ -349,12 +424,15 @@ impl Engine {
         let late = &self.late;
         for (k, mask) in self.mask.iter_mut().enumerate() {
             let p = self.power[k];
+            let room = self.noise.level[k];
+            let reverb = late.late[k].min(self.noise.clean[k]);
+            let kept = room / (room + reverb / ROOM_MARGIN).max(QUIET);
             let tail = late.tail[k];
             let clear_db = -10.0 * (late.share[k] + TINY).log10();
             let tailness = tail.max(late.fallen * (1.0 - ramp(clear_db, CLEAR_DB)));
             let speech = if p > QUIET { BETA_SPEECH * late.late[k] / p } else { 1.0 };
             let removed = speech.max(BETA_TAIL * tailness * late.share[k]);
-            *mask = (1.0 - removed).max(self.floor[k]).sqrt();
+            *mask = (1.0 - removed).max(kept).max(self.floor[k]).sqrt();
         }
     }
 
@@ -395,6 +473,7 @@ struct Late {
     whole: Run,
     trend: Trend,
     fallen: f32,
+    falling: f32,
     rt60: f32,
     decay: f32,
     span: usize,
@@ -478,6 +557,7 @@ impl Late {
             whole: Run::default(),
             trend: Trend::new(),
             fallen: 0.0,
+            falling: 0.0,
             rt60: START_RT60,
             decay: 0.0,
             span: MIN_SPAN,
@@ -494,7 +574,7 @@ impl Late {
             (band.level, band.run, band.start, band.peak, band.hold) = (START_LEVEL, Run::default(), 0.0, 0.0, 0.0);
             band.levels.fill(0.0);
         }
-        (self.whole, self.trend, self.fallen) = (Run::default(), Trend::new(), 0.0);
+        (self.whole, self.trend, self.fallen, self.falling) = (Run::default(), Trend::new(), 0.0, 0.0);
         self.set_rt60(START_RT60);
         self.spread(&[1.0; BANDS], &[0.0; BANDS], &[0.0; BANDS]);
     }
@@ -505,7 +585,7 @@ impl Late {
         self.span = ((SPAN_DB * rt60 / (60.0 * self.hop_seconds)).round() as usize).clamp(MIN_SPAN, SPAN - 1);
     }
 
-    fn update(&mut self, power: &[f32]) {
+    fn update(&mut self, power: &[f32], clean: &[f32]) {
         let oldest = &self.fresh[self.at];
         for ((late, c), dry) in self.late.iter_mut().zip(&self.level).zip(oldest) {
             *late = self.decay * *late + c * dry;
@@ -517,6 +597,7 @@ impl Late {
         let heard: f32 = power[span.clone()].iter().sum();
         let drop = self.whole.step(heard, heard > QUIET * span.len() as f32, false);
         let (falling, sustained) = self.trend.step(heard, self.span, self.rt60 / (60.0 * self.hop_seconds));
+        self.falling = falling;
         let whole_tail = self.whole.ramped(drop, TAIL_DB) * sustained;
         self.fallen = self.whole.ramped(drop, FALL_DB) * sustained;
         let reach = 1.0 / ((1.0 - self.decay) * self.decay.powi(self.fresh.len() as i32));
@@ -524,12 +605,13 @@ impl Late {
         let (mut factors, mut tails, mut shares) = ([1.0; BANDS], [0.0; BANDS], [0.0; BANDS]);
         let (mut slopes, mut fitted) = ([0.0; BANDS], 0);
         for (b, band) in self.bands.iter_mut().enumerate() {
-            let heard: f32 = power[band.bins.clone()].iter().sum();
+            let heard: f32 = clean[band.bins.clone()].iter().sum();
+            let total: f32 = power[band.bins.clone()].iter().sum();
             let predicted: f32 = self.late[band.bins.clone()].iter().sum();
             let learned = band.learn(heard, predicted, self.whole.fall == 0, room);
             factors[b] = learned.factor;
             tails[b] = learned.tail.min(whole_tail);
-            shares[b] = predicted * learned.factor / (heard + TINY);
+            shares[b] = predicted * learned.factor / (total + TINY);
             if let Some(slope) = learned.slope {
                 slopes[fitted] = slope;
                 fitted += 1;
@@ -539,7 +621,7 @@ impl Late {
             self.fit(&mut slopes[..fitted]);
         }
         self.spread(&factors, &tails, &shares);
-        self.drive(power);
+        self.drive(clean);
     }
 
     fn fit(&mut self, slopes: &mut [f32]) {
@@ -661,6 +743,100 @@ impl Band {
             den += (i as f32 - mean).powi(2);
         }
         num / den
+    }
+}
+
+#[derive(Clone)]
+struct Noise {
+    smooth: Vec<f32>,
+    least: Vec<f32>,
+    pending: Vec<f32>,
+    presence: Vec<f32>,
+    sum: Vec<f32>,
+    weight: Vec<f32>,
+    level: Vec<f32>,
+    clean: Vec<f32>,
+    frames: usize,
+    warm: usize,
+    window: usize,
+    keep_smooth: f32,
+    keep_presence: f32,
+    keep_level: f32,
+}
+
+impl Noise {
+    fn new(rate: f32, size: usize) -> Noise {
+        let (hop, bins) = (size / 4, size / 2 + 1);
+        let hop_seconds = hop as f32 / rate;
+        let keep = |seconds: f32| (-hop_seconds / seconds).exp();
+        Noise {
+            smooth: vec![0.0; bins],
+            least: vec![0.0; bins],
+            pending: vec![0.0; bins],
+            presence: vec![0.0; bins],
+            sum: vec![0.0; bins],
+            weight: vec![0.0; bins],
+            level: vec![0.0; bins],
+            clean: vec![0.0; bins],
+            frames: 0,
+            warm: size / hop - 1,
+            window: ((NOISE_WINDOW_SECONDS / hop_seconds).round() as usize).max(1),
+            keep_smooth: keep(NOISE_SMOOTH_SECONDS),
+            keep_presence: keep(PRESENCE_SECONDS),
+            keep_level: keep(NOISE_SECONDS),
+        }
+    }
+
+    fn clear(&mut self) {
+        let all = [&mut self.smooth, &mut self.least, &mut self.pending, &mut self.presence, &mut self.sum, &mut self.weight, &mut self.level, &mut self.clean];
+        for v in all {
+            v.fill(0.0);
+        }
+        self.frames = 0;
+    }
+
+    fn update(&mut self, power: &[f32], falling: f32) {
+        if self.frames <= self.warm {
+            self.start(power);
+        } else {
+            self.track(power, falling);
+        }
+        self.frames += 1;
+        for ((clean, p), n) in self.clean.iter_mut().zip(power).zip(&self.level) {
+            *clean = (p - n).max(0.0);
+        }
+    }
+
+    fn start(&mut self, power: &[f32]) {
+        for v in [&mut self.smooth, &mut self.least, &mut self.pending] {
+            v.copy_from_slice(power);
+        }
+    }
+
+    fn track(&mut self, power: &[f32], falling: f32) {
+        let restart = (self.frames - self.warm).is_multiple_of(self.window);
+        for (k, &p) in power.iter().enumerate() {
+            let least = self.follow_minimum(k, p, restart);
+            let present = if self.smooth[k] > PRESENCE_RATIO * least { 1.0 } else { 0.0 };
+            self.presence[k] = self.keep_presence * self.presence[k] + (1.0 - self.keep_presence) * present;
+            let onset = if p > ONSET_RATIO * least { 1.0 } else { 0.0 };
+            let keep = self.keep_level + (1.0 - self.keep_level) * self.presence[k].max(onset).max(falling);
+            self.sum[k] = keep * self.sum[k] + (1.0 - keep) * p;
+            self.weight[k] = keep * self.weight[k] + (1.0 - keep);
+            let mean = if self.weight[k] > 0.0 { self.sum[k] / self.weight[k] } else { 0.0 };
+            self.level[k] = mean.min(PRESENCE_RATIO * least);
+        }
+    }
+
+    fn follow_minimum(&mut self, k: usize, p: f32, restart: bool) -> f32 {
+        let s = self.keep_smooth * self.smooth[k] + (1.0 - self.keep_smooth) * p;
+        self.smooth[k] = s;
+        self.pending[k] = self.pending[k].min(s);
+        self.least[k] = if restart { self.pending[k] } else { self.least[k].min(s) };
+        if restart {
+            self.pending[k] = s;
+        }
+        self.least[k]
     }
 }
 
