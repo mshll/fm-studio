@@ -8,6 +8,7 @@ mod crash;
 mod curve_graph;
 mod deesser_window;
 mod delay_window;
+mod dereverb_window;
 mod dialog;
 mod dialog_view;
 mod dynamics_processing_window;

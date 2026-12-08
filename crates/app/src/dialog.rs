@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 pub const GROUPS: [(&str, &[Kind]); 6] = [
     ("Amplitude and Compression", &[Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::FadeOut, Kind::Compressor, Kind::Limiter, Kind::Dynamics, Kind::DynamicsProcessing, Kind::DeEsser, Kind::Multiband]),
-    ("Noise Reduction / Restoration", &[Kind::CapturePrint, Kind::NoiseReduction, Kind::Hum, Kind::Dc]),
+    ("Noise Reduction / Restoration", &[Kind::CapturePrint, Kind::NoiseReduction, Kind::DeReverb, Kind::Hum, Kind::Dc]),
     ("Delay and Echo", &[Kind::Delay]),
     ("Filter and EQ", &[Kind::Eq]),
     ("Reverb", &[Kind::Reverb]),
@@ -258,6 +258,12 @@ impl Dialog {
             Kind::NoiseReduction => {
                 d.params.push(Param::new("Reduce by", "dB", (0.0, 60.0, 1.0), 0, 0.0));
                 d.params.push(Param::new("Sensitivity", "%", (0.0, 100.0, 1.0), 0, 0.0));
+            }
+            Kind::DeReverb => {
+                d.choice = Some(Choice { label: "Processing Focus", options: &["None", "Low", "Mid", "Inverse Mid", "High"], index: 0 });
+                d.params.push(Param::new("Amount", "%", (0.0, 100.0, 1.0), 2, 0.0));
+                d.params.push(Param::new("Gain", "dB", (-24.0, 24.0, 0.1), 1, 0.0));
+                d.params.push(Param::new("Auto Gain", "", (0.0, 1.0, 1.0), 0, 0.0));
             }
             Kind::Hum => {
                 d.choice = Some(Choice { label: "Mains", options: &["50 Hz", "60 Hz"], index: 0 });
