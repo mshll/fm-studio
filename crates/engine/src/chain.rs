@@ -1,6 +1,6 @@
 use crate::effects::{dc_offset_cancellable, normalize_cancellable};
 use crate::{
-    Amplify, Compressor, CompressorSection, DcRemove, Delay, Dynamics, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
+    Amplify, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, Delay, Dynamics, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
     GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction,
     NormalizeTarget, Session, Span, Tap,
     apply_cancellable, reverse_cancellable,
@@ -25,6 +25,7 @@ pub enum EffectKind {
     Limiter,
     Dynamics,
     Multiband,
+    DeEsser,
     CapturePrint,
     NoiseReduction,
     Hum,
@@ -39,7 +40,7 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 19] = [
+    pub const ALL: [EffectKind; 20] = [
         EffectKind::Amplify,
         EffectKind::Normalize,
         EffectKind::FadeIn,
@@ -48,6 +49,7 @@ impl EffectKind {
         EffectKind::Limiter,
         EffectKind::Dynamics,
         EffectKind::Multiband,
+        EffectKind::DeEsser,
         EffectKind::CapturePrint,
         EffectKind::NoiseReduction,
         EffectKind::Hum,
@@ -71,6 +73,7 @@ impl EffectKind {
             EffectKind::Limiter => "limiter",
             EffectKind::Dynamics => "dynamics",
             EffectKind::Multiband => "multiband",
+            EffectKind::DeEsser => "deesser",
             EffectKind::CapturePrint => "capture-print",
             EffectKind::NoiseReduction => "noise-reduction",
             EffectKind::Hum => "hum",
@@ -99,6 +102,7 @@ impl EffectKind {
             EffectKind::Limiter => "Hard Limiter",
             EffectKind::Dynamics => "Dynamics",
             EffectKind::Multiband => "Multiband Compressor",
+            EffectKind::DeEsser => "DeEsser",
             EffectKind::CapturePrint => "Capture Noise Print",
             EffectKind::NoiseReduction => "Noise Reduction",
             EffectKind::Hum => "Hum Removal",
@@ -134,6 +138,7 @@ impl EffectKind {
                 | EffectKind::Limiter
                 | EffectKind::Dynamics
                 | EffectKind::Multiband
+                | EffectKind::DeEsser
                 | EffectKind::NoiseReduction
                 | EffectKind::Hum
                 | EffectKind::Eq
@@ -190,6 +195,11 @@ impl EffectSettings {
                 let l = m.limiter;
                 let limiter = [l.threshold_db, l.margin_db, l.attack_ms, l.release_ms];
                 (0, [m.output_db].into_iter().chain(m.crossovers_hz).chain(bands).chain(limiter).collect())
+            }
+            EffectKind::DeEsser => {
+                let d = DeEsser::default();
+                let only = f32::from(u8::from(d.sibilance_only));
+                (usize::from(d.mode == DeEssMode::Multiband), vec![d.threshold_db, d.center_hz, d.bandwidth_hz, only])
             }
             EffectKind::NoiseReduction => {
                 let n = NoiseReduction::default();
@@ -317,6 +327,16 @@ impl EffectSettings {
         Multiband::new([v(1), v(2), v(3)], std::array::from_fn(band), v(0), limiter)
     }
 
+    pub(crate) fn deesser(&self) -> DeEsser {
+        let mut d = DeEsser::default();
+        d.threshold_db = self.value(0);
+        d.center_hz = self.value(1);
+        d.bandwidth_hz = self.value(2);
+        d.sibilance_only = self.value(3) >= 0.5;
+        d.mode = if self.choice == 0 { DeEssMode::Broadband } else { DeEssMode::Multiband };
+        d
+    }
+
     pub(crate) fn noise(&self, print: Arc<NoisePrint>) -> NoiseReduction {
         NoiseReduction::new(print, self.value(0), self.value(1) / 100.0)
     }
@@ -338,6 +358,7 @@ impl EffectSettings {
             EffectKind::Limiter => Box::new(self.limiter()),
             EffectKind::Dynamics => Box::new(self.dynamics()),
             EffectKind::Multiband => Box::new(self.multiband()),
+            EffectKind::DeEsser => Box::new(self.deesser()),
             EffectKind::NoiseReduction => Box::new(self.noise(print?)),
             EffectKind::Hum => Box::new(self.hum()),
             EffectKind::Eq => Box::new(self.eq()),

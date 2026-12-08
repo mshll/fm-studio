@@ -1,4 +1,5 @@
 mod biquad;
+mod deesser;
 mod delay;
 mod dynamics;
 mod dynamics_sections;
@@ -12,6 +13,7 @@ mod true_peak;
 mod volume;
 
 pub use biquad::Biquad;
+pub use deesser::{DeEssMode, DeEsser};
 pub use delay::{Delay, MAX_DELAY_MS, Tap};
 pub use dynamics::{Compressor, Limiter};
 pub use dynamics_sections::{CompressorSection, Dynamics, ExpanderSection, GateSection, LimiterSection};

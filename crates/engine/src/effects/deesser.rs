@@ -1,0 +1,236 @@
+use super::dynamics::coefficient;
+use super::{Biquad, Effect, Live, Planar, settle};
+use crate::{EffectSettings, db_to_gain, gain_to_db};
+use std::f32::consts::FRAC_1_SQRT_2;
+
+const SLOPE: f32 = 0.875;
+const HOLD_MS: f32 = 1.0;
+const RELEASE_MS: f32 = 42.8;
+const LOW_SPREAD: f32 = 0.9155;
+const HIGH_SPREAD: f32 = 1.0139;
+const LOW_BAND_SCALE: f32 = 0.9272;
+const HIGH_BAND_SCALE: f32 = 1.015;
+const DEPTH_DB: f32 = -0.1017;
+const SIBILANCE_DB: f32 = 0.2485;
+const MIN_EDGE_HZ: f32 = 20.0;
+const MAX_EDGE: f32 = 0.49;
+const QUIET: f32 = 1e-10;
+const MAX_SAMPLE: f32 = 1e30;
+const SECTIONS: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeEssMode {
+    Broadband,
+    Multiband,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeEsser {
+    pub threshold_db: f32,
+    pub center_hz: f32,
+    pub bandwidth_hz: f32,
+    pub sibilance_only: bool,
+    pub mode: DeEssMode,
+    lanes: Vec<Lane>,
+    norm: f32,
+    hold: u32,
+    release: f32,
+    held: u32,
+    level: f32,
+}
+
+impl Default for DeEsser {
+    fn default() -> DeEsser {
+        DeEsser {
+            threshold_db: -30.0,
+            center_hz: 5000.0,
+            bandwidth_hz: 3000.0,
+            sibilance_only: false,
+            mode: DeEssMode::Multiband,
+            lanes: Vec::new(),
+            norm: 1.0,
+            hold: 0,
+            release: 0.0,
+            held: 0,
+            level: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Cascade {
+    sections: [Biquad; SECTIONS],
+    used: usize,
+}
+
+impl Default for Cascade {
+    fn default() -> Cascade {
+        Cascade { sections: [Biquad::identity(); SECTIONS], used: 0 }
+    }
+}
+
+impl Cascade {
+    fn process(&mut self, x: f32) -> f32 {
+        self.sections[..self.used].iter_mut().fold(x, |v, s| s.process(v))
+    }
+
+    fn all_pass(&mut self, x: f32) -> f32 {
+        self.sections[..self.used].iter_mut().fold(x, |v, s| 2.0 * s.process(v) - v)
+    }
+
+    fn reset(&mut self) {
+        self.sections.iter_mut().for_each(Biquad::reset);
+    }
+
+    fn tune(&mut self, design: &Cascade) {
+        for (k, (section, to)) in self.sections.iter_mut().zip(&design.sections[..design.used]).enumerate() {
+            section.retune(to);
+            if k >= self.used {
+                section.reset();
+            }
+        }
+        self.used = design.used;
+    }
+
+    fn push(&mut self, section: Biquad) {
+        self.sections[self.used] = section;
+        self.used += 1;
+    }
+
+    fn gain_at(&self, rate: u32, freq: f32) -> f32 {
+        self.sections[..self.used].iter().map(|s| s.gain_at(rate, freq)).product::<f64>() as f32
+    }
+
+    fn settle(&self) -> u64 {
+        self.sections[..self.used].iter().map(|s| settle(s.radius())).max().unwrap_or(0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Lane {
+    phase: Cascade,
+    band: Cascade,
+    sibilance: f32,
+}
+
+impl Lane {
+    fn parts(&mut self) -> [&mut Cascade; 2] {
+        [&mut self.phase, &mut self.band]
+    }
+}
+
+fn finite(value: f32) -> f32 {
+    if value.is_finite() { value.clamp(-MAX_SAMPLE, MAX_SAMPLE) } else { 0.0 }
+}
+
+fn flush(value: f32) -> f32 {
+    if value.abs() < f32::MIN_POSITIVE { 0.0 } else { value }
+}
+
+impl DeEsser {
+    fn design(&self, rate: u32) -> Lane {
+        let half = self.bandwidth_hz.max(0.0) / 2.0;
+        let (low, high) = (self.center_hz - half * LOW_SPREAD, self.center_hz + half * HIGH_SPREAD);
+        let mut lane = Lane::default();
+        if low * LOW_BAND_SCALE >= MIN_EDGE_HZ {
+            lane.phase.push(Biquad::notch(rate, low, FRAC_1_SQRT_2));
+            for _ in 0..2 {
+                lane.band.push(Biquad::high_pass(rate, low * LOW_BAND_SCALE, FRAC_1_SQRT_2));
+            }
+        }
+        if high * HIGH_BAND_SCALE < MAX_EDGE * rate as f32 {
+            lane.phase.push(Biquad::notch(rate, high, FRAC_1_SQRT_2));
+            for _ in 0..2 {
+                lane.band.push(Biquad::low_pass(rate, high * HIGH_BAND_SCALE, FRAC_1_SQRT_2));
+            }
+        }
+        lane
+    }
+
+    fn tune(&mut self, rate: u32) {
+        let mut design = self.design(rate);
+        self.norm = 1.0 / design.band.gain_at(rate, self.center_hz).max(QUIET);
+        for lane in &mut self.lanes {
+            for (part, to) in lane.parts().into_iter().zip(design.parts()) {
+                part.tune(to);
+            }
+        }
+        self.hold = (HOLD_MS * 0.001 * rate as f32).round() as u32;
+        self.release = coefficient(RELEASE_MS, rate);
+    }
+
+    fn follow(&mut self, peak: f32) {
+        if peak >= self.level {
+            (self.level, self.held) = (peak, self.hold);
+        } else if self.held > 0 {
+            self.held -= 1;
+        } else {
+            self.level = flush(peak.max(self.level * self.release));
+        }
+    }
+
+    fn gain(&self) -> f32 {
+        db_to_gain(-SLOPE * (gain_to_db(self.level.max(QUIET)) - self.threshold_db).max(0.0))
+    }
+}
+
+impl Effect for DeEsser {
+    fn name(&self) -> &str {
+        "DeEsser"
+    }
+
+    fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
+        self.lanes = vec![Lane::default(); channels];
+        self.tune(rate);
+        self.clear();
+    }
+
+    fn preroll(&self, rate: u32) -> u64 {
+        let mut design = self.design(rate);
+        let filters = design.parts().iter().map(|c| c.settle()).max().unwrap_or(0);
+        filters + (HOLD_MS * 0.001 * rate as f32).round() as u64 + settle(f64::from(coefficient(RELEASE_MS, rate)))
+    }
+
+    fn process(&mut self, _pos: u64, block: &mut Planar) {
+        let channels = block.channels().min(self.lanes.len());
+        let (depth, sibilance) = (db_to_gain(DEPTH_DB), db_to_gain(SIBILANCE_DB));
+        for i in 0..block.frames() {
+            let mut peak = 0.0f32;
+            for (c, lane) in self.lanes.iter_mut().enumerate().take(channels) {
+                lane.sibilance = lane.band.process(finite(block.channel(c)[i])) * self.norm;
+                peak = peak.max(lane.sibilance.abs());
+            }
+            self.follow(peak);
+            let gain = self.gain();
+            for (c, lane) in self.lanes.iter_mut().enumerate().take(channels) {
+                let v = &mut block.channel_mut(c)[i];
+                let x = finite(*v);
+                let band = lane.sibilance;
+                let shifted = lane.phase.all_pass(x);
+                *v = match (self.sibilance_only, self.mode) {
+                    (true, _) => band * sibilance,
+                    (false, DeEssMode::Broadband) => x * gain,
+                    (false, DeEssMode::Multiband) => shifted - (1.0 - gain) * depth * band,
+                };
+            }
+        }
+    }
+}
+
+impl Live for DeEsser {
+    fn retune(&mut self, settings: &EffectSettings, rate: u32) {
+        let from = settings.deesser();
+        (self.threshold_db, self.center_hz, self.bandwidth_hz) = (from.threshold_db, from.center_hz, from.bandwidth_hz);
+        (self.sibilance_only, self.mode) = (from.sibilance_only, from.mode);
+        self.tune(rate);
+    }
+
+    fn clear(&mut self) {
+        self.lanes.iter_mut().flat_map(|l| l.parts()).for_each(Cascade::reset);
+        (self.held, self.level) = (0, 0.0);
+    }
+}
+
+#[cfg(test)]
+#[path = "deesser_tests.rs"]
+mod tests;
