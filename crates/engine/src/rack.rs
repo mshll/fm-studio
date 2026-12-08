@@ -430,6 +430,11 @@ impl LiveRack {
         self.slots.iter().map(|s| s.effect.latency()).sum()
     }
 
+    #[cfg(test)]
+    pub(crate) fn slot_ids(&self) -> Vec<u64> {
+        self.slots.iter().map(|s| s.id).collect()
+    }
+
     fn reset(&mut self) {
         for slot in &mut self.slots {
             slot.effect.reset();

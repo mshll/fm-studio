@@ -528,6 +528,68 @@ fn a_rack_structure_or_latency_change_while_playing_refills_aligned() {
     assert_eq!(player.underruns(), 0);
 }
 
+fn rendered_at(session: &Session, at: u64) -> Vec<f32> {
+    let mut out = vec![0.0; STEP * CHANNELS];
+    crate::Renderer::new(session, at, CHANNELS).expect("renders").render(&mut out);
+    out
+}
+
+fn ids(session: &Session, target: crate::RackTarget) -> Vec<u64> {
+    session.rack(target).expect("rack").slots.iter().map(|s| s.id).collect()
+}
+
+fn live_ids(pull: &Pull, target: crate::RackTarget) -> Vec<u64> {
+    let racks = &pull.callback.mixer.racks;
+    match target {
+        crate::RackTarget::Track(t) => racks.tracks[t].slot_ids(),
+        crate::RackTarget::Bus(b) => racks.buses[b].rack.slot_ids(),
+        crate::RackTarget::Master => racks.master.slot_ids(),
+    }
+}
+
+fn limiter(ceiling_db: f32, input_db: f32) -> crate::EffectSettings {
+    let mut limiter = crate::EffectSettings::of(crate::EffectKind::Limiter);
+    limiter.values = vec![ceiling_db, input_db, 5.0, 50.0];
+    limiter
+}
+
+fn reordered_while_playing(target: crate::RackTarget, second: crate::EffectSettings) {
+    let mut session = session();
+    let first = session.insert_slot(target, 0, limiter(-12.0, 6.0), None).expect("slot");
+    session.insert_slot(target, 1, second, None).expect("slot");
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+    player.play(1_000);
+    pulled(&mut pull);
+    let mut reordered = session.clone();
+    reordered.move_slot(target, first, 1);
+    let reordered = Arc::new(reordered);
+
+    player.set_session(reordered.clone());
+    let at = player.position();
+    let want = rendered_at(&reordered, at);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&want), "{target:?}");
+    assert_ne!(bits(&want), bits(&rendered_at(&session, at)), "{target:?}");
+    assert_eq!(live_ids(&pull, target), ids(&reordered, target));
+    assert_eq!(player.generation, 2, "{target:?}");
+    assert_eq!(player.underruns(), 0, "{target:?}");
+}
+
+#[test]
+fn reordering_rack_slots_while_playing_refills_with_the_new_order() {
+    let mut amplify = crate::EffectSettings::of(crate::EffectKind::Amplify);
+    amplify.values[0] = 12.0;
+    for target in [crate::RackTarget::Track(0), crate::RackTarget::Master] {
+        reordered_while_playing(target, amplify.clone());
+    }
+}
+
+#[test]
+fn reordering_two_slots_of_one_kind_and_latency_while_playing_refills_with_the_new_order() {
+    reordered_while_playing(crate::RackTarget::Track(0), limiter(-1.0, 12.0));
+}
+
 #[test]
 fn a_feed_is_primed_with_the_rack_warm_up_on_top() {
     let (mut streamer, mut feeds) = streamer(CHANNELS);
@@ -840,6 +902,38 @@ fn a_live_plugin_survives_adding_another_slot() {
 
     assert_eq!(player.take_plugin_events(), vec![]);
     assert_eq!(read_state(&mut player, id), amount(0.9));
+}
+
+#[test]
+fn reordering_a_live_plugin_beside_a_built_in_keeps_the_loaded_plugin() {
+    let dir = Dir::new("reordered");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let (session, plugin) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
+    let session = limited(&session, false);
+    let limiter = session.tracks[0].rack.slots[0].id;
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+    player.play(0);
+    pulled(&mut pull);
+    player.take_plugin_events();
+    let loaded = Arc::as_ptr(&player.plugins[0].shared);
+    let mut reordered = session.clone();
+    reordered.move_slot(crate::RackTarget::Track(0), plugin, 0);
+    let reordered = Arc::new(reordered);
+
+    player.set_session(reordered.clone());
+    let at = player.position();
+    let want = rendered_at(&reordered, at);
+
+    assert_eq!(bits(&pulled(&mut pull)), bits(&want));
+    assert_ne!(bits(&want), bits(&rendered_at(&session, at)));
+    assert_eq!(live_ids(&pull, crate::RackTarget::Track(0)), vec![plugin, limiter]);
+    assert_eq!(player.take_plugin_events(), vec![]);
+    assert_eq!(player.plugins.len(), 1);
+    assert_eq!(Arc::as_ptr(&player.plugins[0].shared), loaded);
+    assert!(player.retired.is_empty());
+    assert_eq!(player.generation, 2);
+    assert_eq!(player.underruns(), 0);
 }
 
 fn with_state(session: &Session, id: u64, state: crate::PluginState) -> Session {

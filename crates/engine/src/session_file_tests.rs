@@ -825,6 +825,35 @@ fn buses_sends_and_routing_round_trip() {
     assert!(v["tracks"][0].get("output").is_none());
 }
 
+fn order(session: &Session, target: RackTarget) -> Vec<(u64, EffectKind)> {
+    session.rack(target).unwrap().slots.iter().map(|s| (s.id, s.settings.kind)).collect()
+}
+
+#[test]
+fn reordered_racks_keep_their_order_through_save_and_load() {
+    let dir = Dir::new("reordered");
+    let mut s = Session::multitrack(48_000, 2);
+    s.add_track("Vox");
+    s.buses = vec![crate::Bus::new("Reverb")];
+    let targets = [RackTarget::Track(0), RackTarget::Bus(0), RackTarget::Master];
+    let mut expected = Vec::new();
+    for target in targets {
+        let amplify = s.insert_slot(target, 0, EffectSettings::of(EffectKind::Amplify), None).unwrap();
+        let limiter = s.insert_slot(target, 1, EffectSettings::of(EffectKind::Limiter), None).unwrap();
+        let plugin = s.insert_plugin(target, 2, plugin_slot(dir.0.join("Gone.vst3"))).unwrap();
+        s.move_slot(target, plugin, 0);
+        s.move_slot(target, amplify, usize::MAX);
+        expected.push(vec![(plugin, EffectKind::Plugin), (limiter, EffectKind::Limiter), (amplify, EffectKind::Amplify)]);
+    }
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    assert_eq!(targets.map(|t| order(&s, t)).to_vec(), expected);
+    assert_eq!(targets.map(|t| order(&loaded, t)).to_vec(), expected);
+}
+
 #[test]
 fn a_send_or_output_to_a_missing_bus_is_a_parse_error() {
     let send = r#","sends":[{"bus":0,"level_db":0.0,"pan":0.0,"pre_fader":false}]"#;
