@@ -1,5 +1,5 @@
 use super::*;
-use fm_studio_engine::{AudioData, Track};
+use fm_studio_engine::{AudioData, ImportedEffect, Track, load_session};
 use crate::multi::envelope_edit::{Hit, Line, y_of};
 use crate::keys::VerticalZoom;
 use fm_studio_engine::Height;
@@ -782,7 +782,7 @@ fn a_new_session_cancels_a_pending_open() {
     s.multi.opening = Some(path.clone());
 
     new_session(&mut s);
-    deliver(&s, Done::Opened { generation, path, result: Ok(session(3)) });
+    deliver(&s, Done::Opened { generation, path, result: Ok(Imported { session: session(3), notes: Vec::new() }) });
     poll(&mut s);
 
     assert_eq!(s.multi.opening, None);
@@ -859,6 +859,40 @@ fn a_new_session_clears_an_import() {
 
     assert_eq!(s.multi.name().as_deref(), Some("Untitled Session"));
     assert!(!s.multi.is_dirty());
+    assert!(s.multi.take_notice().is_none());
+}
+
+fn unlinked_limiter() -> ImportedEffect {
+    let params: String = [0.9, 0.5, 0.0, 0.375, 0.0]
+        .iter()
+        .enumerate()
+        .map(|(i, v)| format!(r#"<parameter index="{i}" name="p{i}" parameterValue="{v}"/>"#))
+        .collect();
+    let component =
+        format!(r#"<component componentID="57c2006b-d675-40bc-a1aa-f7764ef79959" name="Hard Limiter" presetName="(Custom)">{params}</component>"#);
+    ImportedEffect { name: "Hard Limiter".into(), preset: "(Custom)".into(), component }
+}
+
+#[test]
+fn an_opened_session_whose_kept_effect_now_maps_reports_its_import_notes_once() {
+    let dir = std::env::temp_dir().join(format!("fm-studio-multi-kept-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Show.fmsession");
+    let mut session = Session::empty(NEW_RATE, NEW_CHANNELS);
+    session.insert_imported(RackTarget::Master, 0, unlinked_limiter());
+    save_session(&session, &path).unwrap();
+    let mut s = shell();
+    s.multi.opening = Some(path.clone());
+
+    deliver(&s, open_job(s.multi.generation, path.clone()));
+    poll(&mut s);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert_eq!(s.multi.path(), Some(path.as_path()));
+    assert!(s.multi.session().is_some_and(|x| x.master_rack.slots[0].imported.is_none()));
+    let note = ImportNote::Unsupported { feature: "Hard Limiter unlinked channels".into(), place: "Master".into() };
+    let detail = s.multi.take_notice().and_then(|n| n.detail_text().map(str::to_string));
+    assert_eq!(detail, Some(note.to_string()));
     assert!(s.multi.take_notice().is_none());
 }
 
@@ -1342,7 +1376,8 @@ fn an_opened_session_closes_an_open_rack_dialog() {
     let path = PathBuf::from("other.fmsession");
     s.multi.opening = Some(path.clone());
 
-    deliver(&s, Done::Opened { generation: s.multi.generation, path, result: Ok(session(1)) });
+    let opened = Imported { session: session(1), notes: Vec::new() };
+    deliver(&s, Done::Opened { generation: s.multi.generation, path, result: Ok(opened) });
     poll(&mut s);
 
     assert!(s.dialog.is_none());

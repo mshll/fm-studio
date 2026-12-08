@@ -8,7 +8,8 @@ use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
 use track_height::Row;
 use fm_studio_engine::{
     CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, Height, ImportNote, Imported, Marker, NoisePrint, Peaks,
-    PluginSlot, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session, resample, save_session,
+    PluginSlot, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session_with_notes,
+    resample, save_session,
 };
 use rune::{
     Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, PopupItem, PopupMenu, TextEdit, Tx,
@@ -130,7 +131,7 @@ impl Drop for Stats {
 }
 
 enum Done {
-    Opened { generation: u64, path: PathBuf, result: Result<Session, String> },
+    Opened { generation: u64, path: PathBuf, result: Result<Imported, String> },
     Imported { generation: u64, path: PathBuf, result: Result<Imported, String> },
     Added { generation: u64, at: u64, track: Option<usize>, files: Vec<(String, Result<Arc<Peaks>, String>)> },
     Saved { generation: u64, snapshot: Arc<Session>, path: PathBuf, result: Result<(), String> },
@@ -1526,7 +1527,7 @@ fn open_job(generation: u64, path: PathBuf) -> Done {
         let result = import_sesx(&path).map_err(|e| format!("{}: {e}", file_name(&path)));
         return Done::Imported { generation, path, result };
     }
-    let result = load_session(&path).map_err(|e| format!("{}: {e}", file_name(&path)));
+    let result = load_session_with_notes(&path).map_err(|e| format!("{}: {e}", file_name(&path)));
     Done::Opened { generation, path, result }
 }
 
@@ -1788,9 +1789,10 @@ pub fn poll(s: &mut State) -> bool {
                 }
                 s.multi.opening = None;
                 match result {
-                    Ok(session) => {
+                    Ok(opened) => {
                         close_rack_dialog(s);
-                        s.multi.set_session(session, Some(path));
+                        s.multi.set_session(opened.session, Some(path));
+                        s.multi.notes = opened.notes;
                         sync_player(s);
                     }
                     Err(e) => s.error = Some(e),
