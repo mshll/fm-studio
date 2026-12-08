@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const FORMAT: &str = "fm-studio-session";
-const VERSION: u32 = 5;
+const VERSION: u32 = 4;
 const MAX_CHANNELS: usize = 32;
 const PLUGIN_FORMAT: &str = "vst3";
 pub(crate) const MAX_RATE: u32 = 768_000;
