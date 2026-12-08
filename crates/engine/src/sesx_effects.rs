@@ -9,6 +9,7 @@ const DYNAMICS: &str = "1eee85a7-3087-439e-906d-dc6204330e25";
 const HARD_LIMITER: &str = "57c2006b-d675-40bc-a1aa-f7764ef79959";
 const DELAY: &str = "5e85f068-b39d-4c63-9912-2030f6f0041e";
 const MULTIBAND: &str = "3981e750-c8ae-40a2-889f-41a01c7efa03";
+const DEESSER: &str = "ffbe710f-cd69-4139-ad26-65603616d9d4";
 const BAND_GAIN_DB: f32 = 96.0;
 const MASTER_GAIN_DB: (f32, f32) = (-96.0, 48.0);
 const Q_SCALE: f32 = 10_000.0;
@@ -87,6 +88,14 @@ const MULTIBAND_CONTROLS: [Control; 28] = [
     Control { name: "limiter release", unit: " ms", min: 0.0, max: 5000.0 },
 ];
 
+const DEESSER_FIELDS: usize = 7;
+const DEESSER_TIMING_MS: f32 = 100.0;
+const DEESSER_CONTROLS: [Control; 3] = [
+    Control { name: "DeEsser threshold", unit: " dB", min: -80.0, max: 0.0 },
+    Control { name: "DeEsser center frequency", unit: " Hz", min: 500.0, max: 12_000.0 },
+    Control { name: "DeEsser bandwidth", unit: " Hz", min: 100.0, max: 7_500.0 },
+];
+
 struct Control {
     name: &'static str,
     unit: &'static str,
@@ -124,6 +133,7 @@ pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
         HARD_LIMITER => hard_limiter(component),
         DELAY => delay(component),
         MULTIBAND => multiband(component),
+        DEESSER => deesser(component),
         _ => None,
     };
     let effect = mapped.unwrap_or_else(|| SlotImport::Kept {
@@ -319,6 +329,23 @@ fn delay(component: Node) -> Option<SlotImport> {
     };
     let values: Vec<f32> = side(0)?.into_iter().chain(side(3)?).collect();
     Some(fitted(EffectKind::Delay, &values, &DELAY_CONTROLS, Vec::new()))
+}
+
+fn deesser(component: Node) -> Option<SlotImport> {
+    let bytes = STANDARD.decode(child_text(component, "presetChunkData")?.trim()).ok()?;
+    let mut chunk = Chunk { bytes: &bytes, at: 0 };
+    chunk.take::<8>()?;
+    (chunk.take().map(u32::from_le_bytes)? == DEESSER_FIELDS as u32).then_some(())?;
+    let fields = (0..DEESSER_FIELDS).map(|_| chunk.float()).collect::<Option<Vec<f32>>>()?;
+    (chunk.at == bytes.len()).then_some(())?;
+    let [threshold, attack, release, center, bandwidth, only, mode] = fields[..] else { return None };
+    let timed = attack != DEESSER_TIMING_MS || release != DEESSER_TIMING_MS;
+    let mut unmapped = if timed { vec![Unmapped::Feature("DeEsser attack and release")] } else { Vec::new() };
+    let mut settings = EffectSettings::of(EffectKind::DeEsser);
+    settings.values = within(&[threshold, center, bandwidth], &DEESSER_CONTROLS, &mut unmapped);
+    settings.values.push(f32::from(u8::from(only >= 0.5)));
+    settings.choice = usize::from(mode >= 0.5);
+    Some(SlotImport::Mapped { settings, unmapped })
 }
 
 fn hard_limiter(component: Node) -> Option<SlotImport> {
