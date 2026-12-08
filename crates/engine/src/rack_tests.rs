@@ -53,6 +53,11 @@ fn settings(kind: EffectKind) -> EffectSettings {
             s.bands_on[0] = true;
             s.bands_on[2] = false;
         }
+        EffectKind::Mastering => {
+            s.values = vec![30.0, 0.0, 12.0, 617.0, 2.8, 0.9, 8_747.0, -1.1, 12.0, 25.0, 25.0, 60.0, 45.0, 0.0];
+            s.choice = 1;
+            s.bands_on[..3].copy_from_slice(&[false, true, true]);
+        }
         _ => {}
     }
     s
@@ -136,6 +141,22 @@ fn a_racked_deesser_plays_like_its_offline_render_in_every_mode() {
 
         let error = max_error(&got, &want);
         assert!(error <= 1e-5, "mode {choice}, sibilance only {only}: max error {error}");
+    }
+}
+
+#[test]
+fn a_racked_mastering_plays_like_its_offline_render_with_every_stage_moved() {
+    let session = stereo();
+    for (choice, widener, output) in [(0, -100.0, -3.0), (2, 100.0, 2.0)] {
+        let mut s = settings(EffectKind::Mastering);
+        s.values[0..3].copy_from_slice(&[120.0, 4.0, 2.0]);
+        (s.choice, s.values[11], s.values[12], s.values[13], s.bands_on[0]) = (choice, widener, 100.0, output, true);
+        let want = offline(&session, &s, None);
+
+        let got = played(with_rack(&session, RackTarget::Track(0), s, None), 0, 480, FRAMES);
+
+        let error = max_error(&got, &want);
+        assert!(error <= 1e-5, "exciter mode {choice}, widener {widener}: max error {error}");
     }
 }
 
@@ -594,12 +615,17 @@ fn processing_toggling_retuning_and_resetting_a_rack_does_not_allocate() {
     let mut rack = one_slot(settings(EffectKind::Limiter), false);
     rack.slots.push(Slot { id: 2, settings: settings(EffectKind::Amplify), bypass: true, print: None, plugin: None, imported: None });
     rack.slots.push(Slot { id: 3, settings: settings(EffectKind::Multiband), bypass: false, print: None, plugin: None, imported: None });
+    rack.slots.push(Slot { id: 4, settings: settings(EffectKind::Mastering), bypass: false, print: None, plugin: None, imported: None });
     let mut live = live(&rack);
     let (mut off, mut on) = (bypassed(&rack, true), bypassed(&rack, false));
     on[2].settings.values[1] = 300.0;
     on[2].settings.bands_on[1] = false;
     on[2].settings.bands_on[8] = false;
     (off[2].version, on[2].version) = (1, 2);
+    (on[3].settings.values[1], on[3].settings.values[12]) = (4.0, 80.0);
+    on[3].settings.bands_on[0] = true;
+    on[3].settings.choice = 2;
+    (off[3].version, on[3].version) = (1, 2);
     let mut block = interleaved(&signal(1, 512), &signal(2, 512));
 
     let before = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);

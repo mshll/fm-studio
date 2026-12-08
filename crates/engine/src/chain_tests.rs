@@ -92,6 +92,7 @@ fn only_effects_that_keep_no_whole_file_state_run_live() {
             EffectKind::Eq,
             EffectKind::Delay,
             EffectKind::Reverb,
+            EffectKind::Mastering,
             EffectKind::Invert,
             EffectKind::Plugin
         ]
