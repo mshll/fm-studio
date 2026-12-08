@@ -5,10 +5,12 @@ mod app;
 #[cfg(windows)]
 mod assoc;
 mod crash;
+mod curve_graph;
 mod deesser_window;
 mod delay_window;
 mod dialog;
 mod dialog_view;
+mod dynamics_processing_window;
 mod dynamics_window;
 mod effect_presets;
 mod effect_window;

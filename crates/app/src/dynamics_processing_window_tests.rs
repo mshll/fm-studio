@@ -1,0 +1,248 @@
+use super::*;
+use crate::dialog::Kind;
+use fm_studio_engine::MAX_POINTS;
+use rune::{Env, Mods, Runtime};
+
+fn runtime() -> Runtime<State> {
+    let mut s = State::new();
+    s.dialog = Some(Dialog::new(Kind::DynamicsProcessing));
+    let mut rt = Runtime::new(s, crate::view::view, (1280.0, 760.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn dialog(rt: &Runtime<State>) -> &Dialog {
+    rt.state.dialog.as_ref().expect("dialog")
+}
+
+fn values(rt: &Runtime<State>) -> Vec<f32> {
+    dialog(rt).values().values
+}
+
+fn curve(rt: &Runtime<State>) -> Vec<Point> {
+    curve_of(dialog(rt))
+}
+
+fn at(rt: &Runtime<State>, (input, output): Point) -> (f32, f32) {
+    let (cx, cy) = rt.find("dp-graph").expect("graph");
+    (cx - GRAPH / 2.0 + AXES.x(input), cy - GRAPH / 2.0 + AXES.y(output))
+}
+
+fn handle(rt: &Runtime<State>, k: usize) -> (f32, f32) {
+    rt.find(&format!("dp-point-{k}")).expect("handle")
+}
+
+fn click(rt: &mut Runtime<State>, (x, y): (f32, f32)) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+}
+
+fn right_click(rt: &mut Runtime<State>, (x, y): (f32, f32)) {
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.0);
+}
+
+fn drag(rt: &mut Runtime<State>, (x, y): (f32, f32), (dx, dy): (f32, f32)) {
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + dx / 2.0, y + dy / 2.0);
+    rt.pointer_move(x + dx, y + dy);
+    rt.pointer_up(x + dx, y + dy);
+    rt.frame(0.0);
+}
+
+fn near(a: Point, b: Point) -> bool {
+    (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05
+}
+
+fn changed_indices(before: &[f32], after: &[f32]) -> Vec<usize> {
+    before.iter().zip(after).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect()
+}
+
+#[test]
+fn the_four_groups_show_their_controls_in_audition_order() {
+    let rt = runtime();
+    let elements = rt.elements();
+    let groups: Vec<_> = elements
+        .iter()
+        .filter(|e| e.role == "group" && !e.key.as_deref().is_some_and(|k| k.starts_with("dp-")))
+        .filter_map(|e| e.label.as_deref())
+        .collect();
+    let rows: Vec<_> = elements.iter().filter_map(|e| e.key.as_deref()?.strip_prefix("row-")).collect();
+    let toggles: Vec<_> = elements.iter().filter_map(|e| e.key.as_deref()).filter(|k| k.starts_with("dp-detect-") || k.starts_with("dp-flag-")).collect();
+
+    assert_eq!(groups, ["Level Detector", "Gain Processor", "General", "Frequency Range"]);
+    assert_eq!(rows, ["5", "0", "1", "6", "2", "3", "4", "7", "8"]);
+    assert_eq!(toggles, ["dp-detect-0", "dp-detect-1", "dp-flag-9", "dp-flag-12"]);
+    assert!(rt.find("dp-spline").is_some());
+    assert_eq!((0..4).filter(|k| rt.find(&format!("dp-point-{k}")).is_some()).count(), 3);
+}
+
+#[test]
+fn a_click_on_the_graph_adds_a_point_in_input_order() {
+    let mut rt = runtime();
+    let spot = at(&rt, (-60.0, -40.0));
+
+    click(&mut rt, spot);
+
+    let points = curve(&rt);
+    assert_eq!(points.len(), 4);
+    assert!(near(points[1], (-60.0, -40.0)), "{points:?}");
+    assert_eq!(points[2], (-20.0, -20.0));
+}
+
+#[test]
+fn an_eighth_point_is_refused() {
+    let mut rt = runtime();
+    for input in [-90.0, -80.0, -70.0, -50.0] {
+        let spot = at(&rt, (input, -60.0));
+        click(&mut rt, spot);
+    }
+    assert_eq!(curve(&rt).len(), MAX_POINTS);
+    let full = values(&rt);
+    let spot = at(&rt, (-35.0, -60.0));
+
+    click(&mut rt, spot);
+
+    assert_eq!(values(&rt), full);
+}
+
+#[test]
+fn dragging_an_interior_point_changes_only_its_two_values() {
+    let mut rt = runtime();
+    let before = values(&rt);
+    let from = handle(&rt, 1);
+
+    drag(&mut rt, from, (GRAPH / 10.0, -GRAPH / 10.0));
+
+    assert!(near(curve(&rt)[1], (-10.0, -10.0)), "{:?}", curve(&rt));
+    assert_eq!(changed_indices(&before, &values(&rt)), [FIRST_POINT + 2, FIRST_POINT + 3]);
+    assert_eq!(dialog(&rt).curve.grab, None);
+}
+
+#[test]
+fn an_interior_point_stops_short_of_its_neighbours() {
+    let mut rt = runtime();
+    let from = handle(&rt, 1);
+
+    drag(&mut rt, from, (GRAPH, 0.0));
+    assert!(near(curve(&rt)[1], (-0.1, -20.0)), "{:?}", curve(&rt));
+    let from = handle(&rt, 1);
+    drag(&mut rt, from, (-2.0 * GRAPH, 0.0));
+
+    assert!(near(curve(&rt)[1], (-99.9, -20.0)), "{:?}", curve(&rt));
+}
+
+#[test]
+fn the_end_points_move_only_vertically() {
+    let mut rt = runtime();
+    let (first, last) = (handle(&rt, 0), handle(&rt, 2));
+
+    drag(&mut rt, first, (GRAPH / 4.0, -GRAPH / 5.0));
+    drag(&mut rt, last, (-GRAPH / 4.0, GRAPH / 10.0));
+
+    let points = curve(&rt);
+    assert!(near(points[0], (-100.0, -80.0)) && near(points[2], (0.0, -10.0)), "{points:?}");
+}
+
+#[test]
+fn a_cancelled_drag_puts_the_curve_back() {
+    let mut rt = runtime();
+    let before = values(&rt);
+    let (x, y) = at(&rt, (-60.0, -40.0));
+
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 30.0, y + 30.0);
+    rt.cancel_pointer();
+    rt.frame(0.0);
+
+    assert_eq!(values(&rt), before);
+}
+
+#[test]
+fn a_double_click_removes_an_interior_point_but_never_an_end() {
+    let mut rt = runtime();
+    let first = handle(&rt, 0);
+    click(&mut rt, first);
+    click(&mut rt, first);
+    assert_eq!(curve(&rt).len(), 3);
+    let middle = handle(&rt, 1);
+
+    click(&mut rt, middle);
+    click(&mut rt, middle);
+
+    assert_eq!(curve(&rt), [(-100.0, -100.0), (0.0, 0.0)]);
+}
+
+#[test]
+fn a_right_click_removes_an_interior_point_but_never_an_end() {
+    let mut rt = runtime();
+    let last = handle(&rt, 2);
+    right_click(&mut rt, last);
+    assert_eq!(curve(&rt).len(), 3);
+    let middle = handle(&rt, 1);
+
+    right_click(&mut rt, middle);
+
+    assert_eq!(curve(&rt), [(-100.0, -100.0), (0.0, 0.0)]);
+}
+
+#[test]
+fn adding_then_removing_a_point_gives_back_the_defaults() {
+    let mut rt = runtime();
+    let spot = at(&rt, (-60.0, -40.0));
+    click(&mut rt, spot);
+    let added = handle(&rt, 1);
+
+    right_click(&mut rt, added);
+
+    assert_eq!(&dialog(&rt).values(), dialog(&rt).defaults());
+}
+
+#[test]
+fn arrow_keys_move_a_focused_point_and_shift_moves_it_finely() {
+    let mut rt = runtime();
+    rt.update(|_, tx| tx.focus("dp-point-1", true));
+
+    rt.key(KeyEvent { key: Key::Right, mods: Mods::default() });
+    rt.key(KeyEvent { key: Key::Up, mods: Mods { shift: true, ..Mods::default() } });
+    rt.frame(0.0);
+
+    assert!(near(curve(&rt)[1], (-19.0, -19.9)), "{:?}", curve(&rt));
+}
+
+#[test]
+fn hovering_a_point_shows_its_values() {
+    let mut rt = runtime();
+    let (x, y) = handle(&rt, 1);
+
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+
+    assert_eq!(dialog(&rt).curve.shown(), Some(1));
+}
+
+#[test]
+fn the_spline_checkbox_toggles_its_param() {
+    let mut rt = runtime();
+    let spline = rt.find("dp-spline").expect("spline");
+
+    click(&mut rt, spline);
+    assert_eq!(values(&rt)[SPLINE], 1.0);
+    click(&mut rt, spline);
+
+    assert_eq!(values(&rt)[SPLINE], 0.0);
+}
+
+#[test]
+fn peak_and_rms_write_the_detection_param() {
+    let mut rt = runtime();
+    let (peak, rms) = (rt.find("dp-detect-0").expect("peak"), rt.find("dp-detect-1").expect("rms"));
+
+    click(&mut rt, peak);
+    assert_eq!(values(&rt)[RMS], 0.0);
+    click(&mut rt, rms);
+
+    assert_eq!(values(&rt)[RMS], 1.0);
+}

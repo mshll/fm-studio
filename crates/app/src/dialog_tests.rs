@@ -405,3 +405,22 @@ fn a_mastering_dialog_loads_and_gives_back_its_values_bands_and_mode() {
 
     assert_eq!(d.values(), values);
 }
+
+#[test]
+fn a_loaded_dynamics_processing_keeps_values_finer_than_its_steps() {
+    let mut values = Values::of(Kind::DynamicsProcessing);
+    for (i, v) in [(0, 15.0776), (1, 83.893), (3, 90.026), (17, -25.0), (19, -0.37)] {
+        values.values[i] = v;
+    }
+    let mut d = Dialog::new(Kind::DynamicsProcessing);
+
+    d.load(&values);
+
+    let got = d.values().values;
+    assert!(got.iter().zip(&values.values).all(|(a, b)| (a - b).abs() < 1e-3), "{got:?}");
+}
+
+#[test]
+fn a_new_dynamics_processing_dialog_holds_the_engine_defaults() {
+    assert_eq!(Dialog::new(Kind::DynamicsProcessing).values(), Values::of(Kind::DynamicsProcessing));
+}
