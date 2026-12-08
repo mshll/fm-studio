@@ -1,6 +1,6 @@
 use crate::{
     Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, ImportedEffect, LoadError, Marker, NoisePrint, Peaks,
-    PanLaw, PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
+    PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
     save_wav,
 };
 use base64::Engine;
@@ -51,9 +51,6 @@ struct SessionJson {
     version: u32,
     rate: u32,
     channels: usize,
-    #[serde(default)]
-    pan_law: PanLawJson,
-    #[serde(default = "unity_db")]
     master_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     master_rack: Vec<SlotJson>,
@@ -67,32 +64,6 @@ struct SessionJson {
     last_slot_id: u64,
 }
 
-#[derive(Serialize, Deserialize, Default, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-enum PanLawJson {
-    #[default]
-    Balance,
-    ConstantPower,
-}
-
-impl From<PanLaw> for PanLawJson {
-    fn from(law: PanLaw) -> PanLawJson {
-        match law {
-            PanLaw::Balance => PanLawJson::Balance,
-            PanLaw::ConstantPower => PanLawJson::ConstantPower,
-        }
-    }
-}
-
-impl From<PanLawJson> for PanLaw {
-    fn from(law: PanLawJson) -> PanLaw {
-        match law {
-            PanLawJson::Balance => PanLaw::Balance,
-            PanLawJson::ConstantPower => PanLaw::ConstantPower,
-        }
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 struct SourceJson {
     path: String,
@@ -101,7 +72,6 @@ struct SourceJson {
 #[derive(Serialize, Deserialize)]
 struct TrackJson {
     name: String,
-    #[serde(default = "unity_db")]
     gain_db: Option<f32>,
     pan: f32,
     mute: bool,
@@ -119,7 +89,6 @@ struct TrackJson {
 #[derive(Serialize, Deserialize)]
 struct BusJson {
     name: String,
-    #[serde(default = "unity_db")]
     gain_db: Option<f32>,
     pan: f32,
     mute: bool,
@@ -130,7 +99,6 @@ struct BusJson {
 #[derive(Serialize, Deserialize)]
 struct SendJson {
     bus: usize,
-    #[serde(default = "unity_db")]
     level_db: Option<f32>,
     pan: f32,
     pre_fader: bool,
@@ -144,7 +112,6 @@ struct ClipJson {
     at: u64,
     fade_in: FadeJson,
     fade_out: FadeJson,
-    #[serde(default = "unity_db")]
     gain_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     volume: Vec<PointJson>,
@@ -237,31 +204,23 @@ struct MarkerJson {
 struct FadeJson {
     len: u64,
     shape: FadeShape,
-    #[serde(default)]
-    skip: Option<u64>,
+    skip: u64,
 }
 
 impl From<Fade> for FadeJson {
     fn from(f: Fade) -> FadeJson {
-        FadeJson { len: f.len, shape: f.shape, skip: Some(f.skip) }
+        FadeJson { len: f.len, shape: f.shape, skip: f.skip }
     }
 }
 
-impl FadeJson {
-    fn on(self, clip_len: u64) -> Fade {
-        match self.skip {
-            Some(skip) => Fade { len: self.len, shape: self.shape, skip },
-            None => Fade { len: self.len.min(clip_len), shape: self.shape, skip: 0 },
-        }
+impl From<FadeJson> for Fade {
+    fn from(f: FadeJson) -> Fade {
+        Fade { len: f.len, shape: f.shape, skip: f.skip }
     }
 }
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
-}
-
-fn unity_db() -> Option<f32> {
-    Some(0.0)
 }
 
 fn to_db(gain: f32) -> Option<f32> {
@@ -420,7 +379,6 @@ pub fn write_session(
         version: VERSION,
         rate: session.rate,
         channels: session.channels,
-        pan_law: session.pan_law.into(),
         master_db: to_db(session.master),
         master_rack: rack_json(&session.master_rack),
         sources: paths.into_iter().map(|path| SourceJson { path }).collect(),
@@ -513,7 +471,7 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
     if file.format != FORMAT {
         return Err(SessionError::Parse(format!("not a session file (format \"{}\")", file.format)));
     }
-    if !(1..=VERSION).contains(&file.version) {
+    if file.version != VERSION {
         return Err(SessionError::Parse(format!("version {} is not supported", file.version)));
     }
     if !(1..=MAX_CHANNELS).contains(&file.channels) {
@@ -558,8 +516,7 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
         master_rack,
         markers: markers(file.markers)?,
         last_slot_id: file.last_slot_id,
-        pan_law: file.pan_law.into(),
-        ..Session::empty(file.rate, file.channels)
+        ..Session::multitrack(file.rate, file.channels)
     })
 }
 
@@ -586,7 +543,7 @@ fn track(t: TrackJson, sources: &[Arc<Peaks>], buses: usize) -> Result<Track, Se
             {
                 return Err(SessionError::Parse(format!("a clip on \"{}\" lies outside its source", t.name)));
             }
-            let (fade_in, fade_out) = (c.fade_in.on(c.len), c.fade_out.on(c.len));
+            let (fade_in, fade_out) = (Fade::from(c.fade_in), Fade::from(c.fade_out));
             if [&fade_in, &fade_out].iter().any(|f| f.len > MAX_FRAMES || (f.skip > 0 && f.skip >= f.len)) {
                 return Err(SessionError::Parse(format!("a fade on \"{}\" skips its whole curve", t.name)));
             }
