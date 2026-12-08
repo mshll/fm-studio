@@ -23,6 +23,7 @@ mod marker_view;
 mod markers_ui;
 mod multi;
 mod multi_view;
+mod multiband_window;
 mod param_control;
 mod plugin_window;
 mod plugins;

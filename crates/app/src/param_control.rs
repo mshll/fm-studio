@@ -53,6 +53,10 @@ pub fn control(a: Access, i: usize, p: &Param, typing: bool) -> El {
         .child(el().h(VALUE_H).items_center().child(text(p.unit).font(theme::NUM).color(theme::INK_DIM)))
 }
 
+fn major_ticks(a: Access) -> usize {
+    (MAJOR_TICKS as f32 * a.slider_w / SLIDER_W).ceil() as usize
+}
+
 fn track_w(a: Access) -> f32 {
     a.slider_w - 2.0 * INSET
 }
@@ -62,7 +66,7 @@ fn x_of(a: Access, p: &Param, v: f32) -> f32 {
 }
 
 pub fn slider(a: Access, i: usize, p: &Param) -> El {
-    let t = if p.log { log_ticks(p.min, p.max) } else { ticks(p.min, p.max, MAJOR_TICKS, p.step) };
+    let t = if p.log { log_ticks(p.min, p.max) } else { ticks(p.min, p.max, major_ticks(a), p.step) };
     let tick = |x: f32, top: f32, alpha: f32| el().absolute(x - 0.5, top).w(1.0).h(TRACK_Y - 4.0 - top).fill(theme::INK_DIM.alpha(alpha));
     let at = x_of(a, p, p.value);
     let mut s = el()

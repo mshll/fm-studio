@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const GROUPS: [(&str, &[Kind]); 5] = [
-    ("Amplitude and Compression", &[Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::FadeOut, Kind::Compressor, Kind::Limiter, Kind::Dynamics]),
+    ("Amplitude and Compression", &[Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::FadeOut, Kind::Compressor, Kind::Limiter, Kind::Dynamics, Kind::Multiband]),
     ("Noise Reduction / Restoration", &[Kind::CapturePrint, Kind::NoiseReduction, Kind::Hum, Kind::Dc]),
     ("Delay and Echo", &[Kind::Delay]),
     ("Filter and EQ", &[Kind::Eq]),
@@ -232,6 +232,17 @@ impl Dialog {
                 d.params.extend([threshold(), ratio(), ms("Attack", (0.1, 10.0)), ms("Release", (10.0, 500.0))]);
                 d.params.push(Param::new("MakeUp", "dB", (0.0, 24.0, 0.1), 1, 0.0));
                 d.params.extend([threshold(), ratio(), threshold(), ms("Release", (10.0, 500.0))]);
+            }
+            Kind::Multiband => {
+                let db = |label, range: (f32, f32)| Param::new(label, "dB", (range.0, range.1, 0.1), 1, 0.0);
+                let ms = |label, max| Param::new(label, "ms", (0.0, max, 0.1), 1, 0.0);
+                let crossover = |label| Param::new(label, "Hz", (20.0, 20_000.0, 1.0), 0, 0.0).log();
+                d.params.extend([db("Output Gain", (-18.0, 18.0)), crossover("Low"), crossover("Mid"), crossover("High")]);
+                for _ in 0..4 {
+                    d.params.extend([db("Threshold", (-60.0, 0.0)), Param::new("Ratio", ": 1", (1.0, 30.0, 0.1), 1, 0.0)]);
+                    d.params.extend([ms("Attack", 500.0), ms("Release", 5000.0), db("Gain", (-18.0, 18.0))]);
+                }
+                d.params.extend([db("Threshold", (-60.0, 0.0)), db("Margin", (-60.0, 0.0)), ms("Attack", 20.0), ms("Release", 5000.0)]);
             }
             Kind::NoiseReduction => {
                 d.params.push(Param::new("Reduce by", "dB", (0.0, 60.0, 1.0), 0, 0.0));
