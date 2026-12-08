@@ -365,3 +365,16 @@ fn log_ticks_fall_on_each_decade_with_minors_between() {
     assert_eq!(log_ticks(1.0, 5000.0).major, vec![1.0, 10.0, 100.0, 1000.0]);
     assert_eq!((tick_decimals(0.1), tick_decimals(10.0)), (1, 0));
 }
+
+#[test]
+fn a_loaded_reverb_keeps_values_finer_than_its_steps() {
+    let mut values = Values::of(Kind::Reverb);
+    values.values[2] = 60.25;
+    values.values[6] = 6992.6;
+    let mut d = Dialog::new(Kind::Reverb);
+
+    d.load(&values);
+
+    let got = d.values().values;
+    assert!((got[2] - 60.25).abs() < 1e-3 && (got[6] - 6992.6).abs() < 1e-3, "{got:?}");
+}
