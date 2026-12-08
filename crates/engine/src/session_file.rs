@@ -1,5 +1,5 @@
 use crate::{
-    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, ImportedEffect, LoadError, Marker, NoisePrint, Peaks,
+    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, Height, ImportedEffect, LoadError, Marker, NoisePrint, Peaks,
     PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
     save_wav,
 };
@@ -522,7 +522,7 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
 
 fn bus(b: BusJson) -> Result<Bus, SessionError> {
     let rack = rack(b.rack, &format!("\"{}\"", b.name))?;
-    Ok(Bus { gain: from_db(b.gain_db), pan: b.pan.clamp(-1.0, 1.0), mute: b.mute, rack, name: b.name })
+    Ok(Bus { gain: from_db(b.gain_db), pan: b.pan.clamp(-1.0, 1.0), mute: b.mute, rack, name: b.name, height: Height::default() })
 }
 
 fn track(t: TrackJson, sources: &[Arc<Peaks>], buses: usize) -> Result<Track, SessionError> {
@@ -590,6 +590,7 @@ fn track(t: TrackJson, sources: &[Arc<Peaks>], buses: usize) -> Result<Track, Se
         rack,
         output,
         sends,
+        height: Height::default(),
     })
 }
 

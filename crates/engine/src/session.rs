@@ -84,6 +84,12 @@ pub struct BusSend {
     pub pre_fader: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Height {
+    pub px: Option<f32>,
+    pub collapsed: bool,
+}
+
 #[derive(Clone)]
 pub struct Track {
     pub name: String,
@@ -96,6 +102,7 @@ pub struct Track {
     pub rack: Rack,
     pub output: Route,
     pub sends: Vec<BusSend>,
+    pub height: Height,
 }
 
 #[derive(Clone)]
@@ -105,11 +112,12 @@ pub struct Bus {
     pub pan: f32,
     pub mute: bool,
     pub rack: Rack,
+    pub height: Height,
 }
 
 impl Bus {
     pub fn new(name: impl Into<String>) -> Bus {
-        Bus { name: name.into(), gain: 1.0, pan: 0.0, mute: false, rack: Rack::default() }
+        Bus { name: name.into(), gain: 1.0, pan: 0.0, mute: false, rack: Rack::default(), height: Height::default() }
     }
 }
 
@@ -126,6 +134,7 @@ impl Track {
             rack: Rack::default(),
             output: Route::Master,
             sends: Vec::new(),
+            height: Height::default(),
         }
     }
 
@@ -164,6 +173,7 @@ pub struct Session {
     pub buses: Vec<Bus>,
     pub master: f32,
     pub master_rack: Rack,
+    pub master_height: Height,
     pub markers: Vec<Marker>,
     pub last_slot_id: u64,
 }
@@ -190,6 +200,7 @@ impl Session {
             buses: Vec::new(),
             master: 1.0,
             master_rack: Rack::default(),
+            master_height: Height::default(),
             markers: Vec::new(),
             last_slot_id: 0,
         }

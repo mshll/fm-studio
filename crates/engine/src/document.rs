@@ -36,6 +36,10 @@ impl Document {
         }
     }
 
+    pub fn replace(&mut self, next: Session) {
+        self.session = Arc::new(next);
+    }
+
     pub fn undo(&mut self, selection: Span) -> Option<Span> {
         let (session, span) = self.past.pop()?;
         self.future.push((std::mem::replace(&mut self.session, session), selection));
