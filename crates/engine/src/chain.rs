@@ -2,7 +2,7 @@ use crate::effects::{dc_offset_cancellable, normalize_cancellable};
 use crate::{
     Amplify, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, Delay, Dynamics, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
     GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction,
-    NormalizeTarget, Session, Span, Tap,
+    NormalizeTarget, Reverb, ReverbParams, Session, Span, Tap,
     apply_cancellable, reverse_cancellable,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -32,6 +32,7 @@ pub enum EffectKind {
     Dc,
     Eq,
     Delay,
+    Reverb,
     Invert,
     Reverse,
     Silence,
@@ -40,7 +41,7 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 20] = [
+    pub const ALL: [EffectKind; 21] = [
         EffectKind::Amplify,
         EffectKind::Normalize,
         EffectKind::FadeIn,
@@ -56,6 +57,7 @@ impl EffectKind {
         EffectKind::Dc,
         EffectKind::Eq,
         EffectKind::Delay,
+        EffectKind::Reverb,
         EffectKind::Invert,
         EffectKind::Reverse,
         EffectKind::Silence,
@@ -80,6 +82,7 @@ impl EffectKind {
             EffectKind::Dc => "dc",
             EffectKind::Eq => "eq",
             EffectKind::Delay => "delay",
+            EffectKind::Reverb => "reverb",
             EffectKind::Invert => "invert",
             EffectKind::Reverse => "reverse",
             EffectKind::Silence => "silence",
@@ -109,6 +112,7 @@ impl EffectKind {
             EffectKind::Dc => "DC Offset",
             EffectKind::Eq => "Parametric Equalizer",
             EffectKind::Delay => "Delay",
+            EffectKind::Reverb => "Studio Reverb",
             EffectKind::Invert => "Invert",
             EffectKind::Reverse => "Reverse",
             EffectKind::Silence => "Silence",
@@ -143,6 +147,7 @@ impl EffectKind {
                 | EffectKind::Hum
                 | EffectKind::Eq
                 | EffectKind::Delay
+                | EffectKind::Reverb
                 | EffectKind::Invert
                 | EffectKind::Plugin
         )
@@ -219,6 +224,7 @@ impl EffectSettings {
                 let tap = |t: Tap| [t.time_ms, f32::from(u8::from(t.invert)), t.mix * 100.0];
                 (0, tap(d.left).into_iter().chain(tap(d.right)).collect())
             }
+            EffectKind::Reverb => (0, ReverbParams::default().values().to_vec()),
             _ => (0, Vec::new()),
         };
         let bands_on = match kind {
@@ -299,6 +305,10 @@ impl EffectSettings {
         d
     }
 
+    pub(crate) fn reverb(&self) -> Reverb {
+        Reverb::new(ReverbParams::from_values(|i| self.value(i)))
+    }
+
     pub(crate) fn dynamics(&self) -> Dynamics {
         let (v, on) = (|i| self.value(i), |i: usize| self.bands_on[i]);
         Dynamics::new(
@@ -363,6 +373,7 @@ impl EffectSettings {
             EffectKind::Hum => Box::new(self.hum()),
             EffectKind::Eq => Box::new(self.eq()),
             EffectKind::Delay => Box::new(self.delay()),
+            EffectKind::Reverb => Box::new(self.reverb()),
             EffectKind::Invert => Box::new(Invert),
             _ => return None,
         })

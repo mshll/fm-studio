@@ -9,6 +9,7 @@ mod multiband;
 mod loudness;
 mod noise;
 mod repair;
+mod reverb;
 mod true_peak;
 mod volume;
 
@@ -28,6 +29,7 @@ pub(crate) use loudness::LoudnessMeter;
 pub use noise::{NoisePrint, NoiseReduction};
 pub(crate) use noise::NOISE_LATENCY;
 pub use repair::{DcRemove, HumRemoval, Mains, dc_offset};
+pub use reverb::{Reverb, ReverbParams};
 pub(crate) use repair::dc_offset_cancellable;
 pub use true_peak::{TruePeakLimiter, true_peak_db};
 pub(crate) use true_peak::TruePeakMeter;

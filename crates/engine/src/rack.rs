@@ -101,6 +101,7 @@ pub fn build(slot: &Slot, rate: u32, channels: usize, width: usize, max_block: u
         EffectKind::Hum => adapt(s.hum(), rate),
         EffectKind::Eq => adapt(s.eq(), rate),
         EffectKind::Delay => adapt(s.delay().narrowed(width), rate),
+        EffectKind::Reverb => adapt(s.reverb().narrowed(width), rate),
         EffectKind::Invert => adapt(Invert, rate),
         _ => return None,
     };

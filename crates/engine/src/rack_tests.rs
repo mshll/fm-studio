@@ -45,6 +45,7 @@ fn settings(kind: EffectKind) -> EffectSettings {
         EffectKind::Hum => s.values = vec![8.0, 20.0],
         EffectKind::DeEsser => s.values = vec![-40.0, 500.0, 7_500.0, 0.0],
         EffectKind::Delay => s.values = vec![-120.0, 0.0, 40.0, 80.0, 1.0, 60.0],
+        EffectKind::Reverb => s.values = vec![300.0, 4_000.0, 60.25, 85.0, 70.0, 100.0, 6_992.6, 20.0, 0.5, 60.0, 40.0],
         EffectKind::Eq => {
             for (i, v) in [(0, 60.0), (1, 12.0), (4, 4.0), (10, 6.0), (11, 4.0), (13, -3.0), (22, -5.0), (27, -1.5)] {
                 s.values[i] = v;
@@ -833,4 +834,24 @@ fn a_racked_multiband_plays_like_its_offline_render_and_is_delay_compensated_aga
     assert!(max_error(&want, &exported(&doubled())) > 1e-2);
     assert!(live <= 1e-5, "played: {live}");
     assert!(rendered <= 1e-5, "rendered: {rendered}");
+}
+
+#[test]
+fn a_racked_reverb_rings_past_its_clip_until_the_session_ends() {
+    let burst: Vec<f32> = signal(0x2545_f491_4f6c_dd1d, 2_400);
+    let data = AudioData::from_vecs(RATE, vec![burst.clone(), burst]);
+    let mut session = Session::single(Arc::new(Peaks::build(Arc::new(data))), "burst");
+    let silence = AudioData::from_vecs(RATE, vec![vec![0.0; FRAMES]; 2]);
+    let mut quiet = crate::Track::new("silence");
+    quiet.clips.push(crate::Clip::whole(Arc::new(Peaks::build(Arc::new(silence))), 0));
+    session.tracks.push(quiet);
+    let racked = with_rack(&session, RackTarget::Track(0), settings(EffectKind::Reverb), None);
+    let mut want = vec![0.0; FRAMES * 2];
+    Renderer::new(&racked, 0, 2).expect("renders").render(&mut want);
+
+    let got = played(racked, 0, 480, FRAMES);
+
+    let tail = want[(FRAMES - 2_400) * 2..].iter().fold(0.0f32, |a, v| a.max(v.abs()));
+    assert!(tail > 1e-3, "the tail stops before the session ends: {tail}");
+    assert!(max_error(&got, &want) <= 1e-5, "{}", max_error(&got, &want));
 }
