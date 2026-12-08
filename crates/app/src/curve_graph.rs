@@ -80,7 +80,10 @@ pub fn place(points: &[Point], i: usize, at: Point) -> Point {
     let input = match i {
         0 => CURVE_MIN_DB,
         _ if i >= last => CURVE_MAX_DB,
-        _ => at.0.max(points[i - 1].0 + MIN_GAP_DB).min(points[i + 1].0 - MIN_GAP_DB),
+        _ => {
+            let (lo, hi) = (points[i - 1].0 + MIN_GAP_DB, points[i + 1].0 - MIN_GAP_DB);
+            if lo > hi { (points[i - 1].0 + points[i + 1].0) / 2.0 } else { at.0.clamp(lo, hi) }
+        }
     };
     (input, at.1.clamp(CURVE_MIN_DB, CURVE_MAX_DB))
 }
