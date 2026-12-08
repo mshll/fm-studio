@@ -4,7 +4,7 @@ use crate::dialog_view::{button, changed};
 use crate::param_control::{DIALOG, control};
 use crate::icons::{self, Glyph};
 use crate::preset_bar::{self, Actions, Bar};
-use crate::{delay_window, dynamics_window, effect_presets, eq_window, multi, sheet, theme};
+use crate::{delay_window, dynamics_window, effect_presets, eq_window, multi, multiband_window, sheet, theme};
 use rune::{El, Tx, canvas, col, el, row, text};
 
 const WIDTH: f32 = 560.0;
@@ -15,6 +15,7 @@ pub fn view(s: &State, d: &Dialog) -> El {
         Kind::Eq => (eq_window::WIDTH, eq_window::body(s, d)),
         Kind::Delay => (WIDTH, delay_window::body(d)),
         Kind::Dynamics => (dynamics_window::WIDTH, dynamics_window::body(d)),
+        Kind::Multiband => (multiband_window::WIDTH, multiband_window::body(d)),
         _ => (WIDTH, params(d)),
     };
     let panel = col()

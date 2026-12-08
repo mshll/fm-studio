@@ -27,6 +27,7 @@ pub const SCENES: &[Scene] = &[
     ("eq-rack-voice", eq_rack_voice),
     ("delay-rack", delay_rack),
     ("dynamics-rack", dynamics_rack),
+    ("multiband-rack", multiband_rack),
     ("multitrack", multitrack),
     ("mixing", mixing),
     ("mixing-rack", mixing_rack),
@@ -259,6 +260,16 @@ fn dynamics_rack(s: &mut State) {
     values.bands_on[0] = true;
     values.bands_on[1] = true;
     open_slot(s, values);
+}
+
+fn multiband_rack(s: &mut State) {
+    let thresholds = [-22.0, -22.0, -22.0, -30.0];
+    let ratios = [2.3, 2.6, 2.6, 3.0];
+    let attacks = [2.0, 3.0, 2.5, 3.0];
+    let bands = (0..4).flat_map(|b| [(4 + 5 * b, thresholds[b]), (5 + 5 * b, ratios[b]), (6 + 5 * b, attacks[b])]);
+    let limiter = [(24, -6.0), (25, -1.0), (26, 2.0), (27, 500.0)];
+    let changes: Vec<(usize, f32)> = bands.chain(limiter).collect();
+    open_slot(s, tuned(Kind::Multiband, &changes));
 }
 
 fn clip(source: &Arc<Peaks>, at: f32, fade_in: f32, fade_out: f32) -> Clip {
