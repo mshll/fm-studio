@@ -36,13 +36,18 @@ fn sine(levels_db: &[(f32, usize)]) -> Vec<f32> {
     wave
 }
 
-fn processed(mut effect: Dynamics, wave: &[f32]) -> Vec<f32> {
-    let data = AudioData::from_vecs(RATE, vec![wave.to_vec(), wave.to_vec()]);
+fn rendered(mut effect: Dynamics, rate: u32, left: &[f32], right: &[f32]) -> [Vec<f32>; 2] {
+    let data = AudioData::from_vecs(rate, vec![left.to_vec(), right.to_vec()]);
     let input = Session::single(Arc::new(Peaks::build(Arc::new(data))), "test");
     let output = apply(&input, Span::at(0), &mut effect).unwrap().0;
     let mut out = vec![0.0; output.frames() as usize * 2];
     render_all(&output, 0, &mut out, 2);
-    out.iter().step_by(2).copied().collect()
+    [0, 1].map(|c| out.iter().skip(c).step_by(2).copied().collect())
+}
+
+fn processed(effect: Dynamics, wave: &[f32]) -> Vec<f32> {
+    let [left, _] = rendered(effect, RATE, wave, wave);
+    left
 }
 
 fn peak_db(samples: &[f32]) -> f32 {
@@ -221,22 +226,6 @@ fn the_limiter_section_holds_its_threshold_without_overshoot() {
     assert!(peak_db(&out) <= -10.0 + 1e-3, "{} dBFS", peak_db(&out));
 }
 
-#[test]
-fn the_limiter_section_ramps_ahead_of_a_burst_and_releases_as_audition_does() {
-    let probe = burst_probe();
-    let out = processed(limiter(-10.0), &probe);
-    let onset = 2 * RATE as usize;
-    let end = 3 * RATE as usize;
-
-    let before: Vec<f32> = (0..14).map(|k| -6.75 + 0.5 * k as f32).collect();
-    let want = [-0.31, -1.50, -2.54, -3.48, -4.32, -5.08, -5.79, -6.44, -7.05, -7.62, -8.15, -8.65, -9.12, -9.57];
-    assert_trace(&gains_db(&probe, &out, onset, &before), &want, LIMITER_TOLERANCE_DB, "ramp");
-    assert_trace(&gains_db(&probe, &out, onset, &[-9.75, 0.25, 500.25]), &[0.0, -10.0, -10.0], LIMITER_TOLERANCE_DB, "burst");
-    let after = [0.25, 4.25, 20.25, 44.25, 76.25, 137.25];
-    let want = [-9.91, -9.04, -6.01, -2.93, -0.98, -0.10];
-    assert_trace(&gains_db(&probe, &out, end, &after), &want, LIMITER_TOLERANCE_DB, "release");
-}
-
 fn noise(frames: usize, amplitude: f32) -> Vec<f32> {
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
     (0..frames)
@@ -247,6 +236,15 @@ fn noise(frames: usize, amplitude: f32) -> Vec<f32> {
             amplitude * ((state >> 40) as f32 / (1u64 << 23) as f32 - 1.0)
         })
         .collect()
+}
+
+#[test]
+fn the_limiter_section_output_never_passes_its_threshold() {
+    let wave: Vec<f32> = noise(RATE as usize, 4.0).iter().zip(staircase()).map(|(n, s)| n * s.abs()).collect();
+    let ceiling = db_to_gain(-6.0);
+    let out = processed(limiter(-6.0), &wave);
+    let worst = out.iter().fold(0.0, |m: f32, v| m.max(v.abs()));
+    assert!(worst <= ceiling, "{worst} over {ceiling}");
 }
 
 fn ramp_by_scan(overs: &[f32], len: usize) -> f32 {
@@ -277,10 +275,67 @@ fn the_limiter_ramp_matches_a_full_scan_of_the_look_ahead() {
 }
 
 #[test]
+fn a_non_finite_sample_does_not_latch_any_section() {
+    let second = RATE as usize;
+    for bad in [f32::INFINITY, f32::NAN] {
+        let mut wave = sine(&[(-20.0, second)]);
+        wave[second / 2] = bad;
+        let out = processed(limiter(-30.0), &wave);
+        let after = second * 3 / 4..second * 19 / 20;
+        assert_near(peak_db(&out[after.clone()]), -30.0, 0.01, &format!("limiter after {bad}"));
+
+        let mut all = compressor(-30.0, 4.0, 1.0, 50.0, 0.0);
+        (all.gate.on, all.expander.on) = (true, true);
+        let out = processed(all, &wave);
+        let before = peak_db(&out[second / 4..second / 2 - MS]);
+        assert_near(peak_db(&out[after]), before, 0.01, &format!("compressor after {bad}"));
+    }
+}
+
+#[test]
+fn silence_leaves_no_subnormal_state() {
+    let mut effect = Dynamics::default();
+    (effect.gate.on, effect.expander.on, effect.limiter.on) = (true, true, true);
+    effect.prepare(RATE, 2, 0, 512);
+    let loud = sine(&[(-6.0, 512)]);
+    let mut block = Planar::new(2, 512);
+    for k in 0..2_000 {
+        for c in 0..2 {
+            block.channel_mut(c).copy_from_slice(if k == 0 { &loud } else { &[0.0; 512] });
+        }
+        effect.process(0, &mut block);
+    }
+    let s = &effect.stages;
+    for (what, v) in [("gate", s.gate.gain), ("peak", s.compression.peak), ("expander", s.expansion.gain), ("limiter", s.ceiling.over)] {
+        assert!(!v.is_subnormal(), "{what} parked at {v:e}");
+    }
+}
+
+fn unchanged(input: &[f32], output: &[f32]) -> bool {
+    input.iter().zip(output).all(|(a, b)| (a - b).abs() < 1e-6)
+}
+
+#[test]
+fn the_limiter_section_ramps_ahead_of_a_burst_and_releases_as_audition_does() {
+    let probe = burst_probe();
+    let out = processed(limiter(-10.0), &probe);
+    let onset = 2 * RATE as usize;
+    let end = 3 * RATE as usize;
+
+    let before: Vec<f32> = (0..14).map(|k| -6.75 + 0.5 * k as f32).collect();
+    let want = [-0.31, -1.50, -2.54, -3.48, -4.32, -5.08, -5.79, -6.44, -7.05, -7.62, -8.15, -8.65, -9.12, -9.57];
+    assert_trace(&gains_db(&probe, &out, onset, &before), &want, LIMITER_TOLERANCE_DB, "ramp");
+    assert_trace(&gains_db(&probe, &out, onset, &[-9.75, 0.25, 500.25]), &[0.0, -10.0, -10.0], LIMITER_TOLERANCE_DB, "burst");
+    let after = [0.25, 4.25, 20.25, 44.25, 76.25, 137.25];
+    let want = [-9.91, -9.04, -6.01, -2.93, -0.98, -0.10];
+    assert_trace(&gains_db(&probe, &out, end, &after), &want, LIMITER_TOLERANCE_DB, "release");
+}
+
+#[test]
 fn sections_that_are_off_pass_the_signal_unchanged_after_the_latency() {
     let stairs = staircase();
     let out = processed(off(), &stairs);
-    assert!(stairs.iter().zip(&out).all(|(a, b)| (a - b).abs() < 1e-6));
+    assert!(unchanged(&stairs, &out));
 }
 
 #[test]
@@ -305,3 +360,4 @@ fn live_retuning_toggles_a_section_without_changing_the_latency() {
     assert!(effect.gate.on);
     assert_eq!(effect.latency(), latency);
 }
+
