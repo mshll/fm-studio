@@ -368,7 +368,7 @@ fn batch_footer(s: &State) -> El {
     footer.child(el().grow(1.0)).child(dialog_view::button("batch-close", "Close", |s, _| sheet::cancel(s))).child(run)
 }
 
-fn checkbox(key: &str, label: &str, on: bool, toggle: fn(&mut State)) -> El {
+pub fn checkbox(key: &str, label: &str, on: bool, toggle: impl Fn(&mut State) + 'static) -> El {
     let check = el().w(12.0).h(12.0).radius(3.0).border(1.0, theme::INK_DIM).fill(if on { theme::WAVE } else { theme::LANE });
     row()
         .key(key.to_string())

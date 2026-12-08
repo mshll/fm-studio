@@ -25,6 +25,7 @@ pub const SCENES: &[Scene] = &[
     ("effect", effect),
     ("eq-rack", eq_rack),
     ("eq-rack-voice", eq_rack_voice),
+    ("delay-rack", delay_rack),
     ("multitrack", multitrack),
     ("mixing", mixing),
     ("mixing-rack", mixing_rack),
@@ -201,7 +202,7 @@ fn effect(s: &mut State) {
     s.dialog = Some(dialog);
 }
 
-fn open_eq_slot(s: &mut State, values: Values) {
+fn open_slot(s: &mut State, values: Values) {
     s.audio = AudioMode::Simulated;
     let mut session = show();
     session.tracks[0].name = "Voice Over".into();
@@ -213,7 +214,11 @@ fn open_eq_slot(s: &mut State, values: Values) {
 }
 
 fn eq_rack(s: &mut State) {
-    open_eq_slot(s, Values::of(Kind::Eq));
+    open_slot(s, Values::of(Kind::Eq));
+}
+
+fn delay_rack(s: &mut State) {
+    open_slot(s, tuned(Kind::Delay, &[(0, 500.0), (2, 64.1), (3, 205.1), (5, 50.6)]));
 }
 
 fn eq_rack_voice(s: &mut State) {
@@ -245,7 +250,7 @@ fn eq_rack_voice(s: &mut State) {
     );
     values.bands_on[0] = true;
     values.bands_on[8] = true;
-    open_eq_slot(s, values);
+    open_slot(s, values);
 }
 
 fn clip(source: &Arc<Peaks>, at: f32, fade_in: f32, fade_out: f32) -> Clip {
