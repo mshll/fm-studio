@@ -22,6 +22,7 @@ mod icons;
 mod keys;
 mod marker_view;
 mod markers_ui;
+mod mastering_window;
 mod multi;
 mod multi_view;
 mod multiband_window;

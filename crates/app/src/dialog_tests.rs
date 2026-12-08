@@ -378,3 +378,30 @@ fn a_loaded_reverb_keeps_values_finer_than_its_steps() {
     let got = d.values().values;
     assert!((got[2] - 60.25).abs() < 1e-3 && (got[6] - 6992.6).abs() < 1e-3, "{got:?}");
 }
+
+#[test]
+fn the_mastering_dialog_lays_out_three_bands_then_the_five_amounts() {
+    let d = Dialog::new(Kind::Mastering);
+    let shape: Vec<_> = d.params.iter().map(|p| (p.label, p.unit, p.min, p.max, p.step, p.decimals)).collect();
+    let band = [("Frequency", "Hz", 20.0, 20_000.0, 1.0, 0), ("Gain", "dB", -30.0, 15.0, 0.1, 1), ("Q", "", 0.2, 12.0, 0.1, 1)];
+    let amount = |min| ("Amount", "%", min, 100.0, 1.0, 0);
+    let mut want: Vec<_> = band.iter().cycle().take(9).copied().collect();
+    want.extend([amount(0.0), amount(0.0), amount(-100.0), amount(0.0), ("Gain", "dB", -30.0, 15.0, 0.1, 1)]);
+
+    assert_eq!(shape, want);
+    assert!(d.params.iter().step_by(3).take(3).all(|p| p.log));
+    assert_eq!(d.choice.as_ref().map(|c| (c.label, c.options, c.index)), Some(("Mode", &["Retro", "Tape", "Tube"][..], 2)));
+    assert!(GROUPS.iter().any(|(title, kinds)| *title == "Special" && kinds.contains(&Kind::Mastering)));
+}
+
+#[test]
+fn a_mastering_dialog_loads_and_gives_back_its_values_bands_and_mode() {
+    let mut values = Values::of(Kind::Mastering);
+    values.values = vec![30.0, 0.0, 12.0, 617.0, 2.8, 0.9, 8747.0, -1.1, 12.0, 25.0, 25.0, 60.0, 45.0, -0.5];
+    values.choice = 1;
+    values.bands_on[..3].copy_from_slice(&[true, false, true]);
+
+    let d = Dialog::configure(&values, Configure::Add);
+
+    assert_eq!(d.values(), values);
+}

@@ -13,7 +13,7 @@ pub const GROUPS: [(&str, &[Kind]); 6] = [
     ("Delay and Echo", &[Kind::Delay]),
     ("Filter and EQ", &[Kind::Eq]),
     ("Reverb", &[Kind::Reverb]),
-    ("Special", &[Kind::Invert, Kind::Reverse, Kind::Silence]),
+    ("Special", &[Kind::Invert, Kind::Mastering, Kind::Reverse, Kind::Silence]),
 ];
 
 fn menu_title(kind: Kind) -> String {
@@ -290,6 +290,17 @@ impl Dialog {
                 d.params.push(percent("Early Reflections"));
                 d.params.push(Param::new("Early Reflections Delay", "", (0.0, 1.0, 0.01), 2, 0.0));
                 d.params.extend([percent("Dry"), percent("Wet")]);
+            }
+            Kind::Mastering => {
+                d.choice = Some(Choice { label: "Mode", options: &["Retro", "Tape", "Tube"], index: 0 });
+                for _ in 0..3 {
+                    d.params.push(Param::new("Frequency", "Hz", (20.0, 20_000.0, 1.0), 0, 0.0).log());
+                    d.params.push(Param::new("Gain", "dB", (-30.0, 15.0, 0.1), 1, 0.0));
+                    d.params.push(Param::new("Q", "", (0.2, 12.0, 0.1), 1, 0.0));
+                }
+                let amount = |min| Param::new("Amount", "%", (min, 100.0, 1.0), 0, 0.0);
+                d.params.extend([amount(0.0), amount(0.0), amount(-100.0), amount(0.0)]);
+                d.params.push(Param::new("Gain", "dB", (-30.0, 15.0, 0.1), 1, 0.0));
             }
             _ => {}
         }

@@ -30,6 +30,7 @@ pub const SCENES: &[Scene] = &[
     ("dynamics-rack", dynamics_rack),
     ("multiband-rack", multiband_rack),
     ("deesser-rack", deesser_rack),
+    ("mastering-rack", mastering_rack),
     ("multitrack", multitrack),
     ("mixing", mixing),
     ("mixing-rack", mixing_rack),
@@ -207,10 +208,13 @@ fn effect(s: &mut State) {
 }
 
 fn open_slot(s: &mut State, values: Values) {
+    open_slot_on(s, RackTarget::Track(0), values);
+}
+
+fn open_slot_on(s: &mut State, target: RackTarget, values: Values) {
     s.audio = AudioMode::Simulated;
     let mut session = show();
     session.tracks[0].name = "Voice Over".into();
-    let target = RackTarget::Track(0);
     let Some(id) = session.insert_slot(target, 0, values, None) else { return };
     s.multi.set_session(session, None);
     s.set_mode(Mode::Multitrack);
@@ -281,6 +285,14 @@ fn multiband_rack(s: &mut State) {
 
 fn deesser_rack(s: &mut State) {
     open_slot(s, tuned(Kind::DeEsser, &[(0, -26.3), (1, 6828.4), (2, 6744.4)]));
+}
+
+fn mastering_rack(s: &mut State) {
+    let preset = [(0, 30.0), (2, 12.0), (3, 617.0), (4, 2.8), (5, 0.9), (6, 8747.0), (7, -1.1), (8, 12.0), (9, 25.0), (10, 25.0), (11, 60.0), (12, 45.0)];
+    let mut values = tuned(Kind::Mastering, &preset);
+    values.choice = 1;
+    values.bands_on[..3].copy_from_slice(&[false, true, true]);
+    open_slot_on(s, RackTarget::Master, values);
 }
 
 fn clip(source: &Arc<Peaks>, at: f32, fade_in: f32, fade_out: f32) -> Clip {
