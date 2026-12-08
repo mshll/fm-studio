@@ -46,6 +46,12 @@ const DEPTH_CURVE: f32 = 0.5;
 const FOCUS_MIN: f32 = 0.4;
 const AUTO_SECONDS: f32 = 2.0;
 const MAX_MAKEUP_DB: f32 = 12.0;
+const SPAN: usize = 32;
+const MIN_SPAN: usize = 4;
+const SPAN_DB: f32 = 6.0;
+const FALLING: (f32, f32) = (0.0, 0.25);
+const BUDGET_DB: (f32, f32) = (3.0, 9.0);
+const LEARN_BUDGET_DB: (f32, f32) = (12.0, 18.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeReverbFocus {
@@ -191,7 +197,6 @@ struct Engine {
     time: Vec<f32>,
     scratch: Vec<Complex<f32>>,
     power: Vec<f32>,
-    previous: Vec<f32>,
     floor: Vec<f32>,
     mask: Vec<f32>,
     late: Late,
@@ -250,7 +255,6 @@ impl Engine {
             time: vec![0.0; size],
             scratch,
             power: vec![0.0; bins],
-            previous: vec![0.0; bins],
             floor: vec![1.0; bins],
             mask: vec![1.0; bins],
             late: Late::new(rate as f32, size),
@@ -277,7 +281,6 @@ impl Engine {
             lane.delayed.fill(0.0);
         }
         self.late.clear();
-        self.previous.fill(0.0);
         self.mask.fill(1.0);
         (self.fill, self.at) = (self.size - self.hop, 0);
         let m = &mut self.makeup;
@@ -339,16 +342,14 @@ impl Engine {
 
     fn shape(&mut self) {
         let late = &self.late;
-        for (k, (mask, previous)) in self.mask.iter_mut().zip(&mut self.previous).enumerate() {
+        for (k, mask) in self.mask.iter_mut().enumerate() {
             let p = self.power[k];
             let tail = late.tail[k];
-            let reverb = late.late[k].max(tail * late.decay * *previous);
-            *previous = p;
             let clear_db = -10.0 * (late.share[k] + TINY).log10();
             let tailness = tail.max(late.fallen * (1.0 - ramp(clear_db, CLEAR_DB)));
-            let beta = BETA_SPEECH + (BETA_TAIL - BETA_SPEECH) * tailness;
-            let kept = if p > QUIET { (1.0 - beta * reverb / p).max(self.floor[k]) } else { self.floor[k] };
-            *mask = kept.sqrt();
+            let speech = if p > QUIET { BETA_SPEECH * late.late[k] / p } else { 1.0 };
+            let removed = speech.max(BETA_TAIL * tailness * late.share[k]);
+            *mask = (1.0 - removed).max(self.floor[k]).sqrt();
         }
     }
 
@@ -387,9 +388,11 @@ struct Late {
     blend: Vec<(usize, f32)>,
     bands: [Band; BANDS],
     whole: Run,
+    trend: Trend,
     fallen: f32,
     rt60: f32,
     decay: f32,
+    span: usize,
     skip: usize,
     hop_seconds: f32,
 }
@@ -403,13 +406,31 @@ struct Run {
 }
 
 #[derive(Clone)]
+struct Trend {
+    level: f32,
+    history: [f32; SPAN],
+    at: usize,
+    held: usize,
+}
+
+#[derive(Clone)]
 struct Band {
     bins: Range<usize>,
     level: f32,
     run: Run,
     start: f32,
     peak: f32,
+    hold: f32,
     levels: [f32; FIT],
+}
+
+#[derive(Clone, Copy)]
+struct Room {
+    decay: f32,
+    reach: f32,
+    falling: f32,
+    skip: usize,
+    hop_seconds: f32,
 }
 
 struct Learned {
@@ -428,6 +449,7 @@ impl Late {
             run: Run::default(),
             start: 0.0,
             peak: 0.0,
+            hold: 0.0,
             levels: [0.0; FIT],
         });
         let centers: [f32; BANDS] = std::array::from_fn(|b| (BAND_EDGES_HZ[b] * BAND_EDGES_HZ[b + 1]).sqrt().log2());
@@ -449,9 +471,11 @@ impl Late {
             blend,
             bands,
             whole: Run::default(),
+            trend: Trend::new(),
             fallen: 0.0,
             rt60: START_RT60,
             decay: 0.0,
+            span: MIN_SPAN,
             skip: size / hop + delay,
             hop_seconds: hop as f32 / rate,
         }
@@ -462,16 +486,18 @@ impl Late {
         self.fresh.iter_mut().for_each(|f| f.fill(0.0));
         self.at = 0;
         for band in &mut self.bands {
-            (band.level, band.run, band.start, band.peak) = (START_LEVEL, Run::default(), 0.0, 0.0);
+            (band.level, band.run, band.start, band.peak, band.hold) = (START_LEVEL, Run::default(), 0.0, 0.0, 0.0);
             band.levels.fill(0.0);
         }
-        (self.whole, self.fallen, self.rt60) = (Run::default(), 0.0, START_RT60);
-        self.decay = self.decay_at(self.rt60);
+        (self.whole, self.trend, self.fallen) = (Run::default(), Trend::new(), 0.0);
+        self.set_rt60(START_RT60);
         self.spread(&[1.0; BANDS], &[0.0; BANDS], &[0.0; BANDS]);
     }
 
-    fn decay_at(&self, rt60: f32) -> f32 {
-        10f32.powf(-6.0 * self.hop_seconds / rt60)
+    fn set_rt60(&mut self, rt60: f32) {
+        self.rt60 = rt60;
+        self.decay = 10f32.powf(-6.0 * self.hop_seconds / rt60);
+        self.span = ((SPAN_DB * rt60 / (60.0 * self.hop_seconds)).round() as usize).clamp(MIN_SPAN, SPAN - 1);
     }
 
     fn update(&mut self, power: &[f32]) {
@@ -485,14 +511,17 @@ impl Late {
         let span = self.bands[1].bins.start..self.bands[BANDS - 1].bins.start;
         let heard: f32 = power[span.clone()].iter().sum();
         let drop = self.whole.step(heard, heard > QUIET * span.len() as f32, false);
-        let whole_tail = self.whole.ramped(drop, TAIL_DB);
-        self.fallen = self.whole.ramped(drop, FALL_DB);
+        let (falling, sustained) = self.trend.step(heard, self.span, self.rt60 / (60.0 * self.hop_seconds));
+        let whole_tail = self.whole.ramped(drop, TAIL_DB) * sustained;
+        self.fallen = self.whole.ramped(drop, FALL_DB) * sustained;
+        let reach = 1.0 / ((1.0 - self.decay) * self.decay.powi(self.fresh.len() as i32));
+        let room = Room { decay: self.decay, reach, falling, skip: self.skip, hop_seconds: self.hop_seconds };
         let (mut factors, mut tails, mut shares) = ([1.0; BANDS], [0.0; BANDS], [0.0; BANDS]);
         let (mut slopes, mut fitted) = ([0.0; BANDS], 0);
         for (b, band) in self.bands.iter_mut().enumerate() {
             let heard: f32 = power[band.bins.clone()].iter().sum();
             let predicted: f32 = self.late[band.bins.clone()].iter().sum();
-            let learned = band.learn(heard, predicted, self.whole.fall == 0, self.skip, self.hop_seconds);
+            let learned = band.learn(heard, predicted, self.whole.fall == 0, room);
             factors[b] = learned.factor;
             tails[b] = learned.tail.min(whole_tail);
             shares[b] = predicted * learned.factor / (heard + TINY);
@@ -511,8 +540,7 @@ impl Late {
     fn fit(&mut self, slopes: &mut [f32]) {
         slopes.sort_by(f32::total_cmp);
         let rt60 = (60.0 * self.hop_seconds / -slopes[slopes.len() / 2]).clamp(RT60_RANGE.0, RT60_RANGE.1);
-        self.rt60 += (rt60 - self.rt60) * RT60_RATE;
-        self.decay = self.decay_at(self.rt60);
+        self.set_rt60(self.rt60 + (rt60 - self.rt60) * RT60_RATE);
     }
 
     fn spread(&mut self, factors: &[f32; BANDS], tails: &[f32; BANDS], shares: &[f32; BANDS]) {
@@ -558,25 +586,56 @@ impl Run {
     }
 }
 
+impl Trend {
+    fn new() -> Trend {
+        Trend { level: 0.0, history: [0.0; SPAN], at: 0, held: usize::MAX }
+    }
+
+    fn step(&mut self, heard: f32, span: usize, hops_per_db: f32) -> (f32, f32) {
+        self.level += (10.0 * (heard + TINY).log10() - self.level) * TREND;
+        self.at = (self.at + 1) % SPAN;
+        self.history[self.at] = self.level;
+        let falling = ramp(self.fall_per_hop(span) * hops_per_db, FALLING);
+        self.held = if falling >= 0.5 { 0 } else { self.held.saturating_add(1) };
+        (falling, if self.held <= span { 1.0 } else { falling })
+    }
+
+    fn fall_per_hop(&self, span: usize) -> f32 {
+        let back = |i: usize| self.history[(self.at + SPAN - i) % SPAN];
+        let mean = span as f32 / 2.0;
+        let average = (0..=span).map(back).sum::<f32>() / (span + 1) as f32;
+        let (mut num, mut den) = (0.0, 0.0);
+        for i in 0..=span {
+            num += (i as f32 - mean) * (back(i) - average);
+            den += (i as f32 - mean).powi(2);
+        }
+        num / den
+    }
+}
+
 impl Band {
-    fn learn(&mut self, heard: f32, predicted: f32, onset: bool, skip: usize, hop_seconds: f32) -> Learned {
+    fn learn(&mut self, heard: f32, predicted: f32, onset: bool, room: Room) -> Learned {
         let n = self.bins.len() as f32;
-        let slowest = 60.0 * hop_seconds / RT60_RANGE.1;
-        self.peak = heard.max(self.peak * db_to_gain(-2.0 * PEAK_FALL_DB * hop_seconds));
+        let slowest = 60.0 * room.hop_seconds / RT60_RANGE.1;
+        self.peak = heard.max(self.peak * db_to_gain(-2.0 * PEAK_FALL_DB * room.hop_seconds));
+        self.hold = heard.max(self.hold * room.decay);
         let drop = self.run.step(heard, heard > QUIET * n, onset);
         self.levels.copy_within(1.., 0);
         self.levels[FIT - 1] = self.run.top - drop;
         let since = self.run.since;
-        let decaying = since >= skip && drop >= DROP_DB && drop >= since as f32 * slowest;
+        let decaying = since >= room.skip && drop >= DROP_DB && drop >= since as f32 * slowest;
         self.start = if !decaying { 0.0 } else if self.start == 0.0 { heard } else { self.start };
-        let slope = (decaying && since >= skip + FIT && heard > self.peak * FIT_RANGE).then(|| self.slope()).filter(|s| *s < -slowest);
-        let tail = self.run.ramped(drop, TAIL_DB);
+        let fits = decaying && room.falling >= 0.5 && since >= room.skip + FIT && heard > self.peak * FIT_RANGE;
+        let slope = fits.then(|| self.slope()).filter(|s| *s < -slowest);
+        let over_db = 10.0 * ((heard + TINY) / (self.hold * self.level * room.reach + TINY)).log10();
+        let tail = self.run.ramped(drop, TAIL_DB) * (1.0 - ramp(over_db, BUDGET_DB));
         if predicted <= QUIET * n {
             return Learned { factor: 1.0, tail, slope };
         }
         let error = ((heard + TINY) / predicted).ln().clamp(-MAX_ERROR, MAX_ERROR);
         let weight = if decaying {
-            (heard / self.start).min(1.0)
+            let budget = if error > 0.0 { 1.0 - ramp(over_db, LEARN_BUDGET_DB) } else { 1.0 };
+            (heard / self.start).min(1.0) * budget
         } else if error < -LN_2 && predicted > self.peak * AUDIBLE {
             1.0
         } else {

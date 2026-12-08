@@ -17,6 +17,9 @@ const RT60S: [f32; 3] = [0.3, 0.6, 1.0];
 const ANALYSIS: usize = 2_048;
 const ANALYSIS_HOP: usize = 512;
 const BAND_HZ: (f32, f32) = (100.0, 8_000.0);
+const STEP_DB: f64 = 10.0;
+const NOISE_RMS: f64 = 0.003_162_277_7;
+const LATE_SECONDS: f64 = 0.05;
 
 struct Rng(u64);
 
@@ -65,6 +68,7 @@ impl Resonator {
 struct Syllable {
     start: usize,
     end: usize,
+    voiced: bool,
 }
 
 fn vowel(rng: &mut Rng, len: usize) -> Vec<f64> {
@@ -120,10 +124,101 @@ fn speech() -> (Vec<f32>, Vec<Syllable>) {
             let fade = if edge < ramp { 0.5 - 0.5 * (PI * edge as f64 / ramp as f64).cos() } else { 1.0 };
             out[at + i] = (v / rms * target * fade) as f32;
         }
-        syllables.push(Syllable { start: at, end: at + len });
+        syllables.push(Syllable { start: at, end: at + len, voiced: !hissed });
         at += len + (rng.range(0.25, 0.6) * rate) as usize;
     }
     (out, syllables)
+}
+
+fn stepped(dry: &[f32], syllables: &[Syllable]) -> Vec<f32> {
+    let ramp = (RAMP_SECONDS * f64::from(RATE)) as usize;
+    let depth = 1.0 - 10f64.powf(-STEP_DB / 20.0);
+    let mut out = dry.to_vec();
+    for s in syllables.iter().filter(|s| s.voiced) {
+        let mid = (s.start + s.end) / 2;
+        for (i, v) in out[mid..s.end].iter_mut().enumerate() {
+            let t = (i as f64 / ramp as f64).min(1.0);
+            *v *= (1.0 - depth * (0.5 - 0.5 * (PI * t).cos())) as f32;
+        }
+    }
+    out
+}
+
+fn quiet_halves(syllables: &[Syllable]) -> Vec<(usize, usize)> {
+    syllables.iter().filter(|s| s.voiced).map(|s| ((s.start + s.end) / 2, s.end)).collect()
+}
+
+fn pink(len: usize) -> Vec<f32> {
+    let mut rng = Rng(0x0000_9e37_79b9_7f4a);
+    let (mut b0, mut b1, mut b2) = (0.0f64, 0.0f64, 0.0f64);
+    let raw: Vec<f64> = (0..len)
+        .map(|_| {
+            let w = rng.gauss();
+            b0 = 0.99765 * b0 + w * 0.099_046_0;
+            b1 = 0.963 * b1 + w * 0.296_516_4;
+            b2 = 0.57 * b2 + w * 1.052_691_3;
+            b0 + b1 + b2 + w * 0.1848
+        })
+        .collect();
+    let rms = (raw.iter().map(|v| v * v).sum::<f64>() / len as f64).sqrt();
+    raw.iter().map(|v| (v / rms * NOISE_RMS) as f32).collect()
+}
+
+fn late_only(h: &[f32]) -> Vec<f32> {
+    let cut = (LATE_SECONDS * f64::from(RATE)).round() as usize;
+    h.iter().enumerate().map(|(n, v)| if n < cut { 0.0 } else { *v }).collect()
+}
+
+fn shadowed(effect: DeReverb, wet: &[f32], parts: &[&[f32]]) -> (Vec<f32>, Vec<Vec<f32>>) {
+    let inputs: Vec<Vec<f32>> = parts
+        .iter()
+        .flat_map(|part| [1.0, -1.0].map(|sign| wet.iter().zip(*part).map(|(x, d)| x + sign * SHADOW * d).collect::<Vec<f32>>()))
+        .collect();
+    let (out, _) = processed(effect, &inputs);
+    let output = (0..wet.len()).map(|i| out.iter().map(|o| o[i]).sum::<f32>() / out.len() as f32).collect();
+    let shadows = out.chunks(2).map(|pair| pair[0].iter().zip(&pair[1]).map(|(a, b)| (a - b) / (2.0 * SHADOW)).collect()).collect();
+    (output, shadows)
+}
+
+fn change_db(after: &[f32], before: &[f32], windows: &[(usize, usize)]) -> f64 {
+    10.0 * (energy(after, windows) / energy(before, windows)).log10()
+}
+
+fn report(dry: &[f32], syllables: &[Syllable]) {
+    let quiet = quiet_halves(syllables);
+    let direct: Vec<(usize, usize)> = syllables.iter().map(|s| (s.start, s.end)).collect();
+    let step = stepped(dry, syllables);
+    let tail = tails(syllables, dry.len());
+    for (name, effect) in settings() {
+        let (out, _) = processed(effect, std::slice::from_ref(&step));
+        println!("stepped dry input, {name}: quiet halves {:.2} dB, whole {:.2} dB", change_db(&out[0], &step, &quiet), change_db(&out[0], &step, &[(0, step.len())]));
+    }
+    let noise = pink(dry.len());
+    println!("report only, per RT60 and setting:");
+    println!(
+        "{:>6} {:>14} {:>13} {:>11} {:>12} {:>13}",
+        "RT60 s", "setting", "step quiet dB", "noisy tail", "floor cut dB", "late under sp"
+    );
+    for (r, rt60) in RT60S.into_iter().enumerate() {
+        let h = rir(rt60, 0x0dd_ba11 + r as u64);
+        let wet = convolve(dry, &h);
+        let step_wet = convolve(&step, &h);
+        let late = convolve(dry, &late_only(&h));
+        let noisy: Vec<f32> = wet.iter().zip(&noise).map(|(x, n)| x + n).collect();
+        for (name, _) in settings() {
+            let effect = || settings().into_iter().find(|(n, _)| *n == name).map(|(_, e)| e).expect("setting");
+            let (_, step_shadow) = shadowed(effect(), &step_wet, &[&step]);
+            let (noisy_out, noise_shadow) = shadowed(effect(), &noisy, &[&noise]);
+            let (_, late_shadow) = shadowed(effect(), &wet, &[&late]);
+            println!(
+                "{rt60:>6.1} {name:>14} {:>13.2} {:>11.2} {:>12.2} {:>13.2}",
+                change_db(&step_shadow[0], &step, &quiet),
+                -change_db(&noisy_out, &noisy, &tail),
+                -change_db(&noise_shadow[0], &noise, &tail),
+                -change_db(&late_shadow[0], &late, &direct)
+            );
+        }
+    }
 }
 
 fn rir(rt60: f32, seed: u64) -> Vec<f32> {
@@ -326,6 +421,7 @@ fn main() {
         }
         before = wet;
     }
+    report(&dry, &syllables);
     let (out, _) = processed(dereverb(15.41, DeReverbFocus::Low), std::slice::from_ref(&dry));
     let whole = [(0, dry.len())];
     println!("dry input at dad's settings: {:.2} dB", 10.0 * (energy(&out[0], &whole) / energy(&dry, &whole)).log10());
