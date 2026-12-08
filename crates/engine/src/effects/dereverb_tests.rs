@@ -14,6 +14,8 @@ const ANALYSIS: usize = 2_048;
 const ANALYSIS_HOP: usize = 512;
 const BAND_HZ: (f32, f32) = (100.0, 8_000.0);
 const DAD: f32 = 15.41;
+const STEP_DB: f64 = 10.0;
+const MAX_QUIET_LOSS_DB: f64 = 1.5;
 
 struct Rng(u64);
 
@@ -62,6 +64,7 @@ impl Resonator {
 struct Syllable {
     start: usize,
     end: usize,
+    voiced: bool,
 }
 
 fn vowel(rng: &mut Rng, len: usize) -> Vec<f64> {
@@ -117,10 +120,24 @@ fn speech() -> (Vec<f32>, Vec<Syllable>) {
             let fade = if edge < ramp { 0.5 - 0.5 * (PI * edge as f64 / ramp as f64).cos() } else { 1.0 };
             out[at + i] = (v / rms * target * fade) as f32;
         }
-        syllables.push(Syllable { start: at, end: at + len });
+        syllables.push(Syllable { start: at, end: at + len, voiced: !hissed });
         at += len + (rng.range(0.25, 0.6) * rate) as usize;
     }
     (out, syllables)
+}
+
+fn stepped(dry: &[f32], syllables: &[Syllable]) -> Vec<f32> {
+    let ramp = (RAMP_SECONDS * f64::from(RATE)) as usize;
+    let depth = 1.0 - 10f64.powf(-STEP_DB / 20.0);
+    let mut out = dry.to_vec();
+    for s in syllables.iter().filter(|s| s.voiced) {
+        let mid = (s.start + s.end) / 2;
+        for (i, v) in out[mid..s.end].iter_mut().enumerate() {
+            let t = (i as f64 / ramp as f64).min(1.0);
+            *v *= (1.0 - depth * (0.5 - 0.5 * (PI * t).cos())) as f32;
+        }
+    }
+    out
 }
 
 fn rir(rt60: f32, seed: u64) -> Vec<f32> {
@@ -303,6 +320,20 @@ fn dry_speech_passes_at_dads_settings_within_1_db() {
     let change = 10.0 * (energy(&out[0], &[(0, dry.len())]) / energy(&dry, &[(0, dry.len())])).log10();
 
     assert!(change.abs() < 1.0, "the dry speech changed {change} dB");
+}
+
+#[test]
+fn a_held_10_db_drop_in_dry_vowels_keeps_the_quiet_halves_within_1_5_db() {
+    let (dry, syllables) = speech();
+    let input = stepped(&dry, &syllables);
+    let quiet: Vec<(usize, usize)> = syllables.iter().filter(|s| s.voiced).map(|s| ((s.start + s.end) / 2, s.end)).collect();
+    for (amount, focus) in [(DAD, DeReverbFocus::Low), (100.0, DeReverbFocus::Low), (100.0, DeReverbFocus::None)] {
+        let (out, _) = processed(dereverb(amount, focus), std::slice::from_ref(&input), BLOCK);
+
+        let loss = 10.0 * (energy(&out[0], &quiet) / energy(&input, &quiet)).log10();
+
+        assert!(loss.abs() < MAX_QUIET_LOSS_DB, "Amount {amount}, {focus:?}: the quiet halves changed {loss} dB");
+    }
 }
 
 #[test]
