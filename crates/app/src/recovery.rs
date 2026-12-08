@@ -1,5 +1,5 @@
 use crate::settings::write_atomic;
-use fm_studio_engine::{Peaks, Session, WavFormat, load, load_session, save_wav, write_session};
+use fm_studio_engine::{PanLaw, Peaks, Session, WavFormat, load, load_session, save_wav, write_session};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -439,7 +439,7 @@ pub fn discard(dir: &Path) {
 
 pub fn read(dir: &Path) -> Recovered {
     let mut problems = Vec::new();
-    let wave = part(dir, WAVE, WAVE_META, &mut problems);
+    let wave = part(dir, WAVE, WAVE_META, &mut problems).map(|(session, meta)| (Session { pan_law: PanLaw::Balance, ..session }, meta));
     let multi = part(dir, MULTI, MULTI_META, &mut problems);
     let records = landed_records(dir);
     let mut takes: Vec<(Arc<Peaks>, TakeMeta)> = records.iter().filter_map(|path| take(dir, path, &mut problems)).collect();

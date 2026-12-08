@@ -1,5 +1,5 @@
 use super::*;
-use fm_studio_engine::AudioData;
+use fm_studio_engine::{AudioData, Clip};
 use std::sync::mpsc;
 
 fn temp(name: &str) -> PathBuf {
@@ -442,6 +442,28 @@ fn a_folder_names_the_work_it_holds() {
     autosave(&mut r, Want { wave: Some((session.clone(), meta())), multi: Some((session, MultiMeta { path: Some(PathBuf::from("C:/shows/Show.fmsession")) })) });
 
     assert_eq!(names(&r.dir), vec!["take.wav".to_string(), "Show.fmsession".to_string()]);
+    r.close();
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_recovered_waveform_plays_at_unity_and_a_recovered_session_keeps_constant_power() {
+    let data = temp("pan-law");
+    let mut r = Recovery::claim(&data).expect("claim");
+    let stereo = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.25; 4_800], vec![-0.25; 4_800]]))));
+    let mut session = Session::multitrack(48_000, 2);
+    let track = session.add_track("a");
+    session.tracks[track].clips.push(Clip::whole(stereo, 0));
+    let session = Arc::new(session);
+    autosave(&mut r, Want { wave: Some((session.clone(), meta())), multi: Some((session, MultiMeta { path: None })) });
+
+    let back = read(&r.dir);
+
+    assert!(back.problems.is_empty(), "{:?}", back.problems);
+    let (wave, _) = back.wave.expect("recovered waveform");
+    let (multi, _) = back.multi.expect("recovered session");
+    assert_eq!((wave.channels, wave.pan_law), (2, PanLaw::Balance));
+    assert_eq!((multi.channels, multi.pan_law), (2, PanLaw::ConstantPower));
     r.close();
     std::fs::remove_dir_all(&data).expect("clean up");
 }
