@@ -142,7 +142,7 @@ fn crash_edit(s: &mut State) {
 
 fn crash_record(s: &mut State) {
     s.audio = AudioMode::Simulated;
-    let mut session = Session::empty(CD_RATE, 2);
+    let mut session = Session::multitrack(CD_RATE, 2);
     let mut track = Track::new("Host");
     if let Some(source) = generate_at(CD_RATE, Voice::Speech { pitch: 120.0, seed: 5 }, 3.0, 2) {
         track.clips.push(Clip::whole(source, 0));
@@ -279,7 +279,7 @@ const SHOW: [Lane; 8] = [
 ];
 
 fn show() -> Session {
-    let mut session = Session::empty(RATE, 2);
+    let mut session = Session::multitrack(RATE, 2);
     for (name, voice, seconds, placements) in SHOW {
         let mut track = Track::new(name);
         if let Some(source) = generate(voice, seconds, 2) {
