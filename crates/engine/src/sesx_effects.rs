@@ -334,7 +334,7 @@ fn delay(component: Node) -> Option<SlotImport> {
 fn deesser(component: Node) -> Option<SlotImport> {
     let bytes = STANDARD.decode(child_text(component, "presetChunkData")?.trim()).ok()?;
     let mut chunk = Chunk { bytes: &bytes, at: 0 };
-    chunk.take::<8>()?;
+    (chunk.take::<8>()?[2..] == *b"nafetS").then_some(())?;
     (chunk.take().map(u32::from_le_bytes)? == DEESSER_FIELDS as u32).then_some(())?;
     let fields = (0..DEESSER_FIELDS).map(|_| chunk.float()).collect::<Option<Vec<f32>>>()?;
     (chunk.at == bytes.len()).then_some(())?;
