@@ -123,6 +123,7 @@ const FIELDS: [Field; 3] = [Field::Vorbis, Field::Ceiling, Field::Extra];
 const SHEET: Access = Access {
     prefix: "sheet-",
     label_w: LABEL_W,
+    slider_w: param_control::SLIDER_W,
     param: sheet_param,
     edit: sheet_edit,
     typing: |s| Some(&mut s.sheets.typing),

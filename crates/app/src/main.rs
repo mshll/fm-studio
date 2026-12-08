@@ -8,6 +8,7 @@ mod crash;
 mod delay_window;
 mod dialog;
 mod dialog_view;
+mod dynamics_window;
 mod effect_presets;
 mod effect_window;
 mod eq_graph;

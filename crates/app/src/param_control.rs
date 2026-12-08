@@ -19,6 +19,7 @@ const CLICK_SLOP: f32 = 3.0;
 pub struct Access {
     pub prefix: &'static str,
     pub label_w: f32,
+    pub slider_w: f32,
     pub param: fn(&mut State, usize) -> Option<&mut Param>,
     pub edit: fn(&mut State, usize) -> &mut TextEdit,
     pub typing: fn(&mut State) -> Option<&mut Option<usize>>,
@@ -29,6 +30,7 @@ pub struct Access {
 pub const DIALOG: Access = Access {
     prefix: "",
     label_w: 132.0,
+    slider_w: SLIDER_W,
     param: dialog_param,
     edit: dialog_edit,
     typing: |s| s.dialog.as_mut().map(|d| &mut d.typing),
@@ -51,31 +53,31 @@ pub fn control(a: Access, i: usize, p: &Param, typing: bool) -> El {
         .child(el().h(VALUE_H).items_center().child(text(p.unit).font(theme::NUM).color(theme::INK_DIM)))
 }
 
-fn track_w() -> f32 {
-    SLIDER_W - 2.0 * INSET
+fn track_w(a: Access) -> f32 {
+    a.slider_w - 2.0 * INSET
 }
 
-fn x_of(p: &Param, v: f32) -> f32 {
-    INSET + p.frac_of(v) * track_w()
+fn x_of(a: Access, p: &Param, v: f32) -> f32 {
+    INSET + p.frac_of(v) * track_w(a)
 }
 
-fn slider(a: Access, i: usize, p: &Param) -> El {
+pub fn slider(a: Access, i: usize, p: &Param) -> El {
     let t = if p.log { log_ticks(p.min, p.max) } else { ticks(p.min, p.max, MAJOR_TICKS, p.step) };
     let tick = |x: f32, top: f32, alpha: f32| el().absolute(x - 0.5, top).w(1.0).h(TRACK_Y - 4.0 - top).fill(theme::INK_DIM.alpha(alpha));
-    let at = x_of(p, p.value);
+    let at = x_of(a, p, p.value);
     let mut s = el()
         .key(format!("{}slider-{i}", a.prefix))
         .role("slider")
         .label(p.label)
         .range_value(f64::from(p.value), f64::from(p.min), f64::from(p.max))
         .range_step(f64::from(p.step))
-        .w(SLIDER_W)
+        .w(a.slider_w)
         .h(SLIDER_H);
     for v in &t.minor {
-        s = s.child(tick(x_of(p, *v), 17.0, 0.35));
+        s = s.child(tick(x_of(a, p, *v), 17.0, 0.35));
     }
     for v in &t.major {
-        let x = x_of(p, *v);
+        let x = x_of(a, p, *v);
         let decimals = if p.log { tick_decimals(*v) } else { t.decimals };
         s = s.child(tick(x, 14.0, 0.7)).child(
             el().absolute(x - TICK_LABEL_W / 2.0, 0.0)
@@ -85,7 +87,7 @@ fn slider(a: Access, i: usize, p: &Param) -> El {
                 .child(text(format_number(*v, decimals)).font(theme::SMALL).color(theme::INK_DIM)),
         );
     }
-    s.child(el().absolute(INSET, TRACK_Y - 1.0).w(track_w()).h(2.0).radius(1.0).fill(theme::HAIRLINE))
+    s.child(el().absolute(INSET, TRACK_Y - 1.0).w(track_w(a)).h(2.0).radius(1.0).fill(theme::HAIRLINE))
         .child(el().absolute(at - THUMB / 2.0, TRACK_Y - THUMB / 2.0).w(THUMB).h(THUMB).radius(THUMB / 2.0).fill(theme::INK))
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| slide(a, s, i, d, tx))
         .on_step(move |s: &mut State, steps, _| nudge(a, s, i, steps, false))
@@ -107,7 +109,7 @@ fn slide(a: Access, s: &mut State, i: usize, d: &Drag, tx: &Tx) {
         return;
     }
     if let Some(p) = (a.param)(s, i) {
-        p.slide((d.x - INSET) / track_w(), tx.mods().shift);
+        p.slide((d.x - INSET) / track_w(a), tx.mods().shift);
         (a.changed)(s);
     }
 }
@@ -175,7 +177,7 @@ fn scrub(a: Access, s: &mut State, i: usize, d: &mut Drag, tx: &mut Tx) {
     match d.phase {
         Phase::Down => d.data = p.current(),
         Phase::Move => {
-            p.scrub(d.data, d.dx, track_w(), tx.mods().shift);
+            p.scrub(d.data, d.dx, track_w(a), tx.mods().shift);
             (a.changed)(s);
         }
         Phase::Up if d.cancelled() => {

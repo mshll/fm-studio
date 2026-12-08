@@ -66,13 +66,6 @@ fn mapped(entry: &RackEntry) -> (&EffectSettings, &[Unmapped]) {
     }
 }
 
-fn decoded(entry: &RackEntry) -> Option<&str> {
-    match &entry.effect {
-        SlotImport::Kept { decoded, .. } => decoded.as_deref(),
-        SlotImport::Mapped { settings, .. } => panic!("{} was mapped", settings.kind.name()),
-    }
-}
-
 fn level_db(mut filter: Biquad, freq: f32) -> f32 {
     let n = RATE as usize;
     let step = TAU * freq / RATE as f32;

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const GROUPS: [(&str, &[Kind]); 5] = [
-    ("Amplitude and Compression", &[Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::FadeOut, Kind::Compressor, Kind::Limiter]),
+    ("Amplitude and Compression", &[Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::FadeOut, Kind::Compressor, Kind::Limiter, Kind::Dynamics]),
     ("Noise Reduction / Restoration", &[Kind::CapturePrint, Kind::NoiseReduction, Kind::Hum, Kind::Dc]),
     ("Delay and Echo", &[Kind::Delay]),
     ("Filter and EQ", &[Kind::Eq]),
@@ -223,6 +223,15 @@ impl Dialog {
                 d.params.push(Param::new("Input boost", "dB", (-100.0, 50.0, 0.5), 1, 0.0));
                 d.params.push(Param::new("Look-ahead", "ms", (0.0, 20.0, 0.5), 1, 0.0));
                 d.params.push(Param::new("Release", "ms", (1.0, 1000.0, 5.0), 0, 0.0));
+            }
+            Kind::Dynamics => {
+                let threshold = || Param::new("Threshold", "dB", (-60.0, 0.0, 0.1), 1, 0.0);
+                let ratio = || Param::new("Ratio", ": 1", (1.0, 8.0, 0.1), 1, 0.0);
+                let ms = |label, range: (f32, f32)| Param::new(label, "ms", (range.0, range.1, 0.1), 1, 0.0).log();
+                d.params.extend([threshold(), ms("Attack", (0.1, 10.0)), ms("Release", (50.0, 500.0)), ms("Hold", (0.1, 100.0))]);
+                d.params.extend([threshold(), ratio(), ms("Attack", (0.1, 10.0)), ms("Release", (10.0, 500.0))]);
+                d.params.push(Param::new("MakeUp", "dB", (0.0, 24.0, 0.1), 1, 0.0));
+                d.params.extend([threshold(), ratio(), threshold(), ms("Release", (10.0, 500.0))]);
             }
             Kind::NoiseReduction => {
                 d.params.push(Param::new("Reduce by", "dB", (0.0, 60.0, 1.0), 0, 0.0));

@@ -26,6 +26,7 @@ pub const SCENES: &[Scene] = &[
     ("eq-rack", eq_rack),
     ("eq-rack-voice", eq_rack_voice),
     ("delay-rack", delay_rack),
+    ("dynamics-rack", dynamics_rack),
     ("multitrack", multitrack),
     ("mixing", mixing),
     ("mixing-rack", mixing_rack),
@@ -250,6 +251,12 @@ fn eq_rack_voice(s: &mut State) {
     );
     values.bands_on[0] = true;
     values.bands_on[8] = true;
+    open_slot(s, values);
+}
+
+fn dynamics_rack(s: &mut State) {
+    let mut values = tuned(Kind::Dynamics, &[(0, -45.0), (4, -18.0), (5, 3.0), (8, 2.0)]);
+    values.bands_on[0] = true;
     open_slot(s, values);
 }
 
