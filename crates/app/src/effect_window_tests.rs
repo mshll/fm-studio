@@ -34,7 +34,7 @@ fn keys(rt: &Runtime<State>) -> Vec<String> {
 
 #[test]
 fn every_built_in_effect_opens_in_the_effect_frame() {
-    for kind in [Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::Compressor, Kind::Limiter, Kind::NoiseReduction, Kind::Hum, Kind::Eq, Kind::Delay] {
+    for kind in [Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::Compressor, Kind::Limiter, Kind::Dynamics, Kind::NoiseReduction, Kind::Hum, Kind::Eq, Kind::Delay] {
         let rt = runtime(Dialog::new(kind));
         assert!(keys(&rt).contains(&"effect-presets".to_string()), "{kind:?}");
     }

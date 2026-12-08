@@ -26,6 +26,7 @@ fn edit(s: &mut State, i: usize) -> &mut TextEdit {
 const DUCK: Access = Access {
     prefix: "duck-",
     label_w: LABEL_W,
+    slider_w: param_control::SLIDER_W,
     param: field,
     edit,
     typing: |s| s.multi.duck.as_mut().map(|d| &mut d.typing),
