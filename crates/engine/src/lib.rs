@@ -39,7 +39,7 @@ pub use edit::{Clipboard, EditError};
 pub use effects::{
     Amplify, BandKind, Biquad, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, Delay, Dynamics, Effect, Eq, EqBand, ExpanderSection, MAX_SLOPE,
     FadeIn, FadeOut, GateSection, HumRemoval, Invert, Limiter, LimiterSection, MAX_DELAY_MS, Mains, Multiband, MultibandBand,
-    MultibandLimiter, NoisePrint, NoiseReduction, NormalizeTarget, Planar, Tap, TruePeakLimiter, apply, apply_cancellable, dc_offset, loudness, normalize, peak_db, preview, reverse,
+    MultibandLimiter, NoisePrint, NoiseReduction, NormalizeTarget, Planar, Reverb, ReverbParams, Tap, TruePeakLimiter, apply, apply_cancellable, dc_offset, loudness, normalize, peak_db, preview, reverse,
     reverse_cancellable, true_peak_db,
 };
 pub use export::{
