@@ -1,4 +1,5 @@
 use super::*;
+use crate::multi::track_height;
 use fm_studio_engine::{AudioData, FadeShape};
 
 fn track(fade_in: u64, fade_out: u64) -> Track {
@@ -305,6 +306,129 @@ fn rack_runtime(target: RackTarget) -> rune::Runtime<State> {
     rt
 }
 
+#[test]
+fn a_tall_lane_moves_the_volume_line_down_and_keeps_the_fade_handles_on_top() {
+    let t = track(0, 0);
+    let line = envelope_edit::y_of(Line::Volume, 1.0, 200.0);
+
+    assert_eq!(
+        target(&t, &viewport(), 200.0, line, 200.0, false),
+        Target::Envelope(envelope_edit::Hit { clip: 0, line: Line::Volume, point: None })
+    );
+    assert_eq!(target(&t, &viewport(), 200.0, on_volume(), 200.0, false), Target::Clip(Some((0, Part::Body))));
+    assert_eq!(hit(&t, &viewport(), 110.0, 5.0, 200.0), Some((0, Part::FadeIn)));
+    assert_eq!(hit(&t, &viewport(), 200.0, 150.0, 200.0), Some((0, Part::Body)));
+}
+
+#[test]
+fn a_collapsed_lane_offers_only_the_clip_body_and_edges() {
+    let t = track(0, 0);
+    let h = track_height::MIN_H;
+
+    assert_eq!(hit(&t, &viewport(), 110.0, 5.0, h), Some((0, Part::Body)));
+    assert_eq!(hit(&t, &viewport(), 102.0, 5.0, h), Some((0, Part::Start)));
+    assert_eq!(target(&t, &viewport(), 200.0, envelope_edit::y_of(Line::Volume, 1.0, h), h, false), Target::Clip(Some((0, Part::Body))));
+}
+
+fn height(rt: &rune::Runtime<State>, row: Row) -> fm_studio_engine::Height {
+    rt.state.multi.session().and_then(|s| row.height(s)).unwrap_or_default()
+}
+
+fn drag(rt: &mut rune::Runtime<State>, key: &str, dy: f32, at: f64) {
+    let r = rect(rt, key);
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, y + dy);
+    rt.pointer_up(x, y + dy);
+    rt.frame(at);
+}
+
+#[test]
+fn dragging_a_track_handle_resizes_the_row_without_an_undo_step() {
+    let mut rt = mixing_runtime();
+
+    drag(&mut rt, "resize-0", 60.0, 2.0);
+
+    assert_eq!(height(&rt, Row::Track(0)), fm_studio_engine::Height { px: Some(136.0), collapsed: false });
+    assert_eq!(rect(&rt, "track-0")[3], 136.0);
+    assert!(rt.state.multi.is_dirty());
+    assert!(!rt.state.multi.can_undo());
+}
+
+#[test]
+fn dragging_the_master_handle_up_grows_the_master() {
+    let mut rt = mixing_runtime();
+
+    drag(&mut rt, "resize-master", -40.0, 2.0);
+
+    assert_eq!(height(&rt, Row::Master).px, Some(88.0));
+    assert_eq!(rect(&rt, "meter")[3], 88.0);
+}
+
+#[test]
+fn the_chevron_collapses_a_track_to_its_name_row_and_expands_it_again() {
+    let mut rt = mixing_runtime();
+
+    press(&mut rt, "collapse-0", 2.0);
+    assert!(height(&rt, Row::Track(0)).collapsed);
+    assert_eq!(rect(&rt, "track-0")[3], track_height::MIN_H);
+    assert_eq!(rect(&rt, "volume-0")[2], 0.0);
+    assert!(rt.state.multi.is_dirty());
+
+    press(&mut rt, "collapse-0", 3.0);
+    assert!(!height(&rt, Row::Track(0)).collapsed);
+    assert_eq!(rect(&rt, "track-0")[3], LANE_H);
+}
+
+#[test]
+fn dragging_a_collapsed_rows_handle_expands_it() {
+    let mut rt = mixing_runtime();
+    press(&mut rt, "collapse-0", 2.0);
+
+    drag(&mut rt, "resize-0", 30.0, 3.0);
+
+    assert_eq!(height(&rt, Row::Track(0)), fm_studio_engine::Height { px: Some(60.0), collapsed: false });
+}
+
+#[test]
+fn a_press_on_the_volume_line_of_a_tall_lane_adds_a_point() {
+    let mut rt = mixing_runtime();
+    rt.state.multi.begin_resize(Row::Track(0));
+    rt.state.multi.resize_by(124.0);
+    rt.state.multi.end_resize(false);
+    rt.invalidate();
+    rt.frame(2.0);
+    let lane = rect(&rt, "lane-0");
+    let x = lane[0] + rt.state.multi.viewport.x_of(96_000.0);
+    let y = lane[1] + envelope_edit::y_of(Line::Volume, 1.0, 200.0);
+
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(3.0);
+
+    let points = rt.state.multi.session().map_or(0, |s| s.tracks[0].clips[0].volume.points.len());
+    assert_eq!(points, 1);
+}
+
+fn rows_runtime(tracks: usize) -> rune::Runtime<State> {
+    let mut s = State::new();
+    s.audio = crate::app::AudioMode::Simulated;
+    let mut session = Session::empty(48_000, 2);
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.0; 480_000]]))));
+    for t in 0..tracks {
+        let mut track = Track::new(format!("Track {t}"));
+        track.clips.push(Clip::whole(source.clone(), 48_000));
+        session.tracks.push(track);
+    }
+    session.buses.push(Bus::new("Reverb"));
+    s.multi.set_session(session, None);
+    s.set_mode(Mode::Multitrack);
+    let mut rt = rune::Runtime::new(s, crate::view::view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0);
+    rt
+}
+
 fn order(rt: &rune::Runtime<State>, target: RackTarget) -> Vec<u64> {
     rt.state.multi.session().and_then(|s| s.rack(target)).map_or_else(Vec::new, |r| r.slots.iter().map(|x| x.id).collect())
 }
@@ -547,4 +671,38 @@ fn move_up_in_a_slot_menu_moves_it_one_place_in_one_undo_step() {
     assert_eq!(order(&rt, target), [before[0], before[2], before[1]]);
     rt.state.multi.undo();
     assert_eq!(order(&rt, target), before);
+}
+
+#[test]
+fn fitting_shares_the_measured_tracks_area_between_the_rows() {
+    let mut rt = rows_runtime(6);
+    let area = rt.state.multi.tracks_h;
+    assert_eq!(area, rect(&rt, "tracks")[3]);
+
+    rt.state.multi.fit_tracks();
+    rt.invalidate();
+    rt.frame(2.0);
+
+    let rows: f32 = (0..6).map(|t| rect(&rt, &format!("track-{t}"))[3] + 1.0).sum::<f32>() + rect(&rt, "bus-0")[3] + 1.0;
+    assert!(rows <= area && rows > area - 7.0, "{rows} of {area}");
+}
+
+#[test]
+fn a_wheel_over_a_header_scrolls_the_tracks_and_over_a_lane_zooms_time() {
+    let mut rt = rows_runtime(12);
+    rt.set_wheel_glide(false);
+    let top = rect(&rt, "track-0")[1];
+    let zoom = rt.state.multi.viewport.frames_per_point;
+    let lane = rect(&rt, "lane-3");
+    assert_eq!(rect(&rt, "track-11")[3], LANE_H);
+
+    rt.wheel_event(rune::WheelEvent::new(0.0, 120.0).at(lane[0] + 200.0, lane[1] + 10.0));
+    rt.frame(2.0);
+    assert!(rt.state.multi.viewport.frames_per_point < zoom);
+    assert_eq!(rect(&rt, "track-0")[1], top);
+
+    let name = rect(&rt, "collapse-3");
+    rt.wheel_event(rune::WheelEvent::new(0.0, -120.0).at(name[0] + 60.0, name[1]));
+    rt.frame(3.0);
+    assert!(rect(&rt, "track-0")[1] < top);
 }

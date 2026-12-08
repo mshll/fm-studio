@@ -69,6 +69,25 @@ pub fn favorite(e: &KeyEvent) -> Option<usize> {
     Some(digit - 1)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerticalZoom {
+    In,
+    Out,
+    Fit,
+}
+
+pub fn vertical_zoom(e: &KeyEvent) -> Option<VerticalZoom> {
+    if !e.mods.alt || e.mods.cmd || e.mods.ctrl || e.mods.shift {
+        return None;
+    }
+    match &e.key {
+        Key::Text(t) if t == "=" => Some(VerticalZoom::In),
+        Key::Text(t) if t == "-" => Some(VerticalZoom::Out),
+        Key::Text(t) if t == "\\" => Some(VerticalZoom::Fit),
+        _ => None,
+    }
+}
+
 pub fn typing(s: &State) -> bool {
     s.multi.editing.is_some() || s.dialog.is_some() || sheet::is_open(s) || s.spare_edit.focused || markers_ui::is_renaming(s)
 }

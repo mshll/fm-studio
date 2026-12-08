@@ -1,6 +1,8 @@
 use super::*;
 use fm_studio_engine::{AudioData, Track};
 use crate::multi::envelope_edit::{Hit, Line, y_of};
+use crate::keys::VerticalZoom;
+use fm_studio_engine::Height;
 
 fn peaks(rate: u32, frames: usize) -> Arc<Peaks> {
     Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(rate, vec![vec![0.5; frames]]))))
@@ -292,11 +294,11 @@ fn fade_shape_keeps_its_curve_until_the_pointer_leaves_level() {
 
 #[test]
 fn a_clip_drag_moves_one_track_per_lane_height() {
-    assert_eq!(target_track(1, 10.0, 76.0, 4), 1);
-    assert_eq!(target_track(1, 40.0, 76.0, 4), 2);
-    assert_eq!(target_track(1, -40.0, 76.0, 4), 0);
-    assert_eq!(target_track(1, 1000.0, 76.0, 4), 3);
-    assert_eq!(target_track(1, -1000.0, 76.0, 4), 0);
+    assert_eq!(target_track(1, 10.0, &[76.0; 4]), 1);
+    assert_eq!(target_track(1, 40.0, &[76.0; 4]), 2);
+    assert_eq!(target_track(1, -40.0, &[76.0; 4]), 0);
+    assert_eq!(target_track(1, 1000.0, &[76.0; 4]), 3);
+    assert_eq!(target_track(1, -1000.0, &[76.0; 4]), 0);
 }
 
 #[test]
@@ -320,8 +322,8 @@ fn a_click_on_a_clip_selects_it_without_an_undo_step() {
     let mut m = multi(s);
     m.viewport.width = 100.0;
 
-    m.press_lane(0, Some((0, Part::Body)), 10.0);
-    m.drag_lane(11.0, 1.0, 1.0, 76.0);
+    m.press_lane(0, Some((0, Part::Body)), 10.0, 38.0);
+    m.drag_lane(11.0, 1.0, 1.0);
     m.release_lane(false);
 
     assert_eq!(m.selected, Some((0, 0)));
@@ -334,8 +336,8 @@ fn a_drag_on_an_empty_lane_selects_time() {
     let mut m = multi(session(1));
     m.viewport.width = 100.0;
 
-    m.press_lane(0, None, 20.0);
-    m.drag_lane(5.0, -15.0, 0.0, 76.0);
+    m.press_lane(0, None, 20.0, 38.0);
+    m.drag_lane(5.0, -15.0, 0.0);
     m.release_lane(false);
 
     assert_eq!(m.selection, Some(Selection::between(5, 20)));
@@ -382,11 +384,11 @@ fn one_clip(tracks: usize) -> Multi {
 fn dragging_a_clip_body_moves_it_to_another_track_in_one_step() {
     let mut m = one_clip(2);
 
-    m.press_lane(0, Some((0, Part::Body)), 150.0);
-    m.drag_lane(170.0, 20.0, 40.0, 76.0);
+    m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
+    m.drag_lane(170.0, 20.0, 40.0);
     assert!(!m.can_undo());
     assert_eq!(m.shown().map(|s| s.tracks[1].clips.len()), Some(1));
-    m.drag_lane(200.0, 50.0, 80.0, 76.0);
+    m.drag_lane(200.0, 50.0, 80.0);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![]);
@@ -400,8 +402,8 @@ fn dragging_a_clip_body_moves_it_to_another_track_in_one_step() {
 fn a_cancelled_clip_drag_changes_nothing() {
     let mut m = one_clip(2);
 
-    m.press_lane(0, Some((0, Part::Body)), 150.0);
-    m.drag_lane(200.0, 50.0, 80.0, 76.0);
+    m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
+    m.drag_lane(200.0, 50.0, 80.0);
     m.release_lane(true);
 
     assert!(!m.can_undo());
@@ -412,8 +414,8 @@ fn a_cancelled_clip_drag_changes_nothing() {
 fn dragging_an_edge_trims_the_clip() {
     let mut m = one_clip(2);
 
-    m.press_lane(0, Some((0, Part::End)), 200.0);
-    m.drag_lane(160.0, -40.0, 0.0, 76.0);
+    m.press_lane(0, Some((0, Part::End)), 200.0, 38.0);
+    m.drag_lane(160.0, -40.0, 0.0);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![(100, 60)]);
@@ -423,8 +425,8 @@ fn dragging_an_edge_trims_the_clip() {
 fn dragging_a_fade_handle_sets_length_and_shape() {
     let mut m = one_clip(2);
 
-    m.press_lane(0, Some((0, Part::FadeIn)), 104.0);
-    m.drag_lane(134.0, 30.0, -20.0, 76.0);
+    m.press_lane(0, Some((0, Part::FadeIn)), 104.0, 38.0);
+    m.drag_lane(134.0, 30.0, -20.0);
     m.release_lane(false);
 
     let fade = m.session().map(|s| s.tracks[0].clips.iter().find(|c| c.source.is_some()).map(|c| c.fade_in));
@@ -570,8 +572,8 @@ fn a_click_on_an_edge_changes_nothing() {
     let mut m = faded();
     let before = first(&m);
 
-    m.press_lane(0, Some((0, Part::Start)), 103.0);
-    m.drag_lane(103.0, 0.0, 0.0, 76.0);
+    m.press_lane(0, Some((0, Part::Start)), 103.0, 38.0);
+    m.drag_lane(103.0, 0.0, 0.0);
     m.release_lane(false);
 
     assert_eq!(first(&m), before);
@@ -583,8 +585,8 @@ fn a_click_on_a_fade_handle_changes_nothing() {
     let mut m = faded();
     let before = first(&m);
 
-    m.press_lane(0, Some((0, Part::FadeIn)), 136.0);
-    m.drag_lane(136.0, 0.0, 0.0, 76.0);
+    m.press_lane(0, Some((0, Part::FadeIn)), 136.0, 38.0);
+    m.drag_lane(136.0, 0.0, 0.0);
     m.release_lane(false);
 
     assert_eq!(first(&m), before);
@@ -595,8 +597,8 @@ fn a_click_on_a_fade_handle_changes_nothing() {
 fn an_edge_follows_the_pointer_from_where_it_was_grabbed() {
     let mut m = one_clip(2);
 
-    m.press_lane(0, Some((0, Part::End)), 197.0);
-    m.drag_lane(157.0, -40.0, 0.0, 76.0);
+    m.press_lane(0, Some((0, Part::End)), 197.0, 38.0);
+    m.drag_lane(157.0, -40.0, 0.0);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![(100, 60)]);
@@ -606,8 +608,8 @@ fn an_edge_follows_the_pointer_from_where_it_was_grabbed() {
 fn a_fade_handle_follows_the_pointer_from_where_it_was_grabbed() {
     let mut m = faded();
 
-    m.press_lane(0, Some((0, Part::FadeIn)), 136.0);
-    m.drag_lane(146.0, 10.0, 0.0, 76.0);
+    m.press_lane(0, Some((0, Part::FadeIn)), 136.0, 38.0);
+    m.drag_lane(146.0, 10.0, 0.0);
     m.release_lane(false);
 
     assert_eq!(first(&m).map(|c| c.3.len), Some(40));
@@ -617,9 +619,9 @@ fn a_fade_handle_follows_the_pointer_from_where_it_was_grabbed() {
 fn a_drag_that_returns_to_its_start_adds_no_undo_step() {
     let mut m = one_clip(2);
 
-    m.press_lane(0, Some((0, Part::End)), 197.0);
-    m.drag_lane(157.0, -40.0, 0.0, 76.0);
-    m.drag_lane(197.0, 0.0, 0.0, 76.0);
+    m.press_lane(0, Some((0, Part::End)), 197.0, 38.0);
+    m.drag_lane(157.0, -40.0, 0.0);
+    m.drag_lane(197.0, 0.0, 0.0);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![(100, 100)]);
@@ -634,8 +636,8 @@ fn undo_after_a_move_does_not_leave_another_clip_selected() {
     s.place(1, clip(peaks(NEW_RATE, 50), 300));
     let mut m = multi(s);
     m.viewport.width = 400.0;
-    m.press_lane(0, Some((0, Part::Body)), 150.0);
-    m.drag_lane(200.0, 50.0, 80.0, 76.0);
+    m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
+    m.drag_lane(200.0, 50.0, 80.0);
     m.release_lane(false);
 
     m.undo();
@@ -679,8 +681,8 @@ fn a_cross_track_drag_highlights_the_clip_where_it_lands() {
     let mut m = multi(s);
     m.viewport.width = 400.0;
 
-    m.press_lane(0, Some((0, Part::Body)), 150.0);
-    m.drag_lane(200.0, 50.0, 80.0, 76.0);
+    m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
+    m.drag_lane(200.0, 50.0, 80.0);
 
     assert_eq!(m.highlighted(), Some((1, 1)));
     m.release_lane(false);
@@ -696,13 +698,13 @@ fn a_clip_on_a_one_track_session_trims_into_the_gap_before_it() {
     m.cursor = 50;
     m.selected = Some((0, 0));
     m.split();
-    m.press_lane(0, Some((1, Part::Body)), 60.0);
-    m.drag_lane(210.0, 150.0, 0.0, 76.0);
+    m.press_lane(0, Some((1, Part::Body)), 60.0, 38.0);
+    m.drag_lane(210.0, 150.0, 0.0);
     m.release_lane(false);
     let Some((t, c)) = m.selected else { panic!("the moved clip is not selected") };
 
-    m.press_lane(t, Some((c, Part::Start)), 201.0);
-    m.drag_lane(171.0, -30.0, 0.0, 76.0);
+    m.press_lane(t, Some((c, Part::Start)), 201.0, 38.0);
+    m.drag_lane(171.0, -30.0, 0.0);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![(0, 50), (170, 80)]);
@@ -1090,11 +1092,11 @@ fn undo_during_a_point_drag_ends_the_drag() {
 fn undo_during_a_clip_drag_ends_the_drag() {
     let mut m = one_clip(2);
     m.add_track();
-    m.press_lane(0, Some((0, Part::Body)), 150.0);
-    m.drag_lane(250.0, 100.0, 0.0, 76.0);
+    m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
+    m.drag_lane(250.0, 100.0, 0.0);
 
     m.undo();
-    m.drag_lane(300.0, 150.0, 0.0, 76.0);
+    m.drag_lane(300.0, 150.0, 0.0);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![(100, 100)]);
@@ -1676,4 +1678,179 @@ fn escape_in_a_typed_duck_value_cancels_typing_and_keeps_the_form() {
     let duck = rt.state.multi.duck.as_ref().expect("the form stays open");
     assert_eq!(Some(duck.fields[0].value), before);
     assert_eq!(duck.typing, None);
+}
+
+#[test]
+fn a_clip_drag_lands_on_the_row_under_it_with_mixed_heights() {
+    let heights = [200.0, 30.0, 76.0];
+
+    assert_eq!(target_track(0, 90.0, &heights), 0);
+    assert_eq!(target_track(0, 105.0, &heights), 1);
+    assert_eq!(target_track(0, 140.0, &heights), 2);
+    assert_eq!(target_track(2, -60.0, &heights), 1);
+    assert_eq!(target_track(2, -100.0, &heights), 0);
+}
+
+fn heights(m: &Multi) -> Vec<Height> {
+    m.session().map_or_else(Vec::new, |s| s.tracks.iter().map(|t| t.height).chain(s.buses.iter().map(|b| b.height)).collect())
+}
+
+fn sized(px: f32) -> Height {
+    Height { px: Some(px), collapsed: false }
+}
+
+fn resize(m: &mut Multi, row: Row, by: f32) {
+    m.begin_resize(row);
+    m.resize_by(by);
+    m.end_resize(false);
+}
+
+#[test]
+fn a_cancelled_resize_keeps_the_old_height() {
+    let mut m = multi(session(1));
+
+    m.begin_resize(Row::Track(0));
+    m.resize_by(50.0);
+    assert_eq!(m.session().map(|s| m.row_h(s, Row::Track(0))), Some(126.0));
+    m.end_resize(true);
+
+    assert_eq!(heights(&m), vec![Height::default()]);
+    assert!(!m.is_dirty());
+}
+
+#[test]
+fn a_resize_clamps_to_the_height_range() {
+    let mut m = multi(session(2));
+
+    resize(&mut m, Row::Track(0), -500.0);
+    resize(&mut m, Row::Track(1), 900.0);
+
+    assert_eq!(heights(&m), vec![sized(track_height::MIN_H), sized(track_height::MAX_H)]);
+}
+
+#[test]
+fn vertical_zoom_scales_open_tracks_and_buses_and_leaves_collapsed_rows_and_the_master() {
+    let mut s = session(2);
+    s.buses.push(fm_studio_engine::Bus::new("Reverb"));
+    s.tracks[1].height = Height { px: Some(100.0), collapsed: true };
+    let mut m = multi(s);
+
+    m.vertical_zoom(VerticalZoom::In);
+    assert_eq!(heights(&m), vec![sized(95.0), Height { px: Some(100.0), collapsed: true }, sized(70.0)]);
+    m.vertical_zoom(VerticalZoom::Out);
+    m.vertical_zoom(VerticalZoom::Out);
+    assert_eq!(heights(&m), vec![sized(61.0), Height { px: Some(100.0), collapsed: true }, sized(45.0)]);
+    assert_eq!(m.session().map(|s| s.master_height), Some(Height::default()));
+    assert!(m.is_dirty());
+    assert!(!m.can_undo());
+}
+
+#[test]
+fn fitting_gives_open_rows_an_equal_share_after_collapsed_rows_and_hairlines() {
+    let mut s = session(3);
+    s.tracks[1].height.collapsed = true;
+    let mut m = multi(s);
+    m.tracks_h = 400.0;
+
+    m.vertical_zoom(VerticalZoom::Fit);
+
+    assert_eq!(heights(&m), vec![sized(183.0), Height { px: None, collapsed: true }, sized(183.0)]);
+}
+
+#[test]
+fn a_height_change_that_changes_nothing_keeps_the_session_clean() {
+    let mut s = session(1);
+    s.tracks[0].height = sized(track_height::MAX_H);
+    let mut m = multi(s);
+
+    m.vertical_zoom(VerticalZoom::In);
+
+    assert!(!m.is_dirty());
+}
+
+#[test]
+fn undo_and_redo_keep_the_heights_the_user_set_since() {
+    let mut m = multi(session(2));
+    resize(&mut m, Row::Track(0), 50.0);
+    m.add_track();
+    resize(&mut m, Row::Track(1), -20.0);
+    m.toggle_collapsed(Row::Master);
+
+    m.undo();
+    assert_eq!(heights(&m), vec![sized(126.0), sized(56.0)]);
+    assert_eq!(m.session().map(|s| s.master_height.collapsed), Some(true));
+    m.redo();
+    assert_eq!(heights(&m), vec![sized(126.0), sized(56.0), Height::default()]);
+    assert_eq!(m.session().map(|s| s.master_height.collapsed), Some(true));
+}
+
+#[test]
+fn heights_survive_a_save_and_reopen() {
+    let dir = std::env::temp_dir().join(format!("fm-studio-multi-heights-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Show.fmsession");
+    let mut s = shell();
+    s.multi.add_track();
+    s.multi.add_track();
+    resize(&mut s.multi, Row::Track(0), 64.0);
+    s.multi.toggle_collapsed(Row::Track(1));
+    resize(&mut s.multi, Row::Master, 20.0);
+    let saved = s.multi.session().cloned().expect("a session");
+    save_session(&saved, &path).expect("saved");
+    s.multi.opening = Some(path.clone());
+
+    deliver(&s, open_job(s.multi.generation, path.clone()));
+    poll(&mut s);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert_eq!(heights(&s.multi), vec![sized(140.0), Height { px: None, collapsed: true }]);
+    assert_eq!(s.multi.session().map(|x| x.master_height), Some(sized(68.0)));
+    assert!(!s.multi.is_dirty());
+}
+
+#[test]
+fn a_resize_carried_back_onto_the_saved_session_by_undo_stays_unsaved() {
+    let mut m = one_clip(2);
+    m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
+    m.drag_lane(200.0, 50.0, 0.0);
+    m.release_lane(false);
+    resize(&mut m, Row::Track(0), 40.0);
+
+    m.undo();
+
+    assert_eq!(audio(&m, 0), vec![(100, 100)]);
+    assert_eq!(heights(&m)[0], sized(116.0));
+    assert!(m.is_dirty());
+}
+
+#[test]
+fn a_clip_grabbed_near_the_top_of_a_tall_row_stays_while_the_pointer_does() {
+    let mut s = session(2);
+    s.tracks[0].height = sized(400.0);
+    s.place(0, clip(peaks(NEW_RATE, 100), 100));
+    let mut m = multi(s);
+    m.viewport.width = 400.0;
+
+    m.press_lane(0, Some((0, Part::Body)), 150.0, 10.0);
+    m.drag_lane(150.0, 0.0, 220.0);
+    assert_eq!(m.shown().map(|s| s.tracks[0].clips.iter().filter(|c| c.source.is_some()).count()), Some(1));
+    m.drag_lane(150.0, 0.0, 400.0);
+    m.release_lane(false);
+
+    assert_eq!(audio(&m, 0), vec![]);
+    assert_eq!(audio(&m, 1), vec![(100, 100)]);
+}
+
+#[test]
+fn collapsing_a_track_drops_its_selected_envelope_point() {
+    let mut m = one_clip(1);
+    m.press_envelope(0, Hit { clip: 0, line: Line::Volume, point: None }, 150.0, y_of(Line::Volume, 1.0, 76.0), 76.0);
+    m.release_envelope(false);
+    assert!(m.point.is_some());
+
+    m.toggle_collapsed(Row::Track(0));
+
+    assert_eq!(m.point, None);
+    assert!(!m.delete_point());
+    assert_eq!(m.session().map(|s| s.tracks[0].clips.iter().map(|c| c.volume.points.len()).sum::<usize>()), Some(1));
 }

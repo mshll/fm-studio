@@ -9,7 +9,7 @@ use crate::sheet;
 use crate::recovery;
 use crate::settings::Favorite;
 use fm_studio_engine::{
-    Chain, Clip, Duck, Envelope, Fade, FadeShape, PeakBuilder, Peaks, PluginError, PluginInfo, PluginSlot, RackTarget, SampleWriter,
+    Chain, Clip, Duck, Envelope, Fade, FadeShape, Height, PeakBuilder, Peaks, PluginError, PluginInfo, PluginSlot, RackTarget, SampleWriter,
     Session, Span, Track, auto_duck,
 };
 use std::path::PathBuf;
@@ -33,6 +33,8 @@ pub const SCENES: &[Scene] = &[
     ("deesser-rack", deesser_rack),
     ("mastering-rack", mastering_rack),
     ("multitrack", multitrack),
+    ("multitrack-tall", multitrack_tall),
+    ("multitrack-collapsed", multitrack_collapsed),
     ("mixing", mixing),
     ("mixing-rack", mixing_rack),
     ("mixing-rack-plugins", mixing_rack_plugins),
@@ -332,8 +334,21 @@ fn show() -> Session {
 }
 
 fn multitrack(s: &mut State) {
+    multitrack_shaped(s, Height::default());
+}
+
+fn multitrack_tall(s: &mut State) {
+    multitrack_shaped(s, Height { px: Some(220.0), collapsed: false });
+}
+
+fn multitrack_collapsed(s: &mut State) {
+    multitrack_shaped(s, Height { px: None, collapsed: true });
+}
+
+fn multitrack_shaped(s: &mut State, guest: Height) {
     s.audio = AudioMode::Simulated;
     let mut session = show();
+    session.tracks[1].height = guest;
     session.tracks[2].gain = 0.5;
     session.tracks[2].pan = -0.2;
     session.tracks[3].mute = true;

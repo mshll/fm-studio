@@ -233,3 +233,20 @@ fn altgr_and_shifted_digits_are_not_favorites() {
     assert_eq!(favorite(&alt("1", Mods { ctrl: true, cmd: true, ..Mods::default() })), None);
     assert_eq!(favorite(&alt("1", Mods { shift: true, ..Mods::default() })), None);
 }
+
+#[test]
+fn alt_equals_minus_and_backslash_zoom_tracks_vertically() {
+    assert_eq!(vertical_zoom(&alt("=", Mods::default())), Some(VerticalZoom::In));
+    assert_eq!(vertical_zoom(&alt("-", Mods::default())), Some(VerticalZoom::Out));
+    assert_eq!(vertical_zoom(&alt("\\", Mods::default())), Some(VerticalZoom::Fit));
+    assert_eq!(vertical_zoom(&KeyEvent { key: Key::Text("=".into()), mods: Mods::default() }), None);
+    assert_eq!(vertical_zoom(&alt("=", Mods { shift: true, ..Mods::default() })), None);
+    assert_eq!(vertical_zoom(&alt("=", Mods { ctrl: true, cmd: true, ..Mods::default() })), None);
+}
+
+#[test]
+fn alt_digits_stay_favorites_beside_vertical_zoom() {
+    assert_eq!(vertical_zoom(&alt("1", Mods::default())), None);
+    assert_eq!(favorite(&alt("1", Mods::default())), Some(0));
+    assert_eq!(favorite(&alt("=", Mods::default())), None);
+}

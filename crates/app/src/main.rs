@@ -128,6 +128,13 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return applies;
     }
+    if let Some(zoom) = keys::vertical_zoom(e) {
+        let applies = s.mode == Mode::Multitrack && s.multi.session().is_some() && !s.rec.is_recording() && !keys::typing(s);
+        if applies {
+            s.multi.vertical_zoom(zoom);
+        }
+        return applies;
+    }
     let Some(command) = keys::command(e) else {
         return handle_plain_key(s, e, tx);
     };

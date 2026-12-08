@@ -412,3 +412,18 @@ fn an_effects_command_routes_favorites_and_effects() {
     assert!(s.fx.busy());
     s.stop();
 }
+
+#[test]
+fn the_multitrack_view_menu_offers_vertical_zoom_with_shortcuts_that_parse() {
+    for (_, _, keys, _) in VERTICAL_ZOOM {
+        assert!(keys.parse::<rune::Shortcut>().is_ok(), "{keys}");
+    }
+    let mut s = scene("multitrack");
+    let menu = view_menu(&s);
+    s.stop();
+    assert!(VERTICAL_ZOOM.iter().all(|(id, ..)| menu.find(id).is_some_and(|i| i.is_enabled())));
+    let items = toolbar_items("multitrack", 1280.0);
+    let file = items.iter().find(|(k, _, _)| k == "file").map(|(_, r, _)| r[0]);
+    let view = items.iter().find(|(k, _, _)| k == "view").map(|(_, r, _)| r[0]);
+    assert!(file < view, "{file:?} {view:?}");
+}

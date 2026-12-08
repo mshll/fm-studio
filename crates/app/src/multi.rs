@@ -1,12 +1,13 @@
 use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name};
 use crate::dialog::{Configure, Dialog, GROUPS, Kind, Param as Field, Values};
 use crate::editor::{Selection, Viewport};
-use crate::keys::Command;
+use crate::keys::{Command, VerticalZoom};
 use crate::plugins;
 use crate::settings::Favorite;
 use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
+use track_height::Row;
 use fm_studio_engine::{
-    CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, ImportNote, Imported, Marker, NoisePrint, Peaks,
+    CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, Height, ImportNote, Imported, Marker, NoisePrint, Peaks,
     PluginSlot, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session, resample, save_session,
 };
 use rune::{
@@ -62,7 +63,7 @@ pub struct PointRef {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gesture {
-    Clip { track: usize, clip: usize, part: Part, grab: i64, shaped: bool, landed: Option<(usize, usize)> },
+    Clip { track: usize, clip: usize, part: Part, grab: i64, lift: f32, shaped: bool, landed: Option<(usize, usize)> },
     Select { anchor: u64 },
     Mixer { param: Param, from: f32 },
     Point { at: PointRef, grab: i64, dy: f32, added: Option<(u64, f32)> },
@@ -74,6 +75,13 @@ pub struct RackDrag {
     pub id: u64,
     pub from: usize,
     pub gap: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sizing {
+    pub row: Row,
+    pub from: f32,
+    pub px: f32,
 }
 
 pub struct DuckForm {
@@ -147,6 +155,8 @@ pub struct Multi {
     pub hover_line: Option<(usize, Hit)>,
     pub duck: Option<DuckForm>,
     pub stats: Option<Stats>,
+    pub sizing: Option<Sizing>,
+    pub tracks_h: f32,
     preview: Option<Arc<Session>>,
     document: Option<Document>,
     path: Option<PathBuf>,
@@ -178,6 +188,8 @@ impl Multi {
             hover_line: None,
             duck: None,
             stats: None,
+            sizing: None,
+            tracks_h: 0.0,
             preview: None,
             document: None,
             path: None,
@@ -281,6 +293,7 @@ impl Multi {
         self.point = None;
         self.hover_line = None;
         self.duck = None;
+        self.sizing = None;
         self.cursor = 0;
         if self.viewport.width > 1.0 {
             self.viewport.fit(frames);
@@ -359,15 +372,111 @@ impl Multi {
     pub fn undo(&mut self) {
         let span = self.span();
         let picked = self.picked();
+        let heights = self.session().cloned();
         let back = self.document.as_mut().and_then(|d| d.undo(span));
+        self.keep_heights(heights);
         self.back(back, picked);
     }
 
     pub fn redo(&mut self) {
         let span = self.span();
         let picked = self.picked();
+        let heights = self.session().cloned();
         let back = self.document.as_mut().and_then(|d| d.redo(span));
+        self.keep_heights(heights);
         self.back(back, picked);
+    }
+
+    fn keep_heights(&mut self, from: Option<Arc<Session>>) {
+        let (Some(from), Some(doc)) = (from, &mut self.document) else { return };
+        if track_height::same(&from, doc.session()) {
+            return;
+        }
+        let mut next = Session::clone(doc.session());
+        track_height::carry(&from, &mut next);
+        doc.replace(next);
+    }
+
+    pub fn height(&self, session: &Session, row: Row) -> Height {
+        match self.sizing {
+            Some(z) if z.row == row => Height { px: Some(z.px), collapsed: false },
+            _ => row.height(session).unwrap_or_default(),
+        }
+    }
+
+    pub fn row_h(&self, session: &Session, row: Row) -> f32 {
+        track_height::resolve(self.height(session, row), row.default_h())
+    }
+
+    fn reshape(&mut self, edit: impl FnOnce(&mut Session)) {
+        if self.gesture.is_some() || self.preview.is_some() {
+            return;
+        }
+        let Some(doc) = &mut self.document else { return };
+        let mut next = Session::clone(doc.session());
+        edit(&mut next);
+        if track_height::same(doc.session(), &next) {
+            return;
+        }
+        doc.replace(next);
+        let hidden = |t: usize| self.session().is_some_and(|s| track_height::is_strip(self.row_h(s, Row::Track(t))));
+        let (point, line) = (self.point.is_some_and(|p| hidden(p.track)), self.hover_line.is_some_and(|(t, _)| hidden(t)));
+        if point {
+            self.point = None;
+        }
+        if line {
+            self.hover_line = None;
+        }
+    }
+
+    pub fn toggle_collapsed(&mut self, row: Row) {
+        self.reshape(|s| {
+            if let Some(h) = row.height_mut(s) {
+                h.collapsed = !h.collapsed;
+            }
+        });
+    }
+
+    pub fn begin_resize(&mut self, row: Row) {
+        let Some(from) = self.session().map(|s| self.row_h(s, row)) else { return };
+        if self.gesture.is_none() && self.preview.is_none() {
+            self.sizing = Some(Sizing { row, from, px: from });
+        }
+    }
+
+    pub fn resize_by(&mut self, d: f32) {
+        if let Some(z) = &mut self.sizing {
+            z.px = (z.from + d).round().clamp(track_height::MIN_H, track_height::MAX_H);
+        }
+    }
+
+    pub fn end_resize(&mut self, cancelled: bool) {
+        let Some(z) = self.sizing.take() else { return };
+        if cancelled || z.px == z.from {
+            return;
+        }
+        self.reshape(|s| {
+            if let Some(h) = z.row.height_mut(s) {
+                *h = Height { px: Some(z.px), collapsed: false };
+            }
+        });
+    }
+
+    pub fn zoom_tracks(&mut self, factor: f32) {
+        self.reshape(|s| track_height::zoom(s, factor));
+    }
+
+    pub fn fit_tracks(&mut self) {
+        let available = self.tracks_h;
+        self.reshape(|s| track_height::fit(s, available));
+    }
+
+    pub fn vertical_zoom(&mut self, zoom: VerticalZoom) {
+        match zoom {
+            VerticalZoom::In => self.zoom_tracks(track_height::ZOOM_STEP),
+            VerticalZoom::Out => self.zoom_tracks(1.0 / track_height::ZOOM_STEP),
+            VerticalZoom::Fit => self.fit_tracks(),
+        }
     }
 
     pub fn record(&mut self, take: Arc<Peaks>, at: u64, tracks: &[usize], latency_ms: f64) -> Result<(), String> {
@@ -478,7 +587,7 @@ impl Multi {
         self.viewport.frame_at(x).clamp(0.0, self.extent() as f64).round() as u64
     }
 
-    pub fn press_lane(&mut self, track: usize, hit: Option<(usize, Part)>, x: f32) {
+    pub fn press_lane(&mut self, track: usize, hit: Option<(usize, Part)>, x: f32, y: f32) {
         let frame = self.frame_at(x);
         self.preview = None;
         self.selection = None;
@@ -486,6 +595,7 @@ impl Multi {
         match hit {
             Some((clip, part)) => {
                 let held = self.session().and_then(|s| s.tracks.get(track)?.clips.get(clip)).map_or(0, |c| held_at(c, part));
+                let row_h = self.session().map_or(track_height::TRACK_H, |s| self.row_h(s, Row::Track(track)));
                 self.selected = Some((track, clip));
                 if part == Part::Body {
                     self.cursor = frame;
@@ -495,6 +605,7 @@ impl Multi {
                     clip,
                     part,
                     grab: frame as i64 - held as i64,
+                    lift: y - row_h / 2.0,
                     shaped: false,
                     landed: None,
                 });
@@ -507,13 +618,13 @@ impl Multi {
         }
     }
 
-    pub fn drag_lane(&mut self, x: f32, dx: f32, dy: f32, lane_h: f32) {
+    pub fn drag_lane(&mut self, x: f32, dx: f32, dy: f32) {
         let frame = self.frame_at(x);
         match self.gesture {
             Some(Gesture::Select { anchor }) => {
                 self.selection = (frame != anchor).then(|| Selection::between(anchor, frame));
             }
-            Some(Gesture::Clip { track, clip, part, grab, shaped, .. }) => {
+            Some(Gesture::Clip { track, clip, part, grab, lift, shaped, .. }) => {
                 if self.preview.is_none() && dx.abs() < MOVE_SLOP && dy.abs() < MOVE_SLOP {
                     return;
                 }
@@ -525,7 +636,7 @@ impl Multi {
                 let mut shaped = shaped;
                 match part {
                     Part::Body => {
-                        let dest = target_track(track, dy, lane_h, next.tracks.len());
+                        let dest = target_track(track, dy + lift, &track_height::track_heights(&next));
                         landed = Some((dest, next.move_clip(track, clip, dest, to)));
                     }
                     Part::Start => next.trim_clip(track, clip, Edge::Start, to),
@@ -539,7 +650,7 @@ impl Multi {
                     }
                 }
                 self.preview = Some(Arc::new(next));
-                self.gesture = Some(Gesture::Clip { track, clip, part, grab, shaped, landed });
+                self.gesture = Some(Gesture::Clip { track, clip, part, grab, lift, shaped, landed });
             }
             _ => {}
         }
@@ -1162,9 +1273,18 @@ pub fn visible(fade: Fade, len: u64) -> u64 {
     fade.len.saturating_sub(fade.skip).min(len)
 }
 
-pub fn target_track(track: usize, dy: f32, lane_h: f32, tracks: usize) -> usize {
-    let shift = (dy / lane_h.max(1.0) + 0.5).floor() as i64;
-    (track as i64 + shift).clamp(0, tracks.saturating_sub(1) as i64) as usize
+pub fn target_track(track: usize, dy: f32, heights: &[f32]) -> usize {
+    let pitch = |h: &f32| h + track_height::HAIRLINE;
+    let top: f32 = heights.iter().take(track).map(pitch).sum();
+    let y = top + heights.get(track).copied().unwrap_or(0.0) / 2.0 + dy;
+    let mut bottom = 0.0;
+    for (i, h) in heights.iter().enumerate() {
+        bottom += pitch(h);
+        if y < bottom {
+            return i;
+        }
+    }
+    heights.len().saturating_sub(1)
 }
 
 pub fn drop_index(from: usize, gap: usize) -> Option<usize> {
@@ -1533,15 +1653,15 @@ pub fn redo(s: &mut State) {
     }
 }
 
-pub fn lane_drag(s: &mut State, track: usize, hit: Option<(usize, Part)>, d: &Drag, lane_h: f32) {
+pub fn lane_drag(s: &mut State, track: usize, hit: Option<(usize, Part)>, d: &Drag) {
     if !editable(s) {
         return;
     }
     match d.phase {
-        Phase::Down => s.multi.press_lane(track, hit, d.x),
-        Phase::Move => s.multi.drag_lane(d.x, d.dx, d.dy, lane_h),
+        Phase::Down => s.multi.press_lane(track, hit, d.x, d.y),
+        Phase::Move => s.multi.drag_lane(d.x, d.dx, d.dy),
         Phase::Up => {
-            s.multi.drag_lane(d.x, d.dx, d.dy, lane_h);
+            s.multi.drag_lane(d.x, d.dx, d.dy);
             s.multi.release_lane(d.cancelled());
             sync_player(s);
         }
@@ -1576,9 +1696,9 @@ pub fn ground_drag(s: &mut State, d: &Drag, x: f32) {
             s.multi.cursor = frame;
             s.multi.gesture = Some(Gesture::Select { anchor: frame });
         }
-        Phase::Move => s.multi.drag_lane(x, d.dx, d.dy, 1.0),
+        Phase::Move => s.multi.drag_lane(x, d.dx, d.dy),
         Phase::Up => {
-            s.multi.drag_lane(x, d.dx, d.dy, 1.0);
+            s.multi.drag_lane(x, d.dx, d.dy);
             s.multi.gesture = None;
         }
     }
@@ -1803,6 +1923,8 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
 
 #[path = "envelope_edit.rs"]
 pub mod envelope_edit;
+#[path = "track_height.rs"]
+pub mod track_height;
 
 #[cfg(test)]
 #[path = "multi_tests.rs"]
