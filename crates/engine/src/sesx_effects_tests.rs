@@ -667,3 +667,127 @@ fn a_deesser_chunk_that_is_not_seven_finite_floats_is_kept() {
         assert!(matches!(entry.effect, SlotImport::Kept { decoded: None, .. }), "{bytes:?}");
     }
 }
+
+pub(crate) struct MasteringChunk {
+    pub bands: [([f32; 3], bool); 3],
+    pub amounts: [f32; 5],
+    pub mode: u8,
+}
+
+pub(crate) const FHD_MASTERING: MasteringChunk = MasteringChunk {
+    bands: [([30.0, 0.0, 12.0], false), ([617.0, 2.8, 0.9], true), ([8747.0, -1.1, 12.0], true)],
+    amounts: [25.0, 60.0, 25.0, 45.0, 0.0],
+    mode: 1,
+};
+
+pub(crate) const FHD_MASTERING_SETTINGS: [f32; 14] = [30.0, 0.0, 12.0, 617.0, 2.8, 0.9, 8747.0, -1.1, 12.0, 25.0, 25.0, 60.0, 45.0, 0.0];
+
+const AUDITION_MASTERING: MasteringChunk = MasteringChunk {
+    bands: [([30.0, 0.0, 6.0], false), ([780.0, 0.0, 1.0], true), ([12_000.0, 0.0, 6.0], true)],
+    amounts: [0.0; 5],
+    mode: 2,
+};
+
+fn mastering_bytes(m: &MasteringChunk) -> Vec<u8> {
+    let mut bytes = vec![0x07, 0x20];
+    bytes.extend(b"nafetS");
+    bytes.extend(18u32.to_le_bytes());
+    bytes.extend([1, 0, 0, 0]);
+    for (values, on) in m.bands {
+        values.iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+        bytes.push(u8::from(on));
+    }
+    m.amounts.iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+    bytes.extend([m.mode, 0, 0, 0]);
+    bytes
+}
+
+fn mastering_slot(bytes: &[u8]) -> String {
+    format!(
+        r#"<slot powered="true" slotIndex="2"><component componentID="{MASTERING}" name="Mastering" presetName="FHD 02"><presetChunkData><![CDATA[{}]]></presetChunkData></component></slot>"#,
+        STANDARD.encode(bytes)
+    )
+}
+
+pub(crate) fn mastering_xml(m: &MasteringChunk) -> String {
+    mastering_slot(&mastering_bytes(m))
+}
+
+#[test]
+fn dads_mastering_maps_exactly_without_notes() {
+    let entry = parsed(&mastering_xml(&FHD_MASTERING));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.kind, EffectKind::Mastering);
+    assert_eq!(settings.values, FHD_MASTERING_SETTINGS);
+    assert_eq!(settings.bands_on[..3], [false, true, true]);
+    assert_eq!(settings.choice, 1);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn audition_mastering_defaults_map_onto_ours() {
+    let entry = parsed(&mastering_xml(&AUDITION_MASTERING));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(*settings, EffectSettings::of(EffectKind::Mastering));
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn every_exciter_mode_byte_maps_onto_its_choice() {
+    for mode in 0..3u8 {
+        let entry = parsed(&mastering_xml(&MasteringChunk { mode, ..FHD_MASTERING }));
+
+        assert_eq!(mapped(&entry).0.choice, usize::from(mode));
+    }
+}
+
+#[test]
+fn mastering_values_past_audition_ranges_are_clamped_and_reported_only_for_bands_that_are_on() {
+    let chunk = MasteringChunk {
+        bands: [([10.0, 20.0, 0.1], false), ([30_000.0, -40.0, 20.0], true), ([8747.0, -1.1, 12.0], true)],
+        amounts: [150.0, -120.0, -5.0, 101.0, 20.0],
+        mode: 0,
+    };
+    let entry = parsed(&mastering_xml(&chunk));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.values, [20.0, 15.0, 0.2, 20_000.0, -30.0, 12.0, 8747.0, -1.1, 12.0, 100.0, 0.0, -100.0, 100.0, 15.0]);
+    let clamped = |setting, unit, value, used| Unmapped::Clamped { setting, unit, value, used };
+    assert_eq!(
+        unmapped,
+        [
+            clamped("Mastering peak frequency", " Hz", 30_000.0, 20_000.0),
+            clamped("Mastering peak gain", " dB", -40.0, -30.0),
+            clamped("Mastering peak Q", "", 20.0, 12.0),
+            clamped("Mastering reverb amount", "%", 150.0, 100.0),
+            clamped("Mastering exciter amount", "%", -5.0, 0.0),
+            clamped("Mastering widener", "%", -120.0, -100.0),
+            clamped("Mastering loudness maximizer amount", "%", 101.0, 100.0),
+            clamped("Mastering output gain", " dB", 20.0, 15.0),
+        ]
+    );
+}
+
+#[test]
+fn a_malformed_mastering_chunk_is_kept() {
+    let good = mastering_bytes(&FHD_MASTERING);
+    let mut long = good.clone();
+    long.push(0);
+    let mut foreign = good.clone();
+    foreign[2..8].copy_from_slice(b"other!");
+    let mut count = good.clone();
+    count[8] = 17;
+    let mut nan = good.clone();
+    nan[33..37].copy_from_slice(&f32::NAN.to_le_bytes());
+    let invalid_mode = mastering_bytes(&MasteringChunk { mode: 3, ..FHD_MASTERING });
+    let cases = [("long", long), ("short", good[..78].to_vec()), ("header", foreign), ("count", count), ("nan", nan), ("mode", invalid_mode)];
+    for (case, bytes) in cases {
+        let entry = parsed(&mastering_slot(&bytes));
+        assert!(matches!(entry.effect, SlotImport::Kept { decoded: None, .. }), "{case}");
+    }
+}
