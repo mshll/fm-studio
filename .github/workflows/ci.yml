@@ -4,30 +4,38 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      mac:
+        description: Run the macOS check on the self-hosted Mac
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check:
     name: check (${{ matrix.id }})
-    # Same-repo pushes and PRs use the self-hosted Mac (RELEASING.md). PRs from forks stay on hosted runners.
-    runs-on: ${{ matrix.self-hosted && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(matrix.self-hosted) || matrix.os }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
             id: windows
-          - os: macos-latest
-            self-hosted: '["self-hosted", "macOS", "ARM64", "fm-mac"]'
-            id: macos
           - os: ubuntu-latest
             id: linux
-    defaults:
-      run:
-        shell: bash
-    steps:
+    env:
+      CHECK_ID: ${{ matrix.id }}
+    steps: &check-steps
+      - id: started
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7.0.1
 
       - name: Install Linux packages
@@ -60,7 +68,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: snap-${{ matrix.id }}
+          name: snap-${{ env.CHECK_ID }}
           path: snap.png
           if-no-files-found: error
 
@@ -89,3 +97,22 @@ jobs:
         env:
           CPAL_ASIO_DIR: ${{ runner.temp }}/asio_sdk
         run: cargo clippy --workspace --all-targets --features fm-studio/asio -- -D warnings
+
+  check-macos:
+    name: check (macos)
+    if: ${{ !inputs.mac }}
+    runs-on: macos-latest
+    outputs:
+      started: ${{ steps.started.outputs.started }}
+    env:
+      CHECK_ID: macos
+    steps: *check-steps
+
+  check-macos-mac:
+    name: check (macos, mbp-14)
+    needs: check-macos
+    if: ${{ !cancelled() && needs.check-macos.outputs.started != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, macOS, ARM64, fm-mac]
+    env:
+      CHECK_ID: macos
+    steps: *check-steps
