@@ -57,7 +57,7 @@ fn per_instance(print: &Arc<NoisePrint>) {
     println!("{:<24} {:>12} {:>10}", "effect", "ns/block", "% budget");
     for kind in EffectKind::ALL.into_iter().filter(|k| k.is_live() && *k != EffectKind::Plugin) {
         let slot = Slot { id: 1, settings: settings(kind), bypass: false, print: Some(print.clone()), plugin: None, imported: None };
-        let mut effect = build(&slot, RATE, 2, BLOCK).expect("live effect");
+        let mut effect = build(&slot, RATE, 2, 2, BLOCK).expect("live effect");
         let mut block = Planar::new(2, BLOCK);
         let started = Instant::now();
         for _ in 0..ROUNDS {

@@ -162,7 +162,7 @@ fn a_seek_resets_rack_state_and_realigns_latency() {
 fn only_live_kinds_with_what_they_need_build() {
     let session = stereo();
     let slot = |kind, print| Slot { id: 1, settings: EffectSettings::of(kind), bypass: false, print, plugin: None, imported: None };
-    let built = |s: &Slot, rate| build(s, rate, 2, 512).map(|e| e.latency());
+    let built = |s: &Slot, rate| build(s, rate, 2, 2, 512).map(|e| e.latency());
 
     assert_eq!(built(&slot(EffectKind::Reverse, None), RATE), None);
     assert_eq!(built(&slot(EffectKind::NoiseReduction, None), RATE), None);
@@ -204,7 +204,7 @@ fn a_racked_delay_renders_its_taps_at_their_times_with_the_latency_hidden() {
 #[test]
 fn a_limiter_look_ahead_change_moves_its_latency_without_a_rebuild() {
     let mut s = settings(EffectKind::Limiter);
-    let mut effect = build(&Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None, imported: None }, RATE, 2, 512)
+    let mut effect = build(&Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None, imported: None }, RATE, 2, 2, 512)
         .expect("limiter");
 
     s.values[2] = 20.0;
@@ -272,7 +272,7 @@ fn a_plugin_slot_cannot_be_built_without_a_loaded_instance() {
     let mut session = stereo();
     session.insert_plugin(RackTarget::Master, 0, plugin_slot(0)).expect("plugin");
 
-    assert!(build(&session.master_rack.slots[0], RATE, 2, 512).is_none());
+    assert!(build(&session.master_rack.slots[0], RATE, 2, 2, 512).is_none());
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn one_slot(settings: EffectSettings, bypass: bool) -> Rack {
 }
 
 fn live(rack: &Rack) -> LiveRack {
-    LiveRack::new(rack, RATE, 2, 512, &mut |_| None)
+    LiveRack::new(rack, RATE, 2, 2, 512, &mut |_| None)
 }
 
 fn bypassed(rack: &Rack, bypass: bool) -> Vec<SlotState> {
@@ -404,7 +404,7 @@ fn an_effect_with_its_own_bypass_switches_it_only_while_the_slot_outputs_fully_d
     let flips = Arc::new(AtomicUsize::new(0));
     let switch = Switch { bypassed: false, flips: flips.clone() };
     let mut effect: Option<Box<dyn RackEffect>> = Some(Box::new(switch));
-    let mut switched = LiveRack::new(&rack, RATE, 2, 512, &mut |_| effect.take());
+    let mut switched = LiveRack::new(&rack, RATE, 2, 2, 512, &mut |_| effect.take());
     let chunk = 3_000;
 
     let mut got = input.clone();
@@ -430,7 +430,7 @@ fn filter(bundle: &std::path::Path) -> Box<dyn RackEffect> {
 
 fn plugged(rack: &Rack, effect: Box<dyn RackEffect>) -> LiveRack {
     let mut effect = Some(effect);
-    LiveRack::new(rack, RATE, 2, 512, &mut |_| effect.take())
+    LiveRack::new(rack, RATE, 2, 2, 512, &mut |_| effect.take())
 }
 
 fn tone() -> Vec<f32> {
@@ -677,4 +677,21 @@ fn a_latent_bus_plays_in_step_with_the_same_effect_on_its_track() {
     assert_eq!(on_bus.warm_up_frames(), on_track.warm_up_frames());
     let error = max_error(&played(on_track, 0, 480, FRAMES), &played(on_bus, 0, 480, FRAMES));
     assert!(error < 1e-6, "{error}");
+}
+
+#[test]
+fn a_mono_session_plays_its_delay_with_the_left_settings_on_both_channels() {
+    let data = AudioData::from_vecs(RATE, vec![signal(0x2545_f491_4f6c_dd1d, FRAMES)]);
+    let mono = Session::single(Arc::new(Peaks::build(Arc::new(data))), "mono");
+    let mut s = EffectSettings::of(EffectKind::Delay);
+    s.values = vec![-120.0, 0.0, 40.0, 80.0, 1.0, 60.0];
+    let racked = with_rack(&mono, RackTarget::Track(0), s, None);
+    let mut want = vec![0.0; FRAMES];
+    Renderer::new(&racked, 0, 1).expect("renders").render(&mut want);
+
+    let got = played(racked, 0, 480, FRAMES);
+
+    let (left, right): (Vec<f32>, Vec<f32>) = got.as_chunks::<2>().0.iter().map(|[l, r]| (*l, *r)).unzip();
+    assert_eq!(bits(&left), bits(&right));
+    assert!(max_error(&left, &want) <= 1e-6, "{}", max_error(&left, &want));
 }

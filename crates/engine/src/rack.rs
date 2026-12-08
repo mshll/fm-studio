@@ -86,7 +86,7 @@ fn adapt<E: Live + 'static>(effect: E, rate: u32) -> Box<dyn RackEffect> {
     Box::new(Adapter { effect, rate })
 }
 
-pub fn build(slot: &Slot, rate: u32, channels: usize, max_block: usize) -> Option<Box<dyn RackEffect>> {
+pub fn build(slot: &Slot, rate: u32, channels: usize, width: usize, max_block: usize) -> Option<Box<dyn RackEffect>> {
     let s = &slot.settings;
     let mut effect = match s.kind {
         EffectKind::Amplify => adapt(s.amplify(), rate),
@@ -95,7 +95,7 @@ pub fn build(slot: &Slot, rate: u32, channels: usize, max_block: usize) -> Optio
         EffectKind::NoiseReduction => adapt(s.noise(slot.print.clone().filter(|p| live_print(p, rate))?), rate),
         EffectKind::Hum => adapt(s.hum(), rate),
         EffectKind::Eq => adapt(s.eq(), rate),
-        EffectKind::Delay => adapt(s.delay(), rate),
+        EffectKind::Delay => adapt(s.delay().narrowed(width), rate),
         EffectKind::Invert => adapt(Invert, rate),
         _ => return None,
     };
@@ -390,7 +390,7 @@ pub(crate) struct LiveRack {
 }
 
 impl LiveRack {
-    fn new(rack: &Rack, rate: u32, channels: usize, max_block: usize, plugins: Plugins<'_>) -> LiveRack {
+    fn new(rack: &Rack, rate: u32, channels: usize, width: usize, max_block: usize, plugins: Plugins<'_>) -> LiveRack {
         let (fade, hold) = ((rate / 100).max(1) as usize, (rate / 50) as usize);
         let slots: Vec<Instance> = rack
             .slots
@@ -399,7 +399,7 @@ impl LiveRack {
                 let effect = if s.settings.kind == EffectKind::Plugin {
                     plugins(s)?
                 } else {
-                    build(s, rate, channels, max_block)?
+                    build(s, rate, channels, width, max_block)?
                 };
                 let delay = Delay::new(channels, effect.latency() as usize);
                 let mut slot =
@@ -497,8 +497,8 @@ pub(crate) struct Racks {
 
 impl Racks {
     pub(crate) fn new(session: &Session, channels: usize, stride: usize, max_block: usize, plugins: Plugins<'_>) -> Racks {
-        let rate = session.rate;
-        let mut live = |rack: &Rack| LiveRack::new(rack, rate, channels, max_block, plugins);
+        let (rate, width) = (session.rate, plugin_width(session, channels));
+        let mut live = |rack: &Rack| LiveRack::new(rack, rate, channels, width, max_block, plugins);
         let tracks = session.tracks.iter().map(|t| live(&t.rack)).collect();
         let bus_racks: Vec<LiveRack> = session.buses.iter().map(|b| live(&b.rack)).collect();
         let master = live(&session.master_rack);

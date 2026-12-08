@@ -15,6 +15,7 @@ pub struct Tap {
 pub struct Delay {
     pub left: Tap,
     pub right: Tap,
+    mono: bool,
     rate: u32,
     lines: Vec<Vec<f32>>,
     at: usize,
@@ -23,7 +24,7 @@ pub struct Delay {
 impl Default for Delay {
     fn default() -> Delay {
         let tap = Tap { time_ms: 250.0, invert: false, mix: 0.5 };
-        Delay { left: tap, right: tap, rate: 0, lines: Vec::new(), at: 0 }
+        Delay { left: tap, right: tap, mono: false, rate: 0, lines: Vec::new(), at: 0 }
     }
 }
 
@@ -36,9 +37,14 @@ pub(crate) fn delay_latency(rate: u32) -> u64 {
 }
 
 impl Delay {
+    pub(crate) fn narrowed(self, width: usize) -> Delay {
+        Delay { mono: width == 1, ..self }
+    }
+
     fn tap(&self, channel: usize) -> Tap {
         match channel {
             0 => self.left,
+            1 if self.mono => self.left,
             1 => self.right,
             _ => DRY,
         }
