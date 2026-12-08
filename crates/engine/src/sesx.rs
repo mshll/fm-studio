@@ -1,6 +1,6 @@
 use crate::session_file::{MAX_FRAMES, MAX_RATE};
 use crate::sesx_effects::{RackEntry, SlotImport, Unmapped, entry, param};
-use crate::{Bus, BusSend, Clip, Fade, FadeShape, Peaks, RackTarget, Route, Session, SessionError, Track, load};
+use crate::{Bus, BusSend, Clip, Fade, FadeShape, Height, Peaks, RackTarget, Route, Session, SessionError, Track, load};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::fmt;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
@@ -128,6 +128,7 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
             unsupported(&mut notes, "Pan", "Master");
         }
         master_effects = effects(m, "Master", rate, &mut notes);
+        out.master_height = height(m);
     }
     let bus_ids: Vec<&str> =
         elements().filter(|t| t.has_tag_name("busTrack")).map(|t| t.attribute("id").unwrap_or_default()).collect();
@@ -207,6 +208,12 @@ fn unsupported(notes: &mut Vec<ImportNote>, feature: impl Into<String>, place: &
     if !notes.contains(&note) {
         notes.push(note);
     }
+}
+
+fn height(t: Node) -> Height {
+    let params = child(t, "trackParameters");
+    let px = params.and_then(|p| p.attribute("trackHeight")).and_then(|h| h.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.0);
+    Height { px, collapsed: params.is_some_and(|p| p.attribute("trackMinimized") == Some("true")) }
 }
 
 fn frames(node: Node, attr: &str) -> u64 {
@@ -372,6 +379,7 @@ fn bus_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>) 
     bus.gain = mix.gain;
     bus.pan = mix.pan;
     bus.mute = mix.mute;
+    bus.height = height(t);
     (bus, entries)
 }
 
@@ -386,6 +394,7 @@ fn audio_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>
     track.pan = mix.pan;
     track.mute = mix.mute;
     track.solo = params.is_some_and(|p| p.attribute("solo") == Some("true"));
+    track.height = height(t);
     let mut clips = Vec::new();
     let mut muted = 0;
     for c in t.children().filter(|c| c.has_tag_name("audioClip")) {
