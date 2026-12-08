@@ -317,12 +317,12 @@ fn hard_limiter_values_past_our_ranges_are_clamped_and_unlinked_channels_reporte
 }
 
 #[test]
-fn a_dynamics_value_past_our_range_is_reported() {
-    let entry = parsed(&sections_xml([(true, &[-90.0, 2.0, 120.0, 3.0]), (true, &[-18.0, 50.0, 2.0, 80.0, 2.0]), (false, &EXPAND), (false, &CEILING)], &[]));
+fn a_dynamics_value_past_our_range_is_reported_only_for_a_section_that_is_on() {
+    let entry = parsed(&sections_xml([(true, &[-90.0, 2.0, 120.0, 3.0]), (true, &[-18.0, 50.0, 2.0, 80.0, 2.0]), (false, &[-90.0, 20.0]), (false, &CEILING)], &[]));
 
     let (settings, unmapped) = mapped(&entry);
 
-    assert_eq!((settings.values[0], settings.values[5]), (-60.0, 8.0));
+    assert_eq!((settings.values[0], settings.values[5], settings.values[9], settings.values[10]), (-60.0, 8.0, -60.0, 8.0));
     let gate = Unmapped::Clamped { setting: "AutoGate threshold", unit: " dB", value: -90.0, used: -60.0 };
     let ratio = Unmapped::Clamped { setting: "compressor ratio", unit: ":1", value: 50.0, used: 8.0 };
     assert_eq!(unmapped, [gate, ratio]);
