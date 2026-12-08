@@ -424,3 +424,22 @@ fn a_loaded_dynamics_processing_keeps_values_finer_than_its_steps() {
 fn a_new_dynamics_processing_dialog_holds_the_engine_defaults() {
     assert_eq!(Dialog::new(Kind::DynamicsProcessing).values(), Values::of(Kind::DynamicsProcessing));
 }
+
+#[test]
+fn a_loaded_dereverb_keeps_an_amount_finer_than_its_step() {
+    let mut values = Values::of(Kind::DeReverb);
+    values.values[0] = 15.41;
+    values.choice = 1;
+    let mut d = Dialog::new(Kind::DeReverb);
+
+    d.load(&values);
+
+    let got = d.values();
+    assert!((got.values[0] - 15.41).abs() < 1e-3, "{:?}", got.values);
+    assert_eq!(got.choice, 1);
+}
+
+#[test]
+fn a_new_dereverb_dialog_holds_the_engine_defaults() {
+    assert_eq!(Dialog::new(Kind::DeReverb).values(), Values::of(Kind::DeReverb));
+}

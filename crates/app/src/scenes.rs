@@ -31,6 +31,7 @@ pub const SCENES: &[Scene] = &[
     ("dynamics-processing-rack", dynamics_processing_rack),
     ("multiband-rack", multiband_rack),
     ("deesser-rack", deesser_rack),
+    ("dereverb-rack", dereverb_rack),
     ("mastering-rack", mastering_rack),
     ("multitrack", multitrack),
     ("multitrack-tall", multitrack_tall),
@@ -293,6 +294,12 @@ fn multiband_rack(s: &mut State) {
 
 fn deesser_rack(s: &mut State) {
     open_slot(s, tuned(Kind::DeEsser, &[(0, -26.3), (1, 6828.4), (2, 6744.4)]));
+}
+
+fn dereverb_rack(s: &mut State) {
+    let mut values = tuned(Kind::DeReverb, &[(0, 15.41)]);
+    values.choice = 1;
+    open_slot(s, values);
 }
 
 fn mastering_rack(s: &mut State) {
