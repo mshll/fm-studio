@@ -36,6 +36,7 @@ fn settings(kind: EffectKind) -> EffectSettings {
         EffectKind::Limiter => s.values = vec![-6.0, 3.0, 7.0, 40.0],
         EffectKind::NoiseReduction => s.values = vec![18.0, 60.0],
         EffectKind::Hum => s.values = vec![8.0, 20.0],
+        EffectKind::Delay => s.values = vec![-120.0, 0.0, 40.0, 80.0, 1.0, 60.0],
         EffectKind::Eq => {
             for (i, v) in [(0, 60.0), (1, 12.0), (4, 4.0), (10, 6.0), (11, 4.0), (13, -3.0), (22, -5.0), (27, -1.5)] {
                 s.values[i] = v;
@@ -168,6 +169,36 @@ fn only_live_kinds_with_what_they_need_build() {
     assert_eq!(built(&slot(EffectKind::NoiseReduction, Some(print(&session))), 44_100), None);
     assert_eq!(built(&slot(EffectKind::NoiseReduction, Some(print(&session))), RATE), Some(2_048));
     assert_eq!(built(&slot(EffectKind::Limiter, None), RATE), Some(240));
+    assert_eq!(built(&slot(EffectKind::Delay, None), RATE), Some(24_000));
+}
+
+#[test]
+fn a_racked_delay_renders_its_taps_at_their_times_with_the_latency_hidden() {
+    let at = 30_000;
+    let mut impulse = vec![0.0; 3 * FRAMES];
+    impulse[at] = 1.0;
+    let data = AudioData::from_vecs(RATE, vec![impulse.clone(), impulse]);
+    let session = Session::single(Arc::new(Peaks::build(Arc::new(data))), "impulse");
+    let mut s = EffectSettings::of(EffectKind::Delay);
+    s.values = vec![-120.0, 0.0, 25.0, 205.08, 1.0, 50.6];
+    let racked = with_rack(&session, RackTarget::Track(0), s, None);
+    let render = |session: &Session| {
+        let mut out = vec![0.0; 3 * FRAMES * 2];
+        Renderer::new(session, 0, 2).expect("renders").render(&mut out);
+        out
+    };
+    let dry = render(&session);
+    let out = render(&racked);
+
+    let taps = |c: usize| -> Vec<(usize, f32)> {
+        (0..3 * FRAMES).filter(|i| out[i * 2 + c].abs() > 1e-6).map(|i| (i, out[i * 2 + c] / dry[at * 2 + c])).collect()
+    };
+    let close = |got: Vec<(usize, f32)>, want: [(usize, f32); 2]| {
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.iter().zip(want).all(|((i, g), (j, w))| i == &j && (g - w).abs() < 1e-4), "{got:?}");
+    };
+    close(taps(0), [(at - 5_760, 0.25), (at, 0.75)]);
+    close(taps(1), [(at, 0.494), (at + 9_844, -0.506)]);
 }
 
 #[test]

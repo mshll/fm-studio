@@ -86,6 +86,7 @@ fn only_effects_that_keep_no_whole_file_state_run_live() {
             EffectKind::NoiseReduction,
             EffectKind::Hum,
             EffectKind::Eq,
+            EffectKind::Delay,
             EffectKind::Invert,
             EffectKind::Plugin
         ]

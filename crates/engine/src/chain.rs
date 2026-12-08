@@ -1,7 +1,7 @@
 use crate::effects::{dc_offset_cancellable, normalize_cancellable};
 use crate::{
-    Amplify, Compressor, DcRemove, Effect, Eq, FadeIn, FadeOut, FadeShape, HumRemoval, Invert, Limiter, Mains,
-    NoisePrint, NoiseReduction, NormalizeTarget, Session, Span, apply_cancellable, reverse_cancellable,
+    Amplify, Compressor, DcRemove, Delay, Effect, Eq, FadeIn, FadeOut, FadeShape, HumRemoval, Invert, Limiter, Mains,
+    NoisePrint, NoiseReduction, NormalizeTarget, Session, Tap, Span, apply_cancellable, reverse_cancellable,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::io;
@@ -27,6 +27,7 @@ pub enum EffectKind {
     Hum,
     Dc,
     Eq,
+    Delay,
     Invert,
     Reverse,
     Silence,
@@ -35,7 +36,7 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 16] = [
+    pub const ALL: [EffectKind; 17] = [
         EffectKind::Amplify,
         EffectKind::Normalize,
         EffectKind::FadeIn,
@@ -47,6 +48,7 @@ impl EffectKind {
         EffectKind::Hum,
         EffectKind::Dc,
         EffectKind::Eq,
+        EffectKind::Delay,
         EffectKind::Invert,
         EffectKind::Reverse,
         EffectKind::Silence,
@@ -67,6 +69,7 @@ impl EffectKind {
             EffectKind::Hum => "hum",
             EffectKind::Dc => "dc",
             EffectKind::Eq => "eq",
+            EffectKind::Delay => "delay",
             EffectKind::Invert => "invert",
             EffectKind::Reverse => "reverse",
             EffectKind::Silence => "silence",
@@ -92,6 +95,7 @@ impl EffectKind {
             EffectKind::Hum => "Hum Removal",
             EffectKind::Dc => "DC Offset",
             EffectKind::Eq => "Parametric Equalizer",
+            EffectKind::Delay => "Delay",
             EffectKind::Invert => "Invert",
             EffectKind::Reverse => "Reverse",
             EffectKind::Silence => "Silence",
@@ -122,6 +126,7 @@ impl EffectKind {
                 | EffectKind::NoiseReduction
                 | EffectKind::Hum
                 | EffectKind::Eq
+                | EffectKind::Delay
                 | EffectKind::Invert
                 | EffectKind::Plugin
         )
@@ -176,6 +181,11 @@ impl EffectSettings {
                 let bands = eq.bands.iter().flat_map(|b| [b.freq, if b.kind.is_pass() { b.slope } else { b.gain_db }, b.q]);
                 (0, bands.chain([eq.gain_db]).collect())
             }
+            EffectKind::Delay => {
+                let d = Delay::default();
+                let tap = |t: Tap| [t.time_ms, f32::from(u8::from(t.invert)), t.mix * 100.0];
+                (0, tap(d.left).into_iter().chain(tap(d.right)).collect())
+            }
             _ => (0, Vec::new()),
         };
         let bands_on = if kind == EffectKind::Eq { Eq::default().bands.map(|b| b.enabled) } else { [true; EQ_BANDS] };
@@ -229,6 +239,17 @@ impl EffectSettings {
         l
     }
 
+    pub(crate) fn delay(&self) -> Delay {
+        let tap = |base: usize| Tap {
+            time_ms: self.value(base),
+            invert: self.value(base + 1) >= 0.5,
+            mix: self.value(base + 2) / 100.0,
+        };
+        let mut d = Delay::default();
+        (d.left, d.right) = (tap(0), tap(3));
+        d
+    }
+
     pub(crate) fn noise(&self, print: Arc<NoisePrint>) -> NoiseReduction {
         NoiseReduction::new(print, self.value(0), self.value(1) / 100.0)
     }
@@ -251,6 +272,7 @@ impl EffectSettings {
             EffectKind::NoiseReduction => Box::new(self.noise(print?)),
             EffectKind::Hum => Box::new(self.hum()),
             EffectKind::Eq => Box::new(self.eq()),
+            EffectKind::Delay => Box::new(self.delay()),
             EffectKind::Invert => Box::new(Invert),
             _ => return None,
         })
