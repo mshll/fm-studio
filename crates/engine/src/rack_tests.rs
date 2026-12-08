@@ -40,6 +40,7 @@ fn settings(kind: EffectKind) -> EffectSettings {
             s.values = vec![-40.0, 1.0, 100.0, 1.0, -24.0, 4.0, 2.0, 80.0, 3.0, -30.0, 2.0, -6.0, 50.0];
             s.bands_on[..4].copy_from_slice(&[true; 4]);
         }
+        EffectKind::Multiband => s.values = fhd(),
         EffectKind::NoiseReduction => s.values = vec![18.0, 60.0],
         EffectKind::Hum => s.values = vec![8.0, 20.0],
         EffectKind::Delay => s.values = vec![-120.0, 0.0, 40.0, 80.0, 1.0, 60.0],
@@ -53,6 +54,13 @@ fn settings(kind: EffectKind) -> EffectSettings {
         _ => {}
     }
     s
+}
+
+fn fhd() -> Vec<f32> {
+    vec![
+        0.0, 120.0, 2_000.0, 10_000.0, -22.0, 2.3, 2.0, 100.0, 0.0, -22.0, 2.6, 3.0, 100.0, 0.0, -22.0, 2.6, 2.5, 100.0, 0.0, -30.0, 3.0,
+        3.0, 100.0, 0.0, -6.0, -1.0, 2.0, 500.0,
+    ]
 }
 
 fn with_rack(session: &Session, target: RackTarget, slot: EffectSettings, print: Option<Arc<NoisePrint>>) -> Session {
@@ -178,6 +186,7 @@ fn only_live_kinds_with_what_they_need_build() {
     assert_eq!(built(&slot(EffectKind::NoiseReduction, Some(print(&session))), RATE), Some(2_048));
     assert_eq!(built(&slot(EffectKind::Limiter, None), RATE), Some(240));
     assert_eq!(built(&slot(EffectKind::Delay, None), RATE), Some(0));
+    assert_eq!(built(&slot(EffectKind::Multiband, None), RATE), Some(604));
 }
 
 #[test]
@@ -186,8 +195,13 @@ fn every_live_kind_reports_the_latency_it_builds_with() {
     let print = print(&session);
     let mut early = settings(EffectKind::Delay);
     early.values[3] = -1.0;
+    let attack = |ms| {
+        let mut s = settings(EffectKind::Multiband);
+        s.values[26] = ms;
+        s
+    };
     let kinds = EffectKind::ALL.into_iter().filter(|k| k.is_live() && *k != EffectKind::Plugin);
-    for s in kinds.map(settings).chain([early]) {
+    for s in kinds.map(settings).chain([early, attack(0.0), attack(20.0)]) {
         let slot = Slot { id: 1, settings: s, bypass: false, print: Some(print.clone()), plugin: None, imported: None };
         let effect = build(&slot, RATE, 2, 2, 512).expect("builds");
         assert_eq!(effect.latency(), latency(&slot, RATE), "{:?}", slot.settings.values);
@@ -252,6 +266,19 @@ fn a_limiter_look_ahead_change_moves_its_latency_without_a_rebuild() {
     effect.set(&s);
 
     assert_eq!(effect.latency(), 960);
+}
+
+#[test]
+fn a_multiband_limiter_attack_change_moves_its_latency_to_what_the_rack_reports() {
+    let slot = |settings| Slot { id: 1, settings, bypass: false, print: None, plugin: None, imported: None };
+    let mut s = settings(EffectKind::Multiband);
+    let mut effect = build(&slot(s.clone()), RATE, 2, 2, 512).expect("multiband");
+
+    s.values[26] = 12.0;
+    effect.set(&s);
+
+    assert_eq!(effect.latency(), latency(&slot(s), RATE));
+    assert_eq!(effect.latency(), 220 + 1_152);
 }
 
 #[test]
@@ -546,11 +573,16 @@ fn a_state_saved_with_the_plugin_bypassed_plays_wet_once_restored_with_power_on(
 }
 
 #[test]
-fn processing_toggling_and_resetting_a_rack_does_not_allocate() {
+fn processing_toggling_retuning_and_resetting_a_rack_does_not_allocate() {
     let mut rack = one_slot(settings(EffectKind::Limiter), false);
     rack.slots.push(Slot { id: 2, settings: settings(EffectKind::Amplify), bypass: true, print: None, plugin: None, imported: None });
+    rack.slots.push(Slot { id: 3, settings: settings(EffectKind::Multiband), bypass: false, print: None, plugin: None, imported: None });
     let mut live = live(&rack);
-    let (off, on) = (bypassed(&rack, true), bypassed(&rack, false));
+    let (mut off, mut on) = (bypassed(&rack, true), bypassed(&rack, false));
+    on[2].settings.values[1] = 300.0;
+    on[2].settings.bands_on[1] = false;
+    on[2].settings.bands_on[8] = false;
+    (off[2].version, on[2].version) = (1, 2);
     let mut block = interleaved(&signal(1, 512), &signal(2, 512));
 
     let before = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
@@ -760,6 +792,29 @@ fn a_racked_compressor_is_delay_compensated_against_a_dry_track() {
     let (live, rendered) = (max_error(&played(racked.clone(), 0, 480, FRAMES), &want), max_error(&exported(&racked), &want));
 
     assert!(max_error(&want, &vec![0.0; FRAMES * 2]) > 0.5);
+    assert!(live <= 1e-5, "played: {live}");
+    assert!(rendered <= 1e-5, "rendered: {rendered}");
+}
+
+#[test]
+fn a_racked_multiband_plays_like_its_offline_render_and_is_delay_compensated_against_a_dry_track() {
+    let single = stereo();
+    let processed = offline(&single, &settings(EffectKind::Multiband), None);
+    let (left, right): (Vec<f32>, Vec<f32>) = processed.as_chunks::<2>().0.iter().map(|[l, r]| (*l, *r)).unzip();
+    let mut want = doubled();
+    let rendered = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(RATE, vec![left, right]))));
+    want.tracks[0].clips = Session::single(rendered, "fhd").tracks[0].clips.clone();
+    let racked = with_rack(&doubled(), RackTarget::Track(0), settings(EffectKind::Multiband), None);
+    let exported = |session: &Session| {
+        let mut out = vec![0.0; FRAMES * 2];
+        Renderer::new(session, 0, 2).expect("renders").render(&mut out);
+        out
+    };
+
+    let want = exported(&want);
+    let (live, rendered) = (max_error(&played(racked.clone(), 0, 480, FRAMES), &want), max_error(&exported(&racked), &want));
+
+    assert!(max_error(&want, &exported(&doubled())) > 1e-2);
     assert!(live <= 1e-5, "played: {live}");
     assert!(rendered <= 1e-5, "rendered: {rendered}");
 }

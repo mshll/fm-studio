@@ -85,6 +85,7 @@ fn only_effects_that_keep_no_whole_file_state_run_live() {
             EffectKind::Compressor,
             EffectKind::Limiter,
             EffectKind::Dynamics,
+            EffectKind::Multiband,
             EffectKind::NoiseReduction,
             EffectKind::Hum,
             EffectKind::Eq,
