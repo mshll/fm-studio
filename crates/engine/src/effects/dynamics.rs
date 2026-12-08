@@ -1,5 +1,6 @@
-use super::{Effect, Live, Planar, settle};
-use crate::{EffectSettings, db_to_gain, gain_to_db};
+use super::dynamics_sections::{Compression, CompressorSection};
+use super::{Effect, Live, Planar};
+use crate::{EffectSettings, db_to_gain};
 
 pub(crate) const MAX_LOOKAHEAD_MS: f32 = 20.0;
 
@@ -10,7 +11,7 @@ pub struct Compressor {
     pub attack_ms: f32,
     pub release_ms: f32,
     pub makeup_db: f32,
-    detector: Detector,
+    stage: Compression,
 }
 
 impl Default for Compressor {
@@ -21,7 +22,7 @@ impl Default for Compressor {
             attack_ms: 10.0,
             release_ms: 100.0,
             makeup_db: 0.0,
-            detector: Detector::default(),
+            stage: Compression::default(),
         }
     }
 }
@@ -56,27 +57,16 @@ pub(super) fn coefficient(ms: f32, rate: u32) -> f32 {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-struct Detector {
-    attack: f32,
-    release: f32,
-    peak: f32,
-    envelope: f32,
-}
-
-impl Detector {
-    fn follow(&mut self, level: f32) -> f32 {
-        self.peak = level.max(level + self.release * (self.peak - level));
-        self.envelope = self.peak + self.attack * (self.envelope - self.peak);
-        self.envelope
-    }
-}
-
 impl Compressor {
-    fn gain(&self, envelope: f32) -> f32 {
-        let level = gain_to_db(envelope);
-        let over = (level - self.threshold_db).max(0.0);
-        db_to_gain(self.makeup_db - over * (1.0 - 1.0 / self.ratio.max(1.0)))
+    fn section(&self) -> CompressorSection {
+        CompressorSection {
+            on: true,
+            threshold_db: self.threshold_db,
+            ratio: self.ratio,
+            attack_ms: self.attack_ms,
+            release_ms: self.release_ms,
+            makeup_db: self.makeup_db,
+        }
     }
 }
 
@@ -85,29 +75,22 @@ impl Effect for Compressor {
         "Compressor"
     }
 
-    fn prepare(&mut self, rate: u32, _channels: usize, _len: u64, _max_block: usize) {
-        self.detector = Detector {
-            attack: coefficient(self.attack_ms, rate),
-            release: coefficient(self.release_ms, rate),
-            peak: 0.0,
-            envelope: 0.0,
-        };
+    fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
+        self.stage = Compression::new(channels, rate);
+        self.stage.tune(&self.section(), rate);
+    }
+
+    fn latency(&self) -> u64 {
+        self.stage.len() as u64
     }
 
     fn preroll(&self, rate: u32) -> u64 {
-        settle(f64::from(coefficient(self.attack_ms, rate))) + settle(f64::from(coefficient(self.release_ms, rate)))
+        Compression::preroll(&self.section(), rate)
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
         for i in 0..block.frames() {
-            let level = (0..block.channels())
-                .map(|c| block.channel(c)[i].abs())
-                .fold(0.0, f32::max);
-            let envelope = self.detector.follow(level);
-            let gain = self.gain(envelope);
-            for c in 0..block.channels() {
-                block.channel_mut(c)[i] *= gain;
-            }
+            self.stage.frame(true, block, i);
         }
     }
 }
@@ -117,13 +100,11 @@ impl Live for Compressor {
         let from = settings.compressor();
         (self.threshold_db, self.ratio, self.attack_ms, self.release_ms, self.makeup_db) =
             (from.threshold_db, from.ratio, from.attack_ms, from.release_ms, from.makeup_db);
-        self.detector.attack = coefficient(self.attack_ms, rate);
-        self.detector.release = coefficient(self.release_ms, rate);
+        self.stage.tune(&self.section(), rate);
     }
 
     fn clear(&mut self) {
-        self.detector.peak = 0.0;
-        self.detector.envelope = 0.0;
+        self.stage.clear();
     }
 }
 

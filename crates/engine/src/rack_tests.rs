@@ -736,3 +736,30 @@ fn a_mono_session_plays_its_delay_with_the_left_settings_on_both_channels() {
     assert_eq!(bits(&left), bits(&right));
     assert!(max_error(&left, &want) <= 1e-6, "{}", max_error(&left, &want));
 }
+
+fn doubled() -> Session {
+    let mut session = stereo();
+    let clips = session.tracks[0].clips.clone();
+    session.tracks.push(crate::Track { clips, ..crate::Track::new("b") });
+    session
+}
+
+#[test]
+fn a_racked_compressor_is_delay_compensated_against_a_dry_track() {
+    let dry = doubled();
+    let mut unity = settings(EffectKind::Compressor);
+    unity.values = vec![-24.0, 1.0, 2.0, 80.0, 0.0];
+    let racked = with_rack(&dry, RackTarget::Track(0), unity, None);
+    let exported = |session: &Session| {
+        let mut out = vec![0.0; FRAMES * 2];
+        Renderer::new(session, 0, 2).expect("renders").render(&mut out);
+        out
+    };
+
+    let want = exported(&dry);
+    let (live, rendered) = (max_error(&played(racked.clone(), 0, 480, FRAMES), &want), max_error(&exported(&racked), &want));
+
+    assert!(max_error(&want, &vec![0.0; FRAMES * 2]) > 0.5);
+    assert!(live <= 1e-5, "played: {live}");
+    assert!(rendered <= 1e-5, "rendered: {rendered}");
+}

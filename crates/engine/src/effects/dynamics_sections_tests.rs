@@ -1,5 +1,5 @@
 use super::*;
-use crate::effects::apply;
+use crate::effects::{Compressor, apply};
 use crate::{AudioData, Peaks, Session, Span, render_all};
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -37,7 +37,7 @@ fn sine(levels_db: &[(f32, usize)]) -> Vec<f32> {
     wave
 }
 
-fn rendered(mut effect: Dynamics, rate: u32, left: &[f32], right: &[f32]) -> [Vec<f32>; 2] {
+fn rendered(mut effect: impl Effect, rate: u32, left: &[f32], right: &[f32]) -> [Vec<f32>; 2] {
     let data = AudioData::from_vecs(rate, vec![left.to_vec(), right.to_vec()]);
     let input = Session::single(Arc::new(Peaks::build(Arc::new(data))), "test");
     let output = apply(&input, Span::at(0), &mut effect).unwrap().0;
@@ -46,7 +46,7 @@ fn rendered(mut effect: Dynamics, rate: u32, left: &[f32], right: &[f32]) -> [Ve
     [0, 1].map(|c| out.iter().skip(c).step_by(2).copied().collect())
 }
 
-fn processed(effect: Dynamics, wave: &[f32]) -> Vec<f32> {
+fn processed(effect: impl Effect, wave: &[f32]) -> Vec<f32> {
     let [left, _] = rendered(effect, RATE, wave, wave);
     left
 }
@@ -111,6 +111,28 @@ fn a_lone_impulse_is_caught_as_audition_catches_it() {
         let out = processed(compressor(-30.0, 4.0, attack_ms, 50.0, 0.0), &probe);
         assert_near(gain_to_db(out[impulse].abs()), want, IMPULSE_TOLERANCE_DB, &format!("attack {attack_ms} ms"));
     }
+}
+
+fn single_band(attack_ms: f32) -> Compressor {
+    let mut effect = Compressor::default();
+    (effect.threshold_db, effect.ratio, effect.attack_ms, effect.release_ms, effect.makeup_db) = (-30.0, 4.0, attack_ms, 50.0, 0.0);
+    effect
+}
+
+#[test]
+fn the_compressor_effect_renders_exactly_as_the_compressor_section() {
+    let probe = burst_probe();
+    let impulse = 8 * RATE as usize;
+    for attack_ms in [1.0, 10.0] {
+        let alone = processed(single_band(attack_ms), &probe);
+        let section = processed(compressor(-30.0, 4.0, attack_ms, 50.0, 0.0), &probe);
+        let worst = alone.iter().zip(&section).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let (alone_db, section_db) = (gain_to_db(alone[impulse].abs()), gain_to_db(section[impulse].abs()));
+        println!("attack {attack_ms} ms: impulse Compressor {alone_db:.2} dBFS, section {section_db:.2} dBFS, max diff {worst:e}");
+        assert_eq!(alone.len(), section.len());
+        assert!(worst <= 1e-6, "attack {attack_ms} ms: max diff {worst}");
+    }
+    assert_near(gain_to_db(processed(single_band(1.0), &probe)[impulse].abs()), -11.08, 0.5, "Compressor impulse at attack 1 ms");
 }
 
 fn step_probe(loud_db: f32) -> Vec<f32> {

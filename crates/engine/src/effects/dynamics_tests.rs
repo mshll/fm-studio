@@ -1,6 +1,6 @@
 use super::*;
-use crate::effects::apply;
-use crate::{AudioData, Peaks, Session, Span, render_all};
+use crate::effects::{apply, compressor_latency};
+use crate::{AudioData, Peaks, Session, Span, gain_to_db, render_all};
 use std::sync::Arc;
 
 const RATE: u32 = 48_000;
@@ -150,6 +150,15 @@ fn a_limiter_reports_its_lookahead_as_latency() {
     limiter.prepare(RATE, 2, 0, 4_096);
 
     assert_eq!(limiter.latency(), 240);
+}
+
+#[test]
+fn a_compressor_reports_its_look_ahead_as_latency() {
+    let mut compressor = Compressor::default();
+
+    compressor.prepare(RATE, 2, 0, 4_096);
+
+    assert_eq!((compressor.latency(), compressor_latency(RATE)), (48, 48));
 }
 
 #[test]

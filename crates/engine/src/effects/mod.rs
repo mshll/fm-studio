@@ -14,7 +14,7 @@ pub use biquad::Biquad;
 pub use delay::{Delay, MAX_DELAY_MS, Tap};
 pub use dynamics::{Compressor, Limiter};
 pub use dynamics_sections::{CompressorSection, Dynamics, ExpanderSection, GateSection, LimiterSection};
-pub(crate) use dynamics_sections::dynamics_latency;
+pub(crate) use dynamics_sections::{compressor_latency, dynamics_latency};
 pub(crate) use dynamics::{MAX_LOOKAHEAD_MS, lookahead_frames};
 pub use eq::{BandKind, Eq, EqBand, MAX_SLOPE};
 pub use fade::{FadeIn, FadeOut};
