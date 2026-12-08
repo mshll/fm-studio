@@ -68,6 +68,14 @@ pub enum Gesture {
     Point { at: PointRef, grab: i64, dy: f32, added: Option<(u64, f32)> },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RackDrag {
+    pub target: RackTarget,
+    pub id: u64,
+    pub from: usize,
+    pub gap: usize,
+}
+
 pub struct DuckForm {
     pub music: usize,
     pub voice: Option<usize>,
@@ -134,6 +142,7 @@ pub struct Multi {
     pub opening: Option<PathBuf>,
     pub adding: usize,
     pub rack: Option<RackTarget>,
+    pub rack_drag: Option<RackDrag>,
     pub point: Option<PointRef>,
     pub hover_line: Option<(usize, Hit)>,
     pub duck: Option<DuckForm>,
@@ -164,6 +173,7 @@ impl Multi {
             opening: None,
             adding: 0,
             rack: None,
+            rack_drag: None,
             point: None,
             hover_line: None,
             duck: None,
@@ -267,6 +277,7 @@ impl Multi {
         self.selected = None;
         self.editing = None;
         self.rack = None;
+        self.rack_drag = None;
         self.point = None;
         self.hover_line = None;
         self.duck = None;
@@ -339,6 +350,7 @@ impl Multi {
         self.gesture = None;
         self.point = None;
         self.rack = self.rack.filter(|&r| self.session().is_some_and(|s| s.rack(r).is_some()));
+        self.rack_drag = None;
         self.selection = (!span.is_empty()).then_some(span);
         self.cursor = span.start;
         self.reselect(picked);
@@ -1153,6 +1165,14 @@ pub fn visible(fade: Fade, len: u64) -> u64 {
 pub fn target_track(track: usize, dy: f32, lane_h: f32, tracks: usize) -> usize {
     let shift = (dy / lane_h.max(1.0) + 0.5).floor() as i64;
     (track as i64 + shift).clamp(0, tracks.saturating_sub(1) as i64) as usize
+}
+
+pub fn drop_index(from: usize, gap: usize) -> Option<usize> {
+    match gap {
+        g if g == from || g == from + 1 => None,
+        g if g < from => Some(g),
+        g => Some(g - 1),
+    }
 }
 
 pub fn fade_len(clip: &Clip, edge: Edge, frame: u64) -> u64 {

@@ -276,3 +276,212 @@ fn a_bus_volume_edit_changes_the_bus_gain() {
     assert_eq!(gain, Some(fm_studio_engine::db_to_gain(-6.0)));
     assert_eq!(multi::get_param(rt.state.multi.session().unwrap(), Param::BusVolume(0)), Some(-6.0));
 }
+
+fn amplify(db: f32) -> fm_studio_engine::EffectSettings {
+    let mut settings = fm_studio_engine::EffectSettings::of(fm_studio_engine::EffectKind::Amplify);
+    settings.values[0] = db;
+    settings
+}
+
+fn rack_runtime(target: RackTarget) -> rune::Runtime<State> {
+    let mut s = State::new();
+    s.audio = crate::app::AudioMode::Simulated;
+    let mut session = Session::empty(48_000, 2);
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.3; 4_800]]))));
+    let mut track = Track::new("Voice");
+    track.clips.push(Clip::whole(source, 0));
+    session.tracks.push(track);
+    session.buses.push(Bus::new("Reverb"));
+    let limiter = fm_studio_engine::EffectSettings::of(fm_studio_engine::EffectKind::Limiter);
+    for settings in [amplify(12.0), limiter, amplify(-3.0)] {
+        session.insert_slot(target, usize::MAX, settings, None);
+    }
+    s.multi.set_session(session, None);
+    s.set_mode(Mode::Multitrack);
+    s.multi.rack = Some(target);
+    let mut rt = rune::Runtime::new(s, crate::view::view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0);
+    rt
+}
+
+fn order(rt: &rune::Runtime<State>, target: RackTarget) -> Vec<u64> {
+    rt.state.multi.session().and_then(|s| s.rack(target)).map_or_else(Vec::new, |r| r.slots.iter().map(|x| x.id).collect())
+}
+
+fn has(rt: &rune::Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+}
+
+fn hold_and_drag(rt: &mut rune::Runtime<State>, key: &str, dy: f32, at: f64) -> (f32, f32) {
+    let r = rect(rt, key);
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, y + dy / 2.0);
+    rt.pointer_move(x, y + dy);
+    rt.frame(at);
+    (x, y + dy)
+}
+
+fn drag_row(rt: &mut rune::Runtime<State>, key: &str, dy: f32, at: f64) {
+    let (x, y) = hold_and_drag(rt, key, dy, at);
+    rt.pointer_up(x, y);
+    rt.frame(at + 1.0);
+}
+
+fn rendered(session: &Session) -> Vec<f32> {
+    let mut out = vec![0.0; 4_800 * 2];
+    fm_studio_engine::Renderer::new(session, 0, 2).expect("renders").render(&mut out);
+    out
+}
+
+#[test]
+fn dragging_a_rack_slot_past_the_next_moves_it_in_one_undo_step() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+    let original = Session::clone(rt.state.multi.session().unwrap());
+    assert!(!rt.state.multi.can_undo());
+
+    let (x, y) = hold_and_drag(&mut rt, "rack-slot-0", 45.0, 2.0);
+    assert!(has(&rt, "rack-insert"));
+    rt.pointer_up(x, y);
+    rt.frame(3.0);
+
+    assert_eq!(order(&rt, target), [before[1], before[0], before[2]]);
+    assert_eq!(rt.state.multi.rack_drag, None);
+    assert!(!has(&rt, "rack-insert"));
+    let mut moved = original.clone();
+    moved.move_slot(target, before[0], 1);
+    let result = rendered(rt.state.multi.session().unwrap());
+    assert_eq!(result, rendered(&moved));
+    assert_ne!(result, rendered(&original));
+    rt.state.multi.undo();
+    assert_eq!(order(&rt, target), before);
+    assert!(!rt.state.multi.can_undo());
+}
+
+#[test]
+fn a_rack_slot_drags_to_the_top_and_to_the_end() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+
+    drag_row(&mut rt, "rack-slot-2", -200.0, 2.0);
+    assert_eq!(order(&rt, target), [before[2], before[0], before[1]]);
+
+    drag_row(&mut rt, "rack-slot-0", 200.0, 4.0);
+    assert_eq!(order(&rt, target), before);
+}
+
+#[test]
+fn escape_during_a_rack_drag_moves_nothing() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+
+    let (x, y) = hold_and_drag(&mut rt, "rack-slot-0", 45.0, 2.0);
+    assert!(has(&rt, "rack-insert"));
+    rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    rt.frame(3.0);
+    rt.pointer_up(x, y);
+    rt.frame(4.0);
+
+    assert_eq!(order(&rt, target), before);
+    assert_eq!(rt.state.multi.rack_drag, None);
+    assert!(!has(&rt, "rack-insert"));
+    assert!(!rt.state.multi.can_undo());
+}
+
+#[test]
+fn a_click_on_a_rack_slot_still_opens_its_editor() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+
+    press(&mut rt, "rack-slot-0", 2.0);
+
+    assert!(rt.state.dialog.is_some());
+    assert_eq!(order(&rt, target), before);
+    assert_eq!(rt.state.multi.rack_drag, None);
+}
+
+fn right_click(rt: &mut rune::Runtime<State>, key: &str, at: f64) -> rune::PopupMenu {
+    let r = rect(rt, key);
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(at);
+    rt.popup_menu().cloned().expect("a slot menu")
+}
+
+fn enabled(menu: &rune::PopupMenu) -> [bool; 2] {
+    ["up", "down"].map(|id| menu.find(id).is_some_and(|item| item.is_enabled()))
+}
+
+#[test]
+fn a_slot_menu_moves_only_where_there_is_room() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+
+    assert_eq!(enabled(&right_click(&mut rt, "rack-slot-0", 2.0)), [false, true]);
+    rt.resolve_popup(None).unwrap();
+    assert_eq!(enabled(&right_click(&mut rt, "rack-slot-2", 3.0)), [true, false]);
+    rt.resolve_popup(None).unwrap();
+
+    rack_view::slot_pick(&mut rt.state, target, before[0], 0, "up");
+    rack_view::slot_pick(&mut rt.state, target, before[2], 2, "down");
+    assert_eq!(order(&rt, target), before);
+    assert!(!rt.state.multi.can_undo());
+}
+
+#[test]
+fn move_down_in_a_slot_menu_moves_it_one_place_in_one_undo_step() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+
+    right_click(&mut rt, "rack-slot-0", 2.0);
+    rt.resolve_popup(Some("down")).unwrap();
+    rt.frame(3.0);
+
+    assert_eq!(order(&rt, target), [before[1], before[0], before[2]]);
+    rt.state.multi.undo();
+    assert_eq!(order(&rt, target), before);
+    assert!(!rt.state.multi.can_undo());
+}
+
+#[test]
+fn the_menu_key_and_shift_f10_open_a_focused_slots_menu() {
+    let mut rt = rack_runtime(RackTarget::Track(0));
+    let keys = [
+        rune::KeyEvent { key: rune::Key::ContextMenu, mods: rune::Mods::default() },
+        rune::KeyEvent { key: rune::Key::Function(10), mods: rune::Mods { shift: true, ..rune::Mods::default() } },
+    ];
+
+    for (n, key) in keys.into_iter().enumerate() {
+        rt.update(|_, tx| tx.focus("rack-slot-0", true));
+        rt.frame(2.0 + n as f64);
+        rt.key(key);
+        rt.frame(2.5 + n as f64);
+
+        let menu = rt.popup_menu().cloned().expect("a slot menu");
+        assert_eq!(enabled(&menu), [false, true]);
+        rt.resolve_popup(None).unwrap();
+    }
+}
+
+#[test]
+fn bus_and_master_racks_reorder_by_drag() {
+    for target in [RackTarget::Bus(0), RackTarget::Master] {
+        let mut rt = rack_runtime(target);
+        let before = order(&rt, target);
+
+        drag_row(&mut rt, "rack-slot-0", 45.0, 2.0);
+
+        assert_eq!(order(&rt, target), [before[1], before[0], before[2]], "{target:?}");
+        rt.state.multi.undo();
+        assert_eq!(order(&rt, target), before, "{target:?}");
+    }
+}
