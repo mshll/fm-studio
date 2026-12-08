@@ -28,6 +28,7 @@ const COMPRESSOR_CONTROLS: [Control; 5] = [
     Control { name: "output gain", unit: " dB", min: -24.0, max: 24.0 },
 ];
 const Q_RANGE: (f32, f32) = (0.1, 100.0);
+const PEAK_Q_SETTINGS: [&str; 5] = ["band 1 Q", "band 2 Q", "band 3 Q", "band 4 Q", "band 5 Q"];
 const DELAY_MS: f32 = 1000.0;
 
 struct Control {
@@ -102,6 +103,7 @@ fn parametric_eq(component: Node, rate: f32) -> Option<SlotImport> {
     let slope = |i| p(i).map(|v| (v * 60.0 / 6.0).round().clamp(1.0, MAX_SLOPE / 6.0) * 6.0);
     let constant_q = flag(25)?;
     let mut settings = EffectSettings::of(EffectKind::Eq);
+    let mut unmapped = Vec::new();
     let mut set = |band: usize, values: [Option<f32>; 3], on: Option<bool>| -> Option<()> {
         for (k, v) in values.into_iter().enumerate() {
             if let Some(v) = v {
@@ -114,12 +116,16 @@ fn parametric_eq(component: Node, rate: f32) -> Option<SlotImport> {
     set(0, [Some(hz(38)?), Some(slope(39)?), None], flag(37))?;
     let (freq, q) = shelf(hz(0)?, gain(1)?, flag(26)?, Side::Low);
     set(1, [Some(freq), gain(1), Some(q)], flag(29))?;
-    for k in 0..5 {
+    for (k, setting) in PEAK_Q_SETTINGS.into_iter().enumerate() {
         let base = 4 + k * 4;
         let freq = hz(base)?;
         let band_gain = gain(base + 2)?;
         let q = if constant_q { p(base + 1)? * Q_SCALE } else { freq / (p(32 + k)? * Q_SCALE) };
-        let q = peak_q(q, band_gain).clamp(Q_RANGE.0, Q_RANGE.1);
+        let value = peak_q(q, band_gain);
+        let q = value.clamp(Q_RANGE.0, Q_RANGE.1);
+        if q != value {
+            unmapped.push(Unmapped::Clamped { setting, unit: "", value, used: q });
+        }
         set(2 + k, [Some(freq), Some(band_gain), Some(q)], flag(base + 3))?;
     }
     let (freq, q) = shelf(hz(2)?, gain(3)?, flag(27)?, Side::High);
@@ -127,7 +133,7 @@ fn parametric_eq(component: Node, rate: f32) -> Option<SlotImport> {
     set(8, [Some(hz(41)?), Some(slope(42)?), None], flag(40))?;
     let (low, high) = MASTER_GAIN_DB;
     settings.values[EQ_BANDS * 3] = low + p(24)?.clamp(0.0, 1.0) * (high - low);
-    settings.values.iter().all(|v| v.is_finite()).then_some(SlotImport::Mapped { settings, unmapped: Vec::new() })
+    settings.values.iter().all(|v| v.is_finite()).then_some(SlotImport::Mapped { settings, unmapped })
 }
 
 #[derive(Clone, Copy, PartialEq)]
