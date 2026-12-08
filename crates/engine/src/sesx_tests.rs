@@ -948,3 +948,19 @@ fn a_studio_reverb_slot_on_a_bus_imports_as_our_reverb_without_notes() {
     let kinds: Vec<_> = slots.iter().map(|s| (s.settings.kind, s.imported.is_none(), s.bypass)).collect();
     assert_eq!(kinds, [(crate::EffectKind::Reverb, true, false), (crate::EffectKind::Delay, true, false)]);
 }
+
+#[test]
+fn a_powered_off_dynamics_processing_slot_imports_as_ours_bypassed_without_notes() {
+    use crate::sesx_effects::tests::{MUSIC_UNDER_VOICE, MUSIC_UNDER_VOICE_SETTINGS, dynamics_processing_xml};
+    let dir = Dir::new("dynamics-processing");
+    let mut music = T::new(10002, "Music");
+    music.effects = rack(true, &[&dynamics_processing_xml(&MUSIC_UNDER_VOICE, false)]);
+    let s = S::new(vec![music], vec![]);
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    assert!(imported.notes.is_empty(), "{:?}", imported.notes);
+    let slot = &imported.session.rack(RackTarget::Track(0)).unwrap().slots[0];
+    assert_eq!((slot.settings.kind, slot.imported.is_none(), slot.bypass), (crate::EffectKind::DynamicsProcessing, true, true));
+    assert!(slot.settings.values.iter().zip(MUSIC_UNDER_VOICE_SETTINGS).all(|(v, w)| (v - w).abs() < 1e-2), "{:?}", slot.settings.values);
+}
