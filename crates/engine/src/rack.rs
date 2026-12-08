@@ -1,4 +1,4 @@
-use crate::effects::{Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, lookahead_frames};
+use crate::effects::{Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, delay_latency, lookahead_frames};
 use crate::session_file::MAX_ID;
 use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, PluginInfo, PluginProcessor, PluginState, Session};
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,7 @@ pub fn build(slot: &Slot, rate: u32, channels: usize, max_block: usize) -> Optio
         EffectKind::NoiseReduction => adapt(s.noise(slot.print.clone().filter(|p| live_print(p, rate))?), rate),
         EffectKind::Hum => adapt(s.hum(), rate),
         EffectKind::Eq => adapt(s.eq(), rate),
+        EffectKind::Delay => adapt(s.delay(), rate),
         EffectKind::Invert => adapt(Invert, rate),
         _ => return None,
     };
@@ -237,6 +238,7 @@ fn latency(slot: &Slot, rate: u32) -> u64 {
     match slot.settings.kind {
         EffectKind::Limiter => lookahead_frames(slot.settings.limiter().lookahead_ms.min(MAX_LOOKAHEAD_MS), rate) as u64,
         EffectKind::NoiseReduction if slot.print.as_ref().is_some_and(|p| live_print(p, rate)) => NOISE_LATENCY,
+        EffectKind::Delay => delay_latency(rate),
         EffectKind::Plugin => slot.plugin.as_ref().map_or(0, |p| p.latency),
         _ => 0,
     }
