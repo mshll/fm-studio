@@ -11,7 +11,6 @@ mod volume;
 
 pub use biquad::Biquad;
 pub use delay::{Delay, MAX_DELAY_MS, Tap};
-pub(crate) use delay::delay_latency;
 pub use dynamics::{Compressor, Limiter};
 pub(crate) use dynamics::{MAX_LOOKAHEAD_MS, lookahead_frames};
 pub use eq::{BandKind, Eq, EqBand, MAX_SLOPE};

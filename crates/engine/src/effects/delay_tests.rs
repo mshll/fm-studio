@@ -8,6 +8,7 @@ const FRAMES: usize = 72_000;
 const AT: usize = 30_000;
 const GAIN_TOLERANCE: f32 = 5e-4;
 const FRAME_TOLERANCE: usize = 1;
+const GLIDE: usize = 480;
 
 fn impulses(channels: usize) -> Session {
     let mut impulse = vec![0.0; FRAMES];
@@ -97,28 +98,68 @@ fn channels_past_the_second_pass_dry() {
 }
 
 #[test]
-fn latency_stays_at_the_full_negative_range_whatever_the_times() {
-    let mut d = delay(tap(400.0, 0.5), tap(400.0, 0.5));
-    d.prepare(RATE, 2, 0, 512);
-    let before = d.latency();
+fn latency_is_zero_for_positive_times_and_the_full_range_once_a_time_is_negative() {
+    let mut out_of_time = delay(tap(500.0, 0.641), tap(205.08, 0.506));
+    let mut early = delay(tap(500.0, 0.641), tap(-0.1, 0.506));
 
-    d.retune(&EffectSettings { values: vec![-400.0, 0.0, 50.0, -10.0, 1.0, 20.0], ..EffectSettings::of(EffectKind::Delay) }, RATE);
+    out_of_time.prepare(RATE, 2, 0, 512);
+    early.prepare(RATE, 2, 0, 512);
 
-    assert_eq!((before, d.latency()), (24_000, 24_000));
+    assert_eq!((out_of_time.latency(), early.latency()), (0, 24_000));
+}
+
+#[test]
+fn a_retune_keeps_the_built_latency_and_holds_a_negative_time_at_the_dry_tap() {
+    let mut d = delay(tap(400.0, 1.0), tap(400.0, 1.0));
+    d.prepare(RATE, 1, 0, 512);
+
+    d.retune(&EffectSettings { values: vec![-400.0, 0.0, 100.0, -10.0, 1.0, 20.0], ..EffectSettings::of(EffectKind::Delay) }, RATE);
+    let mut block = Planar::new(1, 2 * GLIDE);
+    block.channel_mut(0)[GLIDE] = 1.0;
+    d.process(0, &mut block);
+
+    assert_eq!(d.latency(), 0);
     assert_eq!((d.left.time_ms, d.right.invert, d.right.mix), (-400.0, true, 0.2));
+    assert_eq!(block.channel(0)[GLIDE], 1.0);
 }
 
 #[test]
 fn clear_forgets_what_the_line_held() {
-    let mut d = delay(tap(10.0, 1.0), tap(10.0, 1.0));
+    let mut d = delay(tap(-500.0, 0.5), tap(500.0, 0.5));
     d.prepare(RATE, 1, 0, 512);
-    let mut block = Planar::new(1, 512);
-    block.channel_mut(0)[0] = 1.0;
-    d.process(0, &mut block);
+    let line = 2 * 24_000 + 1;
+    let mut full = Planar::new(1, line + 512);
+    full.channel_mut(0).fill(1.0);
+    d.process(0, &mut full);
 
     d.clear();
-    let mut later = Planar::new(1, 24_000 + ms(10.0) + 1);
+    let mut later = Planar::new(1, line + 512);
     d.process(0, &mut later);
 
     assert!(later.channel(0).iter().all(|v| *v == 0.0));
+}
+
+fn max_step(v: &[f32]) -> f32 {
+    v.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_time_change_glides_to_the_new_tap_without_a_step() {
+    let sine: Vec<f32> = (0..RATE as usize).map(|i| 0.5 * (std::f32::consts::TAU * 100.0 * i as f32 / RATE as f32).sin()).collect();
+    let mut d = delay(tap(100.0, 1.0), tap(100.0, 1.0));
+    d.prepare(RATE, 1, 0, 512);
+    let mut out = Vec::new();
+    for (k, chunk) in sine.chunks(512).enumerate() {
+        if k == 40 {
+            d.retune(&EffectSettings { values: vec![337.0, 0.0, 100.0, 337.0, 0.0, 100.0], ..EffectSettings::of(EffectKind::Delay) }, RATE);
+        }
+        let mut block = Planar::new(1, chunk.len());
+        block.channel_mut(0).copy_from_slice(chunk);
+        d.process(0, &mut block);
+        out.extend_from_slice(block.channel(0));
+    }
+
+    let settled = ms(100.0) + 1;
+    let (signal, got) = (max_step(&sine), max_step(&out[settled..]));
+    assert!(got <= 1.5 * signal, "step {got}, signal steps up to {signal}");
 }

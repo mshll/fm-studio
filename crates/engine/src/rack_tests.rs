@@ -1,9 +1,11 @@
 use super::*;
 use crate::{AudioData, Peaks, Player, Pull, Renderer, Span, render_all};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::time::{Duration, Instant};
 
 const RATE: u32 = 48_000;
 const FRAMES: usize = 24_000;
+const PRIME_LIMIT: Duration = Duration::from_secs(20);
 
 fn signal(seed: u64, frames: usize) -> Vec<f32> {
     let mut state = seed;
@@ -64,7 +66,9 @@ fn offline(session: &Session, settings: &EffectSettings, print: Option<Arc<Noise
 }
 
 fn ready(pull: &Pull) {
+    let start = Instant::now();
     while !pull.ready() {
+        assert!(start.elapsed() < PRIME_LIMIT, "the player never primed");
         std::thread::yield_now();
     }
 }
@@ -169,7 +173,40 @@ fn only_live_kinds_with_what_they_need_build() {
     assert_eq!(built(&slot(EffectKind::NoiseReduction, Some(print(&session))), 44_100), None);
     assert_eq!(built(&slot(EffectKind::NoiseReduction, Some(print(&session))), RATE), Some(2_048));
     assert_eq!(built(&slot(EffectKind::Limiter, None), RATE), Some(240));
-    assert_eq!(built(&slot(EffectKind::Delay, None), RATE), Some(24_000));
+    assert_eq!(built(&slot(EffectKind::Delay, None), RATE), Some(0));
+}
+
+#[test]
+fn every_live_kind_reports_the_latency_it_builds_with() {
+    let session = stereo();
+    let print = print(&session);
+    let mut early = settings(EffectKind::Delay);
+    early.values[3] = -1.0;
+    let kinds = EffectKind::ALL.into_iter().filter(|k| k.is_live() && *k != EffectKind::Plugin);
+    for s in kinds.map(settings).chain([early]) {
+        let slot = Slot { id: 1, settings: s, bypass: false, print: Some(print.clone()), plugin: None, imported: None };
+        let effect = build(&slot, RATE, 2, 2, 512).expect("builds");
+        assert_eq!(effect.latency(), latency(&slot, RATE), "{:?}", slot.settings.values);
+    }
+}
+
+#[test]
+fn a_delay_time_crossing_zero_rebuilds_the_rack_and_other_changes_do_not() {
+    let mut session = stereo();
+    session.buses.push(crate::Bus::new("Reverb"));
+    let with_left = |ms: f32| {
+        let mut s = EffectSettings::of(EffectKind::Delay);
+        s.values = vec![ms, 0.0, 64.1, 205.1, 0.0, 50.6];
+        with_rack(&session, RackTarget::Bus(0), s, None)
+    };
+
+    let (out_of_time, later, early, earlier) = (with_left(500.0), with_left(300.0), with_left(-20.0), with_left(-300.0));
+
+    assert_eq!(out_of_time.rack_latencies(), vec![0, 0, 0]);
+    assert_eq!(early.rack_latencies(), vec![0, 24_000, 0]);
+    assert!(same_structure(&out_of_time, &later));
+    assert!(same_structure(&early, &earlier));
+    assert!(!same_structure(&out_of_time, &early));
 }
 
 #[test]
