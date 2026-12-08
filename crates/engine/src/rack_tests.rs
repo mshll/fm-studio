@@ -685,6 +685,7 @@ fn processing_toggling_retuning_and_resetting_a_rack_does_not_allocate() {
     rack.slots.push(Slot { id: 3, settings: settings(EffectKind::Multiband), bypass: false, print: None, plugin: None, imported: None });
     rack.slots.push(Slot { id: 4, settings: settings(EffectKind::Mastering), bypass: false, print: None, plugin: None, imported: None });
     rack.slots.push(Slot { id: 5, settings: settings(EffectKind::DynamicsProcessing), bypass: false, print: None, plugin: None, imported: None });
+    rack.slots.push(Slot { id: 6, settings: dad_dereverb(), bypass: false, print: None, plugin: None, imported: None });
     let mut live = live(&rack);
     let (mut off, mut on) = (bypassed(&rack, true), bypassed(&rack, false));
     on[2].settings.values[1] = 300.0;
@@ -697,6 +698,8 @@ fn processing_toggling_retuning_and_resetting_a_rack_does_not_allocate() {
     (off[3].version, on[3].version) = (1, 2);
     (on[4].settings.values[7], on[4].settings.values[11]) = (1_000.0, 1.0);
     (off[4].version, on[4].version) = (1, 2);
+    (on[5].settings.values[0], on[5].settings.values[2], on[5].settings.choice) = (100.0, 1.0, 4);
+    (off[5].version, on[5].version) = (1, 2);
     let mut block = interleaved(&signal(1, 512), &signal(2, 512));
 
     let before = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
@@ -951,4 +954,34 @@ fn a_racked_reverb_rings_past_its_clip_until_the_session_ends() {
     let tail = want[(FRAMES - 2_400) * 2..].iter().fold(0.0f32, |a, v| a.max(v.abs()));
     assert!(tail > 1e-3, "the tail stops before the session ends: {tail}");
     assert!(max_error(&got, &want) <= 1e-5, "{}", max_error(&got, &want));
+}
+
+fn dad_dereverb() -> EffectSettings {
+    let mut s = EffectSettings::of(EffectKind::DeReverb);
+    s.values = vec![15.41, 0.0, 0.0];
+    s.choice = 1;
+    s
+}
+
+#[test]
+fn a_racked_dereverb_plays_like_its_offline_render_and_is_delay_compensated_against_a_dry_track() {
+    let single = stereo();
+    let processed = offline(&single, &dad_dereverb(), None);
+    let (left, right): (Vec<f32>, Vec<f32>) = processed.as_chunks::<2>().0.iter().map(|[l, r]| (*l, *r)).unzip();
+    let mut want = doubled();
+    let rendered = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(RATE, vec![left, right]))));
+    want.tracks[0].clips = Session::single(rendered, "dereverb").tracks[0].clips.clone();
+    let racked = with_rack(&doubled(), RackTarget::Track(0), dad_dereverb(), None);
+    let exported = |session: &Session| {
+        let mut out = vec![0.0; FRAMES * 2];
+        Renderer::new(session, 0, 2).expect("renders").render(&mut out);
+        out
+    };
+
+    let want = exported(&want);
+    let (live, rendered) = (max_error(&played(racked.clone(), 0, 480, FRAMES), &want), max_error(&exported(&racked), &want));
+
+    assert!(max_error(&want, &exported(&doubled())) > 1e-2);
+    assert!(live <= 1e-5, "played: {live}");
+    assert!(rendered <= 1e-5, "rendered: {rendered}");
 }
