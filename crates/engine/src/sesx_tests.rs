@@ -717,11 +717,12 @@ fn rack_of(session: &Session, target: RackTarget) -> Vec<(String, bool)> {
 
 #[test]
 fn rack_slots_import_as_effects_or_placeholders() {
-    use crate::sesx_effects::tests::{dynamics_xml, eq_xml, hard_limiter_xml};
+    use crate::sesx_effects::tests::{DADS_DEESSER, deesser_xml, dynamics_xml, eq_xml, hard_limiter_xml};
     let dir = Dir::new("racks");
     let mut voice = T::new(10001, "Voice Over");
     let limiter = hard_limiter_xml([0.97, 2.0 / 3.0, 0.133_333, 0.375, 1.0]);
-    voice.effects = rack(true, &[&eq_xml(&[(6, 0.6)]), &dynamics_xml(true, false, &[]), DEESSER, &limiter]);
+    let deesser = deesser_xml(DADS_DEESSER).replacen(r#"powered="true""#, r#"powered="false""#, 1);
+    voice.effects = rack(true, &[&eq_xml(&[(6, 0.6)]), &dynamics_xml(true, false, &[]), &deesser, &limiter]);
     let reverb = r#"<slot powered="true" slotIndex="0"><component componentID="Audition.StudioReverb" name="Studio Reverb" presetName="Vocal"><parameter index="0" name="Decay" parameterValue="0.3"/></component></slot>"#;
     let mut s = S::new(vec![voice], vec![]);
     s.extra_tracks = bus_xml(10003, "Reverb", 1.0, 10000, "", &rack(true, &[reverb]));
@@ -736,10 +737,7 @@ fn rack_slots_import_as_effects_or_placeholders() {
     };
     assert_eq!(
         imported.notes,
-        vec![
-            held("DeEsser", "Voice Over", None),
-            held("Studio Reverb", "Reverb", None)
-        ]
+        vec![held("Studio Reverb", "Reverb", None)]
     );
     let session = &imported.session;
     let named = |list: &[(&str, bool)]| list.iter().map(|(n, on)| (n.to_string(), *on)).collect::<Vec<_>>();
@@ -751,6 +749,9 @@ fn rack_slots_import_as_effects_or_placeholders() {
     assert_eq!(rack_of(session, RackTarget::Master), named(&[("Parametric Equalizer", false)]));
     let eq = session.rack(RackTarget::Track(0)).unwrap().slots[0].settings.eq();
     assert!((eq.bands[2].gain_db - 9.6).abs() < 1e-3);
+    let deesser = &session.rack(RackTarget::Track(0)).unwrap().slots[2];
+    assert!(deesser.imported.is_none());
+    assert_eq!((deesser.settings.values.as_slice(), deesser.settings.choice), (&[-26.288, 6_828.4, 6_744.42, 0.0][..], 1));
     let kept = session.rack(RackTarget::Bus(0)).unwrap().slots[0].imported.clone().unwrap();
     assert_eq!((kept.preset.as_str(), kept.component.starts_with("<component")), ("Vocal", true));
 }

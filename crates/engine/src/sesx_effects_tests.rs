@@ -547,3 +547,78 @@ fn the_shortest_multiband_chunk_we_read_maps() {
 
     assert_eq!(mapped(&entry).0.values, FHD_SETTINGS);
 }
+
+pub(crate) const DADS_DEESSER: [f32; 7] = [-26.288, 100.0, 100.0, 6_828.4, 6_744.42, 0.0, 1.0];
+
+fn deesser_chunk(fields: &[f32], count: u32) -> Vec<u8> {
+    let mut bytes = vec![0x04, 0x20];
+    bytes.extend(b"nafetS");
+    bytes.extend(count.to_le_bytes());
+    fields.iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+    bytes
+}
+
+fn deesser_slot(bytes: &[u8]) -> String {
+    format!(
+        r#"<slot powered="true" slotIndex="4"><component componentID="{DEESSER}" name="DeEsser" presetName="(Custom)"><presetChunkData><![CDATA[{}]]></presetChunkData></component></slot>"#,
+        STANDARD.encode(bytes)
+    )
+}
+
+pub(crate) fn deesser_xml(fields: [f32; 7]) -> String {
+    deesser_slot(&deesser_chunk(&fields, 7))
+}
+
+#[test]
+fn dads_deesser_becomes_ours_with_no_notes() {
+    let entry = parsed(&deesser_xml(DADS_DEESSER));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.kind, EffectKind::DeEsser);
+    assert_eq!(settings.values, [-26.288, 6_828.4, 6_744.42, 0.0]);
+    assert_eq!(settings.choice, 1);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn a_broadband_deesser_that_outputs_only_the_sibilance_carries_both_switches() {
+    let entry = parsed(&deesser_xml([-30.0, 100.0, 100.0, 5_000.0, 3_000.0, 1.0, 0.0]));
+
+    let settings = mapped(&entry).0;
+
+    assert_eq!((settings.values[3], settings.choice), (1.0, 0));
+    let d = settings.deesser();
+    assert!(d.sibilance_only && d.mode == crate::DeEssMode::Broadband);
+}
+
+#[test]
+fn deesser_values_past_audition_ranges_are_clamped_and_other_timing_reported() {
+    let entry = parsed(&deesser_xml([-90.0, 1.0, 100.0, 15_000.0, 50.0, 0.0, 1.0]));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.values, [-80.0, 12_000.0, 100.0, 0.0]);
+    let clamped = |setting, unit, value, used| Unmapped::Clamped { setting, unit, value, used };
+    assert_eq!(
+        unmapped,
+        [
+            Unmapped::Feature("DeEsser attack and release"),
+            clamped("DeEsser threshold", " dB", -90.0, -80.0),
+            clamped("DeEsser center frequency", " Hz", 15_000.0, 12_000.0),
+            clamped("DeEsser bandwidth", " Hz", 50.0, 100.0),
+        ]
+    );
+}
+
+#[test]
+fn a_deesser_chunk_that_is_not_seven_finite_floats_is_kept() {
+    let mut long = deesser_chunk(&DADS_DEESSER, 7);
+    long.push(0);
+    let mut not_finite = DADS_DEESSER;
+    not_finite[3] = f32::NAN;
+    for bytes in [long, deesser_chunk(&DADS_DEESSER[..6], 6), deesser_chunk(&DADS_DEESSER[..6], 7), deesser_chunk(&not_finite, 7)] {
+        let entry = parsed(&deesser_slot(&bytes));
+        assert!(matches!(entry.effect, SlotImport::Kept { decoded: None, .. }), "{bytes:?}");
+    }
+}
