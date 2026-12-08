@@ -182,13 +182,22 @@ pub(crate) struct RackEntry {
 }
 
 pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
-    let mut on = slot.attribute("powered") != Some("false");
-    let id = component.attribute("componentID").unwrap_or_default();
-    let mapped = match id {
-        PARAMETRIC_EQ => {
-            on &= param(component, 43) != Some(1.0);
-            parametric_eq(component, rate as f32)
-        }
+    let eq_bypassed = component.attribute("componentID") == Some(PARAMETRIC_EQ) && param(component, 43) == Some(1.0);
+    let on = slot.attribute("powered") != Some("false") && !eq_bypassed;
+    let effect = mapped_effect(component, rate).unwrap_or_else(|| SlotImport::Kept {
+        effect: ImportedEffect {
+            name: component.attribute("name").unwrap_or("Effect").to_string(),
+            preset: component.attribute("presetName").unwrap_or_default().to_string(),
+            component: component.document().input_text()[component.range()].to_string(),
+        },
+        decoded: None,
+    });
+    RackEntry { effect, on }
+}
+
+pub(crate) fn mapped_effect(component: Node, rate: u32) -> Option<SlotImport> {
+    match component.attribute("componentID").unwrap_or_default() {
+        PARAMETRIC_EQ => parametric_eq(component, rate as f32),
         DYNAMICS => dynamics(component),
         HARD_LIMITER => hard_limiter(component),
         DELAY => delay(component),
@@ -199,16 +208,7 @@ pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
         DYNAMICS_PROCESSING => dynamics_processing(component, rate),
         DEREVERB => dereverb(component),
         _ => None,
-    };
-    let effect = mapped.unwrap_or_else(|| SlotImport::Kept {
-        effect: ImportedEffect {
-            name: component.attribute("name").unwrap_or("Effect").to_string(),
-            preset: component.attribute("presetName").unwrap_or_default().to_string(),
-            component: component.document().input_text()[component.range()].to_string(),
-        },
-        decoded: None,
-    });
-    RackEntry { effect, on }
+    }
 }
 
 pub(crate) fn param(component: Node, index: usize) -> Option<f32> {

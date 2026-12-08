@@ -1,6 +1,6 @@
 use crate::session_file::{MAX_FRAMES, MAX_RATE};
-use crate::sesx_effects::{RackEntry, SlotImport, Unmapped, entry, param};
-use crate::{Bus, BusSend, Clip, Fade, FadeShape, Height, Peaks, RackTarget, Route, Session, SessionError, Track, load};
+use crate::sesx_effects::{RackEntry, SlotImport, Unmapped, entry, mapped_effect, param};
+use crate::{Bus, BusSend, Clip, EffectSettings, Fade, FadeShape, Height, Peaks, RackTarget, Route, Session, SessionError, Slot, Track, load};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::fmt;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
@@ -329,25 +329,49 @@ fn effects(t: Node, place: &str, rate: u32, notes: &mut Vec<ImportNote>) -> Vec<
             SlotImport::Kept { effect, decoded } => {
                 notes.push(ImportNote::Placeholder { effect: effect.name.clone(), place: place.into(), decoded: decoded.clone() })
             }
-            SlotImport::Mapped { settings, unmapped } => {
-                let effect = settings.kind.name();
-                for part in unmapped {
-                    match part {
-                        Unmapped::Feature(feature) => unsupported(notes, format!("{effect} {feature}"), place),
-                        Unmapped::Clamped { setting, unit, value, used } => notes.push(ImportNote::Clamped {
-                            effect: effect.into(),
-                            setting: (*setting).into(),
-                            place: place.into(),
-                            value: *value,
-                            used: *used,
-                            unit: (*unit).into(),
-                        }),
-                    }
-                }
-            }
+            SlotImport::Mapped { settings, unmapped } => mapped_notes(settings, unmapped, place, notes),
         }
     }
     entries
+}
+
+fn mapped_notes(settings: &EffectSettings, unmapped: &[Unmapped], place: &str, notes: &mut Vec<ImportNote>) {
+    let effect = settings.kind.name();
+    for part in unmapped {
+        match part {
+            Unmapped::Feature(feature) => unsupported(notes, format!("{effect} {feature}"), place),
+            Unmapped::Clamped { setting, unit, value, used } => notes.push(ImportNote::Clamped {
+                effect: effect.into(),
+                setting: (*setting).into(),
+                place: place.into(),
+                value: *value,
+                used: *used,
+                unit: (*unit).into(),
+            }),
+        }
+    }
+}
+
+pub(crate) fn resolve_kept(session: &mut Session) -> Vec<ImportNote> {
+    let rate = session.rate;
+    let tracks = session.tracks.iter_mut().map(|t| (t.name.as_str(), &mut t.rack));
+    let buses = session.buses.iter_mut().map(|b| (b.name.as_str(), &mut b.rack));
+    let mut notes = Vec::new();
+    for (place, rack) in tracks.chain(buses).chain([("Master", &mut session.master_rack)]) {
+        for slot in &mut rack.slots {
+            resolve(slot, place, rate, &mut notes);
+        }
+    }
+    notes
+}
+
+fn resolve(slot: &mut Slot, place: &str, rate: u32, notes: &mut Vec<ImportNote>) {
+    let Some(kept) = &slot.imported else { return };
+    let Ok(doc) = Document::parse(&kept.component) else { return };
+    let Some(SlotImport::Mapped { settings, unmapped }) = mapped_effect(doc.root_element(), rate) else { return };
+    mapped_notes(&settings, &unmapped, place, notes);
+    slot.settings = settings;
+    slot.imported = None;
 }
 
 fn fill(session: &mut Session, target: RackTarget, entries: &[RackEntry]) {

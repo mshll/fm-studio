@@ -1,5 +1,5 @@
 use super::*;
-use crate::{AudioData, EffectKind, RackTarget, render_all};
+use crate::{AudioData, EffectKind, ImportNote, RackTarget, render_all};
 use std::path::Component;
 
 struct Dir(PathBuf);
@@ -958,4 +958,95 @@ fn a_file_without_heights_loads_every_row_at_its_default() {
         (loaded.tracks[0].height, loaded.buses[0].height, loaded.master_height),
         (Height::default(), Height::default(), Height::default())
     );
+}
+
+fn kept(name: &str, slot: &str) -> ImportedEffect {
+    let component = &slot[slot.find("<component").unwrap()..slot.rfind("</slot>").unwrap()];
+    ImportedEffect { name: name.into(), preset: "(Custom)".into(), component: component.into() }
+}
+
+fn kept_session(dereverb: [f32; 7]) -> (Session, Vec<u64>) {
+    use crate::sesx_effects::tests::{FHD_MASTERING, dereverb_xml, hard_limiter_xml, mastering_xml};
+    let mut s = Session::multitrack(48_000, 2);
+    s.add_track("Voice Over");
+    let t = RackTarget::Track(0);
+    let unknown = ImportedEffect {
+        name: "Pitch Shifter".into(),
+        preset: String::new(),
+        component: r#"<component componentID="unknown" name="Pitch Shifter"/>"#.into(),
+    };
+    let unlinked = hard_limiter_xml([0.9, 0.5, 0.0, 0.375, 0.0]);
+    let ids = [
+        s.insert_imported(t, 0, kept("Mastering", &mastering_xml(&FHD_MASTERING))),
+        s.insert_imported(t, 1, kept("DeReverb", &dereverb_xml(dereverb))),
+        s.insert_imported(t, 2, unknown),
+        s.insert_imported(RackTarget::Master, 0, kept("Hard Limiter", &unlinked)),
+    ];
+    let ids: Vec<u64> = ids.into_iter().map(Option::unwrap).collect();
+    s.slot_mut(t, ids[1]).unwrap().bypass = true;
+    (s, ids)
+}
+
+fn saved_and_loaded(name: &str, s: &Session) -> crate::Imported {
+    let dir = Dir::new(name);
+    let path = dir.0.join("show.fmsession");
+    save_session(s, &path).unwrap();
+    load_session_with_notes(&path).unwrap()
+}
+
+#[test]
+fn kept_audition_slots_load_as_the_effects_we_now_have() {
+    use crate::sesx_effects::tests::{DADS_DEREVERB, FHD_MASTERING_SETTINGS};
+    let (s, ids) = kept_session(DADS_DEREVERB);
+
+    let loaded = saved_and_loaded("kept-resolve", &s).session;
+
+    let slots = &loaded.tracks[0].rack.slots;
+    let summary = |slot: &Slot| (slot.id, slot.settings.kind, slot.bypass, slot.imported.is_none());
+    assert_eq!(
+        slots[..2].iter().map(summary).collect::<Vec<_>>(),
+        [(ids[0], EffectKind::Mastering, false, true), (ids[1], EffectKind::DeReverb, true, true)]
+    );
+    let mastering = &slots[0].settings;
+    assert_eq!(mastering.values, FHD_MASTERING_SETTINGS);
+    assert_eq!((&mastering.bands_on[..3], mastering.choice), (&[false, true, true][..], 1));
+    let dereverb = &slots[1].settings;
+    assert!(dereverb.values.iter().zip([15.41, 0.0, 0.0]).all(|(v, w)| (v - w).abs() < 1e-4), "{:?}", dereverb.values);
+    assert_eq!(dereverb.choice, 1);
+    assert_eq!(slots[2], s.tracks[0].rack.slots[2]);
+    assert_eq!(summary(&loaded.master_rack.slots[0]), (ids[3], EffectKind::Limiter, false, true));
+    assert_eq!(loaded.last_slot_id, s.last_slot_id);
+}
+
+#[test]
+fn a_resolved_slot_reports_its_import_notes_and_a_still_kept_slot_reports_none() {
+    use crate::sesx_effects::tests::DADS_DEREVERB;
+    let mut loud = DADS_DEREVERB;
+    loud[0] = 1.25;
+    let (s, _) = kept_session(loud);
+
+    let notes = saved_and_loaded("kept-notes", &s).notes;
+
+    let clamped = ImportNote::Clamped {
+        effect: "DeReverb".into(),
+        setting: "DeReverb amount".into(),
+        place: "Voice Over".into(),
+        value: 125.0,
+        used: 100.0,
+        unit: "%".into(),
+    };
+    let unlinked = ImportNote::Unsupported { feature: "Hard Limiter unlinked channels".into(), place: "Master".into() };
+    assert_eq!(notes, [clamped, unlinked]);
+}
+
+#[test]
+fn a_kept_slot_whose_component_is_not_xml_stays_kept() {
+    let mut s = Session::multitrack(48_000, 2);
+    let broken = ImportedEffect { name: "DeReverb".into(), preset: String::new(), component: "<component componentID=".into() };
+    s.insert_imported(RackTarget::Master, 0, broken).unwrap();
+
+    let loaded = saved_and_loaded("kept-broken", &s);
+
+    assert!(loaded.notes.is_empty(), "{:?}", loaded.notes);
+    assert_eq!(loaded.session.master_rack, s.master_rack);
 }

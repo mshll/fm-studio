@@ -1,8 +1,9 @@
 use crate::{
-    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, Height, ImportedEffect, LoadError, Marker, NoisePrint, Peaks,
-    PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load, resample,
-    save_wav,
+    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, Height, Imported, ImportedEffect, LoadError, Marker, NoisePrint,
+    Peaks, PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load,
+    resample, save_wav,
 };
+use crate::sesx::resolve_kept;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
@@ -498,6 +499,16 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub fn load_session(path: &Path) -> Result<Session, SessionError> {
+    load_session_with_notes(path).map(|loaded| loaded.session)
+}
+
+pub fn load_session_with_notes(path: &Path) -> Result<Imported, SessionError> {
+    let mut session = read_session(path)?;
+    let notes = resolve_kept(&mut session);
+    Ok(Imported { session, notes })
+}
+
+fn read_session(path: &Path) -> Result<Session, SessionError> {
     let path = &std::path::absolute(path)?;
     let bytes = std::fs::read(path)?;
     let file: SessionJson = serde_json::from_slice(&bytes).map_err(|e| SessionError::Parse(e.to_string()))?;
