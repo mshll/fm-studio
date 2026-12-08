@@ -1,5 +1,6 @@
 mod biquad;
 mod deesser;
+mod dereverb;
 mod delay;
 mod dynamics;
 mod dynamics_processing;
@@ -20,6 +21,8 @@ mod volume;
 
 pub use biquad::Biquad;
 pub use deesser::{DeEssMode, DeEsser};
+pub use dereverb::{DEREVERB_AMOUNT, DEREVERB_GAIN_DB, DeReverb, DeReverbFocus};
+pub(crate) use dereverb::dereverb_latency;
 pub use delay::{Delay, MAX_DELAY_MS, Tap};
 pub use dynamics::{Compressor, Limiter};
 pub use dynamics_processing::{
