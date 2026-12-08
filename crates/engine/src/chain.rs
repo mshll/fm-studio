@@ -1,7 +1,8 @@
 use crate::effects::{dc_offset_cancellable, normalize_cancellable};
 use crate::{
-    Amplify, Compressor, DcRemove, Delay, Effect, Eq, FadeIn, FadeOut, FadeShape, HumRemoval, Invert, Limiter, Mains,
-    NoisePrint, NoiseReduction, NormalizeTarget, Session, Tap, Span, apply_cancellable, reverse_cancellable,
+    Amplify, Compressor, CompressorSection, DcRemove, Delay, Dynamics, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
+    GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, NoisePrint, NoiseReduction, NormalizeTarget, Session, Span, Tap,
+    apply_cancellable, reverse_cancellable,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::io;
@@ -22,6 +23,7 @@ pub enum EffectKind {
     FadeOut,
     Compressor,
     Limiter,
+    Dynamics,
     CapturePrint,
     NoiseReduction,
     Hum,
@@ -43,6 +45,7 @@ impl EffectKind {
         EffectKind::FadeOut,
         EffectKind::Compressor,
         EffectKind::Limiter,
+        EffectKind::Dynamics,
         EffectKind::CapturePrint,
         EffectKind::NoiseReduction,
         EffectKind::Hum,
@@ -64,6 +67,7 @@ impl EffectKind {
             EffectKind::FadeOut => "fade-out",
             EffectKind::Compressor => "compressor",
             EffectKind::Limiter => "limiter",
+            EffectKind::Dynamics => "dynamics",
             EffectKind::CapturePrint => "capture-print",
             EffectKind::NoiseReduction => "noise-reduction",
             EffectKind::Hum => "hum",
@@ -90,6 +94,7 @@ impl EffectKind {
             EffectKind::FadeOut => "Fade Out",
             EffectKind::Compressor => "Single-band Compressor",
             EffectKind::Limiter => "Hard Limiter",
+            EffectKind::Dynamics => "Dynamics",
             EffectKind::CapturePrint => "Capture Noise Print",
             EffectKind::NoiseReduction => "Noise Reduction",
             EffectKind::Hum => "Hum Removal",
@@ -123,6 +128,7 @@ impl EffectKind {
             EffectKind::Amplify
                 | EffectKind::Compressor
                 | EffectKind::Limiter
+                | EffectKind::Dynamics
                 | EffectKind::NoiseReduction
                 | EffectKind::Hum
                 | EffectKind::Eq
@@ -168,6 +174,12 @@ impl EffectSettings {
                 let l = Limiter::default();
                 (0, vec![l.ceiling_db, l.input_gain_db, l.lookahead_ms, l.release_ms])
             }
+            EffectKind::Dynamics => {
+                let Dynamics { gate: g, compressor: c, expander: e, limiter: l, .. } = Dynamics::default();
+                let gate = [g.threshold_db, g.attack_ms, g.release_ms, g.hold_ms];
+                let compressor = [c.threshold_db, c.ratio, c.attack_ms, c.release_ms, c.makeup_db];
+                (0, [&gate[..], &compressor, &[e.threshold_db, e.ratio], &[l.threshold_db, l.release_ms]].concat())
+            }
             EffectKind::NoiseReduction => {
                 let n = NoiseReduction::default();
                 (0, vec![n.reduction_db, n.sensitivity * 100.0])
@@ -188,7 +200,15 @@ impl EffectSettings {
             }
             _ => (0, Vec::new()),
         };
-        let bands_on = if kind == EffectKind::Eq { Eq::default().bands.map(|b| b.enabled) } else { [true; EQ_BANDS] };
+        let bands_on = match kind {
+            EffectKind::Eq => Eq::default().bands.map(|b| b.enabled),
+            EffectKind::Dynamics => {
+                let d = Dynamics::default();
+                let on = [d.gate.on, d.compressor.on, d.expander.on, d.limiter.on];
+                std::array::from_fn(|i| on.get(i).copied().unwrap_or(true))
+            }
+            _ => [true; EQ_BANDS],
+        };
         EffectSettings { kind, values, choice, bands_on }
     }
 
@@ -250,6 +270,16 @@ impl EffectSettings {
         d
     }
 
+    pub(crate) fn dynamics(&self) -> Dynamics {
+        let (v, on) = (|i| self.value(i), |i: usize| self.bands_on[i]);
+        Dynamics::new(
+            GateSection { on: on(0), threshold_db: v(0), attack_ms: v(1), release_ms: v(2), hold_ms: v(3) },
+            CompressorSection { on: on(1), threshold_db: v(4), ratio: v(5), attack_ms: v(6), release_ms: v(7), makeup_db: v(8) },
+            ExpanderSection { on: on(2), threshold_db: v(9), ratio: v(10) },
+            LimiterSection { on: on(3), threshold_db: v(11), release_ms: v(12) },
+        )
+    }
+
     pub(crate) fn noise(&self, print: Arc<NoisePrint>) -> NoiseReduction {
         NoiseReduction::new(print, self.value(0), self.value(1) / 100.0)
     }
@@ -269,6 +299,7 @@ impl EffectSettings {
             EffectKind::FadeOut => Box::new(FadeOut::new(self.shape())),
             EffectKind::Compressor => Box::new(self.compressor()),
             EffectKind::Limiter => Box::new(self.limiter()),
+            EffectKind::Dynamics => Box::new(self.dynamics()),
             EffectKind::NoiseReduction => Box::new(self.noise(print?)),
             EffectKind::Hum => Box::new(self.hum()),
             EffectKind::Eq => Box::new(self.eq()),

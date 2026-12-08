@@ -47,7 +47,7 @@ impl Default for Limiter {
     }
 }
 
-fn coefficient(ms: f32, rate: u32) -> f32 {
+pub(super) fn coefficient(ms: f32, rate: u32) -> f32 {
     let frames = ms.max(0.0) * 0.001 * rate as f32;
     if frames < 1e-3 {
         0.0
