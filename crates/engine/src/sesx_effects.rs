@@ -218,11 +218,18 @@ fn dynamics_sections(component: Node) -> Option<Vec<Section>> {
 
 fn dynamics(component: Node) -> Option<SlotImport> {
     let sections = dynamics_sections(component)?;
-    let values: Vec<f32> = sections.iter().flat_map(|s| s.values.iter().copied()).collect();
-    let mut unmapped = Vec::new();
-    let mut settings = clamped(EffectKind::Dynamics, &values, &DYNAMICS_CONTROLS, &mut unmapped);
-    for (on, section) in settings.bands_on.iter_mut().zip(&sections) {
-        *on = section.on;
+    let mut settings = EffectSettings::of(EffectKind::Dynamics);
+    let (mut unmapped, mut controls) = (Vec::new(), &DYNAMICS_CONTROLS[..]);
+    settings.values.clear();
+    for (k, section) in sections.iter().enumerate() {
+        let (these, rest) = controls.split_at(section.values.len());
+        let mut notes = Vec::new();
+        settings.values.extend(within(&section.values, these, &mut notes));
+        if section.on {
+            unmapped.append(&mut notes);
+        }
+        settings.bands_on[k] = section.on;
+        controls = rest;
     }
     Some(SlotImport::Mapped { settings, unmapped })
 }
@@ -245,13 +252,13 @@ fn hard_limiter(component: Node) -> Option<SlotImport> {
 }
 
 fn fitted(kind: EffectKind, values: &[f32], controls: &[Control], mut unmapped: Vec<Unmapped>) -> SlotImport {
-    let settings = clamped(kind, values, controls, &mut unmapped);
+    let mut settings = EffectSettings::of(kind);
+    settings.values = within(values, controls, &mut unmapped);
     SlotImport::Mapped { settings, unmapped }
 }
 
-fn clamped(kind: EffectKind, values: &[f32], controls: &[Control], unmapped: &mut Vec<Unmapped>) -> EffectSettings {
-    let mut settings = EffectSettings::of(kind);
-    settings.values = values
+fn within(values: &[f32], controls: &[Control], unmapped: &mut Vec<Unmapped>) -> Vec<f32> {
+    values
         .iter()
         .zip(controls)
         .map(|(&value, c)| {
@@ -261,8 +268,7 @@ fn clamped(kind: EffectKind, values: &[f32], controls: &[Control], unmapped: &mu
             }
             used
         })
-        .collect();
-    settings
+        .collect()
 }
 
 fn child_text<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
