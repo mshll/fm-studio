@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Pack macOS on the self-hosted Mac
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -146,12 +151,18 @@ jobs:
 
   pack-osx:
     needs: version
-    runs-on: [self-hosted, macOS, ARM64, fm-mac]
-    env:
+    if: ${{ !inputs.mac }}
+    runs-on: macos-latest
+    outputs:
+      started: ${{ steps.started.outputs.started }}
+    env: &pack-osx-env
       VERSION: ${{ needs.version.outputs.version }}
       GITHUB_TOKEN: ${{ github.token }}
       SIGN_OSX: ${{ secrets.MACOS_APP_P12_BASE64 != '' }}
-    steps:
+    steps: &pack-osx-steps
+      - id: started
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7.0.1
 
       - name: Install Rust toolchain
@@ -271,6 +282,13 @@ jobs:
           path: releases/
           if-no-files-found: error
 
+  pack-osx-mac:
+    needs: [version, pack-osx]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.pack-osx.outputs.started != 'true' }}
+    runs-on: [self-hosted, macOS, ARM64, fm-mac]
+    env: *pack-osx-env
+    steps: *pack-osx-steps
+
   pack-linux:
     needs: version
     runs-on: ubuntu-latest
@@ -363,8 +381,11 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push'
-    needs: [version, pack-win, pack-osx, pack-linux]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push'
+      && needs.version.result == 'success' && needs.pack-win.result == 'success' && needs.pack-linux.result == 'success'
+      && (needs.pack-osx.result == 'success') != (needs.pack-osx-mac.result == 'success') }}
+    needs: [version, pack-win, pack-osx, pack-osx-mac, pack-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

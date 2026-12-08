@@ -55,7 +55,7 @@ Run the workflow by hand to test the packs without a release:
 gh workflow run release.yml --ref <branch>
 ```
 
-A manual run packs all three platforms and uploads the workflow artifacts `release-win`, `release-osx` and `release-linux` (plus `screenshot-win` and `screenshot-linux`). It publishes nothing.
+A manual run packs all three platforms and uploads the workflow artifacts `release-win`, `release-osx` and `release-linux` (plus `screenshot-win`, `screenshot-linux`, and `screenshot-osx` from a hosted Mac). It publishes nothing.
 
 While `release.yml` is not on the default branch, `gh` cannot find it by name. Use the workflow id:
 
@@ -65,9 +65,16 @@ gh workflow run 441432819 --ref <branch>
 
 ## macOS runner
 
-The macOS jobs run on a self-hosted Mac, runner `mbp-14` with the label `fm-mac`: `pack-osx` in `release.yml`, and `check (macos)` in `ci.yml` for pushes and same-repo PRs. PRs from forks run `check (macos)` on a hosted `macos-latest` runner.
+The macOS jobs, `check (macos)` in `ci.yml` and `pack-osx` in `release.yml`, run on a hosted `macos-latest` runner.
 
-If `mbp-14` is offline, these jobs wait in the queue until it is back. To use hosted runners instead, set `runs-on: macos-latest` on `pack-osx`, and remove the `self-hosted` key from the `macos` matrix entry in `ci.yml`.
+When GitHub cannot provide a hosted runner, the job ends `cancelled` after about 15 minutes without starting a step. A fallback job, `check (macos, mbp-14)` or `pack-osx-mac`, then runs the same steps on the self-hosted Mac, runner `mbp-14` with the label `fm-mac`. A hosted job that started does not fall back, even if it fails or times out. PRs from forks never fall back. If `mbp-14` is asleep or offline, the fallback job waits in the queue until it is back. After a fallback, the run is not green because of the cancelled hosted job: check that `publish` succeeded.
+
+To use the Mac directly, run the workflow by hand with `mac` set. A run by hand publishes nothing.
+
+```
+gh workflow run release.yml -f mac=true
+gh workflow run ci.yml -f mac=true
+```
 
 ## Fallback: pack on Windows
 
