@@ -737,7 +737,6 @@ fn rack_slots_import_as_effects_or_placeholders() {
     assert_eq!(
         imported.notes,
         vec![
-            held("Dynamics", "Voice Over", Some("AutoGate threshold -45.0 dB")),
             held("DeEsser", "Voice Over", None),
             held("Studio Reverb", "Reverb", None)
         ]
@@ -760,6 +759,9 @@ fn describe(slot: &crate::Slot) -> String {
     let on = if slot.bypass { "off" } else { "on" };
     let Some(kept) = &slot.imported else {
         let s = &slot.settings;
+        if s.kind == crate::EffectKind::Dynamics {
+            return format!("{} [{on}] {:?}, sections on {:?}", s.kind.name(), s.values, &s.bands_on[..4]);
+        }
         if s.kind != crate::EffectKind::Eq {
             return format!("{} [{on}] {:?}", s.kind.name(), s.values);
         }
@@ -780,12 +782,6 @@ fn describe(slot: &crate::Slot) -> String {
     let mut out = format!("{} \"{}\" [{on}] placeholder, {} bytes of XML", kept.name, kept.preset, kept.component.len());
     if !params.is_empty() {
         out += &format!("\n      params {}", params.join(" "));
-    }
-    if let Some(sections) = crate::sesx_effects::dynamics_sections(component) {
-        for (name, s) in ["gate", "compressor", "expander", "limiter"].iter().zip(sections) {
-            out += &format!("\n      {name} {} {:?}", if s.on { "on" } else { "off" }, s.values);
-        }
-        return out;
     }
     let data = component.children().find(|n| n.has_tag_name("presetChunkData")).and_then(|n| n.text());
     if let Some(bytes) = data.and_then(|d| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, d.trim()).ok()) {

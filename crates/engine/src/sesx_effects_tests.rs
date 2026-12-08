@@ -218,33 +218,30 @@ fn sections_xml(sections: [(bool, &[f32]); 4], extra: &[u8]) -> String {
     )
 }
 
-#[test]
-fn dynamics_with_only_the_compressor_on_becomes_our_compressor() {
-    let entry = parsed(&dynamics_xml(false, true, &[]));
-
-    let settings = mapped(&entry).0;
-
-    assert_eq!(settings.kind, EffectKind::Compressor);
-    assert_eq!(settings.values, [-18.0, 4.0, 2.0, 80.0, 2.0]);
-}
+const GATE: [f32; 4] = [-45.0, 2.0, 120.0, 3.0];
+const SQUEEZE: [f32; 5] = [-18.0, 4.0, 2.0, 80.0, 2.0];
+const EXPAND: [f32; 2] = [-20.0, 1.0];
+const CEILING: [f32; 2] = [-1.0, 50.0];
 
 #[test]
-fn dynamics_using_a_section_we_lack_is_kept() {
-    for xml in [dynamics_xml(true, false, &[]), dynamics_xml(false, true, &[0])] {
-        assert!(matches!(parsed(&xml).effect, SlotImport::Kept { .. }));
+fn every_dynamics_section_combination_maps_onto_our_dynamics() {
+    for combination in 0..16u8 {
+        let on = [0, 1, 2, 3].map(|bit| combination & (1 << bit) != 0);
+        let entry = parsed(&sections_xml([(on[0], &GATE), (on[1], &SQUEEZE), (on[2], &EXPAND), (on[3], &CEILING)], &[]));
+
+        let (settings, unmapped) = mapped(&entry);
+
+        assert_eq!(settings.kind, EffectKind::Dynamics);
+        assert_eq!(settings.values, [&GATE[..], &SQUEEZE, &EXPAND, &CEILING].concat());
+        assert_eq!(settings.bands_on[..4], on, "combination {combination}");
+        assert!(unmapped.is_empty());
     }
 }
 
 #[test]
-fn kept_dynamics_carry_their_decoded_sections() {
-    let both = parsed(&dynamics_xml(true, true, &[]));
-    let none = parsed(&dynamics_xml(false, false, &[]));
-
-    assert_eq!(
-        decoded(&both),
-        Some("AutoGate threshold -45.0 dB; Compressor threshold -18.0 dB, ratio 4.0:1, attack 2.0 ms, release 80.0, make-up +2.0 dB")
-    );
-    assert_eq!(decoded(&none), Some("every section off"));
+fn a_dynamics_chunk_of_the_wrong_length_is_kept() {
+    let entry = parsed(&dynamics_xml(true, false, &[0]));
+    assert!(matches!(entry.effect, SlotImport::Kept { decoded: None, .. }));
 }
 
 pub(crate) fn delay_xml(values: [f32; 8]) -> String {
@@ -327,24 +324,15 @@ fn hard_limiter_values_past_our_ranges_are_clamped_and_unlinked_channels_reporte
 }
 
 #[test]
-fn dynamics_with_only_the_limiter_on_becomes_our_limiter_at_its_threshold() {
-    let entry = parsed(&sections_xml([(false, &[-45.0, 2.0, 120.0, 3.0]), (false, &[-18.0, 4.0, 2.0, 80.0, 2.0]), (false, &[-20.0, 1.0]), (true, &[-6.0, 50.0])], &[]));
+fn a_dynamics_value_past_our_range_is_reported() {
+    let entry = parsed(&sections_xml([(true, &[-90.0, 2.0, 120.0, 3.0]), (true, &[-18.0, 50.0, 2.0, 80.0, 2.0]), (false, &EXPAND), (false, &CEILING)], &[]));
 
     let (settings, unmapped) = mapped(&entry);
 
-    let ours = EffectSettings::of(EffectKind::Limiter).values;
-    assert_eq!((settings.kind, settings.values.clone()), (EffectKind::Limiter, vec![-6.0, 0.0, ours[2], ours[3]]));
-    assert_eq!(unmapped, [Unmapped::Feature("release from Dynamics")]);
-}
-
-#[test]
-fn a_compressor_value_past_our_range_is_reported() {
-    let entry = parsed(&sections_xml([(false, &[-45.0, 2.0, 120.0, 3.0]), (true, &[-18.0, 50.0, 2.0, 80.0, 2.0]), (false, &[-20.0, 1.0]), (false, &[-1.0, 50.0])], &[]));
-
-    let (settings, unmapped) = mapped(&entry);
-
-    assert_eq!(settings.values[1], 30.0);
-    assert_eq!(unmapped, [Unmapped::Clamped { setting: "ratio", unit: ":1", value: 50.0, used: 30.0 }]);
+    assert_eq!((settings.values[0], settings.values[5]), (-60.0, 8.0));
+    let gate = Unmapped::Clamped { setting: "AutoGate threshold", unit: " dB", value: -90.0, used: -60.0 };
+    let ratio = Unmapped::Clamped { setting: "compressor ratio", unit: ":1", value: 50.0, used: 8.0 };
+    assert_eq!(unmapped, [gate, ratio]);
 }
 
 #[test]
