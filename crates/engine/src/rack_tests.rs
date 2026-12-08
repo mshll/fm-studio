@@ -364,6 +364,57 @@ fn a_slot_with_the_largest_id_does_not_overflow_the_next_id() {
     assert!(s.tracks[0].rack.slots.is_empty());
 }
 
+fn three_slots() -> (Session, [u64; 3]) {
+    let mut s = stereo();
+    let ids = [EffectKind::Amplify, EffectKind::Limiter, EffectKind::Eq]
+        .map(|kind| s.insert_slot(RackTarget::Track(0), usize::MAX, settings(kind), None).expect("slot"));
+    (s, ids)
+}
+
+fn ordered(session: &Session) -> Vec<u64> {
+    session.tracks[0].rack.slots.iter().map(|s| s.id).collect()
+}
+
+#[test]
+fn moving_a_slot_past_the_end_of_its_rack_puts_it_last() {
+    let (mut s, [a, b, c]) = three_slots();
+
+    s.move_slot(RackTarget::Track(0), a, 7);
+
+    assert_eq!(ordered(&s), vec![b, c, a]);
+}
+
+#[test]
+fn moving_the_last_slot_to_0_puts_it_first() {
+    let (mut s, [a, b, c]) = three_slots();
+
+    s.move_slot(RackTarget::Track(0), c, 0);
+
+    assert_eq!(ordered(&s), vec![c, a, b]);
+}
+
+#[test]
+fn moving_a_slot_id_the_rack_does_not_hold_changes_nothing() {
+    let (mut s, [a, b, c]) = three_slots();
+
+    s.move_slot(RackTarget::Track(0), c + 1, 0);
+    s.move_slot(RackTarget::Master, c, 0);
+
+    assert_eq!(ordered(&s), vec![a, b, c]);
+    assert!(s.master_rack.slots.is_empty());
+}
+
+#[test]
+fn moving_a_slot_in_a_rack_that_does_not_exist_changes_nothing() {
+    let (mut s, [a, b, c]) = three_slots();
+
+    s.move_slot(RackTarget::Track(1), c, 0);
+    s.move_slot(RackTarget::Bus(0), c, 0);
+
+    assert_eq!(ordered(&s), vec![a, b, c]);
+    assert!(s.master_rack.slots.is_empty());
+}
+
 fn plugin_slot(latency: u64) -> PluginSlot {
     let info = PluginInfo {
         path: "Gone.vst3".into(),
