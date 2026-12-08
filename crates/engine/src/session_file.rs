@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const FORMAT: &str = "fm-studio-session";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const MAX_CHANNELS: usize = 32;
 const PLUGIN_FORMAT: &str = "vst3";
 pub(crate) const MAX_RATE: u32 = 768_000;
@@ -54,6 +54,10 @@ struct SessionJson {
     master_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     master_rack: Vec<SlotJson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    master_height: Option<f32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    master_collapsed: bool,
     sources: Vec<SourceJson>,
     tracks: Vec<TrackJson>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -84,6 +88,10 @@ struct TrackJson {
     output: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sends: Vec<SendJson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<f32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    collapsed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,6 +102,10 @@ struct BusJson {
     mute: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rack: Vec<SlotJson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<f32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    collapsed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -221,6 +233,21 @@ impl From<FadeJson> for Fade {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn sized(px: Option<f32>) -> Option<f32> {
+    px.filter(|h| h.is_finite() && *h > 0.0)
+}
+
+fn height(px: Option<f32>, collapsed: bool, owner: &str) -> Result<Height, SessionError> {
+    if px.is_some() && sized(px).is_none() {
+        return Err(SessionError::Parse(format!("{owner} has an invalid height")));
+    }
+    Ok(Height { px, collapsed })
 }
 
 fn to_db(gain: f32) -> Option<f32> {
@@ -372,6 +399,8 @@ pub fn write_session(
                 .iter()
                 .map(|s| SendJson { bus: s.bus, level_db: to_db(s.level), pan: finite_pan(s.pan), pre_fader: s.pre_fader })
                 .collect(),
+            height: sized(track.height.px),
+            collapsed: track.height.collapsed,
         });
     }
     let file = SessionJson {
@@ -381,6 +410,8 @@ pub fn write_session(
         channels: session.channels,
         master_db: to_db(session.master),
         master_rack: rack_json(&session.master_rack),
+        master_height: sized(session.master_height.px),
+        master_collapsed: session.master_height.collapsed,
         sources: paths.into_iter().map(|path| SourceJson { path }).collect(),
         tracks,
         buses: session
@@ -392,6 +423,8 @@ pub fn write_session(
                 pan: finite_pan(b.pan),
                 mute: b.mute,
                 rack: rack_json(&b.rack),
+                height: sized(b.height.px),
+                collapsed: b.height.collapsed,
             })
             .collect(),
         markers: session
@@ -503,6 +536,7 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
     let tracks: Vec<Track> = file.tracks.into_iter().map(|t| track(t, &sources, count)).collect::<Result<_, _>>()?;
     let buses: Vec<Bus> = file.buses.into_iter().map(bus).collect::<Result<_, _>>()?;
     let master_rack = rack(file.master_rack, "the master")?;
+    let master_height = height(file.master_height, file.master_collapsed, "the master")?;
     let racks = tracks.iter().map(|t| &t.rack).chain(buses.iter().map(|b| &b.rack)).chain([&master_rack]);
     let mut ids: Vec<u64> = racks.flat_map(|r| r.slots.iter().map(|s| s.id)).collect();
     ids.sort_unstable();
@@ -514,6 +548,7 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
         buses,
         master: from_db(file.master_db),
         master_rack,
+        master_height,
         markers: markers(file.markers)?,
         last_slot_id: file.last_slot_id,
         ..Session::multitrack(file.rate, file.channels)
@@ -521,8 +556,10 @@ pub fn load_session(path: &Path) -> Result<Session, SessionError> {
 }
 
 fn bus(b: BusJson) -> Result<Bus, SessionError> {
-    let rack = rack(b.rack, &format!("\"{}\"", b.name))?;
-    Ok(Bus { gain: from_db(b.gain_db), pan: b.pan.clamp(-1.0, 1.0), mute: b.mute, rack, name: b.name, height: Height::default() })
+    let owner = format!("\"{}\"", b.name);
+    let rack = rack(b.rack, &owner)?;
+    let height = height(b.height, b.collapsed, &owner)?;
+    Ok(Bus { gain: from_db(b.gain_db), pan: b.pan.clamp(-1.0, 1.0), mute: b.mute, rack, name: b.name, height })
 }
 
 fn track(t: TrackJson, sources: &[Arc<Peaks>], buses: usize) -> Result<Track, SessionError> {
@@ -564,7 +601,9 @@ fn track(t: TrackJson, sources: &[Arc<Peaks>], buses: usize) -> Result<Track, Se
     if clips.windows(2).any(|w| w[0].end() > w[1].at) {
         return Err(SessionError::Parse(format!("clips on \"{}\" overlap", t.name)));
     }
-    let rack = rack(t.rack, &format!("\"{}\"", t.name))?;
+    let owner = format!("\"{}\"", t.name);
+    let rack = rack(t.rack, &owner)?;
+    let height = height(t.height, t.collapsed, &owner)?;
     let missing = || SessionError::Parse(format!("\"{}\" feeds a bus that is not in the session", t.name));
     let output = match t.output {
         None => Route::Master,
@@ -590,7 +629,7 @@ fn track(t: TrackJson, sources: &[Arc<Peaks>], buses: usize) -> Result<Track, Se
         rack,
         output,
         sends,
-        height: Height::default(),
+        height,
     })
 }
 

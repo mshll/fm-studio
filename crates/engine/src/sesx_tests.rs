@@ -94,6 +94,7 @@ fn panner(id: &str, pan: f64) -> String {
 struct T {
     id: u32,
     name: &'static str,
+    params: &'static str,
     volume: f64,
     volume_keys: &'static str,
     mute: bool,
@@ -111,6 +112,7 @@ impl T {
         T {
             id,
             name,
+            params: r#"trackHeight="134" trackHue="-1" trackMinimized="false""#,
             volume: 1.0,
             volume_keys: "",
             mute: false,
@@ -125,10 +127,10 @@ impl T {
     }
 
     fn xml(&self) -> String {
-        let T { id, name, volume, volume_keys, mute: muted, pan, solo, output, rack, effects, sends, clips } = self;
+        let T { id, name, params, volume, volume_keys, mute: muted, pan, solo, output, rack, effects, sends, clips } = self;
         let clips: String = clips.iter().map(C::xml).collect();
         format!(
-            r#"<audioTrack automationLaneOpenState="false" id="{id}" index="1" select="false" visible="true"><trackParameters trackHeight="134" trackHue="-1" trackMinimized="false"><name>{name}</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="true" solo="{solo}" soloSafe="false"><trackOutput outputID="{output}" type="trackID"/><trackInput inputID="1"/>{}{}{}{rack}</trackAudioParameters>{effects}{sends}<editParameter parameterIndex="0" slotIndex="4294967280"/>{clips}</audioTrack>"#,
+            r#"<audioTrack automationLaneOpenState="false" id="{id}" index="1" select="false" visible="true"><trackParameters {params}><name>{name}</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="true" solo="{solo}" soloSafe="false"><trackOutput outputID="{output}" type="trackID"/><trackInput inputID="1"/>{}{}{}{rack}</trackAudioParameters>{effects}{sends}<editParameter parameterIndex="0" slotIndex="4294967280"/>{clips}</audioTrack>"#,
             fader("trackFader", *volume, volume_keys),
             mute("trackMute", *muted),
             panner("trackPan", *pan)
@@ -214,7 +216,7 @@ impl S {
             })
             .collect();
         format!(
-            r#"<session appBuild="25.6.6.5" appVersion="25.6" audioChannelType="{}" bitDepth="16" duration="2000" sampleRate="{}"><tracks>{tracks}{}<masterTrack automationLaneOpenState="false" id="10000" index="9" select="false" visible="true"><trackParameters trackHeight="234" trackHue="-1" trackMinimized="false"><name>Master</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="false" solo="false" soloSafe="true"><trackOutput outputID="1" type="hardwareOutput"/><trackInput inputID="-1"/>{}{}{}{EQ_OFF}</trackAudioParameters>{}</masterTrack></tracks><sessionState ctiPosition="0" smpteStart="0"><mixingOptionState defaultPanModeLogarithmic="false" panPower="-3"/></sessionState><metronome enabled="false" soundSet="sticks"><metronomeTrack automationLaneOpenState="false" id="40000" index="0" select="false" visible="false"><trackParameters><name>Metronome</name></trackParameters></metronomeTrack></metronome></session>
+            r#"<session appBuild="25.6.6.5" appVersion="25.6" audioChannelType="{}" bitDepth="16" duration="2000" sampleRate="{}"><tracks>{tracks}{}<masterTrack automationLaneOpenState="false" id="10000" index="9" select="false" visible="true"><trackParameters trackHeight="234" trackHue="-1" trackMinimized="false"><name>Master</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="false" solo="false" soloSafe="true"><trackOutput outputID="1" type="hardwareOutput"/><trackInput inputID="-1"/>{}{}{}{EQ_OFF}</trackAudioParameters>{}</masterTrack></tracks><sessionState ctiPosition="0" smpteStart="0"><mixingOptionState defaultPanModeLogarithmic="false" panPower="-3"/></sessionState><metronome enabled="false" soundSet="sticks"><metronomeTrack automationLaneOpenState="false" id="40000" index="0" select="false" visible="false"><trackParameters trackHeight="55" trackHue="-1" trackMinimized="true"><name>Metronome</name></trackParameters></metronomeTrack></metronome></session>
 <files>{files}</files>"#,
             self.channels,
             self.rate,
@@ -426,6 +428,7 @@ fn a_crossfade_chain_alternates_onto_a_sibling_track() {
     t.volume = 0.5;
     t.solo = true;
     t.pan = -0.5;
+    t.params = r#"trackHeight="180" trackMinimized="true""#;
     let mut first = C::new(0, 0, 300, 0);
     first.fade_out = (50, "log");
     let mut second = C::new(0, 250, 600, 0);
@@ -448,6 +451,8 @@ fn a_crossfade_chain_alternates_onto_a_sibling_track() {
     assert_eq!((tracks[1].clips[0].fade_in, tracks[1].clips[0].fade_out), (log(50), log(40)));
     let sibling = &tracks[1];
     assert_eq!((sibling.name.as_str(), sibling.gain, sibling.pan, sibling.mute, sibling.solo), ("Track 1 2", 0.5, -0.5, false, true));
+    let tall = Height { px: Some(180.0), collapsed: true };
+    assert_eq!((tracks[0].height, sibling.height), (tall, tall));
 }
 
 #[test]
@@ -637,6 +642,47 @@ fn non_finite_values_read_as_defaults_and_odd_tags_read_as_words() {
     assert_eq!((track.gain, track.pan, track.clips[0].gain), (1.0, 0.0, 1.0));
     assert_eq!(track.clips[0].fade_in, faded(10, FadeShape::Linear));
     assert_eq!(imported.notes, vec![ImportNote::Unsupported { feature: "Midi track".into(), place: "Keys".into() }]);
+}
+
+#[test]
+fn track_heights_import_from_each_tracks_own_parameters() {
+    let dir = Dir::new("heights");
+    let mut voice = T::new(10001, "Voice");
+    voice.params = r#"trackHeight="254.5" trackHue="-1" trackMinimized="false""#;
+    let mut music = T::new(10002, "Music");
+    music.params = r#"trackHeight="40" trackHue="-1" trackMinimized="true""#;
+    let mut s = S::new(vec![voice, music], vec![]);
+    s.extra_tracks = bus_xml(10003, "Reverb", 1.0, 10000, "", "").replacen(r#"trackMinimized="false""#, r#"trackMinimized="true""#, 1);
+    let xml = s.xml().replacen(r#"trackHeight="234" trackHue="-1" trackMinimized="false""#, r#"trackHeight="48" trackHue="-1" trackMinimized="true""#, 1);
+
+    let imported = import_sesx(&dir.sesx(&xml)).unwrap();
+
+    let session = &imported.session;
+    let tracks: Vec<Height> = session.tracks.iter().map(|t| t.height).collect();
+    assert_eq!(tracks, [Height { px: Some(254.5), collapsed: false }, Height { px: Some(40.0), collapsed: true }]);
+    assert_eq!(session.buses[0].height, Height { px: Some(253.0), collapsed: true });
+    assert_eq!(session.master_height, Height { px: Some(48.0), collapsed: true });
+    assert_eq!(imported.notes, vec![]);
+}
+
+#[test]
+fn a_missing_or_unusable_track_height_reads_as_the_default() {
+    let dir = Dir::new("no-heights");
+    let tracks = ["", r#"trackHeight="0""#, r#"trackHeight="-20""#, r#"trackHeight="NaN""#, r#"trackHeight="inf""#, r#"trackHeight="tall""#]
+        .into_iter()
+        .zip(10001..)
+        .map(|(params, id)| T { params, ..T::new(id, "Track") })
+        .collect();
+    let mut s = S::new(tracks, vec![]);
+    s.extra_tracks = r#"<busTrack id="10009"><trackParameters><name>Bus A</name></trackParameters></busTrack>"#.into();
+    let xml = s.xml().replacen(r#"trackHeight="234" trackHue="-1" trackMinimized="false""#, "", 1);
+
+    let imported = import_sesx(&dir.sesx(&xml)).unwrap();
+
+    let session = &imported.session;
+    assert_eq!(session.tracks.len(), 6);
+    assert!(session.tracks.iter().all(|t| t.height == Height::default()));
+    assert_eq!((session.buses[0].height, session.master_height), (Height::default(), Height::default()));
 }
 
 fn send_slot(target: u32, pre_fader: bool, level: f64, pan: f64) -> String {

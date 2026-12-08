@@ -161,7 +161,7 @@ fn zero_gain_round_trips_as_silence() {
 }
 
 #[test]
-fn json_follows_the_version_4_shape() {
+fn json_follows_the_version_5_shape() {
     let dir = Dir::new("shape");
     let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(10, 0.2)]);
     let mut s = Session::multitrack(48_000, 2);
@@ -175,7 +175,7 @@ fn json_follows_the_version_4_shape() {
 
     let v = json(&path);
     assert_eq!(v["format"], "fm-studio-session");
-    assert_eq!(v["version"], 4);
+    assert_eq!(v["version"], 5);
     assert_eq!(v["rate"], 48_000);
     assert_eq!(v["channels"], 2);
     assert_eq!(v["master_db"], 0.0);
@@ -184,8 +184,8 @@ fn json_follows_the_version_4_shape() {
     assert_eq!(v["tracks"][0]["clips"][0]["fade_in"], serde_json::json!({"len": 0, "shape": "linear", "skip": 0}));
     assert_eq!(v["tracks"][0]["clips"][0]["fade_out"], serde_json::json!({"len": 4, "shape": "s_curve", "skip": 0}));
     let absent = |o: &serde_json::Value, keys: &[&str]| keys.iter().all(|k| o.get(k).is_none());
-    assert!(absent(&v, &["pan_law", "master_rack", "markers"]));
-    assert!(absent(&v["tracks"][0], &["rack"]));
+    assert!(absent(&v, &["pan_law", "master_rack", "markers", "master_height", "master_collapsed"]));
+    assert!(absent(&v["tracks"][0], &["rack", "height", "collapsed"]));
     assert!(absent(&v["tracks"][0]["clips"][0], &["volume", "pan"]));
 }
 
@@ -317,7 +317,7 @@ fn fade_skip_round_trips() {
 fn missing_source_names_the_file() {
     let dir = Dir::new("missing");
     let path = dir.0.join("s.fmsession");
-    let body = r#"{"format":"fm-studio-session","version":4,"rate":48000,"channels":1,"master_db":0.0,
+    let body = r#"{"format":"fm-studio-session","version":5,"rate":48000,"channels":1,"master_db":0.0,
         "sources":[{"path":"gone.wav"}],"tracks":[]}"#;
     std::fs::write(&path, body).unwrap();
     match load_session(&path).err().unwrap() {
@@ -342,24 +342,28 @@ fn malformed_json_is_a_parse_error() {
 fn wrong_format_or_version_is_a_parse_error() {
     assert!(parse_error(
         "format",
-        r#"{"format":"other","version":4,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
+        r#"{"format":"other","version":5,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
     ));
     assert!(parse_error(
         "version",
-        r#"{"format":"fm-studio-session","version":5,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
+        r#"{"format":"fm-studio-session","version":6,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
     ));
 }
 
 #[test]
-fn a_version_3_file_is_rejected() {
-    let dir = Dir::new("version-3");
+fn an_older_version_is_rejected() {
+    let dir = Dir::new("old-version");
     let path = dir.0.join("s.fmsession");
-    let body = r#"{"format":"fm-studio-session","version":3,"rate":48000,"channels":2,"master_db":0.0,"sources":[],"tracks":[]}"#;
-    std::fs::write(&path, body).unwrap();
+    for version in [3, 4] {
+        let body = format!(
+            r#"{{"format":"fm-studio-session","version":{version},"rate":48000,"channels":2,"master_db":0.0,"sources":[],"tracks":[]}}"#
+        );
+        std::fs::write(&path, body).unwrap();
 
-    let error = load_session(&path).err().unwrap();
+        let error = load_session(&path).err().unwrap();
 
-    assert_eq!(error.to_string(), "the session file is damaged: version 3 is not supported");
+        assert_eq!(error.to_string(), format!("the session file is damaged: version {version} is not supported"));
+    }
 }
 
 #[test]
@@ -368,7 +372,7 @@ fn clips_that_cannot_render_are_a_parse_error() {
     write_wav(&dir.0.join("a.wav"), 48_000, &[wave(10, 0.2)]);
     let session = |clips: &str| {
         format!(
-            r#"{{"format":"fm-studio-session","version":4,"rate":48000,"channels":1,"master_db":0.0,
+            r#"{{"format":"fm-studio-session","version":5,"rate":48000,"channels":1,"master_db":0.0,
             "sources":[{{"path":"a.wav"}}],"tracks":[{{"name":"t","gain_db":0.0,"pan":0.0,"mute":false,"solo":false,
             "armed":false,"clips":[{clips}]}}]}}"#
         )
@@ -402,7 +406,7 @@ fn clips_that_cannot_render_are_a_parse_error() {
 
 fn header(rate: u32, channels: usize) -> String {
     format!(
-        r#"{{"format":"fm-studio-session","version":4,"rate":{rate},"channels":{channels},"master_db":0.0,"sources":[],"tracks":[]}}"#
+        r#"{{"format":"fm-studio-session","version":5,"rate":{rate},"channels":{channels},"master_db":0.0,"sources":[],"tracks":[]}}"#
     )
 }
 
@@ -418,7 +422,7 @@ fn a_channel_count_or_rate_out_of_range_is_a_parse_error() {
 fn a_clip_ending_past_2_pow_40_frames_is_a_parse_error() {
     let track = |at: u64| {
         format!(
-            r#"{{"format":"fm-studio-session","version":4,"rate":48000,"channels":1,"master_db":0.0,"sources":[],
+            r#"{{"format":"fm-studio-session","version":5,"rate":48000,"channels":1,"master_db":0.0,"sources":[],
             "tracks":[{{"name":"t","gain_db":0.0,"pan":0.0,"mute":false,"solo":false,"armed":false,
             "clips":[{{"source":null,"offset":0,"len":10,"at":{at},"fade_in":{{"len":0,"shape":"linear","skip":0}},"fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0}}]}}]}}"#
         )
@@ -604,9 +608,9 @@ fn racks_envelopes_and_markers_round_trip() {
     assert_eq!(v["markers"][1], serde_json::json!({"id": 1, "name": "Intro", "at": 30, "len": 0}));
 }
 
-fn v4(tracks: &str, rest: &str) -> String {
+fn v5(tracks: &str, rest: &str) -> String {
     format!(
-        r#"{{"format":"fm-studio-session","version":4,"rate":48000,"channels":2,"master_db":0.0,"sources":[],
+        r#"{{"format":"fm-studio-session","version":5,"rate":48000,"channels":2,"master_db":0.0,"sources":[],
         "tracks":[{tracks}]{rest}}}"#
     )
 }
@@ -624,7 +628,7 @@ const AMP: &str = r#"{"kind":"amplify","values":[0.0],"choice":0,"bands_on":[tru
 #[test]
 fn a_hand_written_file_loads() {
     let rack = format!(r#","rack":[{{"id":4,"effect":{AMP},"bypass":false}}]"#);
-    let body = v4(&track_json(&rack, r#"{"pos":0,"value":0.5},{"pos":9,"value":1.0}"#), r#","markers":[]"#);
+    let body = v5(&track_json(&rack, r#"{"pos":0,"value":0.5},{"pos":9,"value":1.0}"#), r#","markers":[]"#);
 
     assert!(!parse_error("hand-written-ok", &body));
 }
@@ -641,19 +645,19 @@ fn damaged_fields_are_parse_errors() {
     let master = format!(r#","master_rack":[{}]"#, slot(3, "0.0", ""));
     let twins = r#","markers":[{"id":1,"name":"a","at":0,"len":0},{"id":1,"name":"b","at":5,"len":0}]"#;
     let cases = [
-        ("unsorted", v4(&track_json("", r#"{"pos":5,"value":1.0},{"pos":4,"value":1.0}"#), "")),
-        ("same-pos", v4(&track_json("", r#"{"pos":5,"value":1.0},{"pos":5,"value":0.5}"#), "")),
-        ("infinite", v4(&track_json("", r#"{"pos":5,"value":1e39}"#), "")),
-        ("slot-ids", v4(&track_json(&rack(&[slot(1, "0.0", ""), slot(1, "0.0", "")]), ""), "")),
-        ("slot-ids-master", v4(&track_json(&rack(&[slot(3, "0.0", "")]), ""), &master)),
-        ("effect-value", v4(&track_json(&rack(&[slot(1, "1e39", "")]), ""), "")),
-        ("print", v4(&track_json(&rack(&[slot(1, "0.0", r#","print":{"rate":48000,"power":[[1.0,2.0]]}"#)]), ""), "")),
-        ("marker-far", v4(&plain, r#","markers":[{"id":1,"name":"a","at":1099511627776,"len":1}]"#)),
-        ("marker-ids", v4(&plain, twins)),
-        ("version-0", v4(&plain, "").replace(r#""version":4"#, r#""version":0"#)),
-        ("slot-id-huge", v4(&track_json(&rack(&[slot(9_007_199_254_740_993, "0.0", "")]), ""), "")),
-        ("marker-id-huge", v4(&plain, r#","markers":[{"id":9007199254740993,"name":"a","at":0,"len":0}]"#)),
-        ("slot-counter-huge", v4(&plain, r#","last_slot_id":9007199254740993"#)),
+        ("unsorted", v5(&track_json("", r#"{"pos":5,"value":1.0},{"pos":4,"value":1.0}"#), "")),
+        ("same-pos", v5(&track_json("", r#"{"pos":5,"value":1.0},{"pos":5,"value":0.5}"#), "")),
+        ("infinite", v5(&track_json("", r#"{"pos":5,"value":1e39}"#), "")),
+        ("slot-ids", v5(&track_json(&rack(&[slot(1, "0.0", ""), slot(1, "0.0", "")]), ""), "")),
+        ("slot-ids-master", v5(&track_json(&rack(&[slot(3, "0.0", "")]), ""), &master)),
+        ("effect-value", v5(&track_json(&rack(&[slot(1, "1e39", "")]), ""), "")),
+        ("print", v5(&track_json(&rack(&[slot(1, "0.0", r#","print":{"rate":48000,"power":[[1.0,2.0]]}"#)]), ""), "")),
+        ("marker-far", v5(&plain, r#","markers":[{"id":1,"name":"a","at":1099511627776,"len":1}]"#)),
+        ("marker-ids", v5(&plain, twins)),
+        ("version-0", v5(&plain, "").replace(r#""version":5"#, r#""version":0"#)),
+        ("slot-id-huge", v5(&track_json(&rack(&[slot(9_007_199_254_740_993, "0.0", "")]), ""), "")),
+        ("marker-id-huge", v5(&plain, r#","markers":[{"id":9007199254740993,"name":"a","at":0,"len":0}]"#)),
+        ("slot-counter-huge", v5(&plain, r#","last_slot_id":9007199254740993"#)),
     ];
     for (name, body) in cases {
         assert!(parse_error(name, &body), "{name} loaded");
@@ -665,7 +669,7 @@ fn ids_up_to_2_pow_53_load() {
     let rack = format!(r#","rack":[{{"id":9007199254740992,"effect":{AMP},"bypass":false}}]"#);
     let rest = r#","markers":[{"id":9007199254740992,"name":"a","at":0,"len":0}],"last_slot_id":9007199254740992"#;
 
-    assert!(!parse_error("ids-2-pow-53", &v4(&track_json(&rack, ""), rest)));
+    assert!(!parse_error("ids-2-pow-53", &v5(&track_json(&rack, ""), rest)));
 }
 
 #[test]
@@ -674,7 +678,7 @@ fn ids_issued_after_an_id_of_2_pow_53_still_load() {
     let rack = format!(r#","rack":[{{"id":9007199254740992,"effect":{AMP},"bypass":false}}]"#);
     let rest = r#","markers":[{"id":9007199254740992,"name":"a","at":0,"len":0}]"#;
     let path = dir.0.join("s.fmsession");
-    std::fs::write(&path, v4(&track_json(&rack, ""), rest)).unwrap();
+    std::fs::write(&path, v5(&track_json(&rack, ""), rest)).unwrap();
     let mut s = load_session(&path).unwrap();
 
     let slot = s.insert_slot(RackTarget::Master, 0, EffectSettings::of(EffectKind::Amplify), None);
@@ -776,7 +780,7 @@ fn damaged_plugin_slots_are_parse_errors() {
     };
     let slot = |kind: &str, plugin: &str| {
         let rack = format!(r#","rack":[{{"id":1,"effect":{},"bypass":false{plugin}}}]"#, effect(kind));
-        v4(&track_json(&rack, ""), "")
+        v5(&track_json(&rack, ""), "")
     };
     assert!(!parse_error("plugin-ok", &slot("plugin", &plugin("vst3", "AP8H"))));
     assert!(!parse_error("imported-ok", &slot("imported", IMPORTED)));
@@ -860,9 +864,9 @@ fn a_send_or_output_to_a_missing_bus_is_a_parse_error() {
     let output = r#","output":2"#;
     let bus = r#","buses":[{"name":"b","gain_db":0.0,"pan":0.0,"mute":false}]"#;
 
-    assert!(parse_error("missing-send", &v4(&track_json(send, ""), "")));
-    assert!(parse_error("missing-output", &v4(&track_json(output, ""), bus)));
-    assert!(!parse_error("present-send", &v4(&track_json(send, ""), bus)));
+    assert!(parse_error("missing-send", &v5(&track_json(send, ""), "")));
+    assert!(parse_error("missing-output", &v5(&track_json(output, ""), bus)));
+    assert!(!parse_error("present-send", &v5(&track_json(send, ""), bus)));
 }
 
 #[test]
@@ -878,4 +882,69 @@ fn an_imported_eq_with_a_nan_q_saves_and_reopens() {
     let loaded = load_session(&path);
 
     assert!(loaded.is_ok(), "{:?}", loaded.err().map(|e| e.to_string()));
+}
+
+#[test]
+fn heights_round_trip() {
+    let dir = Dir::new("heights");
+    let mut s = Session::multitrack(48_000, 2);
+    s.add_track("Voice");
+    s.add_track("Music");
+    s.add_track("Bed");
+    s.tracks[0].height = Height { px: Some(220.5), collapsed: false };
+    s.tracks[1].height = Height { px: None, collapsed: true };
+    s.buses = vec![crate::Bus::new("Reverb"), crate::Bus::new("Stems")];
+    s.buses[0].height = Height { px: Some(90.0), collapsed: true };
+    s.master_height = Height { px: Some(64.0), collapsed: true };
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    let tracks: Vec<Height> = loaded.tracks.iter().map(|t| t.height).collect();
+    assert_eq!(tracks, [s.tracks[0].height, s.tracks[1].height, Height::default()]);
+    let buses: Vec<Height> = loaded.buses.iter().map(|b| b.height).collect();
+    assert_eq!(buses, [s.buses[0].height, Height::default()]);
+    assert_eq!(loaded.master_height, s.master_height);
+    let v = json(&path);
+    assert_eq!((&v["tracks"][0]["height"], v["tracks"][0].get("collapsed")), (&serde_json::json!(220.5), None));
+    assert_eq!((v["tracks"][1].get("height"), &v["tracks"][1]["collapsed"]), (None, &serde_json::json!(true)));
+    assert!(v["tracks"][2].get("height").is_none() && v["tracks"][2].get("collapsed").is_none());
+    assert!(v["buses"][1].get("height").is_none() && v["buses"][1].get("collapsed").is_none());
+    assert_eq!((&v["master_height"], &v["master_collapsed"]), (&serde_json::json!(64.0), &serde_json::json!(true)));
+}
+
+#[test]
+fn a_height_that_cannot_load_is_not_saved() {
+    let dir = Dir::new("height-unsaved");
+    let mut s = Session::multitrack(48_000, 2);
+    s.add_track("Voice");
+    s.tracks[0].height = Height { px: Some(f32::NAN), collapsed: true };
+    s.master_height = Height { px: Some(0.0), collapsed: false };
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    assert_eq!((loaded.tracks[0].height, loaded.master_height), (Height { px: None, collapsed: true }, Height::default()));
+}
+
+#[test]
+fn a_height_that_is_not_positive_or_not_finite_is_a_parse_error() {
+    let damaged = |body: &str| {
+        let dir = Dir::new("height-damaged");
+        let path = dir.0.join("s.fmsession");
+        std::fs::write(&path, body).unwrap();
+        load_session(&path).err().map(|e| e.to_string())
+    };
+    let bus = |px: &str| format!(r#","buses":[{{"name":"Reverb","gain_db":0.0,"pan":0.0,"mute":false,"height":{px}}}]"#);
+    let track = |px: &str| v5(&track_json(&format!(r#","height":{px}"#), ""), "").replacen(r#""name":"t""#, r#""name":"Voice""#, 1);
+
+    for px in ["0", "0.0", "-5", "1e39"] {
+        assert_eq!(damaged(&track(px)).as_deref(), Some("the session file is damaged: \"Voice\" has an invalid height"), "{px}");
+        assert_eq!(damaged(&v5("", &bus(px))).as_deref(), Some("the session file is damaged: \"Reverb\" has an invalid height"));
+        let master = v5("", &format!(r#","master_height":{px}"#));
+        assert_eq!(damaged(&master).as_deref(), Some("the session file is damaged: the master has an invalid height"));
+    }
+    assert_eq!(damaged(&track("0.5")), None);
 }
