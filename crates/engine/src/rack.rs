@@ -1,5 +1,5 @@
 use crate::effects::{
-    Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, compressor_latency, dynamics_latency, lookahead_frames, mastering_latency,
+    Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, compressor_latency, dynamics_latency, dynamics_processing_latency, lookahead_frames, mastering_latency,
     multiband_latency,
 };
 use crate::session_file::MAX_ID;
@@ -96,6 +96,7 @@ pub fn build(slot: &Slot, rate: u32, channels: usize, width: usize, max_block: u
         EffectKind::Compressor => adapt(s.compressor(), rate),
         EffectKind::Limiter => adapt(s.limiter(), rate),
         EffectKind::Dynamics => adapt(s.dynamics(), rate),
+        EffectKind::DynamicsProcessing => adapt(s.dynamics_processing(), rate),
         EffectKind::Multiband => adapt(s.multiband(), rate),
         EffectKind::DeEsser => adapt(s.deesser(), rate),
         EffectKind::NoiseReduction => adapt(s.noise(slot.print.clone().filter(|p| live_print(p, rate))?), rate),
@@ -247,6 +248,7 @@ fn latency(slot: &Slot, rate: u32) -> u64 {
         EffectKind::Limiter => lookahead_frames(slot.settings.limiter().lookahead_ms.min(MAX_LOOKAHEAD_MS), rate) as u64,
         EffectKind::Compressor => compressor_latency(rate),
         EffectKind::Dynamics => dynamics_latency(rate),
+        EffectKind::DynamicsProcessing => dynamics_processing_latency(&slot.settings, rate),
         EffectKind::Multiband => multiband_latency(slot.settings.multiband().limiter.attack_ms, rate),
         EffectKind::NoiseReduction if slot.print.as_ref().is_some_and(|p| live_print(p, rate)) => NOISE_LATENCY,
         EffectKind::Delay => slot.settings.delay().latency_at(rate),

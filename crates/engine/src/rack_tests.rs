@@ -40,6 +40,7 @@ fn settings(kind: EffectKind) -> EffectSettings {
             s.values = vec![-40.0, 1.0, 100.0, 1.0, -24.0, 4.0, 2.0, 80.0, 3.0, -30.0, 2.0, -6.0, 50.0];
             s.bands_on[..4].copy_from_slice(&[true; 4]);
         }
+        EffectKind::DynamicsProcessing => s.values = music_under_voice(),
         EffectKind::Multiband => s.values = fhd(),
         EffectKind::NoiseReduction => s.values = vec![18.0, 60.0],
         EffectKind::Hum => s.values = vec![8.0, 20.0],
@@ -61,6 +62,12 @@ fn settings(kind: EffectKind) -> EffectSettings {
         _ => {}
     }
     s
+}
+
+fn music_under_voice() -> Vec<f32> {
+    let head = [15.0776, 83.893, 0.5, 90.026, 3.0, 0.0, 0.0, 150.0, 20_000.0, 1.0, 1.0, 0.0, 0.0, 0.0, 3.0];
+    let points = [-100.0, -100.0, -25.0, -25.0, 0.0, -25.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    [&head[..], &points].concat()
 }
 
 fn fhd() -> Vec<f32> {
@@ -244,6 +251,16 @@ fn every_live_kind_reports_the_latency_it_builds_with() {
         let effect = build(&slot, RATE, 2, 2, 512).expect("builds");
         assert_eq!(effect.latency(), latency(&slot, RATE), "{:?}", slot.settings.values);
     }
+}
+
+#[test]
+fn a_dynamics_processing_slot_reports_its_look_ahead_plus_its_band_split() {
+    let slot = Slot { id: 1, settings: settings(EffectKind::DynamicsProcessing), bypass: false, print: None, plugin: None, imported: None };
+
+    let effect = build(&slot, RATE, 2, 2, 512).expect("dynamics processing");
+
+    assert_eq!(latency(&slot, RATE), 144 + 72);
+    assert_eq!(effect.latency(), latency(&slot, RATE));
 }
 
 #[test]
@@ -616,6 +633,7 @@ fn processing_toggling_retuning_and_resetting_a_rack_does_not_allocate() {
     rack.slots.push(Slot { id: 2, settings: settings(EffectKind::Amplify), bypass: true, print: None, plugin: None, imported: None });
     rack.slots.push(Slot { id: 3, settings: settings(EffectKind::Multiband), bypass: false, print: None, plugin: None, imported: None });
     rack.slots.push(Slot { id: 4, settings: settings(EffectKind::Mastering), bypass: false, print: None, plugin: None, imported: None });
+    rack.slots.push(Slot { id: 5, settings: settings(EffectKind::DynamicsProcessing), bypass: false, print: None, plugin: None, imported: None });
     let mut live = live(&rack);
     let (mut off, mut on) = (bypassed(&rack, true), bypassed(&rack, false));
     on[2].settings.values[1] = 300.0;
@@ -626,6 +644,8 @@ fn processing_toggling_retuning_and_resetting_a_rack_does_not_allocate() {
     on[3].settings.bands_on[0] = true;
     on[3].settings.choice = 2;
     (off[3].version, on[3].version) = (1, 2);
+    (on[4].settings.values[7], on[4].settings.values[11]) = (1_000.0, 1.0);
+    (off[4].version, on[4].version) = (1, 2);
     let mut block = interleaved(&signal(1, 512), &signal(2, 512));
 
     let before = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
