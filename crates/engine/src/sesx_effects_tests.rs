@@ -268,6 +268,49 @@ fn delay_values_past_audition_scales_are_clamped_and_reported() {
     assert!((value + 10.0).abs() < 1e-3);
 }
 
+pub(crate) const GREAT_HALL: [f32; 13] = [
+    0.070_351_8, 0.199_199, 0.598_451_7, 0.85, 0.7, 1.0, 0.693_125_7, 0.2, 0.5, 0.6, 0.4, 0.251_256_3, 0.0625,
+];
+
+pub(crate) fn reverb_xml(values: &[f32]) -> String {
+    let params: String =
+        values.iter().enumerate().map(|(i, v)| format!(r#"<parameter index="{i}" name="p{i}" parameterValue="{v}"/>"#)).collect();
+    format!(r#"<slot powered="true" slotIndex="0"><component componentID="{STUDIO_REVERB}" name="Studio Reverb" presetName="Great Hall">{params}</component></slot>"#)
+}
+
+#[test]
+fn a_studio_reverb_becomes_ours_at_audition_scales() {
+    let entry = parsed(&reverb_xml(&GREAT_HALL));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.kind, EffectKind::Reverb);
+    let want = [300.0, 4000.0, 60.25, 85.0, 70.0, 100.0, 6992.6, 20.0, 0.5, 60.0, 40.0];
+    assert_eq!(settings.values.len(), want.len());
+    assert!(settings.values.iter().zip(want).all(|(v, w)| (v - w).abs() < 0.05), "{:?}", settings.values);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn a_reverb_value_past_audition_scales_is_clamped_and_reported() {
+    let mut values = GREAT_HALL;
+    values[6] = 1.1;
+    let entry = parsed(&reverb_xml(&values));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.values[6], 10_000.0);
+    let [Unmapped::Clamped { setting: "decay", unit: " ms", value, used: 10_000.0 }] = unmapped else { panic!("{unmapped:?}") };
+    assert!((value - 10_980.0).abs() < 1e-2);
+}
+
+#[test]
+fn a_reverb_missing_a_setting_is_kept() {
+    let entry = parsed(&reverb_xml(&GREAT_HALL[..10]));
+
+    assert!(matches!(entry.effect, SlotImport::Kept { .. }));
+}
+
 #[test]
 fn an_effect_without_an_equivalent_is_kept_whole() {
     let component = r#"<component componentID="aeb0b5ea" name="DeReverb" presetName="(Custom)"><presetChunkData><![CDATA[AiBu]]></presetChunkData></component>"#;
