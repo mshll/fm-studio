@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const EQ_BANDS: usize = 9;
 const EQ_GAIN: usize = EQ_BANDS * 3;
-const OLD_EQ_BANDS: [usize; 5] = [1, 2, 3, 4, 7];
 pub const FADE_SHAPES: [FadeShape; 3] = [FadeShape::Linear, FadeShape::Logarithmic, FadeShape::SCurve];
 const UNMEASURABLE: &str = "select a longer or louder range";
 
@@ -153,7 +152,6 @@ impl<'de> Deserialize<'de> for EffectKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(from = "StoredSettings")]
 pub struct EffectSettings {
     pub kind: EffectKind,
     pub values: Vec<f32>,
@@ -353,30 +351,6 @@ impl EffectSettings {
                 apply_cancellable(session, span, effect.as_mut(), cancel)
             }
         }
-    }
-}
-
-#[derive(Deserialize)]
-struct StoredSettings {
-    kind: EffectKind,
-    values: Vec<f32>,
-    choice: usize,
-    #[serde(default)]
-    bands_on: Vec<bool>,
-}
-
-impl From<StoredSettings> for EffectSettings {
-    fn from(stored: StoredSettings) -> EffectSettings {
-        let on = |i: usize| stored.bands_on.get(i).copied().unwrap_or(true);
-        if stored.kind == EffectKind::Eq && stored.values.len() == OLD_EQ_BANDS.len() * 3 {
-            let mut eq = EffectSettings::of(EffectKind::Eq);
-            for (b, &to) in OLD_EQ_BANDS.iter().enumerate() {
-                eq.values[to * 3..to * 3 + 3].copy_from_slice(&stored.values[b * 3..b * 3 + 3]);
-                eq.bands_on[to] = on(b);
-            }
-            return eq;
-        }
-        EffectSettings { kind: stored.kind, values: stored.values, choice: stored.choice, bands_on: std::array::from_fn(on) }
     }
 }
 
