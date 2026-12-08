@@ -889,3 +889,19 @@ fn a_limiter_setting_past_our_range_is_noted() {
     let notes: Vec<String> = imported.notes.iter().map(ToString::to_string).collect();
     assert_eq!(notes, ["Hard Limiter maximum amplitude on Voice Over set to -30.0 dB: Audition's -40.0 dB is past FM Studio's range"]);
 }
+
+#[test]
+fn a_delay_slot_imports_as_our_delay_without_notes() {
+    use crate::sesx_effects::tests::delay_xml;
+    let dir = Dir::new("delay");
+    let mut voice = T::new(10001, "Voice Over");
+    voice.effects = rack(true, &[&delay_xml([1.0, 0.0, 0.641, 0.705_1, 0.0, 0.506, 0.0, 0.0625])]);
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![voice], vec![]).xml())).unwrap();
+
+    assert!(imported.notes.is_empty(), "{:?}", imported.notes);
+    let slot = &imported.session.rack(RackTarget::Track(0)).unwrap().slots[0];
+    assert_eq!((slot.settings.kind, slot.imported.is_none(), slot.bypass), (crate::EffectKind::Delay, true, false));
+    let want = [500.0, 0.0, 64.1, 205.1, 0.0, 50.6];
+    assert!(slot.settings.values.iter().zip(want).all(|(v, w)| (v - w).abs() < 1e-3), "{:?}", slot.settings.values);
+}

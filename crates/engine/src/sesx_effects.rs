@@ -1,4 +1,4 @@
-use crate::{EQ_BANDS, EffectKind, EffectSettings, ImportedEffect, MAX_SLOPE};
+use crate::{EQ_BANDS, EffectKind, EffectSettings, ImportedEffect, MAX_DELAY_MS, MAX_SLOPE};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use roxmltree::Node;
@@ -29,7 +29,15 @@ const COMPRESSOR_CONTROLS: [Control; 5] = [
 ];
 const Q_RANGE: (f32, f32) = (0.1, 100.0);
 const PEAK_Q_SETTINGS: [&str; 5] = ["band 1 Q", "band 2 Q", "band 3 Q", "band 4 Q", "band 5 Q"];
-const DELAY_MS: f32 = 1000.0;
+const DELAY_MS: f32 = 2.0 * MAX_DELAY_MS;
+const DELAY_CONTROLS: [Control; 6] = [
+    Control { name: "left delay time", unit: " ms", min: -MAX_DELAY_MS, max: MAX_DELAY_MS },
+    Control { name: "left invert", unit: "", min: 0.0, max: 1.0 },
+    Control { name: "left mix", unit: "%", min: 0.0, max: 100.0 },
+    Control { name: "right delay time", unit: " ms", min: -MAX_DELAY_MS, max: MAX_DELAY_MS },
+    Control { name: "right invert", unit: "", min: 0.0, max: 1.0 },
+    Control { name: "right mix", unit: "%", min: 0.0, max: 100.0 },
+];
 
 struct Control {
     name: &'static str,
@@ -66,6 +74,7 @@ pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
         }
         DYNAMICS => dynamics(component),
         HARD_LIMITER => hard_limiter(component),
+        DELAY => delay(component),
         _ => None,
     };
     let effect = mapped.unwrap_or_else(|| SlotImport::Kept {
@@ -76,7 +85,6 @@ pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
         },
         decoded: match id {
             DYNAMICS => dynamics_sections(component).map(|s| described(&s)),
-            DELAY => delay(component),
             _ => None,
         },
     });
@@ -234,14 +242,14 @@ fn described(sections: &[Section]) -> String {
     if parts.is_empty() { "every section off".into() } else { parts.join("; ") }
 }
 
-fn delay(component: Node) -> Option<String> {
-    let side = |name: &str, base: usize| -> Option<String> {
+fn delay(component: Node) -> Option<SlotImport> {
+    let side = |base: usize| -> Option<[f32; 3]> {
         let ms = (param(component, base)? - 0.5) * DELAY_MS;
-        let mix = param(component, base + 2)?.clamp(0.0, 1.0) * 100.0;
-        let inverted = if param(component, base + 1)? >= 0.5 { ", inverted" } else { "" };
-        Some(format!("{name} {ms:.1} ms, mix {mix:.1}%{inverted}"))
+        let invert = f32::from(u8::from(param(component, base + 1)? >= 0.5));
+        Some([ms, invert, param(component, base + 2)? * 100.0])
     };
-    Some(format!("{}; {}", side("left", 0)?, side("right", 3)?))
+    let values: Vec<f32> = side(0)?.into_iter().chain(side(3)?).collect();
+    Some(fitted(EffectKind::Delay, &values, &DELAY_CONTROLS, Vec::new()))
 }
 
 fn hard_limiter(component: Node) -> Option<SlotImport> {
