@@ -1010,3 +1010,19 @@ fn a_powered_off_dynamics_processing_slot_imports_as_ours_bypassed_without_notes
     assert_eq!((slot.settings.kind, slot.imported.is_none(), slot.bypass), (crate::EffectKind::DynamicsProcessing, true, true));
     assert!(slot.settings.values.iter().zip(MUSIC_UNDER_VOICE_SETTINGS).all(|(v, w)| (v - w).abs() < 1e-2), "{:?}", slot.settings.values);
 }
+
+#[test]
+fn a_dereverb_slot_imports_as_our_dereverb_without_notes() {
+    use crate::sesx_effects::tests::{DADS_DEREVERB, dereverb_xml};
+    let dir = Dir::new("dereverb");
+    let mut voice = T::new(10001, "Voice Over");
+    voice.effects = rack(true, &[&dereverb_xml(DADS_DEREVERB)]);
+    let s = S::new(vec![voice], vec![]);
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    assert!(imported.notes.is_empty(), "{:?}", imported.notes);
+    let slot = &imported.session.rack(RackTarget::Track(0)).unwrap().slots[0];
+    assert_eq!((slot.settings.kind, slot.imported.is_none(), slot.bypass), (crate::EffectKind::DeReverb, true, false));
+    assert!((slot.settings.values[0] - 15.41).abs() < 1e-4 && slot.settings.choice == 1, "{:?}", slot.settings);
+}

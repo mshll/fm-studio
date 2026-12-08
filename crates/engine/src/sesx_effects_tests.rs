@@ -384,12 +384,12 @@ fn a_dynamics_processing_reports_envelope_only() {
 
 #[test]
 fn an_effect_without_an_equivalent_is_kept_whole() {
-    let component = r#"<component componentID="aeb0b5ea" name="DeReverb" presetName="(Custom)"><presetChunkData><![CDATA[AiBu]]></presetChunkData></component>"#;
+    let component = r#"<component componentID="b1c2d3e4" name="Pitch Shifter" presetName="(Custom)"><presetChunkData><![CDATA[AiBu]]></presetChunkData></component>"#;
     let xml = format!(r#"<slot powered="false" slotIndex="0">{component}</slot>"#);
 
     let entry = parsed(&xml);
 
-    let kept = ImportedEffect { name: "DeReverb".into(), preset: "(Custom)".into(), component: component.into() };
+    let kept = ImportedEffect { name: "Pitch Shifter".into(), preset: "(Custom)".into(), component: component.into() };
     assert_eq!(entry, RackEntry { effect: SlotImport::Kept { effect: kept, decoded: None }, on: false });
 }
 
@@ -859,6 +859,86 @@ fn a_malformed_mastering_chunk_is_kept() {
     let cases = [("long", long), ("short", good[..78].to_vec()), ("header", foreign), ("count", count), ("nan", nan), ("mode", invalid_mode)];
     for (case, bytes) in cases {
         let entry = parsed(&mastering_slot(&bytes));
+        assert!(matches!(entry.effect, SlotImport::Kept { decoded: None, .. }), "{case}");
+    }
+}
+
+pub(crate) const DADS_DEREVERB: [f32; 7] = [0.1541, 0.244, 0.0, 0.5, 0.0, 0.0, 4_998_095.0];
+const DEREVERB_BLOB: usize = 300;
+
+fn dereverb_chunk(fields: &[f32], count: u32, blob: usize) -> Vec<u8> {
+    let mut bytes = vec![0x02, 0x20];
+    bytes.extend(b"nafetS");
+    bytes.extend(count.to_le_bytes());
+    fields.iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+    bytes.extend((0..blob).map(|i| i as u8));
+    bytes
+}
+
+fn dereverb_slot(bytes: &[u8]) -> String {
+    format!(
+        r#"<slot powered="true" slotIndex="0"><component componentID="{DEREVERB}" name="DeReverb" presetName="(Custom)"><presetChunkData><![CDATA[{}]]></presetChunkData></component></slot>"#,
+        STANDARD.encode(bytes)
+    )
+}
+
+pub(crate) fn dereverb_xml(fields: [f32; 7]) -> String {
+    dereverb_slot(&dereverb_chunk(&fields, 7, DEREVERB_BLOB))
+}
+
+#[test]
+fn dads_dereverb_becomes_ours_with_no_notes() {
+    let entry = parsed(&dereverb_xml(DADS_DEREVERB));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.kind, EffectKind::DeReverb);
+    assert!(settings.values.iter().zip([15.41, 0.0, 0.0]).all(|(v, w)| (v - w).abs() < 1e-4), "{:?}", settings.values);
+    assert_eq!(settings.choice, 1);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn each_stored_dereverb_focus_maps_onto_the_focus_it_sounds_like() {
+    use crate::DeReverbFocus::{High, InverseMid, Low, Mid, None};
+    for (stored, focus) in [(0.0, None), (0.25, High), (0.5, Low), (0.75, InverseMid), (1.0, Mid)] {
+        let mut fields = DADS_DEREVERB;
+        fields[3] = stored;
+
+        let entry = parsed(&dereverb_xml(fields));
+
+        assert_eq!(mapped(&entry).0.choice, focus as usize, "{stored}");
+    }
+}
+
+#[test]
+fn dereverb_values_past_audition_ranges_are_clamped_and_reported() {
+    let mut fields = DADS_DEREVERB;
+    fields[0] = 1.25;
+    fields[3] = 1.3;
+
+    let entry = parsed(&dereverb_xml(fields));
+
+    let (settings, unmapped) = mapped(&entry);
+    assert_eq!((settings.values[0], settings.choice), (100.0, crate::DeReverbFocus::Mid as usize));
+    let clamped = |setting, unit, value, used| Unmapped::Clamped { setting, unit, value, used };
+    assert_eq!(unmapped, [clamped("DeReverb amount", "%", 125.0, 100.0), clamped("DeReverb processing focus", "", 1.3, 1.0)]);
+}
+
+#[test]
+fn a_malformed_dereverb_chunk_is_kept() {
+    let mut foreign = dereverb_chunk(&DADS_DEREVERB, 7, DEREVERB_BLOB);
+    foreign[2..8].copy_from_slice(b"other!");
+    let mut not_finite = DADS_DEREVERB;
+    not_finite[3] = f32::INFINITY;
+    let cases = [
+        ("header", foreign),
+        ("count", dereverb_chunk(&DADS_DEREVERB[..6], 6, DEREVERB_BLOB)),
+        ("truncated", dereverb_chunk(&DADS_DEREVERB[..6], 7, 0)),
+        ("not finite", dereverb_chunk(&not_finite, 7, DEREVERB_BLOB)),
+    ];
+    for (case, bytes) in cases {
+        let entry = parsed(&dereverb_slot(&bytes));
         assert!(matches!(entry.effect, SlotImport::Kept { decoded: None, .. }), "{case}");
     }
 }

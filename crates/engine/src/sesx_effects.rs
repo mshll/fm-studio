@@ -1,4 +1,4 @@
-use crate::{CURVE_MAX_DB, CURVE_MIN_DB, EQ_BANDS, EffectKind, ExciterMode, EffectSettings, ImportedEffect, MAX_DELAY_MS, MAX_POINTS, MAX_SLOPE, MIN_POINTS};
+use crate::{CURVE_MAX_DB, CURVE_MIN_DB, DEREVERB_AMOUNT, DeReverbFocus, EQ_BANDS, EffectKind, ExciterMode, EffectSettings, ImportedEffect, MAX_DELAY_MS, MAX_POINTS, MAX_SLOPE, MIN_POINTS};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use roxmltree::Node;
@@ -13,6 +13,7 @@ const DEESSER: &str = "ffbe710f-cd69-4139-ad26-65603616d9d4";
 const STUDIO_REVERB: &str = "7ea99d31-ca8f-454f-acd7-81a258efb336";
 const MASTERING: &str = "094e8ed0-1fcc-4bec-ac4a-b358c4ce1f27";
 const DYNAMICS_PROCESSING: &str = "f76dad9c-77da-477a-9939-eefefc5c23bd";
+const DEREVERB: &str = "aeb0b5ea-5024-4f02-8097-81f8fd7aba92";
 const BAND_GAIN_DB: f32 = 96.0;
 const MASTER_GAIN_DB: (f32, f32) = (-96.0, 48.0);
 const Q_SCALE: f32 = 10_000.0;
@@ -128,6 +129,14 @@ const DEESSER_CONTROLS: [Control; 3] = [
     Control { name: "DeEsser bandwidth", unit: " Hz", min: 100.0, max: 7_500.0 },
 ];
 
+const DEREVERB_FIELDS: u32 = 7;
+const DEREVERB_FOCUS: [DeReverbFocus; 5] =
+    [DeReverbFocus::None, DeReverbFocus::High, DeReverbFocus::Low, DeReverbFocus::InverseMid, DeReverbFocus::Mid];
+const DEREVERB_CONTROLS: [Control; 2] = [
+    Control { name: "DeReverb amount", unit: "%", min: DEREVERB_AMOUNT.0, max: DEREVERB_AMOUNT.1 },
+    Control { name: "DeReverb processing focus", unit: "", min: 0.0, max: 1.0 },
+];
+
 const MASTERING_FIELDS: u32 = 18;
 const MASTERING_LEN: usize = 79;
 const MASTERING_CONTROLS: [Control; 14] = [
@@ -188,6 +197,7 @@ pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
         STUDIO_REVERB => reverb(component),
         MASTERING => mastering(component),
         DYNAMICS_PROCESSING => dynamics_processing(component, rate),
+        DEREVERB => dereverb(component),
         _ => None,
     };
     let effect = mapped.unwrap_or_else(|| SlotImport::Kept {
@@ -399,6 +409,20 @@ fn deesser(component: Node) -> Option<SlotImport> {
     settings.values = within(&[threshold, center, bandwidth], &DEESSER_CONTROLS, &mut unmapped);
     settings.values.push(f32::from(u8::from(only >= 0.5)));
     settings.choice = usize::from(mode >= 0.5);
+    Some(SlotImport::Mapped { settings, unmapped })
+}
+
+fn dereverb(component: Node) -> Option<SlotImport> {
+    let bytes = STANDARD.decode(child_text(component, "presetChunkData")?.trim()).ok()?;
+    let mut chunk = Chunk { bytes: &bytes, at: 0 };
+    (chunk.take::<8>()?[2..] == *b"nafetS").then_some(())?;
+    (chunk.take().map(u32::from_le_bytes)? == DEREVERB_FIELDS).then_some(())?;
+    let fields = (0..DEREVERB_FIELDS).map(|_| chunk.float()).collect::<Option<Vec<f32>>>()?;
+    let mut unmapped = Vec::new();
+    let [amount, focus] = within(&[fields[0] * 100.0, fields[3]], &DEREVERB_CONTROLS, &mut unmapped)[..] else { return None };
+    let mut settings = EffectSettings::of(EffectKind::DeReverb);
+    settings.values[0] = amount;
+    settings.choice = DEREVERB_FOCUS[(focus * 4.0).round() as usize] as usize;
     Some(SlotImport::Mapped { settings, unmapped })
 }
 
