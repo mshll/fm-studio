@@ -99,7 +99,7 @@ impl DynamicsProcessingParams {
 
     pub fn from_values(v: impl Fn(usize) -> f32) -> DynamicsProcessingParams {
         let flag = |i| v(i) >= 0.5;
-        DynamicsProcessingParams {
+        let mut p = DynamicsProcessingParams {
             detector_attack_ms: v(0),
             detector_release_ms: v(1),
             gain_attack_ms: v(2),
@@ -116,7 +116,9 @@ impl DynamicsProcessingParams {
             makeup_db: v(13),
             count: (v(POINT_COUNT).round().max(0.0) as usize).clamp(MIN_POINTS, MAX_POINTS),
             points: std::array::from_fn(|k| (v(FIRST_POINT + 2 * k), v(FIRST_POINT + 2 * k + 1))),
-        }
+        };
+        p.points[..p.count].sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        p
     }
 
     pub fn curve_points(&self) -> &[(f32, f32)] {
@@ -288,8 +290,9 @@ impl DynamicsProcessing {
         self.gain_attack = coefficient(p.detector_attack_ms / GAIN_ATTACK_SCALE, rate);
         self.gain_release = coefficient(p.detector_release_ms / GAIN_RELEASE_SCALE, rate);
         self.lookahead = lookahead_frames(p.lookahead_ms, rate).min(self.lines.first().map_or(1, Vec::len) - 1);
-        let (low, high) = (p.low_cut_hz > LOWEST_CUT_HZ, p.high_cut_hz < rate as f32 / 2.0);
-        self.split = if p.low_cut_hz >= p.high_cut_hz {
+        let nyquist = rate as f32 / 2.0;
+        let (low, high) = (p.low_cut_hz > LOWEST_CUT_HZ, p.high_cut_hz < nyquist);
+        self.split = if p.low_cut_hz >= p.high_cut_hz.min(nyquist) {
             Split::Silent
         } else if low || high {
             Split::Band

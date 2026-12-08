@@ -354,6 +354,17 @@ fn dynamics_processing_cutoffs_scale_to_the_session_rate() {
 }
 
 #[test]
+fn dynamics_processing_points_out_of_order_are_put_in_input_order() {
+    let mut values = MUSIC_UNDER_VOICE;
+    values[19..23].copy_from_slice(&[1.0, 0.75, 0.75, 0.75]);
+    let entry = parsed(&dynamics_processing_xml(&values, true));
+
+    let (settings, _) = mapped(&entry);
+
+    assert_eq!(settings.values[15..21], MUSIC_UNDER_VOICE_SETTINGS[15..21]);
+}
+
+#[test]
 fn a_dynamics_processing_missing_a_used_setting_is_kept() {
     let mut xml = dynamics_processing_xml(&MUSIC_UNDER_VOICE, true);
     xml = xml.replace(r#"<parameter index="21" name="p21" parameterValue="1"/>"#, "");

@@ -476,3 +476,22 @@ fn values_round_trip_through_the_params() {
 
     assert_eq!(DynamicsProcessingParams::from_values(|i| p.values()[i]), p);
 }
+
+#[test]
+fn a_low_cut_at_or_above_nyquist_leaves_no_band() {
+    let mut effect = DynamicsProcessing::new(dads(|p| p.low_cut_hz = 20_000.0));
+
+    effect.prepare(32_000, 1, 0, BLOCK);
+
+    assert!(effect.split == Split::Silent);
+}
+
+#[test]
+fn points_out_of_input_order_are_sorted() {
+    let mut values = dad().values().to_vec();
+    values[FIRST_POINT + 2..FIRST_POINT + 6].copy_from_slice(&[0.0, -25.0, -25.0, -25.0]);
+
+    let p = DynamicsProcessingParams::from_values(|i| values[i]);
+
+    assert_eq!(p.curve_points(), dad().curve_points());
+}

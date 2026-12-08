@@ -449,14 +449,14 @@ fn dynamics_processing(component: Node, rate: u32) -> Option<SlotImport> {
     values.extend(within(&[p(31)? * 100.0], &[MAKE_UP_CONTROL], &mut unmapped));
     let count = (p(10)? * MAX_POINTS as f32).round().clamp(MIN_POINTS as f32, MAX_POINTS as f32);
     values.push(count);
-    for k in 0..MAX_POINTS {
-        if k < count as usize {
-            let point = [17 + 2 * k, 18 + 2 * k].map(|i| p(i).map(|v| (v - 1.0) * 100.0));
-            values.extend(within(&[point[0]?, point[1]?], &CURVE_POINT_CONTROLS, &mut unmapped));
-        } else {
-            values.extend([0.0; 2]);
-        }
+    let mut points = Vec::with_capacity(MAX_POINTS);
+    for k in 0..count as usize {
+        let point = [17 + 2 * k, 18 + 2 * k].map(|i| p(i).map(|v| (v - 1.0) * 100.0));
+        points.push(within(&[point[0]?, point[1]?], &CURVE_POINT_CONTROLS, &mut unmapped));
     }
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    points.resize(MAX_POINTS, vec![0.0; 2]);
+    values.extend(points.concat());
     let mut settings = EffectSettings::of(EffectKind::DynamicsProcessing);
     settings.values = values;
     Some(SlotImport::Mapped { settings, unmapped })
