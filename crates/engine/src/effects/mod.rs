@@ -2,6 +2,7 @@ mod biquad;
 mod deesser;
 mod delay;
 mod dynamics;
+mod dynamics_processing;
 mod dynamics_sections;
 mod eq;
 mod fade;
@@ -21,6 +22,11 @@ pub use biquad::Biquad;
 pub use deesser::{DeEssMode, DeEsser};
 pub use delay::{Delay, MAX_DELAY_MS, Tap};
 pub use dynamics::{Compressor, Limiter};
+pub use dynamics_processing::{
+    CURVE_MAX_DB, CURVE_MIN_DB, Curve, DYNAMICS_PROCESSING_VALUES, DynamicsProcessing, DynamicsProcessingParams, FIRST_POINT, MAX_POINTS, MIN_POINTS,
+    POINT_COUNT,
+};
+pub(crate) use dynamics_processing::dynamics_processing_latency;
 pub use dynamics_sections::{CompressorSection, Dynamics, ExpanderSection, GateSection, LimiterSection};
 pub(crate) use dynamics_sections::{compressor_latency, dynamics_latency};
 pub(crate) use dynamics::{MAX_LOOKAHEAD_MS, lookahead_frames};

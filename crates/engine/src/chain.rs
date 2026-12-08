@@ -1,6 +1,6 @@
 use crate::effects::{dc_offset_cancellable, normalize_cancellable};
 use crate::{
-    Amplify, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, Delay, Dynamics, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
+    Amplify, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, Delay, Dynamics, DynamicsProcessing, DynamicsProcessingParams, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
     ExciterMode, GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Mastering, MasteringBand, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction,
     NormalizeTarget, Reverb, ReverbParams, Session, Span, Tap,
     apply_cancellable, reverse_cancellable,
@@ -24,6 +24,7 @@ pub enum EffectKind {
     Compressor,
     Limiter,
     Dynamics,
+    DynamicsProcessing,
     Multiband,
     DeEsser,
     CapturePrint,
@@ -42,7 +43,7 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 22] = [
+    pub const ALL: [EffectKind; 23] = [
         EffectKind::Amplify,
         EffectKind::Normalize,
         EffectKind::FadeIn,
@@ -50,6 +51,7 @@ impl EffectKind {
         EffectKind::Compressor,
         EffectKind::Limiter,
         EffectKind::Dynamics,
+        EffectKind::DynamicsProcessing,
         EffectKind::Multiband,
         EffectKind::DeEsser,
         EffectKind::CapturePrint,
@@ -76,6 +78,7 @@ impl EffectKind {
             EffectKind::Compressor => "compressor",
             EffectKind::Limiter => "limiter",
             EffectKind::Dynamics => "dynamics",
+            EffectKind::DynamicsProcessing => "dynamics-processing",
             EffectKind::Multiband => "multiband",
             EffectKind::DeEsser => "deesser",
             EffectKind::CapturePrint => "capture-print",
@@ -107,6 +110,7 @@ impl EffectKind {
             EffectKind::Compressor => "Single-band Compressor",
             EffectKind::Limiter => "Hard Limiter",
             EffectKind::Dynamics => "Dynamics",
+            EffectKind::DynamicsProcessing => "Dynamics Processing",
             EffectKind::Multiband => "Multiband Compressor",
             EffectKind::DeEsser => "DeEsser",
             EffectKind::CapturePrint => "Capture Noise Print",
@@ -145,6 +149,7 @@ impl EffectKind {
                 | EffectKind::Compressor
                 | EffectKind::Limiter
                 | EffectKind::Dynamics
+                | EffectKind::DynamicsProcessing
                 | EffectKind::Multiband
                 | EffectKind::DeEsser
                 | EffectKind::NoiseReduction
@@ -237,6 +242,7 @@ impl EffectSettings {
                 let rest = [m.reverb, m.exciter, m.widener, m.maximizer, m.output_db];
                 (m.exciter_mode as usize, bands.chain(rest).collect())
             }
+            EffectKind::DynamicsProcessing => (0, DynamicsProcessingParams::default().values().to_vec()),
             _ => (0, Vec::new()),
         };
         let bands_on = match kind {
@@ -344,6 +350,10 @@ impl EffectSettings {
         Reverb::new(ReverbParams::from_values(|i| self.value(i)))
     }
 
+    pub(crate) fn dynamics_processing(&self) -> DynamicsProcessing {
+        DynamicsProcessing::new(DynamicsProcessingParams::from_values(|i| self.value(i)))
+    }
+
     pub(crate) fn dynamics(&self) -> Dynamics {
         let (v, on) = (|i| self.value(i), |i: usize| self.bands_on[i]);
         Dynamics::new(
@@ -402,6 +412,7 @@ impl EffectSettings {
             EffectKind::Compressor => Box::new(self.compressor()),
             EffectKind::Limiter => Box::new(self.limiter()),
             EffectKind::Dynamics => Box::new(self.dynamics()),
+            EffectKind::DynamicsProcessing => Box::new(self.dynamics_processing()),
             EffectKind::Multiband => Box::new(self.multiband()),
             EffectKind::DeEsser => Box::new(self.deesser()),
             EffectKind::NoiseReduction => Box::new(self.noise(print?)),
