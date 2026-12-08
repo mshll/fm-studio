@@ -7,9 +7,10 @@ use rune::{PopupItem, PopupMenu, TextEdit};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-pub const GROUPS: [(&str, &[Kind]); 4] = [
+pub const GROUPS: [(&str, &[Kind]); 5] = [
     ("Amplitude and Compression", &[Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::FadeOut, Kind::Compressor, Kind::Limiter]),
     ("Noise Reduction / Restoration", &[Kind::CapturePrint, Kind::NoiseReduction, Kind::Hum, Kind::Dc]),
+    ("Delay and Echo", &[Kind::Delay]),
     ("Filter and EQ", &[Kind::Eq]),
     ("Special", &[Kind::Invert, Kind::Reverse, Kind::Silence]),
 ];
@@ -242,6 +243,13 @@ impl Dialog {
                     d.params.push(Param::new("Q", "", (0.1, 100.0, 0.1), 2, 0.0).log());
                 }
                 d.params.push(Param::new("Master gain", "dB", (-96.0, 48.0, 0.1), 1, 0.0));
+            }
+            Kind::Delay => {
+                for _ in 0..2 {
+                    d.params.push(Param::new("Delay Time", "ms", (-500.0, 500.0, 1.0), 1, 0.0));
+                    d.params.push(Param::new("Invert", "", (0.0, 1.0, 1.0), 0, 0.0));
+                    d.params.push(Param::new("Mix", "%", (0.0, 100.0, 1.0), 1, 0.0));
+                }
             }
             _ => {}
         }

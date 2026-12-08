@@ -34,7 +34,7 @@ fn keys(rt: &Runtime<State>) -> Vec<String> {
 
 #[test]
 fn every_built_in_effect_opens_in_the_effect_frame() {
-    for kind in [Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::Compressor, Kind::Limiter, Kind::NoiseReduction, Kind::Hum, Kind::Eq] {
+    for kind in [Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::Compressor, Kind::Limiter, Kind::NoiseReduction, Kind::Hum, Kind::Eq, Kind::Delay] {
         let rt = runtime(Dialog::new(kind));
         assert!(keys(&rt).contains(&"effect-presets".to_string()), "{kind:?}");
     }
@@ -145,4 +145,15 @@ fn the_slider_shows_tick_labels_with_a_true_minus() {
     let rt = runtime(Dialog::configure(&Values::of(Kind::Limiter), Configure::Add));
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(texts.iter().any(|t| t == "\u{2212}20"), "{texts:?}");
+}
+
+#[test]
+fn the_delay_window_flips_each_channel_invert_on_its_own() {
+    let mut rt = runtime(Dialog::new(Kind::Delay));
+    let (x, y) = rt.find("delay-invert-3").expect("right invert");
+
+    click(&mut rt, x, y);
+
+    let values = rt.state.dialog.as_ref().map(Dialog::values).expect("dialog");
+    assert_eq!((values.values[1], values.values[4]), (0.0, 1.0));
 }

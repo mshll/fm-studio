@@ -5,6 +5,7 @@ mod app;
 #[cfg(windows)]
 mod assoc;
 mod crash;
+mod delay_window;
 mod dialog;
 mod dialog_view;
 mod effect_presets;
