@@ -29,7 +29,7 @@ const COMPRESSOR_CONTROLS: [Control; 5] = [
 ];
 const Q_RANGE: (f32, f32) = (0.1, 100.0);
 const PEAK_Q_SETTINGS: [&str; 5] = ["band 1 Q", "band 2 Q", "band 3 Q", "band 4 Q", "band 5 Q"];
-const DELAY_MS: f32 = 2.0 * MAX_DELAY_MS;
+const DELAY_MS: f32 = 1000.0;
 const DELAY_CONTROLS: [Control; 6] = [
     Control { name: "left delay time", unit: " ms", min: -MAX_DELAY_MS, max: MAX_DELAY_MS },
     Control { name: "left invert", unit: "", min: 0.0, max: 1.0 },
