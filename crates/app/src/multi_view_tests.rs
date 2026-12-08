@@ -485,3 +485,66 @@ fn bus_and_master_racks_reorder_by_drag() {
         assert_eq!(order(&rt, target), before, "{target:?}");
     }
 }
+
+#[test]
+fn a_dropped_rack_slot_plays_in_its_new_order_at_once() {
+    const BLOCK: usize = 512;
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let (player, mut pull) = fm_studio_engine::Player::manual(48_000, 2);
+    rt.state.player = Some(player);
+    multi::sync_player(&mut rt.state);
+    let original = Session::clone(rt.state.multi.session().unwrap());
+    rt.state.player.as_mut().expect("player").play(0);
+    let mut out = vec![0.0; BLOCK * 2];
+    while !pull.ready() {
+        std::thread::yield_now();
+    }
+    pull.fill(&mut out);
+
+    drag_row(&mut rt, "rack-slot-0", 45.0, 2.0);
+    let at = rt.state.player.as_ref().expect("player").position();
+    while !pull.ready() {
+        std::thread::yield_now();
+    }
+    pull.fill(&mut out);
+
+    let block = |session: &Session| {
+        let mut want = vec![0.0; BLOCK * 2];
+        fm_studio_engine::Renderer::new(session, at, 2).expect("renders").render(&mut want);
+        want
+    };
+    assert_eq!(out, block(rt.state.multi.session().unwrap()));
+    assert_ne!(out, block(&original));
+    rt.state.stop();
+}
+
+#[test]
+fn a_drag_that_stays_on_its_own_row_moves_nothing() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+
+    let (x, y) = hold_and_drag(&mut rt, "rack-slot-1", 10.0, 2.0);
+    assert!(!has(&rt, "rack-insert"));
+    rt.pointer_up(x, y);
+    rt.frame(3.0);
+
+    assert_eq!(order(&rt, target), before);
+    assert!(!rt.state.multi.can_undo());
+}
+
+#[test]
+fn move_up_in_a_slot_menu_moves_it_one_place_in_one_undo_step() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+
+    right_click(&mut rt, "rack-slot-2", 2.0);
+    rt.resolve_popup(Some("up")).unwrap();
+    rt.frame(3.0);
+
+    assert_eq!(order(&rt, target), [before[0], before[2], before[1]]);
+    rt.state.multi.undo();
+    assert_eq!(order(&rt, target), before);
+}
