@@ -1,5 +1,6 @@
 use super::*;
 use crate::{AudioData, Clip, Fade, FadeShape, Peaks, Track};
+use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
 fn source(samples: Vec<f32>) -> Arc<Peaks> {
@@ -446,35 +447,65 @@ fn a_pre_fader_send_ignores_the_track_fader_and_pan() {
 }
 
 #[test]
-fn a_post_fader_send_follows_the_track_fader_but_not_its_pan() {
+fn a_post_fader_send_follows_the_track_fader_and_pan() {
     let mut track = flat(0.5);
     track.gain = 0.5;
     track.pan = -1.0;
     track.sends.push(send(0.5, false));
 
-    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 1), vec![0.25 + 0.125, 0.125]);
+    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 1), vec![0.25 + 0.125, 0.0]);
 }
 
 #[test]
-fn a_muted_track_keeps_feeding_its_pre_fader_send() {
+fn a_muted_track_feeds_no_send() {
     let mut track = flat(0.5);
     track.mute = true;
     track.sends.push(send(1.0, true));
 
-    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 2), vec![0.5; 4]);
+    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 2), vec![0.0; 4]);
+}
+
+fn audition(session: Session) -> Session {
+    Session { pan_law: PanLaw::ConstantPower, ..session }
+}
+
+fn close(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
 }
 
 #[test]
-fn a_muted_track_feeds_no_post_fader_send() {
+fn under_the_constant_power_law_a_post_fader_send_follows_the_track_fader_but_not_its_pan() {
+    let mut track = flat(0.5);
+    track.gain = 0.5;
+    track.pan = -1.0;
+    track.sends.push(send(0.5, false));
+    let send = 0.125 * FRAC_1_SQRT_2;
+
+    let out = mixed(&audition(routed(track, crate::Bus::new("Bus"))), 1);
+    assert!(close(&out, &[0.25 + send, send]), "{out:?}");
+}
+
+#[test]
+fn under_the_constant_power_law_a_muted_track_keeps_feeding_its_pre_fader_send() {
+    let mut track = flat(0.5);
+    track.mute = true;
+    track.sends.push(send(1.0, true));
+
+    let out = mixed(&audition(routed(track, crate::Bus::new("Bus"))), 2);
+    assert!(close(&out, &[FRAC_1_SQRT_2; 4]), "{out:?}");
+}
+
+#[test]
+fn under_the_constant_power_law_a_muted_track_feeds_no_post_fader_send() {
     let mut track = flat(0.5);
     track.mute = true;
     track.sends.push(send(1.0, false));
 
-    assert_eq!(mixed(&routed(track, crate::Bus::new("Bus")), 2), vec![0.0; 4]);
+    assert_eq!(mixed(&audition(routed(track, crate::Bus::new("Bus"))), 2), vec![0.0; 4]);
 }
 
 #[test]
-fn a_track_silenced_by_another_solo_keeps_only_its_pre_fader_send() {
+fn under_the_constant_power_law_a_track_silenced_by_another_solo_keeps_only_its_pre_fader_send() {
     let mut music = flat(0.5);
     music.sends.push(send(1.0, true));
     music.sends.push(crate::BusSend { bus: 1, ..send(1.0, false) });
@@ -484,7 +515,8 @@ fn a_track_silenced_by_another_solo_keeps_only_its_pre_fader_send() {
     session.buses.push(crate::Bus::new("Post"));
     session.tracks.push(voice);
 
-    assert_eq!(mixed(&session, 1), vec![0.5, 0.5]);
+    let out = mixed(&audition(session), 1);
+    assert!(close(&out, &[FRAC_1_SQRT_2; 2]), "{out:?}");
 }
 
 #[test]
