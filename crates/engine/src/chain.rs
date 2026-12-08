@@ -38,7 +38,7 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-    pub const ALL: [EffectKind; 17] = [
+    pub const ALL: [EffectKind; 18] = [
         EffectKind::Amplify,
         EffectKind::Normalize,
         EffectKind::FadeIn,

@@ -20,12 +20,20 @@ const LIMITER_CONTROLS: [Control; 4] = [
     Control { name: "look-ahead", unit: " ms", min: 0.0, max: 20.0 },
     Control { name: "release", unit: " ms", min: 1.0, max: 1000.0 },
 ];
-const COMPRESSOR_CONTROLS: [Control; 5] = [
-    Control { name: "threshold", unit: " dB", min: -60.0, max: 0.0 },
-    Control { name: "ratio", unit: ":1", min: 1.0, max: 30.0 },
-    Control { name: "attack", unit: " ms", min: 0.1, max: 500.0 },
-    Control { name: "release", unit: " ms", min: 1.0, max: 5000.0 },
-    Control { name: "output gain", unit: " dB", min: -24.0, max: 24.0 },
+const DYNAMICS_CONTROLS: [Control; 13] = [
+    Control { name: "AutoGate threshold", unit: " dB", min: -60.0, max: 0.0 },
+    Control { name: "AutoGate attack", unit: " ms", min: 0.1, max: 10.0 },
+    Control { name: "AutoGate release", unit: " ms", min: 50.0, max: 500.0 },
+    Control { name: "AutoGate hold", unit: " ms", min: 0.1, max: 100.0 },
+    Control { name: "compressor threshold", unit: " dB", min: -60.0, max: 0.0 },
+    Control { name: "compressor ratio", unit: ":1", min: 1.0, max: 8.0 },
+    Control { name: "compressor attack", unit: " ms", min: 0.1, max: 10.0 },
+    Control { name: "compressor release", unit: " ms", min: 10.0, max: 500.0 },
+    Control { name: "make-up", unit: " dB", min: 0.0, max: 24.0 },
+    Control { name: "expander threshold", unit: " dB", min: -60.0, max: 0.0 },
+    Control { name: "expander ratio", unit: ":1", min: 1.0, max: 8.0 },
+    Control { name: "limiter threshold", unit: " dB", min: -60.0, max: 0.0 },
+    Control { name: "limiter release", unit: " ms", min: 10.0, max: 500.0 },
 ];
 const Q_RANGE: (f32, f32) = (0.1, 100.0);
 const PEAK_Q_SETTINGS: [&str; 5] = ["band 1 Q", "band 2 Q", "band 3 Q", "band 4 Q", "band 5 Q"];
@@ -83,10 +91,7 @@ pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
             preset: component.attribute("presetName").unwrap_or_default().to_string(),
             component: component.document().input_text()[component.range()].to_string(),
         },
-        decoded: match id {
-            DYNAMICS => dynamics_sections(component).map(|s| described(&s)),
-            _ => None,
-        },
+        decoded: None,
     });
     RackEntry { effect, on }
 }
@@ -190,12 +195,12 @@ impl Chunk<'_> {
     }
 }
 
-pub(crate) struct Section {
-    pub on: bool,
-    pub values: Vec<f32>,
+struct Section {
+    on: bool,
+    values: Vec<f32>,
 }
 
-pub(crate) fn dynamics_sections(component: Node) -> Option<Vec<Section>> {
+fn dynamics_sections(component: Node) -> Option<Vec<Section>> {
     let data = child_text(component, "presetChunkData")?;
     let bytes = STANDARD.decode(data.trim()).ok()?;
     let mut chunk = Chunk { bytes: &bytes, at: 0 };
@@ -213,33 +218,13 @@ pub(crate) fn dynamics_sections(component: Node) -> Option<Vec<Section>> {
 
 fn dynamics(component: Node) -> Option<SlotImport> {
     let sections = dynamics_sections(component)?;
-    let [gate, compressor, expander, limiter] = &sections[..] else { return None };
-    match (gate.on, compressor.on, expander.on, limiter.on) {
-        (false, true, false, false) => Some(fitted(EffectKind::Compressor, &compressor.values, &COMPRESSOR_CONTROLS, Vec::new())),
-        (false, false, false, true) => {
-            let ours = EffectSettings::of(EffectKind::Limiter).values;
-            let values = [*limiter.values.first()?, 0.0, ours[2], ours[3]];
-            Some(fitted(EffectKind::Limiter, &values, &LIMITER_CONTROLS, vec![Unmapped::Feature("release from Dynamics")]))
-        }
-        _ => None,
+    let values: Vec<f32> = sections.iter().flat_map(|s| s.values.iter().copied()).collect();
+    let mut unmapped = Vec::new();
+    let mut settings = clamped(EffectKind::Dynamics, &values, &DYNAMICS_CONTROLS, &mut unmapped);
+    for (on, section) in settings.bands_on.iter_mut().zip(&sections) {
+        *on = section.on;
     }
-}
-
-fn described(sections: &[Section]) -> String {
-    let parts: Vec<String> = sections
-        .iter()
-        .zip(["AutoGate", "Compressor", "Expander", "Limiter"])
-        .filter(|(s, _)| s.on)
-        .map(|(s, name)| match (name, &s.values[..]) {
-            ("Compressor", [threshold, ratio, attack, release, makeup]) => format!(
-                "{name} threshold {threshold:.1} dB, ratio {ratio:.1}:1, attack {attack:.1} ms, release {release:.1}, make-up {makeup:+.1} dB"
-            ),
-            ("Expander", [threshold, ratio]) => format!("{name} threshold {threshold:.1} dB, ratio {ratio:.1}:1"),
-            (_, [threshold, ..]) => format!("{name} threshold {threshold:.1} dB"),
-            _ => name.to_string(),
-        })
-        .collect();
-    if parts.is_empty() { "every section off".into() } else { parts.join("; ") }
+    Some(SlotImport::Mapped { settings, unmapped })
 }
 
 fn delay(component: Node) -> Option<SlotImport> {
@@ -260,6 +245,11 @@ fn hard_limiter(component: Node) -> Option<SlotImport> {
 }
 
 fn fitted(kind: EffectKind, values: &[f32], controls: &[Control], mut unmapped: Vec<Unmapped>) -> SlotImport {
+    let settings = clamped(kind, values, controls, &mut unmapped);
+    SlotImport::Mapped { settings, unmapped }
+}
+
+fn clamped(kind: EffectKind, values: &[f32], controls: &[Control], unmapped: &mut Vec<Unmapped>) -> EffectSettings {
     let mut settings = EffectSettings::of(kind);
     settings.values = values
         .iter()
@@ -272,7 +262,7 @@ fn fitted(kind: EffectKind, values: &[f32], controls: &[Control], mut unmapped: 
             used
         })
         .collect();
-    SlotImport::Mapped { settings, unmapped }
+    settings
 }
 
 fn child_text<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
