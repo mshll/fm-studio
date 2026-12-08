@@ -10,6 +10,7 @@ const HARD_LIMITER: &str = "57c2006b-d675-40bc-a1aa-f7764ef79959";
 const DELAY: &str = "5e85f068-b39d-4c63-9912-2030f6f0041e";
 const MULTIBAND: &str = "3981e750-c8ae-40a2-889f-41a01c7efa03";
 const DEESSER: &str = "ffbe710f-cd69-4139-ad26-65603616d9d4";
+const STUDIO_REVERB: &str = "7ea99d31-ca8f-454f-acd7-81a258efb336";
 const BAND_GAIN_DB: f32 = 96.0;
 const MASTER_GAIN_DB: (f32, f32) = (-96.0, 48.0);
 const Q_SCALE: f32 = 10_000.0;
@@ -47,6 +48,19 @@ const DELAY_CONTROLS: [Control; 6] = [
     Control { name: "right delay time", unit: " ms", min: -MAX_DELAY_MS, max: MAX_DELAY_MS },
     Control { name: "right invert", unit: "", min: 0.0, max: 1.0 },
     Control { name: "right mix", unit: "%", min: 0.0, max: 100.0 },
+];
+const REVERB_CONTROLS: [Control; 11] = [
+    Control { name: "low frequency cut", unit: " Hz", min: 20.0, max: 4000.0 },
+    Control { name: "high frequency cut", unit: " Hz", min: 20.0, max: 20_000.0 },
+    Control { name: "room size", unit: "", min: 1.0, max: 100.0 },
+    Control { name: "width", unit: "", min: 0.0, max: 100.0 },
+    Control { name: "diffusion", unit: "%", min: 0.0, max: 100.0 },
+    Control { name: "damping", unit: "%", min: 0.0, max: 100.0 },
+    Control { name: "decay", unit: " ms", min: 200.0, max: 10_000.0 },
+    Control { name: "early reflections", unit: "%", min: 0.0, max: 100.0 },
+    Control { name: "early reflections delay", unit: "", min: 0.0, max: 1.0 },
+    Control { name: "dry", unit: "%", min: 0.0, max: 100.0 },
+    Control { name: "wet", unit: "%", min: 0.0, max: 100.0 },
 ];
 
 const MULTIBAND_HEADER: [u8; 8] = [0x02, 0x20, b'n', b'a', b'f', b'e', b't', b'S'];
@@ -134,6 +148,7 @@ pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
         DELAY => delay(component),
         MULTIBAND => multiband(component),
         DEESSER => deesser(component),
+        STUDIO_REVERB => reverb(component),
         _ => None,
     };
     let effect = mapped.unwrap_or_else(|| SlotImport::Kept {
@@ -346,6 +361,11 @@ fn deesser(component: Node) -> Option<SlotImport> {
     settings.values.push(f32::from(u8::from(only >= 0.5)));
     settings.choice = usize::from(mode >= 0.5);
     Some(SlotImport::Mapped { settings, unmapped })
+}
+
+fn reverb(component: Node) -> Option<SlotImport> {
+    let values = REVERB_CONTROLS.iter().enumerate().map(|(i, c)| Some(c.min + param(component, i)? * (c.max - c.min))).collect::<Option<Vec<f32>>>()?;
+    Some(fitted(EffectKind::Reverb, &values, &REVERB_CONTROLS, Vec::new()))
 }
 
 fn hard_limiter(component: Node) -> Option<SlotImport> {

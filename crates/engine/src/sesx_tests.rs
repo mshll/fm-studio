@@ -917,3 +917,19 @@ fn a_multiband_on_the_master_rack_imports_as_our_multiband_without_notes() {
     assert_eq!((slot.settings.kind, slot.imported.is_none(), slot.bypass), (crate::EffectKind::Multiband, true, false));
     assert_eq!(slot.settings.values, FHD_SETTINGS);
 }
+
+#[test]
+fn a_studio_reverb_slot_on_a_bus_imports_as_our_reverb_without_notes() {
+    use crate::sesx_effects::tests::{GREAT_HALL, delay_xml, reverb_xml};
+    let dir = Dir::new("reverb");
+    let mut s = S::new(vec![T::new(10001, "Voice Over")], vec![]);
+    let delay = delay_xml([0.75, 0.0, 0.5, 0.25, 1.0, 0.2, 0.5, 0.0625]).replace(r#"slotIndex="3""#, r#"slotIndex="1""#);
+    s.extra_tracks = bus_xml(10003, "Reverb", 1.0, 10000, "", &rack(true, &[&reverb_xml(&GREAT_HALL), &delay]));
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    assert!(imported.notes.is_empty(), "{:?}", imported.notes);
+    let slots = &imported.session.rack(RackTarget::Bus(0)).unwrap().slots;
+    let kinds: Vec<_> = slots.iter().map(|s| (s.settings.kind, s.imported.is_none(), s.bypass)).collect();
+    assert_eq!(kinds, [(crate::EffectKind::Reverb, true, false), (crate::EffectKind::Delay, true, false)]);
+}
