@@ -45,7 +45,6 @@ pub struct TakeMeta {
     pub tracks: Vec<usize>,
     pub rate: u32,
     pub latency_ms: f64,
-    #[serde(default)]
     pub file: Option<String>,
 }
 
