@@ -4,7 +4,7 @@ use crate::dialog_view::{button, changed};
 use crate::param_control::{DIALOG, control};
 use crate::icons::{self, Glyph};
 use crate::preset_bar::{self, Actions, Bar};
-use crate::{deesser_window, delay_window, dynamics_window, effect_presets, eq_window, multi, multiband_window, reverb_window, sheet, theme};
+use crate::{deesser_window, delay_window, dynamics_window, effect_presets, eq_window, mastering_window, multi, multiband_window, reverb_window, sheet, theme};
 use rune::{El, Tx, canvas, col, el, row, text};
 
 const WIDTH: f32 = 560.0;
@@ -18,6 +18,7 @@ pub fn view(s: &State, d: &Dialog) -> El {
         Kind::Multiband => (multiband_window::WIDTH, multiband_window::body(d)),
         Kind::DeEsser => (WIDTH, deesser_window::body(d)),
         Kind::Reverb => (WIDTH, reverb_window::body(d)),
+        Kind::Mastering => (mastering_window::WIDTH, mastering_window::body(s, d)),
         _ => (WIDTH, params(d)),
     };
     let panel = col()
@@ -158,7 +159,7 @@ fn power(d: &Dialog) -> El {
         .child(canvas(icons::glyph(Glyph::Power, if d.on { theme::WAVE } else { theme::INK_DIM })).w(icons::SIZE).h(icons::SIZE))
 }
 
-fn segmented(options: &'static [&'static str], index: usize) -> El {
+pub(crate) fn segmented(options: &'static [&'static str], index: usize) -> El {
     options.iter().enumerate().fold(
         row().role("radiogroup").h(28.0).padding(2.0).gap(2.0).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
         |r, (i, label)| {
