@@ -26,6 +26,7 @@ pub const SCENES: &[Scene] = &[
     ("eq-rack", eq_rack),
     ("eq-rack-voice", eq_rack_voice),
     ("delay-rack", delay_rack),
+    ("reverb-rack", reverb_rack),
     ("dynamics-rack", dynamics_rack),
     ("multiband-rack", multiband_rack),
     ("deesser-rack", deesser_rack),
@@ -222,6 +223,11 @@ fn eq_rack(s: &mut State) {
 
 fn delay_rack(s: &mut State) {
     open_slot(s, tuned(Kind::Delay, &[(0, 500.0), (2, 64.1), (3, 205.1), (5, 50.6)]));
+}
+
+fn reverb_rack(s: &mut State) {
+    let preset = [(0, 300.0), (1, 4000.0), (2, 60.25), (3, 85.0), (4, 70.0), (5, 100.0), (6, 6992.6), (7, 20.0), (9, 60.0), (10, 40.0)];
+    open_slot(s, tuned(Kind::Reverb, &preset));
 }
 
 fn eq_rack_voice(s: &mut State) {

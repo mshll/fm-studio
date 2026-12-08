@@ -32,6 +32,7 @@ mod preset_bar;
 mod presets;
 mod record;
 mod recovery;
+mod reverb_window;
 mod scenes;
 mod spectral;
 #[cfg(test)]
