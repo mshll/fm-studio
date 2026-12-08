@@ -16,6 +16,7 @@ const MIN_EDGE_HZ: f32 = 20.0;
 const MAX_EDGE: f32 = 0.49;
 const QUIET: f32 = 1e-10;
 const MAX_SAMPLE: f32 = 1e30;
+const MAX_LEVEL: f32 = 4.0;
 const SECTIONS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,22 +61,30 @@ impl Default for DeEsser {
 #[derive(Debug, Clone, Copy)]
 struct Cascade {
     sections: [Biquad; SECTIONS],
-    used: usize,
+    on: [bool; SECTIONS],
 }
 
 impl Default for Cascade {
     fn default() -> Cascade {
-        Cascade { sections: [Biquad::identity(); SECTIONS], used: 0 }
+        Cascade { sections: [Biquad::identity(); SECTIONS], on: [false; SECTIONS] }
     }
 }
 
 impl Cascade {
+    fn active(&self) -> impl Iterator<Item = &Biquad> {
+        self.sections.iter().zip(self.on).filter_map(|(s, on)| on.then_some(s))
+    }
+
+    fn active_mut(&mut self) -> impl Iterator<Item = &mut Biquad> {
+        self.sections.iter_mut().zip(self.on).filter_map(|(s, on)| on.then_some(s))
+    }
+
     fn process(&mut self, x: f32) -> f32 {
-        self.sections[..self.used].iter_mut().fold(x, |v, s| s.process(v))
+        self.active_mut().fold(x, |v, s| s.process(v))
     }
 
     fn all_pass(&mut self, x: f32) -> f32 {
-        self.sections[..self.used].iter_mut().fold(x, |v, s| 2.0 * s.process(v) - v)
+        self.active_mut().fold(x, |v, s| 2.0 * s.process(v) - v)
     }
 
     fn reset(&mut self) {
@@ -83,26 +92,25 @@ impl Cascade {
     }
 
     fn tune(&mut self, design: &Cascade) {
-        for (k, (section, to)) in self.sections.iter_mut().zip(&design.sections[..design.used]).enumerate() {
-            section.retune(to);
-            if k >= self.used {
-                section.reset();
+        for (k, to) in design.sections.iter().enumerate().filter(|&(k, _)| design.on[k]) {
+            self.sections[k].retune(to);
+            if !self.on[k] {
+                self.sections[k].reset();
             }
         }
-        self.used = design.used;
+        self.on = design.on;
     }
 
-    fn push(&mut self, section: Biquad) {
-        self.sections[self.used] = section;
-        self.used += 1;
+    fn set(&mut self, k: usize, section: Biquad) {
+        (self.sections[k], self.on[k]) = (section, true);
     }
 
     fn gain_at(&self, rate: u32, freq: f32) -> f32 {
-        self.sections[..self.used].iter().map(|s| s.gain_at(rate, freq)).product::<f64>() as f32
+        self.active().map(|s| s.gain_at(rate, freq)).product::<f64>() as f32
     }
 
     fn settle(&self) -> u64 {
-        self.sections[..self.used].iter().map(|s| settle(s.radius())).max().unwrap_or(0)
+        self.active().map(|s| settle(s.radius())).max().unwrap_or(0)
     }
 }
 
@@ -128,20 +136,31 @@ fn flush(value: f32) -> f32 {
 }
 
 impl DeEsser {
-    fn design(&self, rate: u32) -> Lane {
+    fn edges(&self) -> (f32, f32) {
         let half = self.bandwidth_hz.max(0.0) / 2.0;
-        let (low, high) = (self.center_hz - half * LOW_SPREAD, self.center_hz + half * HIGH_SPREAD);
+        (self.center_hz - half * LOW_SPREAD, self.center_hz + half * HIGH_SPREAD)
+    }
+
+    fn reachable(&self, rate: u32) -> bool {
+        self.edges().0 < MAX_EDGE * rate as f32
+    }
+
+    fn design(&self, rate: u32) -> Lane {
+        let (low, high) = self.edges();
         let mut lane = Lane::default();
+        if !self.reachable(rate) {
+            return lane;
+        }
         if low * LOW_BAND_SCALE >= MIN_EDGE_HZ {
-            lane.phase.push(Biquad::notch(rate, low, FRAC_1_SQRT_2));
-            for _ in 0..2 {
-                lane.band.push(Biquad::high_pass(rate, low * LOW_BAND_SCALE, FRAC_1_SQRT_2));
+            lane.phase.set(0, Biquad::notch(rate, low, FRAC_1_SQRT_2));
+            for k in 0..2 {
+                lane.band.set(k, Biquad::high_pass(rate, low * LOW_BAND_SCALE, FRAC_1_SQRT_2));
             }
         }
         if high * HIGH_BAND_SCALE < MAX_EDGE * rate as f32 {
-            lane.phase.push(Biquad::notch(rate, high, FRAC_1_SQRT_2));
-            for _ in 0..2 {
-                lane.band.push(Biquad::low_pass(rate, high * HIGH_BAND_SCALE, FRAC_1_SQRT_2));
+            lane.phase.set(1, Biquad::notch(rate, high, FRAC_1_SQRT_2));
+            for k in 2..4 {
+                lane.band.set(k, Biquad::low_pass(rate, high * HIGH_BAND_SCALE, FRAC_1_SQRT_2));
             }
         }
         lane
@@ -149,7 +168,8 @@ impl DeEsser {
 
     fn tune(&mut self, rate: u32) {
         let mut design = self.design(rate);
-        self.norm = 1.0 / design.band.gain_at(rate, self.center_hz).max(QUIET);
+        let center = self.center_hz.min(MAX_EDGE * rate as f32);
+        self.norm = if self.reachable(rate) { 1.0 / design.band.gain_at(rate, center).max(QUIET) } else { 0.0 };
         for lane in &mut self.lanes {
             for (part, to) in lane.parts().into_iter().zip(design.parts()) {
                 part.tune(to);
@@ -160,6 +180,7 @@ impl DeEsser {
     }
 
     fn follow(&mut self, peak: f32) {
+        let peak = peak.min(MAX_LEVEL);
         if peak >= self.level {
             (self.level, self.held) = (peak, self.hold);
         } else if self.held > 0 {

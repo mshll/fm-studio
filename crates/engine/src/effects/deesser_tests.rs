@@ -355,9 +355,46 @@ fn a_non_finite_or_huge_sample_leaves_the_output_finite_and_the_gain_unlatched()
         input[clean.len() / 2] = bad;
         let output = processed(dad(DeEssMode::Multiband), RATE, &input);
         assert!(output.iter().all(|v| v.is_finite()), "{bad}");
-        let got = gain_db_at(RATE, &clean, &output, 1_000.0);
-        assert!((got + 0.05).abs() <= 0.1, "{bad}: 1 kHz {got:.2} dB");
+        let (band, rest) = (gain_db_at(RATE, &clean, &output, 7_000.0), gain_db_at(RATE, &clean, &output, 1_000.0));
+        assert!((band + 17.75).abs() <= 0.3, "{bad}: 7 kHz {band:.2} dB");
+        assert!((rest + 0.05).abs() <= 0.1, "{bad}: 1 kHz {rest:.2} dB");
     }
+}
+
+#[test]
+fn a_band_above_nyquist_passes_the_audio_through() {
+    for (rate, center, bandwidth) in [(8_000, 5_000.0, 100.0), (22_050, 11_500.0, 500.0), (22_050, 12_000.0, 100.0)] {
+        let input = tone(rate, 440.0, -20.0, (ROW_SECONDS * rate as f32) as usize);
+        for mode in [DeEssMode::Broadband, DeEssMode::Multiband] {
+            let output = processed(deesser(mode, -30.0, center, bandwidth), rate, &input);
+            let worst = input.iter().zip(&output).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst <= 1e-6, "{rate} Hz, {center} / {bandwidth}, {mode:?}: off by {worst}");
+        }
+    }
+}
+
+#[test]
+fn moving_the_low_edge_below_twenty_hz_live_keeps_the_high_skirt_state() {
+    let input = tone(RATE, 600.0, -6.0, RATE as usize);
+    let (switch, block) = (RATE as usize / 2, 480);
+    let mut effect = deesser(DeEssMode::Multiband, -30.0, 500.0, 1_000.0);
+    effect.sibilance_only = true;
+    effect.prepare(RATE, 1, 0, block);
+    let mut settings = EffectSettings::of(crate::EffectKind::DeEsser);
+    settings.values = vec![-30.0, 500.0, 1_100.0, 1.0];
+    let mut output = Vec::with_capacity(input.len());
+    for (k, chunk) in input.chunks(block).enumerate() {
+        if k * block == switch {
+            effect.retune(&settings, RATE);
+        }
+        let mut planar = Planar::new(1, chunk.len());
+        planar.channel_mut(0).copy_from_slice(chunk);
+        effect.process(0, &mut planar);
+        output.extend_from_slice(planar.channel(0));
+    }
+    let step = |range: std::ops::Range<usize>| output[range].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+    let (steady, at_switch) = (step(switch - 2_000..switch - 1), step(switch - 1..switch + 2_000));
+    assert!(at_switch <= 2.0 * steady, "step {at_switch:.3} at the switch, {steady:.3} before");
 }
 
 #[test]
