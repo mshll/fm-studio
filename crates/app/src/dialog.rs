@@ -1,14 +1,15 @@
+use crate::curve_graph::CurveEdit;
 use crate::fx::{self, Outcome, Work};
 use crate::eq_graph::Graph;
 use crate::presets::Preset;
 pub use fm_studio_engine::{EQ_BANDS, EffectKind as Kind, EffectSettings as Values};
-use fm_studio_engine::{Amplify, Eq, MAX_SLOPE, NoisePrint, RackTarget, NormalizeTarget, Session, Span, normalize, preview};
+use fm_studio_engine::{Amplify, CURVE_MAX_DB, CURVE_MIN_DB, Eq, MAX_POINTS, MAX_SLOPE, MIN_POINTS, NoisePrint, RackTarget, NormalizeTarget, Session, Span, normalize, preview};
 use rune::{PopupItem, PopupMenu, TextEdit};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const GROUPS: [(&str, &[Kind]); 6] = [
-    ("Amplitude and Compression", &[Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::FadeOut, Kind::Compressor, Kind::Limiter, Kind::Dynamics, Kind::DeEsser, Kind::Multiband]),
+    ("Amplitude and Compression", &[Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::FadeOut, Kind::Compressor, Kind::Limiter, Kind::Dynamics, Kind::DynamicsProcessing, Kind::DeEsser, Kind::Multiband]),
     ("Noise Reduction / Restoration", &[Kind::CapturePrint, Kind::NoiseReduction, Kind::Hum, Kind::Dc]),
     ("Delay and Echo", &[Kind::Delay]),
     ("Filter and EQ", &[Kind::Eq]),
@@ -180,6 +181,7 @@ pub struct Dialog {
     pub naming: Option<TextEdit>,
     pub preset: Option<(Preset, Values)>,
     pub graph: Graph,
+    pub curve: CurveEdit,
     defaults: Values,
 }
 
@@ -200,6 +202,7 @@ impl Dialog {
             naming: None,
             preset: None,
             graph: Graph::default(),
+            curve: CurveEdit::default(),
             defaults: Values::of(kind),
         };
         match kind {
@@ -301,6 +304,24 @@ impl Dialog {
                 let amount = |min| Param::new("Amount", "%", (min, 100.0, 1.0), 0, 0.0);
                 d.params.extend([amount(0.0), amount(0.0), amount(-100.0), amount(0.0)]);
                 d.params.push(Param::new("Gain", "dB", (-30.0, 15.0, 0.1), 1, 0.0));
+            }
+            Kind::DynamicsProcessing => {
+                let ms = |label, max| Param::new(label, "ms", (0.0, max, 1.0), 3, 0.0);
+                let db = |label| Param::new(label, "dB", (-48.0, 48.0, 0.1), 1, 0.0);
+                let hz = |label| Param::new(label, "Hz", (20.0, 24_000.0, 1.0), 0, 0.0).log();
+                let flag = |label| Param::new(label, "", (0.0, 1.0, 1.0), 0, 0.0);
+                for _ in 0..2 {
+                    d.params.extend([ms("Attack Time", 500.0), ms("Release Time", 2000.0)]);
+                }
+                d.params.push(ms("Look-Ahead Time", 500.0));
+                d.params.extend([db("Input Gain"), db("Output Gain"), hz("Low Cutoff"), hz("High Cutoff")]);
+                d.params.extend([flag("Link Channels"), flag("RMS"), flag("Spline Curves"), flag("Noise Gating")]);
+                d.params.push(Param::new("Make-Up Gain", "dB", (0.0, 100.0, 0.1), 1, 0.0));
+                d.params.push(Param::new("Points", "", (MIN_POINTS as f32, MAX_POINTS as f32, 1.0), 0, 0.0));
+                for _ in 0..MAX_POINTS {
+                    d.params.push(Param::new("Input", "dB", (CURVE_MIN_DB, CURVE_MAX_DB, 0.1), 3, 0.0));
+                    d.params.push(Param::new("Output", "dB", (CURVE_MIN_DB, CURVE_MAX_DB, 0.1), 3, 0.0));
+                }
             }
             _ => {}
         }
