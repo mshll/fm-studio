@@ -782,7 +782,7 @@ fn a_new_session_cancels_a_pending_open() {
     s.multi.opening = Some(path.clone());
 
     new_session(&mut s);
-    deliver(&s, Done::Opened { generation, path, result: Ok(Imported { session: session(3), notes: Vec::new() }) });
+    deliver(&s, Done::Opened { generation, path, result: Ok(Opened { session: session(3), notes: Vec::new(), resolved: 0 }) });
     poll(&mut s);
 
     assert_eq!(s.multi.opening, None);
@@ -890,6 +890,7 @@ fn an_opened_session_whose_kept_effect_now_maps_reports_its_import_notes_once() 
 
     assert_eq!(s.multi.path(), Some(path.as_path()));
     assert!(s.multi.session().is_some_and(|x| x.master_rack.slots[0].imported.is_none()));
+    assert!(s.multi.is_dirty(), "a re-mapped slot is not saved yet");
     let note = ImportNote::Unsupported { feature: "Hard Limiter unlinked channels".into(), place: "Master".into() };
     let notice = s.multi.take_notice();
     let title = notice.as_ref().map(|n| n.message_text().to_string());
@@ -1379,7 +1380,7 @@ fn an_opened_session_closes_an_open_rack_dialog() {
     let path = PathBuf::from("other.fmsession");
     s.multi.opening = Some(path.clone());
 
-    let opened = Imported { session: session(1), notes: Vec::new() };
+    let opened = Opened { session: session(1), notes: Vec::new(), resolved: 0 };
     deliver(&s, Done::Opened { generation: s.multi.generation, path, result: Ok(opened) });
     poll(&mut s);
 

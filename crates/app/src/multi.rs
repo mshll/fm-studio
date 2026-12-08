@@ -7,7 +7,7 @@ use crate::settings::Favorite;
 use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
 use track_height::Row;
 use fm_studio_engine::{
-    CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, Height, ImportNote, Imported, Marker, NoisePrint, Peaks,
+    CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, Height, ImportNote, Imported, Marker, NoisePrint, Opened, Peaks,
     PluginSlot, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session_with_notes,
     resample, save_session,
 };
@@ -131,7 +131,7 @@ impl Drop for Stats {
 }
 
 enum Done {
-    Opened { generation: u64, path: PathBuf, result: Result<Imported, String> },
+    Opened { generation: u64, path: PathBuf, result: Result<Opened, String> },
     Imported { generation: u64, path: PathBuf, result: Result<Imported, String> },
     Added { generation: u64, at: u64, track: Option<usize>, files: Vec<(String, Result<Arc<Peaks>, String>)> },
     Saved { generation: u64, snapshot: Arc<Session>, path: PathBuf, result: Result<(), String> },
@@ -274,6 +274,10 @@ impl Multi {
 
     pub fn restore(&mut self, session: Session, path: Option<PathBuf>) {
         self.set_session(session, path);
+        self.mark_unsaved();
+    }
+
+    fn mark_unsaved(&mut self) {
         if let Some(doc) = self.document.take() {
             self.document = Some(Document::unsaved(Session::clone(doc.session())));
         }
@@ -1793,6 +1797,9 @@ pub fn poll(s: &mut State) -> bool {
                     Ok(opened) => {
                         close_rack_dialog(s);
                         s.multi.set_session(opened.session, Some(path));
+                        if opened.resolved > 0 {
+                            s.multi.mark_unsaved();
+                        }
                         s.multi.notes = opened.notes;
                         sync_player(s);
                     }

@@ -61,7 +61,7 @@ pub use rack::{ImportedEffect, PluginSlot, Rack, RackEffect, RackTarget, Slot, b
 pub use record::{Input, InputInfo, Push, RecordError, Recorder, input_devices};
 pub use resample::{Resampler, resample};
 pub use session::{Bus, BusSend, Clip, Fade, Height, Marker, PanLaw, Route, Session, Track};
-pub use session_file::{SessionError, load_session, load_session_with_notes, save_session, write_session};
+pub use session_file::{Opened, SessionError, load_session, load_session_with_notes, save_session, write_session};
 pub use sesx::{ImportNote, Imported, import_sesx};
 pub use span::Span;
 pub use spectrum::{
