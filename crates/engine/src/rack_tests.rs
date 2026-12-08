@@ -43,6 +43,7 @@ fn settings(kind: EffectKind) -> EffectSettings {
         EffectKind::Multiband => s.values = fhd(),
         EffectKind::NoiseReduction => s.values = vec![18.0, 60.0],
         EffectKind::Hum => s.values = vec![8.0, 20.0],
+        EffectKind::DeEsser => s.values = vec![-40.0, 500.0, 7_500.0, 0.0],
         EffectKind::Delay => s.values = vec![-120.0, 0.0, 40.0, 80.0, 1.0, 60.0],
         EffectKind::Eq => {
             for (i, v) in [(0, 60.0), (1, 12.0), (4, 4.0), (10, 6.0), (11, 4.0), (13, -3.0), (22, -5.0), (27, -1.5)] {
@@ -119,6 +120,21 @@ fn every_live_kind_plays_like_its_offline_effect() {
             println!("{} at {block}-frame blocks: max error {error:e}", kind.name());
             assert!(error <= 1e-5, "{} at {block}-frame blocks: max error {error}", kind.name());
         }
+    }
+}
+
+#[test]
+fn a_racked_deesser_plays_like_its_offline_render_in_every_mode() {
+    let session = stereo();
+    for (choice, only) in [(0, 0.0), (1, 0.0), (1, 1.0)] {
+        let mut s = settings(EffectKind::DeEsser);
+        (s.choice, s.values[3]) = (choice, only);
+        let want = offline(&session, &s, None);
+
+        let got = played(with_rack(&session, RackTarget::Track(0), s, None), 0, 480, FRAMES);
+
+        let error = max_error(&got, &want);
+        assert!(error <= 1e-5, "mode {choice}, sibilance only {only}: max error {error}");
     }
 }
 

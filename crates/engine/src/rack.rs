@@ -96,6 +96,7 @@ pub fn build(slot: &Slot, rate: u32, channels: usize, width: usize, max_block: u
         EffectKind::Limiter => adapt(s.limiter(), rate),
         EffectKind::Dynamics => adapt(s.dynamics(), rate),
         EffectKind::Multiband => adapt(s.multiband(), rate),
+        EffectKind::DeEsser => adapt(s.deesser(), rate),
         EffectKind::NoiseReduction => adapt(s.noise(slot.print.clone().filter(|p| live_print(p, rate))?), rate),
         EffectKind::Hum => adapt(s.hum(), rate),
         EffectKind::Eq => adapt(s.eq(), rate),
