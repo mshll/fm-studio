@@ -305,12 +305,111 @@ impl Expansion {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct Rising {
+    from: i64,
+    over: f32,
+}
+
+impl Rising {
+    fn at(self, frame: i64) -> f64 {
+        f64::from(self.over) * (frame - self.from) as f64
+    }
+}
+
+fn hidden(a: Rising, b: Rising, c: Rising) -> bool {
+    let (sa, sb, sc) = (f64::from(a.over), f64::from(b.over), f64::from(c.over));
+    let (ia, ib, ic) = (-sa * a.from as f64, -sb * b.from as f64, -sc * c.from as f64);
+    (ia - ib) * (sc - sb) >= (ib - ic) * (sb - sa)
+}
+
+#[derive(Debug, Clone, Default)]
+struct Ramp {
+    overs: Vec<f32>,
+    at: usize,
+    since: usize,
+    batch: Vec<f32>,
+    hull: Vec<Rising>,
+    head: usize,
+    tail: usize,
+}
+
+impl Ramp {
+    fn new(len: usize) -> Ramp {
+        Ramp { overs: vec![0.0; len + 1], batch: vec![0.0; len + 1], hull: vec![Rising::default(); len + 1], ..Ramp::default() }
+    }
+
+    fn clear(&mut self) {
+        self.overs.fill(0.0);
+        self.batch.fill(0.0);
+        (self.at, self.since, self.head, self.tail) = (0, 0, 0, 0);
+    }
+
+    fn value(&self, line: Rising, frame: i64) -> f32 {
+        line.over * (frame - line.from) as f32 / (self.overs.len() - 1) as f32
+    }
+
+    fn push(&mut self, over: f32) -> f32 {
+        let n = self.overs.len();
+        self.overs[self.at] = over;
+        self.at = (self.at + 1) % n;
+        self.since += 1;
+        if self.since == n {
+            self.since = 0;
+            self.flip();
+        } else if over > 0.0 {
+            self.rise(Rising { from: self.since as i64, over });
+        }
+        let now = self.since as i64;
+        while self.tail - self.head >= 2 && self.hull[self.head].at(now) <= self.hull[self.head + 1].at(now) {
+            self.head += 1;
+        }
+        let newer = if self.tail > self.head { self.value(self.hull[self.head], now) } else { 0.0 };
+        self.batch[self.since].max(newer)
+    }
+
+    fn rise(&mut self, line: Rising) {
+        if self.tail > self.head && self.hull[self.tail - 1].over >= line.over {
+            return;
+        }
+        while self.tail - self.head >= 2 && hidden(self.hull[self.tail - 2], self.hull[self.tail - 1], line) {
+            self.tail -= 1;
+        }
+        self.hull[self.tail] = line;
+        self.tail += 1;
+    }
+
+    fn flip(&mut self) {
+        let n = self.overs.len();
+        let (mut head, mut tail) = (n, n);
+        for d in (0..n).rev() {
+            let age = n - 1 - d;
+            let over = self.overs[(self.at + n - 1 - age) % n];
+            if over > 0.0 {
+                let line = Rising { from: -(age as i64), over };
+                while tail > head && self.hull[head].over <= over {
+                    head += 1;
+                }
+                while tail - head >= 2 && hidden(line, self.hull[head], self.hull[head + 1]) {
+                    head += 1;
+                }
+                head -= 1;
+                self.hull[head] = line;
+            }
+            let at = d as i64;
+            while tail - head >= 2 && self.hull[tail - 2].at(at) >= self.hull[tail - 1].at(at) {
+                tail -= 1;
+            }
+            self.batch[d] = if tail > head { self.value(self.hull[tail - 1], at) } else { 0.0 };
+        }
+        (self.head, self.tail) = (0, 0);
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct Ceiling {
     line: Line,
-    overs: Vec<f32>,
-    at: usize,
-    busy: usize,
+    ramp: Ramp,
     threshold: f32,
     release: f32,
     over: f32,
@@ -319,7 +418,7 @@ struct Ceiling {
 impl Ceiling {
     fn new(channels: usize, rate: u32) -> Ceiling {
         let len = lookahead_frames(LIMITER_LOOKAHEAD_MS, rate);
-        Ceiling { line: Line::new(channels, len), overs: vec![0.0; len + 1], ..Ceiling::default() }
+        Ceiling { line: Line::new(channels, len), ramp: Ramp::new(len), ..Ceiling::default() }
     }
 
     fn tune(&mut self, s: &LimiterSection, rate: u32) {
@@ -329,26 +428,13 @@ impl Ceiling {
 
     fn clear(&mut self) {
         self.line.clear();
-        self.overs.fill(0.0);
-        (self.at, self.busy, self.over) = (0, 0, 0.0);
-    }
-
-    fn ramp(&self) -> f32 {
-        if self.busy == 0 {
-            return 0.0;
-        }
-        let n = self.overs.len();
-        let span = (n - 1) as f32;
-        (1..=n).fold(0.0, |most, age| most.max(self.overs[(self.at + n - age) % n] * (age - 1) as f32 / span))
+        self.ramp.clear();
+        self.over = 0.0;
     }
 
     fn frame(&mut self, on: bool, block: &mut Planar, i: usize) {
         let over = if on { (level(block, i) / self.threshold - 1.0).max(0.0) } else { 0.0 };
-        let n = self.overs.len();
-        self.busy = self.busy + usize::from(over > 0.0) - usize::from(self.overs[self.at] > 0.0);
-        self.overs[self.at] = over;
-        self.at = (self.at + 1) % n;
-        self.over = self.ramp().max(self.over * self.release);
+        self.over = self.ramp.push(over).max(self.over * self.release);
         self.line.pass(block, i, 1.0 / (1.0 + self.over));
     }
 }

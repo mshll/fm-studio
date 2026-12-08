@@ -237,6 +237,45 @@ fn the_limiter_section_ramps_ahead_of_a_burst_and_releases_as_audition_does() {
     assert_trace(&gains_db(&probe, &out, end, &after), &want, LIMITER_TOLERANCE_DB, "release");
 }
 
+fn noise(frames: usize, amplitude: f32) -> Vec<f32> {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    (0..frames)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            amplitude * ((state >> 40) as f32 / (1u64 << 23) as f32 - 1.0)
+        })
+        .collect()
+}
+
+fn ramp_by_scan(overs: &[f32], len: usize) -> f32 {
+    overs.iter().rev().take(len + 1).enumerate().fold(0.0, |most, (age, over)| most.max(over * age as f32 / len as f32))
+}
+
+#[test]
+fn the_limiter_ramp_matches_a_full_scan_of_the_look_ahead() {
+    let wave = noise(20_000, 1.0);
+    let overs: Vec<f32> = wave
+        .iter()
+        .enumerate()
+        .map(|(i, v)| match (i / 1_500) % 4 {
+            0 => 0.0,
+            1 => (v.abs() * 3.0 - 1.0).max(0.0),
+            2 => (i % 1_500) as f32 / 300.0 * (1.0 + 0.1 * v),
+            _ => (1_500 - i % 1_500) as f32 / 400.0,
+        })
+        .collect();
+    for len in [1, 5, lookahead_frames(LIMITER_LOOKAHEAD_MS, 44_100), lookahead_frames(LIMITER_LOOKAHEAD_MS, 96_000)] {
+        let mut ramp = Ramp::new(len);
+        for (i, &over) in overs.iter().enumerate() {
+            let want = ramp_by_scan(&overs[..=i], len);
+            let got = ramp.push(over);
+            assert!((got - want).abs() <= 1e-6 * want.max(1.0), "look-ahead {len}, frame {i}: got {got}, want {want}");
+        }
+    }
+}
+
 #[test]
 fn sections_that_are_off_pass_the_signal_unchanged_after_the_latency() {
     let stairs = staircase();
