@@ -43,7 +43,7 @@ fn every_built_in_effect_opens_in_the_effect_frame() {
 
 #[test]
 fn arrow_keys_nudge_by_the_step_and_shift_nudges_by_the_shown_resolution() {
-    let mut rt = runtime(Dialog::new(Kind::Limiter));
+    let mut rt = runtime(Dialog::new(Kind::Amplify));
     let start = value(&rt, LIMITER_CEILING);
     rt.update(|_, tx| tx.focus("slider-0", true));
 

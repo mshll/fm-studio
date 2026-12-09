@@ -1,5 +1,5 @@
 use crate::app::State;
-use crate::dialog::{Param, format_number, log_ticks, tick_decimals, ticks};
+use crate::dialog::{Param, format_number, log_ticks_spaced, tick_decimals, ticks_spaced};
 use crate::dialog_view::{changed, dialog_edit, dialog_param};
 use crate::theme;
 use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, TextEdit, Tx, el, row, text, text_input};
@@ -11,7 +11,8 @@ const TRACK_Y: f32 = 24.0;
 const THUMB: f32 = 12.0;
 const VALUE_W: f32 = 64.0;
 const TICK_LABEL_W: f32 = 40.0;
-const MAJOR_TICKS: usize = 5;
+const LABEL_GAP: f32 = 32.0;
+const TICK_CHAR_W: f32 = 7.0;
 const CLICK_SLOP: f32 = 3.0;
 
 #[derive(Clone, Copy)]
@@ -52,10 +53,6 @@ pub fn control(a: Access, i: usize, p: &Param, typing: bool) -> El {
         .child(el().h(theme::FIELD_H).items_center().child(text(p.unit).font(theme::NUM).color(theme::INK_DIM)))
 }
 
-fn major_ticks(a: Access) -> usize {
-    (MAJOR_TICKS as f32 * a.slider_w / SLIDER_W).ceil() as usize
-}
-
 fn track_w(a: Access) -> f32 {
     a.slider_w - 2.0 * INSET
 }
@@ -65,7 +62,10 @@ fn x_of(a: Access, p: &Param, v: f32) -> f32 {
 }
 
 pub fn slider(a: Access, i: usize, p: &Param) -> El {
-    let t = if p.log { log_ticks(p.min, p.max) } else { ticks(p.min, p.max, major_ticks(a), p.step) };
+    let t = match p.log {
+        true => log_ticks_spaced(p.min, p.max, track_w(a), TICK_CHAR_W),
+        false => ticks_spaced(p.min, p.max, (p.max - p.min) * LABEL_GAP / track_w(a), p.step),
+    };
     let tick = |x: f32, top: f32, alpha: f32| el().absolute(x - 0.5, top).w(1.0).h(TRACK_Y - 4.0 - top).fill(theme::INK_DIM.alpha(alpha));
     let at = x_of(a, p, p.value);
     let mut s = el()
@@ -204,6 +204,13 @@ fn start_typing(a: Access, s: &mut State, i: usize, tx: &mut Tx) {
     tx.select_all_text(value_key(a, i));
 }
 
+pub fn typed(a: Access, s: &mut State, i: usize) {
+    if let Some(p) = (a.param)(s, i) {
+        p.mark_typed();
+    }
+    (a.changed)(s);
+}
+
 fn stop_typing(a: Access, s: &mut State, keep: bool) {
     let Some(i) = (a.typing)(s).and_then(Option::take) else { return };
     if let Some(p) = (a.param)(s, i) {
@@ -224,7 +231,7 @@ fn value_input(a: Access, i: usize, p: &Param) -> El {
         .single_line()
         .w_full()
         .on_edit(move |s: &mut State| -> &mut TextEdit { (a.edit)(s, i) })
-        .on_input_change(move |s: &mut State, _| (a.changed)(s))
+        .on_input_change(move |s: &mut State, _| typed(a, s, i))
         .on_submit(move |s: &mut State, _: &mut Tx| stop_typing(a, s, true))
         .on_input_key(move |s: &mut State, e: &KeyEvent, _: &mut Tx| {
             let escape = e.key == Key::Escape;

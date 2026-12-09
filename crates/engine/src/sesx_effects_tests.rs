@@ -458,14 +458,13 @@ fn a_hard_limiter_becomes_our_limiter() {
 }
 
 #[test]
-fn hard_limiter_values_past_our_ranges_are_clamped_and_unlinked_channels_reported() {
+fn hard_limiter_values_at_auditions_range_ends_import_whole_and_unlinked_channels_are_reported() {
     let entry = parsed(&hard_limiter_xml([0.0, 0.0, 1.0, 0.0, 0.0]));
 
     let (settings, unmapped) = mapped(&entry);
 
-    assert_eq!(settings.values, [-30.0, -100.0, 20.0, 40.0]);
-    let ceiling = Unmapped::Clamped { setting: "maximum amplitude", unit: " dB", value: -100.0, used: -30.0 };
-    assert_eq!(unmapped, [Unmapped::Feature("unlinked channels"), ceiling]);
+    assert_eq!(settings.values, [-100.0, -100.0, 20.0, 40.0]);
+    assert_eq!(unmapped, [Unmapped::Feature("unlinked channels")]);
 }
 
 #[test]

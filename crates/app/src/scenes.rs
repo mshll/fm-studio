@@ -33,7 +33,10 @@ pub const SCENES: &[Scene] = &[
     ("deesser-rack", deesser_rack),
     ("dereverb-rack", dereverb_rack),
     ("mastering-rack", mastering_rack),
+    ("amplify-rack", amplify_rack),
+    ("compressor-rack", compressor_rack),
     ("limiter-rack", limiter_rack),
+    ("hum-rack", hum_rack),
     ("multitrack", multitrack),
     ("multitrack-tall", multitrack_tall),
     ("multitrack-collapsed", multitrack_collapsed),
@@ -322,6 +325,18 @@ fn mastering_rack(s: &mut State) {
     values.choice = 1;
     values.bands_on[..3].copy_from_slice(&[false, true, true]);
     open_slot_on(s, RackTarget::Master, values);
+}
+
+fn amplify_rack(s: &mut State) {
+    open_slot(s, Values::of(Kind::Amplify));
+}
+
+fn compressor_rack(s: &mut State) {
+    open_slot(s, Values::of(Kind::Compressor));
+}
+
+fn hum_rack(s: &mut State) {
+    open_slot(s, Values::of(Kind::Hum));
 }
 
 fn clip(source: &Arc<Peaks>, at: f32, fade_in: f32, fade_out: f32) -> Clip {
