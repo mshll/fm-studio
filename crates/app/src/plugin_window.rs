@@ -329,7 +329,7 @@ fn header(s: &State, slot: u64) -> El {
         cancel: stop_naming,
     };
     let bar = row().key("plugin-header").w_full().h(HEADER_H - 1.0).px(theme::SPACE_M).items_center().fill(theme::PANEL).child(preset_bar::view(bar, actions));
-    col().w_full().child(bar).child(el().w_full().h(1.0).fill(theme::HAIRLINE))
+    col().w_full().child(bar).child(el().w_full().h(1.0).fill(theme::OUTLINE))
 }
 
 fn footer(name: &str, on: bool, slot: u64, place: String) -> El {
@@ -343,7 +343,7 @@ fn footer(name: &str, on: bool, slot: u64, place: String) -> El {
         .fill(theme::PANEL)
         .child(power(name, on, slot))
         .child(text(place).font(theme::LABEL).color(theme::INK_DIM).truncate());
-    col().w_full().child(el().w_full().h(1.0).fill(theme::HAIRLINE)).child(bar)
+    col().w_full().child(el().w_full().h(1.0).fill(theme::OUTLINE)).child(bar)
 }
 
 fn power(name: &str, on: bool, slot: u64) -> El {
