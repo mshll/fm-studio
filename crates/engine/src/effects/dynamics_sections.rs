@@ -88,6 +88,11 @@ fn level(block: &Planar, i: usize) -> f32 {
     (0..block.channels()).map(|c| block.channel(c)[i].abs()).filter(|v| v.is_finite()).fold(0.0, f32::max)
 }
 
+fn mean_power(block: &Planar, i: usize) -> f32 {
+    let sum = (0..block.channels()).map(|c| block.channel(c)[i]).filter(|v| v.is_finite()).map(|v| f64::from(v) * f64::from(v)).sum::<f64>();
+    (sum / block.channels().max(1) as f64) as f32
+}
+
 pub(super) fn flush(value: f32) -> f32 {
     if value.abs() < f32::MIN_POSITIVE { 0.0 } else { value }
 }
@@ -165,7 +170,7 @@ impl Gate {
             self.line.pass(block, i, 1.0);
             return;
         }
-        let power = level(block, i).powi(2).min(f32::MAX);
+        let power = mean_power(block, i).min(f32::MAX);
         self.line.pass(block, i, self.gain);
         self.power = flush(power + self.detector * (self.power - power));
         if self.power >= self.threshold {
