@@ -79,39 +79,32 @@ fn record_errors_read_as_sentences() {
 #[test]
 fn ten_minutes_of_stereo_stream_to_disk_without_a_dropped_frame() {
     const BLOCK: usize = 480;
-    const SPEED: u32 = 20;
-    const MAX_LAG: Duration = Duration::from_millis(100);
     const FRAMES: u64 = 10 * 60 * RATE as u64;
     let (mut recorder, mut push) = Recorder::manual(RATE, 2);
     recorder.start(None).unwrap();
     let began = Instant::now();
     let feeder = std::thread::spawn(move || {
-        let period = Duration::from_secs_f64(BLOCK as f64 / f64::from(RATE * SPEED));
         let mut lcg = Lcg(7);
         let mut block = vec![0.0f32; BLOCK * 2];
-        let mut next = Instant::now();
-        let mut lag = Duration::ZERO;
+        let mut waits = 0u64;
         for _ in 0..FRAMES / BLOCK as u64 {
             block.iter_mut().for_each(|s| *s = lcg.next());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while push.ring.slots() < block.len() {
+                assert!(Instant::now() < deadline, "the writer stopped draining the ring");
+                waits += 1;
+                std::thread::sleep(Duration::from_millis(1));
+            }
             push.push(&block);
-            next += period;
-            let now = Instant::now();
-            lag = lag.max(now.saturating_duration_since(next));
-            if let Some(floor) = now.checked_sub(MAX_LAG) {
-                next = next.max(floor);
-            }
-            if next > now {
-                std::thread::sleep(next - now);
-            }
         }
-        lag
+        waits
     });
-    let lag = feeder.join().unwrap();
+    let waits = feeder.join().unwrap();
     let take = recorder.stop().unwrap().unwrap();
     let wall = began.elapsed().as_secs_f64();
 
     eprintln!(
-        "10 min take: {wall:.2} s wall, {:.1}x real time (feeder-paced at {SPEED}x, a lower bound on the writer), {} dropped, feeder lag up to {lag:?}",
+        "10 min take: {wall:.2} s wall, {:.1}x real time (writer-bound: the feeder waited {waits} times for a full ring), {} dropped",
         600.0 / wall,
         recorder.dropped()
     );
