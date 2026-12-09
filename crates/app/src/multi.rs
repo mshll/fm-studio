@@ -1,5 +1,5 @@
 use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name};
-use crate::dialog::{Configure, Dialog, GROUPS, Kind, Param as Field, Values};
+use crate::dialog::{Configure, Dialog, GROUPS, Kind, Named, Param as Field, Values};
 use crate::editor::{Selection, Viewport};
 use crate::keys::{Command, VerticalZoom};
 use crate::plugins;
@@ -823,26 +823,36 @@ impl Multi {
     }
 
     pub fn insert_effect(&mut self, target: RackTarget, index: usize, settings: Values, print: Option<Arc<NoisePrint>>) -> Option<u64> {
-        self.place_effect(target, index, settings, print, false)
+        self.place_effect(target, index, settings, print, false, None)
     }
 
-    pub fn place_effect(&mut self, target: RackTarget, index: usize, settings: Values, print: Option<Arc<NoisePrint>>, bypass: bool) -> Option<u64> {
+    pub fn place_effect(
+        &mut self,
+        target: RackTarget,
+        index: usize,
+        settings: Values,
+        print: Option<Arc<NoisePrint>>,
+        bypass: bool,
+        preset: Option<String>,
+    ) -> Option<u64> {
         let mut id = None;
         self.rack_edit(|s| {
             id = s.insert_slot(target, index, settings, print);
             if let Some(slot) = id.and_then(|id| s.slot_mut(target, id)) {
                 slot.bypass = bypass;
+                slot.preset = preset;
             }
             id.is_some()
         });
         id
     }
 
-    pub fn set_effect(&mut self, target: RackTarget, id: u64, settings: Values, bypass: bool) -> bool {
+    pub fn set_effect(&mut self, target: RackTarget, id: u64, settings: Values, bypass: bool, preset: Option<String>) -> bool {
         self.rack_edit(|s| match s.slot_mut(target, id) {
-            Some(slot) if slot.settings != settings || slot.bypass != bypass => {
+            Some(slot) if slot.settings != settings || slot.bypass != bypass || slot.preset != preset => {
                 slot.settings = settings;
                 slot.bypass = bypass;
+                slot.preset = preset;
                 true
             }
             _ => false,
@@ -893,7 +903,7 @@ impl Multi {
         left.iter().map(|v| v.kind).collect()
     }
 
-    pub fn audition_slot(&mut self, configure: Configure, values: Values, on: bool, print: Option<Arc<NoisePrint>>) {
+    pub fn audition_slot(&mut self, configure: Configure, values: Values, on: bool, print: Option<Arc<NoisePrint>>, preset: Option<String>) {
         let Some(mut next) = self.edited() else { return };
         let slot = match configure {
             Configure::Slot { target, id } => next.slot_mut(target, id),
@@ -906,6 +916,7 @@ impl Multi {
         let Some(slot) = slot else { return };
         slot.settings = values;
         slot.bypass = !on;
+        slot.preset = preset;
         self.preview = Some(Arc::new(next));
     }
 
@@ -963,21 +974,21 @@ impl Multi {
 }
 
 pub fn rack_dialog_changed(s: &mut State) {
-    let Some((configure, values, on)) = s.dialog.as_ref().and_then(|d| Some((d.configure?, d.values(), d.on))) else { return };
+    let Some((configure, values, on, preset)) = s.dialog.as_ref().and_then(|d| Some((d.configure?, d.values(), d.on, d.named_preset()))) else { return };
     let print = rack_print(s);
-    s.multi.audition_slot(configure, values, on, print);
+    s.multi.audition_slot(configure, values, on, print, preset);
     sync_player(s);
 }
 
-pub fn rack_dialog_applied(s: &mut State, configure: Configure, values: Values, on: bool) {
+pub fn rack_dialog_applied(s: &mut State, configure: Configure, values: Values, on: bool, preset: Option<String>) {
     s.multi.end_audition();
     let print = rack_print(s).filter(|_| values.kind == Kind::NoiseReduction);
     match configure {
         Configure::Insert { target, index } => {
-            s.multi.place_effect(target, index, values, print, !on);
+            s.multi.place_effect(target, index, values, print, !on, preset);
         }
         Configure::Slot { target, id } => {
-            s.multi.set_effect(target, id, values, !on);
+            s.multi.set_effect(target, id, values, !on, preset);
         }
         Configure::Add | Configure::Step(_) => {}
     }
@@ -1080,25 +1091,31 @@ pub fn insert_kind(s: &mut State, target: RackTarget, kind: Kind) {
         sync_player(s);
         return;
     }
-    open_rack_dialog(s, &Values::of(kind), Configure::Insert { target, index }, true);
+    open_rack_dialog(s, &Values::of(kind), Configure::Insert { target, index }, true, None);
 }
 
 pub fn edit_effect(s: &mut State, target: RackTarget, id: u64) {
-    let Some((settings, bypass)) =
-        s.multi.session().and_then(|x| x.rack(target)?.slots.iter().find(|x| x.id == id)).map(|x| (x.settings.clone(), x.bypass))
+    let Some((settings, bypass, preset)) = s
+        .multi
+        .session()
+        .and_then(|x| x.rack(target)?.slots.iter().find(|x| x.id == id))
+        .map(|x| (x.settings.clone(), x.bypass, x.preset.clone()))
     else {
         return;
     };
     if editable(s) && settings.kind == Kind::Plugin {
         plugins::open_window(s, target, id, true);
     } else if editable(s) && settings.kind.has_settings() {
-        open_rack_dialog(s, &settings, Configure::Slot { target, id }, !bypass);
+        open_rack_dialog(s, &settings, Configure::Slot { target, id }, !bypass, preset);
     }
 }
 
-fn open_rack_dialog(s: &mut State, values: &Values, configure: Configure, on: bool) {
+fn open_rack_dialog(s: &mut State, values: &Values, configure: Configure, on: bool, preset: Option<String>) {
     let mut dialog = Dialog::configure(values, configure);
     dialog.on = on;
+    if let Some(name) = preset {
+        dialog.hold_preset(Named::Slot(name));
+    }
     if values.kind == Kind::NoiseReduction {
         dialog.note = s.noise_from.clone();
     }

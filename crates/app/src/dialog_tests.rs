@@ -443,3 +443,32 @@ fn a_loaded_dereverb_keeps_an_amount_finer_than_its_step() {
 fn a_new_dereverb_dialog_holds_the_engine_defaults() {
     assert_eq!(Dialog::new(Kind::DeReverb).values(), Values::of(Kind::DeReverb));
 }
+
+fn lost_in_the_dialog(kind: Kind, rate: u32) -> Vec<String> {
+    let mut lost = Vec::new();
+    for preset in fm_studio_engine::factory_presets(kind, rate) {
+        let mut d = Dialog::new(kind);
+        d.load(&preset.settings);
+        d.hold_preset(Named::Factory(preset.name.clone()));
+        assert_eq!(d.preset_name(), preset.name);
+        let shown = d.values();
+        assert_eq!((shown.choice, shown.bands_on), (preset.settings.choice, preset.settings.bands_on), "{}", preset.name);
+        for (i, (p, value)) in d.params.iter().zip(&preset.settings.values).enumerate() {
+            let half_digit = 0.5 * 10f32.powi(-(p.decimals as i32)) + value.abs() * 1e-6;
+            if *value < p.min || *value > p.max || (shown.values[i] - value).abs() > half_digit {
+                lost.push(format!("{} {} at {rate} Hz: {} #{i} {value} shows as {}", kind.name(), preset.name, p.label, shown.values[i]));
+            }
+        }
+    }
+    lost
+}
+
+#[test]
+fn every_factory_preset_loads_into_its_dialog_by_name_and_only_a_zero_attack_is_lost() {
+    for rate in [44_100, 48_000] {
+        let lost: Vec<String> = Kind::ALL.into_iter().flat_map(|kind| lost_in_the_dialog(kind, rate)).collect();
+        let zero_attack = ["Vocal Attacker", "Voice Leveler", "Voice Thickener"]
+            .map(|name| format!("Single-band Compressor {name} at {rate} Hz: Attack #2 0 shows as 0.1"));
+        assert_eq!(lost, zero_attack);
+    }
+}
