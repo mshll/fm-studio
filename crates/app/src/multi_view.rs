@@ -4,7 +4,7 @@ use crate::icons::{self, Glyph};
 use crate::multi::envelope_edit::{self, Line};
 use crate::multi::track_height::{self, Row};
 use crate::multi::{self, Gesture, MAX_DB, MIN_DB, Param, Part, Toggle};
-use crate::view::{Shown, button, shortcut_tip, tip};
+use crate::view::{Shown, segment_button, shortcut_tip, strip, tip};
 use crate::{marker_view, sheet, theme};
 use fm_studio_engine::{Bus, Clip, Envelope, Fade, Peaks, RackTarget, Route, Session, Track, fade_in_gain, fade_out_gain};
 use rune::{
@@ -27,7 +27,6 @@ pub const EDGE: f32 = 5.0;
 const FADE_STEPS: u64 = 32;
 const PRECISE_NOTCH: f32 = 40.0;
 const TOGGLE_W: f32 = 22.0;
-const TOGGLE_RADIUS: f32 = 3.0;
 const VALUE_BAR_H: f32 = 2.0;
 const VOLUME_W: f32 = 84.0;
 const PAN_W: f32 = 56.0;
@@ -148,20 +147,19 @@ pub fn toolbar(s: &State, shown: Shown) -> El {
     let has = session.is_some();
     let frames = session.map_or(0, |x| x.frames());
     let can_save = has && !s.saving && (m.is_dirty() || m.path().is_none());
-    let mut bar = row()
-        .gap(4.0)
-        .items_center()
-        .child(button("add-files", "Add files", !s.rec.is_recording(), |_, tx| multi::add_dialog(tx)))
-        .child(button("add-track", "Add track", has, |s, _| multi::add_track(s)))
-        .child(shortcut_tip(button("split", "Split", frames > 0, |s, _| multi::split(s)), "mod+k"));
+    let mut items = vec![
+        segment_button("add-files", "Add files", !s.rec.is_recording(), |_, tx| multi::add_dialog(tx)),
+        segment_button("add-track", "Add track", has, |s, _| multi::add_track(s)),
+        shortcut_tip(segment_button("split", "Split", frames > 0, |s, _| multi::split(s)), "mod+k"),
+    ];
     if shown.mixdown {
-        let mixdown = button("mixdown", "Mixdown", sheet::can_export(s), |s, _| sheet::open_export(s));
-        bar = bar.child(tip(mixdown, "Export a mixdown", None));
+        let mixdown = segment_button("mixdown", "Mixdown", sheet::can_export(s), |s, _| sheet::open_export(s));
+        items.push(tip(mixdown, "Export a mixdown", None));
     }
     if shown.save_session {
-        bar = bar.child(shortcut_tip(button("save-session", "Save session", can_save, multi::save), "mod+s"));
+        items.push(shortcut_tip(segment_button("save-session", "Save session", can_save, multi::save), "mod+s"));
     }
-    bar
+    strip(items)
 }
 
 pub fn body(s: &State) -> El {
@@ -503,7 +501,7 @@ fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, press: 
         .w(TOGGLE_W)
         .h(theme::COMPACT_H)
         .center()
-        .radius(TOGGLE_RADIUS)
+        .radius(theme::RADIUS_XS)
         .focusable(true)
         .keyboard_focus_only()
         .on_press_tx(press);
