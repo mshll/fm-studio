@@ -1,4 +1,4 @@
-use super::super::{PluginError, PluginInfo, ProcessMode, setup};
+use super::super::{PluginError, PluginInfo, ProcessMode, instrument, setup};
 use super::callback::Shared;
 use super::control::Control;
 use super::effect::{Effect, parse_class_id};
@@ -24,17 +24,21 @@ pub(in super::super) fn scan(path: &Path) -> Result<Vec<PluginInfo>, PluginError
     let effect = scan_effect(path, 0)?;
     if !effect.is_shell() {
         if effect.is_instrument() {
-            return Ok(Vec::new());
+            return Err(instrument());
         }
         usable(&effect)?;
         return Ok(vec![effect.info(path, "")]);
     }
-    let found = effect.shell_plugins().into_iter().filter_map(|(id, name)| match scan_effect(path, id) {
+    let mut instruments = false;
+    let found: Vec<PluginInfo> = effect.shell_plugins().into_iter().filter_map(|(id, name)| match scan_effect(path, id) {
         Ok(sub) if sub.unique_id() != id => {
             log::warn!("{}: the plugin did not open its effect {name}", path.display());
             None
         }
-        Ok(sub) if sub.is_instrument() => None,
+        Ok(sub) if sub.is_instrument() => {
+            instruments = true;
+            None
+        }
         Ok(sub) => match usable(&sub) {
             Ok(_) => Some(sub.info(path, &name)),
             Err(e) => {
@@ -46,8 +50,11 @@ pub(in super::super) fn scan(path: &Path) -> Result<Vec<PluginInfo>, PluginError
             log::warn!("{}: the effect {name} could not be opened: {e}", path.display());
             None
         }
-    });
-    Ok(found.collect())
+    }).collect();
+    if found.is_empty() && instruments {
+        return Err(instrument());
+    }
+    Ok(found)
 }
 
 pub(in super::super) fn load(

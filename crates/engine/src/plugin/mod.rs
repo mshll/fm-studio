@@ -205,13 +205,29 @@ pub fn scan_bundle(bundle: &Path) -> Result<Vec<PluginInfo>, PluginError> {
 fn scan_vst3(bundle: &Path) -> Result<Vec<PluginInfo>, PluginError> {
     let module = Module::open(bundle)?;
     let factory = module.factory()?;
-    Ok(audio_classes(&factory, bundle).into_iter().filter(|c| c.effect).map(|c| c.info).collect())
+    effects(audio_classes(&factory, bundle))
+}
+
+const INSTRUMENT: &str = "it is an instrument";
+
+fn instrument() -> PluginError {
+    PluginError::Unsupported(INSTRUMENT.into())
+}
+
+fn effects(classes: Vec<Found>) -> Result<Vec<PluginInfo>, PluginError> {
+    let instruments = classes.iter().any(|c| c.instrument);
+    let found: Vec<PluginInfo> = classes.into_iter().filter(|c| c.effect).map(|c| c.info).collect();
+    if found.is_empty() && instruments {
+        return Err(instrument());
+    }
+    Ok(found)
 }
 
 struct Found {
     cid: TUID,
     info: PluginInfo,
     effect: bool,
+    instrument: bool,
 }
 
 fn text(chars: &[c_char]) -> String {
@@ -282,6 +298,7 @@ fn audio_classes(factory: &ComPtr<IPluginFactory>, bundle: &Path) -> Vec<Found> 
                     version: text(&c.version),
                 },
                 effect: sub.is_empty() || sub.split('|').any(|s| s == "Fx"),
+                instrument: sub.split('|').any(|s| s == "Instrument"),
             })
         })
         .collect()
