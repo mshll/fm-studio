@@ -1,5 +1,6 @@
 use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name};
 use crate::dialog::{Configure, Dialog, GROUPS, Kind, Named, Param as Field, Values};
+use crate::effect_presets;
 use crate::editor::{Selection, Viewport};
 use crate::keys::{Command, VerticalZoom};
 use crate::plugins;
@@ -1134,10 +1135,9 @@ pub fn insert_favorite(s: &mut State, target: RackTarget, i: usize) {
     sync_player(s);
 }
 
-pub fn apply_rack(s: &mut State, target: RackTarget, rack: Rack) {
-    if !editable(s) {
-        return;
-    }
+pub fn apply_rack(s: &mut State, target: RackTarget, mut rack: Rack) {
+    let Some(rate) = s.multi.session().map(|x| x.rate).filter(|_| editable(s)) else { return };
+    effect_presets::drop_stale_rack_names(&mut rack, rate, s.data_dir.as_deref());
     close_rack_dialog(s);
     if s.multi.apply_rack(target, rack) {
         sync_player(s);
@@ -1542,7 +1542,8 @@ fn close_rack_dialog(s: &mut State) {
     }
 }
 
-pub fn replace_session(s: &mut State, session: Session, path: Option<PathBuf>) {
+pub fn replace_session(s: &mut State, mut session: Session, path: Option<PathBuf>) {
+    effect_presets::drop_stale_names(&mut session, s.data_dir.as_deref());
     close_rack_dialog(s);
     s.multi.set_session(session, path);
     sync_player(s);

@@ -1,8 +1,8 @@
 use crate::app::{Doc, State};
-use crate::dialog::{Configure, DEFAULT_PRESET, Kind, Named, Values};
+use crate::dialog::{Configure, DEFAULT_PRESET, Dialog, Kind, Named, Values};
 use crate::dialog_view::changed;
 use crate::presets::{self, Preset};
-use fm_studio_engine::{FactoryPreset, factory_presets};
+use fm_studio_engine::{FactoryPreset, Rack, Session, factory_presets};
 use rune::{PopupItem, PopupMenu, TextEdit};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,35 @@ pub fn load(path: &Path, kind: Kind) -> io::Result<Values> {
         return Err(io::Error::other(format!("the preset is for {}", values.kind.name())));
     }
     Ok(values)
+}
+
+pub fn drop_stale_names(session: &mut Session, data_dir: Option<&Path>) {
+    let rate = session.rate;
+    let tracks = session.tracks.iter_mut().map(|t| &mut t.rack);
+    let buses = session.buses.iter_mut().map(|b| &mut b.rack);
+    for rack in tracks.chain(buses).chain([&mut session.master_rack]) {
+        drop_stale_rack_names(rack, rate, data_dir);
+    }
+}
+
+pub fn drop_stale_rack_names(rack: &mut Rack, rate: u32, data_dir: Option<&Path>) {
+    for slot in &mut rack.slots {
+        if slot.preset.as_deref().is_some_and(|name| !shows_preset(&slot.settings, name, rate, data_dir)) {
+            slot.preset = None;
+        }
+    }
+}
+
+fn shows_preset(values: &Values, name: &str, rate: u32, data_dir: Option<&Path>) -> bool {
+    let shown = |v: &Values| {
+        let mut d = Dialog::new(v.kind);
+        d.load(v);
+        d.values()
+    };
+    let factory = factory_presets(values.kind, rate).into_iter().filter(|p| p.name == name).map(|p| p.settings);
+    let user = data_dir.and_then(|d| load(&presets::path(&folder(d, values.kind), name, EXTENSION), values.kind).ok());
+    let target = shown(values);
+    factory.chain(user).any(|v| shown(&v) == target)
 }
 
 fn user_folder(s: &State) -> Option<PathBuf> {
