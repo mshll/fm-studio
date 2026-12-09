@@ -22,7 +22,7 @@ mod volume;
 pub use biquad::Biquad;
 pub use deesser::{DeEssMode, DeEsser};
 pub use dereverb::{DEREVERB_AMOUNT, DEREVERB_GAIN_DB, DeReverb, DeReverbFocus};
-pub(crate) use dereverb::dereverb_latency;
+pub(crate) use dereverb::{dereverb_latency, dereverb_preroll};
 pub use delay::{Delay, MAX_DELAY_MS, Tap};
 pub use dynamics::{Compressor, Limiter};
 pub use dynamics_processing::{

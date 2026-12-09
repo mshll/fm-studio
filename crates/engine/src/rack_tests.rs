@@ -985,3 +985,71 @@ fn a_racked_dereverb_plays_like_its_offline_render_and_is_delay_compensated_agai
     assert!(live <= 1e-5, "played: {live}");
     assert!(rendered <= 1e-5, "rendered: {rendered}");
 }
+
+const PREROLL: u64 = 3 * RATE as u64;
+
+#[test]
+fn a_session_without_a_dereverb_does_not_pre_roll_even_with_latent_effects() {
+    let mut latent = stereo();
+    for kind in [EffectKind::Limiter, EffectKind::Multiband, EffectKind::Mastering] {
+        latent.insert_slot(RackTarget::Track(0), 0, settings(kind), None).expect("slot");
+    }
+    latent.insert_slot(RackTarget::Master, 0, settings(EffectKind::Compressor), None).expect("slot");
+
+    assert_eq!(stereo().preroll_frames(), 0);
+    assert!(latent.warm_up_frames() > 0);
+    assert_eq!(latent.preroll_frames(), 0);
+}
+
+#[test]
+fn a_track_dereverb_pre_rolls_3_s_on_or_bypassed() {
+    let mut session = with_rack(&stereo(), RackTarget::Track(0), dad_dereverb(), None);
+    assert_eq!(session.preroll_frames(), PREROLL);
+
+    session.tracks[0].rack.slots[0].bypass = true;
+    assert_eq!(session.preroll_frames(), PREROLL);
+}
+
+#[test]
+fn a_track_and_a_master_dereverb_pre_roll_at_most_5_s() {
+    let session = with_rack(&with_rack(&stereo(), RackTarget::Track(0), dad_dereverb(), None), RackTarget::Master, dad_dereverb(), None);
+
+    assert_eq!(session.preroll_frames(), 5 * RATE as u64);
+}
+
+fn eight_seconds(offset: u64, target: RackTarget) -> Session {
+    let frames = 8 * RATE as usize;
+    let data = AudioData::from_vecs(RATE, vec![signal(0x2545_f491_4f6c_dd1d, frames), signal(0x9e37_79b9_7f4a_7c15, frames)]);
+    let mut session = Session::single(Arc::new(Peaks::build(Arc::new(data))), "a");
+    let clip = &mut session.tracks[0].clips[0];
+    (clip.offset, clip.len) = (offset, clip.len - offset);
+    with_rack(&session, target, dad_dereverb(), None)
+}
+
+fn rendered_after(session: &Session, start: u64, skip: u64) -> Vec<f32> {
+    let mut renderer = Renderer::new(session, start, 2).expect("renders");
+    renderer.render(&mut vec![0.0; skip as usize * 2]);
+    let mut out = vec![0.0; FRAMES * 2];
+    renderer.render(&mut out);
+    out
+}
+
+#[test]
+fn a_render_from_mid_session_with_a_dereverb_plays_on_from_3_s_earlier() {
+    let at = 5 * RATE as u64;
+    for target in [RackTarget::Track(0), RackTarget::Master] {
+        let continuous = rendered_after(&eight_seconds(at - PREROLL, target), 0, PREROLL);
+
+        assert_eq!(bits(&rendered_after(&eight_seconds(0, target), at, 0)), bits(&continuous), "{target:?}");
+    }
+}
+
+#[test]
+fn a_render_less_than_3_s_into_a_dereverb_session_plays_on_from_its_start() {
+    let at = u64::from(RATE);
+    for target in [RackTarget::Track(0), RackTarget::Master] {
+        let session = eight_seconds(0, target);
+
+        assert_eq!(bits(&rendered_after(&session, at, 0)), bits(&rendered_after(&session, 0, at)), "{target:?}");
+    }
+}

@@ -20,8 +20,12 @@ const ROOM_DBFS: [f64; 3] = [-60.0, -50.0, -40.0];
 const MAX_ROOM_CHANGE_DB: f64 = 1.0;
 const MASKED_ROOM: (f32, f64) = (1.0, -60.0);
 const MAX_MASKED_ROOM_CHANGE_DB: f64 = 1.5;
-const MAX_SEEK_ROOM_LOSS_DB: f64 = 2.0;
-const MAX_SEEK_CUT_LOSS_DB: f64 = 1.0;
+const MAX_SEEK_ROOM_CHANGE_DB: f64 = 0.5;
+const MAX_SEEK_ROOM_LOSS_DB: f64 = 1.5;
+const MAX_SEEK_CUT_LOSS_DB: f64 = 0.75;
+const MAX_COLD_SEEK_ROOM_LOSS_DB: f64 = 2.0;
+const MAX_COLD_SEEK_CUT_LOSS_DB: f64 = 1.0;
+const SEEK_FEED: usize = 3 * RATE as usize;
 const SILENT_GAP: usize = RATE as usize;
 const SETTLE: usize = 2 * RATE as usize;
 const LIVE_BLOCK: usize = 480;
@@ -632,6 +636,81 @@ fn room_tone_after_digital_silence_is_protected_again_within_2_s() {
     }
 }
 
+struct Seek {
+    tone_db: f64,
+    cut_db: f64,
+}
+
+fn seek_points(syllables: &[Syllable], from: usize, rt60: f32) -> Vec<usize> {
+    let tail = (0.1 * f64::from(rt60) * f64::from(RATE)) as usize;
+    syllables
+        .windows(2)
+        .filter(|pair| pair[0].start > from)
+        .flat_map(|pair| {
+            let (s, next) = (pair[0], pair[1]);
+            let gap = (next.start - s.end > RATE as usize / 5).then_some(next.start - RATE as usize / 10);
+            [Some((s.start + s.end) / 2), Some(s.end + tail), gap].into_iter().flatten()
+        })
+        .collect()
+}
+
+fn seeks(rt60: f32, dbfs: f64) -> Vec<(Seek, Seek)> {
+    let (_, once) = speech();
+    let first = reverberant(rt60);
+    let len = first.len();
+    let wet: Vec<f32> = first.iter().chain(&first).copied().collect();
+    let later = once.iter().map(|s| Syllable { start: s.start + len, end: s.end + len, ..*s });
+    let syllables: Vec<Syllable> = once.iter().copied().chain(later).collect();
+    let noise = pink(wet.len(), dbfs);
+    let noisy: Vec<f32> = wet.iter().zip(&noise).map(|(x, n)| x + n).collect();
+    let inputs: Vec<Vec<f32>> = [&noise, &wet]
+        .into_iter()
+        .flat_map(|part| [SHADOW, -SHADOW].map(|e| noisy.iter().zip(part).map(|(x, d)| x + e * d).collect()))
+        .collect();
+    let shadow = |pair: &[Vec<f32>]| -> Vec<f32> { pair[0].iter().zip(&pair[1]).map(|(a, b)| (a - b) / (2.0 * SHADOW)).collect() };
+    let change = |after: &[f32], before: &[f32], window: (usize, usize)| 10.0 * (energy(after, &[window]) / energy(before, &[window])).log10();
+    let measured = |out: &[Vec<f32>], from: usize, at: usize, window: (usize, usize)| {
+        let (noise_out, wet_out) = (shadow(&out[..2]), shadow(&out[2..]));
+        Seek { tone_db: change(&noise_out[from..], &noise[at..], window), cut_db: -change(&wet_out[from..], &wet[at..], window) }
+    };
+    let (whole, _) = processed(dereverb(DAD, DeReverbFocus::Low), &inputs, BLOCK);
+    let preroll = dereverb_preroll(RATE) as usize;
+    seek_points(&syllables, len + RATE as usize, rt60)
+        .into_iter()
+        .map(|at| {
+            let (a, b) = tails(&syllables, wet.len()).into_iter().find(|(a, b)| *b > (*a).max(at) + ANALYSIS).expect("a gap after the seek");
+            let window = (a.max(at) - at, b - at);
+            let from = at.saturating_sub(preroll);
+            let fed: Vec<Vec<f32>> = inputs.iter().map(|v| v[from..(at + SEEK_FEED).min(v.len())].to_vec()).collect();
+            let (out, _) = processed(dereverb(DAD, DeReverbFocus::Low), &fed, BLOCK);
+            (measured(&whole, at, at, window), measured(&out, at - from, at, window))
+        })
+        .collect()
+}
+
+#[test]
+fn room_tone_and_reverb_cut_after_a_seek_with_its_pre_roll_match_unseeked_playback_in_the_first_gap() {
+    for rt60 in [0.6, 1.0] {
+        for dbfs in ROOM_DBFS {
+            let seeks = seeks(rt60, dbfs);
+            let count = seeks.len() as f64;
+            let tone: Vec<f64> = seeks.iter().map(|(whole, seeked)| seeked.tone_db - whole.tone_db).collect();
+            let deficit: Vec<f64> = seeks.iter().map(|(whole, seeked)| (whole.cut_db - seeked.cut_db).max(0.0)).collect();
+            let mean_tone = tone.iter().map(|d| d.abs()).sum::<f64>() / count;
+            let worst_loss = tone.iter().map(|d| -d).fold(f64::MIN, f64::max);
+            let mean_deficit = deficit.iter().sum::<f64>() / count;
+            let worst_deficit = deficit.iter().copied().fold(0.0, f64::max);
+            println!(
+                "RT60 {rt60} s, room tone {dbfs} dBFS, {count} seeks: room tone mean |change| {mean_tone:.2} dB, worst loss {worst_loss:.2} dB; reverb cut mean deficit {mean_deficit:.2} dB, worst {worst_deficit:.2} dB"
+            );
+
+            assert!(mean_tone < MAX_SEEK_ROOM_CHANGE_DB, "RT60 {rt60} s, {dbfs} dBFS: the room tone changed {mean_tone} dB on average");
+            assert!(worst_loss < MAX_SEEK_ROOM_LOSS_DB, "RT60 {rt60} s, {dbfs} dBFS: the room tone lost {worst_loss} dB");
+            assert!(mean_deficit < MAX_SEEK_CUT_LOSS_DB, "RT60 {rt60} s, {dbfs} dBFS: the reverb cut fell {mean_deficit} dB short on average");
+        }
+    }
+}
+
 struct Gaps {
     tone_db: Vec<f64>,
     cut_db: Vec<f64>,
@@ -644,7 +723,7 @@ struct Seeked {
     whole_first_gap: bool,
 }
 
-fn room_after_seeks(rt60: f32, dbfs: f64) -> Vec<Seeked> {
+fn room_after_cold_seeks(rt60: f32, dbfs: f64) -> Vec<Seeked> {
     let (_, syllables) = speech();
     let wet = reverberant(rt60);
     let noise = pink(wet.len(), dbfs);
@@ -656,7 +735,7 @@ fn room_after_seeks(rt60: f32, dbfs: f64) -> Vec<Seeked> {
     let shadow = |pair: &[Vec<f32>]| -> Vec<f32> { pair[0].iter().zip(&pair[1]).map(|(a, b)| (a - b) / (2.0 * SHADOW)).collect() };
     let change = |after: &[f32], before: &[f32], window: (usize, usize)| 10.0 * (energy(after, &[window]) / energy(before, &[window])).log10();
     let (whole, _) = processed(dereverb(DAD, DeReverbFocus::Low), &inputs, BLOCK);
-    seek_points(rt60)
+    cold_seek_points(rt60)
         .into_iter()
         .map(|(place, at)| {
             let after: Vec<(usize, usize)> = tails(&syllables, wet.len()).into_iter().filter(|(a, b)| *b > (*a).max(at) + ANALYSIS).collect();
@@ -675,7 +754,7 @@ fn room_after_seeks(rt60: f32, dbfs: f64) -> Vec<Seeked> {
         .collect()
 }
 
-fn seek_points(rt60: f32) -> [(&'static str, usize); 3] {
+fn cold_seek_points(rt60: f32) -> [(&'static str, usize); 3] {
     let (_, syllables) = speech();
     let s = syllables.iter().skip(4).find(|s| s.voiced).expect("a voiced syllable");
     let next = syllables.iter().find(|n| n.start > s.end).expect("a next syllable");
@@ -684,12 +763,12 @@ fn seek_points(rt60: f32) -> [(&'static str, usize); 3] {
 }
 
 #[test]
-fn room_tone_after_a_seek_stays_within_2_db_of_unseeked_playback_from_the_first_gap() {
+fn room_tone_after_a_cold_start_mid_file_stays_within_2_db_of_unseeked_playback_from_the_first_gap() {
     let show = |v: &[f64]| v.iter().map(|d| format!("{d:.2}")).collect::<Vec<_>>().join(" ");
     let mut pumped = Vec::new();
     for rt60 in [0.6, 1.0] {
         for dbfs in ROOM_DBFS {
-            for Seeked { place, continuous, seeked, whole_first_gap } in room_after_seeks(rt60, dbfs) {
+            for Seeked { place, continuous, seeked, whole_first_gap } in room_after_cold_seeks(rt60, dbfs) {
                 println!(
                     "seek {place}, RT60 {rt60} s, {dbfs} dBFS: room tone {} dB (unseeked {} dB), reverb cut {} dB (unseeked {} dB)",
                     show(&seeked.tone_db),
@@ -700,12 +779,12 @@ fn room_tone_after_a_seek_stays_within_2_db_of_unseeked_playback_from_the_first_
 
                 for n in 0..seeked.tone_db.len() {
                     let (tone, unseeked) = (seeked.tone_db[n], continuous.tone_db[n]);
-                    if unseeked - tone >= MAX_SEEK_ROOM_LOSS_DB {
+                    if unseeked - tone >= MAX_COLD_SEEK_ROOM_LOSS_DB {
                         pumped.push(format!("seek {place}, RT60 {rt60} s, {dbfs} dBFS, gap {n}: the room tone changed {tone:.2} dB against {unseeked:.2} dB unseeked"));
                     }
                 }
                 let (cut, unseeked) = (seeked.cut_db[0], continuous.cut_db[0]);
-                if whole_first_gap && unseeked - cut >= MAX_SEEK_CUT_LOSS_DB {
+                if whole_first_gap && unseeked - cut >= MAX_COLD_SEEK_CUT_LOSS_DB {
                     pumped.push(format!("seek {place}, RT60 {rt60} s, {dbfs} dBFS, gap 0: the reverb dropped {cut:.2} dB against {unseeked:.2} dB unseeked"));
                 }
             }
