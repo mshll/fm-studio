@@ -390,7 +390,7 @@ fn an_effect_without_an_equivalent_is_kept_whole() {
     let entry = parsed(&xml);
 
     let kept = ImportedEffect { name: "Pitch Shifter".into(), preset: "(Custom)".into(), component: component.into() };
-    assert_eq!(entry, RackEntry { effect: SlotImport::Kept { effect: kept, decoded: None }, on: false });
+    assert_eq!(entry, RackEntry { effect: SlotImport::Kept { effect: kept, decoded: None }, on: false, preset: None });
 }
 
 #[test]
@@ -941,4 +941,10 @@ fn a_malformed_dereverb_chunk_is_kept() {
         let entry = parsed(&dereverb_slot(&bytes));
         assert!(matches!(entry.effect, SlotImport::Kept { decoded: None, .. }), "{case}");
     }
+}
+
+#[test]
+fn only_a_named_audition_preset_is_kept() {
+    let names = ["", "(Default)", "(Custom)", "Great Hall"].map(named_preset);
+    assert_eq!(names, [None, None, None, Some("Great Hall".to_string())]);
 }

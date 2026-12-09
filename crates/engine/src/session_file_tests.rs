@@ -1050,3 +1050,37 @@ fn a_kept_slot_whose_component_is_not_xml_stays_kept() {
     assert!(loaded.notes.is_empty(), "{:?}", loaded.notes);
     assert_eq!(loaded.session.master_rack, s.master_rack);
 }
+
+#[test]
+fn a_slot_keeps_its_preset_name_across_save_and_load() {
+    let dir = Dir::new("preset-name");
+    let mut s = Session::multitrack(48_000, 2);
+    s.add_track("Vox");
+    let t = RackTarget::Track(0);
+    let named = s.insert_slot(t, 0, EffectSettings::of(EffectKind::Reverb), None).unwrap();
+    s.insert_slot(t, 1, EffectSettings::of(EffectKind::Amplify), None).unwrap();
+    s.slot_mut(t, named).unwrap().preset = Some("Great Hall".into());
+    let path = dir.0.join("s.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    let presets: Vec<Option<&str>> = loaded.tracks[0].rack.slots.iter().map(|x| x.preset.as_deref()).collect();
+    assert_eq!(presets, [Some("Great Hall"), None]);
+    let v = json(&path);
+    assert_eq!(v["tracks"][0]["rack"][0]["preset"], "Great Hall");
+    assert!(v["tracks"][0]["rack"][1].get("preset").is_none());
+}
+
+#[test]
+fn a_resolved_slot_takes_its_audition_preset_name() {
+    let (mut s, ids) = kept_session(crate::sesx_effects::tests::DADS_DEREVERB);
+    let t = RackTarget::Track(0);
+    let imported = s.slot_mut(t, ids[0]).unwrap().imported.as_mut().unwrap();
+    Arc::make_mut(imported).preset = "Pop Master".into();
+
+    let loaded = saved_and_loaded("kept-preset", &s).session;
+
+    let presets: Vec<Option<&str>> = loaded.tracks[0].rack.slots.iter().map(|x| x.preset.as_deref()).collect();
+    assert_eq!(presets, [Some("Pop Master"), None, None]);
+}

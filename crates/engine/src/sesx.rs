@@ -1,5 +1,5 @@
 use crate::session_file::{MAX_FRAMES, MAX_RATE};
-use crate::sesx_effects::{RackEntry, SlotImport, Unmapped, entry, mapped_effect, param};
+use crate::sesx_effects::{RackEntry, SlotImport, Unmapped, entry, mapped_effect, named_preset, param};
 use crate::{Bus, BusSend, Clip, EffectSettings, Fade, FadeShape, Height, Peaks, RackTarget, Route, Session, SessionError, Slot, Track, load};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::fmt;
@@ -371,6 +371,7 @@ fn resolve(slot: &mut Slot, place: &str, rate: u32, notes: &mut Vec<ImportNote>)
     let Some(SlotImport::Mapped { settings, unmapped }) = mapped_effect(doc.root_element(), rate) else { return false };
     mapped_notes(&settings, &unmapped, place, notes);
     slot.settings = settings;
+    slot.preset = named_preset(&kept.preset);
     slot.imported = None;
     true
 }
@@ -384,6 +385,7 @@ fn fill(session: &mut Session, target: RackTarget, entries: &[RackEntry]) {
         };
         if let Some(slot) = id.and_then(|id| session.slot_mut(target, id)) {
             slot.bypass = !e.on;
+            slot.preset = e.preset.clone();
         }
     }
 }

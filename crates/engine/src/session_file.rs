@@ -149,6 +149,8 @@ pub(crate) struct SlotJson {
     plugin: Option<PluginJson>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     imported: Option<ImportedEffect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preset: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -287,6 +289,7 @@ pub(crate) fn rack_json(rack: &Rack) -> Vec<SlotJson> {
                 .map(|p| PrintJson { rate: p.rate(), power: p.power().to_vec() }),
             plugin: s.plugin.as_deref().map(PluginJson::of),
             imported: s.imported.as_deref().cloned(),
+            preset: s.preset.clone(),
         })
         .collect()
 }
@@ -315,7 +318,7 @@ pub(crate) fn rack(slots: Vec<SlotJson>, owner: &str) -> Result<Rack, SessionErr
                 return Err(SessionError::Parse(format!("an effect on {owner} is damaged")));
             }
             let (print, plugin) = (print.flatten(), plugin.flatten());
-            Ok(Slot { id: s.id, settings: s.effect, bypass: s.bypass, print, plugin, imported: s.imported.map(Arc::new) })
+            Ok(Slot { id: s.id, settings: s.effect, bypass: s.bypass, print, plugin, imported: s.imported.map(Arc::new), preset: s.preset })
         })
         .collect::<Result<_, _>>()?;
     Ok(Rack { slots })

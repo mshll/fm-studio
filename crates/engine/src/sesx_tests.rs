@@ -1026,3 +1026,19 @@ fn a_dereverb_slot_imports_as_our_dereverb_without_notes() {
     assert_eq!((slot.settings.kind, slot.imported.is_none(), slot.bypass), (crate::EffectKind::DeReverb, true, false));
     assert!((slot.settings.values[0] - 15.41).abs() < 1e-4 && slot.settings.choice == 1, "{:?}", slot.settings);
 }
+
+#[test]
+fn a_mapped_slot_keeps_its_audition_preset_name_and_a_kept_slot_has_none() {
+    use crate::sesx_effects::tests::{GREAT_HALL, delay_xml, reverb_xml};
+    let dir = Dir::new("preset-names");
+    let mut voice = T::new(10001, "Voice Over");
+    let delay = delay_xml([0.75, 0.0, 0.5, 0.25, 1.0, 0.2, 0.5, 0.0625]).replace(r#"slotIndex="3""#, r#"slotIndex="1""#);
+    let kept = DEESSER.replace("(Custom)", "Robot Voice");
+    voice.effects = rack(true, &[&reverb_xml(&GREAT_HALL), &delay, &kept]);
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![voice], vec![]).xml())).unwrap();
+
+    let slots = &imported.session.rack(RackTarget::Track(0)).unwrap().slots;
+    let presets: Vec<(crate::EffectKind, Option<&str>)> = slots.iter().map(|s| (s.settings.kind, s.preset.as_deref())).collect();
+    assert_eq!(presets, [(crate::EffectKind::Reverb, Some("Great Hall")), (crate::EffectKind::Delay, None), (crate::EffectKind::Imported, None)]);
+}
