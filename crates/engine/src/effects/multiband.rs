@@ -1,12 +1,17 @@
 use super::biquad::Biquad;
-use super::dynamics::{Limiter, Lookahead, MAX_LOOKAHEAD_MS, coefficient, lookahead_frames};
+use super::dynamics::{Limiter, Lookahead, coefficient, lookahead_frames};
 use super::{Effect, Live, Planar, SETTLED, settle};
-use crate::{EffectSettings, db_to_gain};
-use std::f32::consts::FRAC_1_SQRT_2;
+use crate::{EffectSettings, db_to_gain, gain_to_db};
+use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
-const BAND_LOOKAHEAD_MS: f32 = 4.583_333;
-const SIXTY_DB_TIME_CONSTANTS: f32 = 6.907_755;
-const LIMITER_LOOKAHEAD_SCALE: f32 = 2.0;
+const LIMITER_LOOKAHEAD_MS: f32 = 4.041_667;
+const CROSSOVER_WARP: f32 = 1.5;
+const RELEASE_SCALE: f32 = 0.5;
+const PEAK_RELEASE_MS: f32 = 14.29;
+const LEVEL_SCALE: f32 = 0.066;
+const ATTACK_SCALE: f32 = 0.53;
+const FLOOR_DB: f32 = -100.0;
+const QUIET: f32 = 1e-5;
 const BANDS: usize = 4;
 const MIN_CROSSOVER_HZ: f32 = 20.0;
 const MAX_CROSSOVER_SHARE: f32 = 0.45;
@@ -55,24 +60,21 @@ impl Multiband {
     }
 }
 
-pub(crate) fn multiband_latency(limiter_attack_ms: f32, rate: u32) -> u64 {
-    (band_lookahead(rate) + limiter_lookahead(limiter_attack_ms, rate)) as u64
+pub(crate) fn multiband_latency(rate: u32) -> u64 {
+    lookahead_frames(LIMITER_LOOKAHEAD_MS, rate) as u64
 }
 
-fn band_lookahead(rate: u32) -> usize {
-    lookahead_frames(BAND_LOOKAHEAD_MS, rate)
+fn release(ms: f32, rate: u32) -> f32 {
+    coefficient(ms * RELEASE_SCALE, rate)
 }
 
-fn limiter_lookahead_ms(attack_ms: f32) -> f32 {
-    LIMITER_LOOKAHEAD_SCALE * attack_ms.min(MAX_LOOKAHEAD_MS)
+fn warped(hz: f32, rate: u32) -> f32 {
+    let scale = CROSSOVER_WARP * rate as f32 / PI;
+    scale * (hz / scale).atan()
 }
 
-fn limiter_lookahead(attack_ms: f32, rate: u32) -> usize {
-    lookahead_frames(limiter_lookahead_ms(attack_ms), rate)
-}
-
-fn sixty_db(ms: f32, rate: u32) -> f32 {
-    coefficient(ms / SIXTY_DB_TIME_CONSTANTS, rate)
+fn toward(from: f32, target: f32, coefficient: f32) -> f32 {
+    target + coefficient * (from - target)
 }
 
 fn settle_twice(radius: f64) -> u64 {
@@ -91,29 +93,40 @@ fn flush(value: f32) -> f32 {
 
 #[derive(Debug, Clone, Default)]
 struct BandCompressor {
-    threshold: f32,
+    threshold_db: f32,
     slope: f32,
     makeup: f32,
+    peak_release: f32,
+    smoothing: f32,
+    attack: f32,
     release: f32,
+    peak: f32,
+    level_db: f32,
     gain: f32,
 }
 
 impl BandCompressor {
+    fn coefficients(band: &MultibandBand, rate: u32) -> [f32; 4] {
+        let [peak, smoothing, attack] = [PEAK_RELEASE_MS, band.attack_ms * LEVEL_SCALE, band.attack_ms * ATTACK_SCALE].map(|ms| coefficient(ms, rate));
+        [peak, smoothing, attack, release(band.release_ms, rate)]
+    }
+
     fn tune(&mut self, band: &MultibandBand, rate: u32) {
-        self.threshold = db_to_gain(band.threshold_db);
+        self.threshold_db = band.threshold_db;
         self.slope = 1.0 - 1.0 / band.ratio.max(1.0);
         self.makeup = db_to_gain(band.gain_db);
-        self.release = sixty_db(band.release_ms, rate);
+        [self.peak_release, self.smoothing, self.attack, self.release] = BandCompressor::coefficients(band, rate);
     }
 
     fn clear(&mut self) {
-        self.gain = 1.0;
+        (self.peak, self.level_db, self.gain) = (0.0, FLOOR_DB, 1.0);
     }
 
     fn gain(&mut self, level: f32) -> f32 {
-        let over = level / self.threshold;
-        let target = if over > 1.0 { over.powf(-self.slope) } else { 1.0 };
-        self.gain = if target < self.gain { target } else { flush(target + self.release * (self.gain - target)) };
+        self.peak = flush(level.max(self.peak * self.peak_release));
+        self.level_db = toward(self.level_db, gain_to_db(self.peak.max(QUIET)), self.smoothing);
+        let target = db_to_gain(-(self.level_db - self.threshold_db).max(0.0) * self.slope);
+        self.gain = flush(if target < self.gain { toward(self.gain, target, self.attack) } else { toward(self.gain, 1.0, self.release).min(target) });
         self.gain * self.makeup
     }
 }
@@ -184,31 +197,22 @@ struct Stages {
     splits: Vec<Split>,
     split: Vec<[f32; BANDS]>,
     compressors: [BandCompressor; BANDS],
-    lines: Vec<f32>,
-    len: usize,
-    at: usize,
     limiter: Lookahead,
 }
 
 impl Stages {
-    fn new(m: &Multiband, rate: u32, channels: usize, limiter_capacity: usize) -> Stages {
-        let len = band_lookahead(rate);
+    fn new(m: &Multiband, rate: u32, channels: usize) -> Stages {
         Stages {
             splits: vec![Split::new(); channels],
             split: vec![[0.0; BANDS]; channels],
             compressors: Default::default(),
-            lines: vec![0.0; BANDS * channels * len],
-            len,
-            at: 0,
-            limiter: Lookahead::with_capacity(&m.limiter_stage(), rate, channels, limiter_capacity),
+            limiter: Lookahead::new(&m.limiter_stage(), rate, channels),
         }
     }
 
     fn clear(&mut self) {
         self.splits.iter_mut().for_each(Split::reset);
         self.compressors.iter_mut().for_each(BandCompressor::clear);
-        self.lines.fill(0.0);
-        self.at = 0;
         self.limiter.clear();
     }
 }
@@ -219,22 +223,16 @@ impl Multiband {
         let mut stage = Limiter::default();
         stage.ceiling_db = l.margin_db;
         stage.input_gain_db = if l.on { l.margin_db - l.threshold_db } else { 0.0 };
-        stage.lookahead_ms = limiter_lookahead_ms(l.attack_ms);
-        stage.release_ms = l.release_ms / SIXTY_DB_TIME_CONSTANTS;
+        stage.lookahead_ms = LIMITER_LOOKAHEAD_MS;
+        stage.release_ms = l.release_ms * RELEASE_SCALE;
         stage
     }
 
     fn crossovers(&self, rate: u32) -> [f32; 3] {
         let top = MAX_CROSSOVER_SHARE * rate as f32;
-        let mut hz = self.crossovers_hz.map(|f| f.clamp(MIN_CROSSOVER_HZ, top));
+        let mut hz = self.crossovers_hz.map(|f| warped(f.clamp(MIN_CROSSOVER_HZ, top), rate));
         hz.sort_unstable_by(f32::total_cmp);
         hz
-    }
-
-    fn prepare_with(&mut self, rate: u32, channels: usize, limiter_capacity: usize) {
-        self.stages = Stages::new(self, rate, channels, limiter_capacity);
-        self.stages.clear();
-        self.tune(rate);
     }
 
     fn tune(&mut self, rate: u32) {
@@ -266,19 +264,21 @@ impl Effect for Multiband {
     }
 
     fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
-        self.prepare_with(rate, channels, limiter_lookahead(self.limiter.attack_ms, rate));
+        self.stages = Stages::new(self, rate, channels);
+        self.stages.clear();
+        self.tune(rate);
     }
 
     fn latency(&self) -> u64 {
-        (self.stages.len + self.stages.limiter.len()) as u64
+        self.stages.limiter.len() as u64
     }
 
     fn preroll(&self, rate: u32) -> u64 {
-        let release = |ms: f32| settle(f64::from(sixty_db(ms, rate)));
+        let settled = |c: f32| settle(f64::from(c));
         let poles = self.crossovers(rate).map(|hz| Biquad::all_pass(rate, hz, FRAC_1_SQRT_2).radius());
         let crossovers: u64 = poles.into_iter().map(settle_twice).sum();
-        let bands = self.bands.iter().map(|b| release(b.release_ms)).max().unwrap_or(0);
-        crossovers + bands + release(self.limiter.release_ms)
+        let band = |b: &MultibandBand| BandCompressor::coefficients(b, rate).into_iter().map(settled).sum::<u64>();
+        crossovers + self.bands.iter().map(band).max().unwrap_or(0) + settled(release(self.limiter.release_ms, rate))
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
@@ -293,14 +293,9 @@ impl Effect for Multiband {
             let gains = self.gains();
             let s = &mut self.stages;
             for c in 0..channels {
-                let mut sum = 0.0;
-                for (b, gain) in gains.iter().enumerate() {
-                    let at = (b * channels + c) * s.len + s.at;
-                    sum += std::mem::replace(&mut s.lines[at], s.split[c][b]) * gain;
-                }
+                let sum: f32 = s.split[c].iter().zip(&gains).map(|(v, gain)| v * gain).sum();
                 block.channel_mut(c)[i] = sum * output;
             }
-            s.at = (s.at + 1) % s.len;
             let limiter = &mut s.limiter;
             let peak = (0..channels).map(|c| (block.channel(c)[i] * limiter.input).abs()).fold(0.0, f32::max);
             let need = if limiting && peak > limiter.ceiling { limiter.ceiling / peak } else { 1.0 };
@@ -310,10 +305,6 @@ impl Effect for Multiband {
 }
 
 impl Live for Multiband {
-    fn prepare_live(&mut self, rate: u32, channels: usize, _max_block: usize) {
-        self.prepare_with(rate, channels, limiter_lookahead(MAX_LOOKAHEAD_MS, rate));
-    }
-
     fn retune(&mut self, settings: &EffectSettings, rate: u32) {
         let from = settings.multiband();
         (self.crossovers_hz, self.bands, self.output_db, self.limiter) = (from.crossovers_hz, from.bands, from.output_db, from.limiter);
