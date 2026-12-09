@@ -648,8 +648,11 @@ impl Session {
     }
 
     pub fn replace_rack(&mut self, target: RackTarget, rack: Rack) -> bool {
-        let Some(old) = self.rack_mut(target) else { return false };
+        let last = self.racks().flat_map(|r| r.slots.iter().map(|s| s.id)).fold(self.last_slot_id, u64::max);
+        let room = last.checked_add(rack.slots.len() as u64).is_some_and(|end| end <= MAX_ID);
+        let Some(old) = self.rack_mut(target).filter(|_| room) else { return false };
         old.slots.clear();
+        self.last_slot_id = last;
         rack.slots.into_iter().all(|slot| self.insert(target, usize::MAX, slot).is_some())
     }
 

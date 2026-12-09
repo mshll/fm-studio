@@ -33,7 +33,10 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
                 .child(text(name).font(theme::TITLE).color(theme::INK).truncate())
                 .child(text("Effects Rack").font(theme::LABEL).color(theme::INK_DIM)),
         )
-        .child(button("rack-close", "Close", true, |s, _| s.multi.rack = None));
+        .child(button("rack-close", "Close", true, |s, _| {
+            s.multi.rack = None;
+            s.multi.rack_naming = None;
+        }));
     let drag = s.multi.rack_drag.filter(|d| d.target == target);
     let list = slots.iter().enumerate().fold(col().w_full().gap(LIST_GAP), |list, (i, slot)| {
         let lifted = drag.is_some_and(|d| d.id == slot.id);

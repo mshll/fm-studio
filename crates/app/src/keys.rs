@@ -89,7 +89,7 @@ pub fn vertical_zoom(e: &KeyEvent) -> Option<VerticalZoom> {
 }
 
 pub fn typing(s: &State) -> bool {
-    s.multi.editing.is_some() || s.dialog.is_some() || sheet::is_open(s) || s.spare_edit.focused || markers_ui::is_renaming(s)
+    s.multi.editing.is_some() || s.dialog.is_some() || sheet::is_open(s) || s.spare_edit.focused || markers_ui::is_renaming(s) || s.multi.rack_naming.is_some()
 }
 
 pub fn delete_key(s: &mut State, e: &KeyEvent) -> bool {

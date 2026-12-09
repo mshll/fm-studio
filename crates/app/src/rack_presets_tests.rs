@@ -242,3 +242,16 @@ fn a_damaged_preset_reports_its_name_and_changes_nothing() {
     assert_eq!(rack(&s, VOICE), before);
     assert!(s.error.as_deref().is_some_and(|e| e.starts_with("Broken: ")));
 }
+
+#[test]
+fn switching_racks_drops_an_unsaved_name_and_typing_holds_the_delete_key() {
+    let mut s = studio("switch");
+    s.multi.rack = Some(VOICE);
+    start_naming(&mut s);
+    assert!(crate::keys::typing(&s));
+
+    multi::toggle_rack(&mut s, MUSIC);
+
+    assert!(s.multi.rack_naming.is_none());
+    assert!(!crate::keys::typing(&s));
+}
