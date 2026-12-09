@@ -9,6 +9,11 @@ const TAIL_MS: f32 = 50.0;
 const PINK_SECONDS: f32 = 8.0;
 const RESPONSE_HZ: [f64; 8] = [30.0, 60.0, 100.0, 200.0, 617.0, 1_000.0, 2_000.0, 6_000.0];
 const RESPONSE_25: [f32; 8] = [0.30, -1.27, -0.47, -0.13, -0.60, -0.18, 0.15, -0.83];
+const SIXTH_HZ: [f64; 16] =
+    [63.0, 125.0, 250.0, 500.0, 700.0, 1_000.0, 1_400.0, 2_000.0, 2_800.0, 3_000.0, 4_000.0, 5_000.0, 5_900.0, 6_400.0, 8_000.0, 12_000.0];
+const PINK_50: [f32; 16] = [-0.16, -0.35, -0.50, -0.35, -0.30, -0.60, -0.45, -0.50, -0.47, -0.45, -0.50, -0.30, -0.25, -0.25, -0.50, -0.70];
+const PINK_100: [f32; 16] = [5.90, 2.95, 1.45, 1.70, 2.62, 0.75, 2.12, 1.10, 1.88, 2.05, 2.05, 2.90, 3.80, 4.00, 1.75, -1.30];
+const SEGMENT: usize = 16_384;
 const MEASURED: [(f32, f32, f32, f32); 5] = [
     (10.0, -35.6, 0.59, 0.94),
     (25.0, -26.5, 0.68, 0.69),
@@ -199,5 +204,44 @@ fn amount_25_shapes_the_response_as_audition_measured() {
     }
     println!("largest response error {worst:.2} dB");
     assert!(worst <= 0.5, "largest response error {worst:.2} dB");
+}
+
+fn sixth_octave_power(wave: &[f32]) -> Vec<f64> {
+    let fft = RealFftPlanner::<f64>::new().plan_fft_forward(SEGMENT);
+    let window: Vec<f64> = (0..SEGMENT).map(|i| 0.5 - 0.5 * (TAU * i as f64 / SEGMENT as f64).cos()).collect();
+    let mut power = vec![0.0; SEGMENT / 2 + 1];
+    for at in (0..=wave.len() - SEGMENT).step_by(SEGMENT / 2) {
+        let mut buffer: Vec<f64> = wave[at..at + SEGMENT].iter().zip(&window).map(|(v, w)| f64::from(*v) * w).collect();
+        let mut spectrum = fft.make_output_vec();
+        fft.process(&mut buffer, &mut spectrum).expect("fft");
+        power.iter_mut().zip(&spectrum).for_each(|(p, s)| *p += s.norm_sqr());
+    }
+    let step = f64::from(RATE) / SEGMENT as f64;
+    SIXTH_HZ
+        .iter()
+        .map(|hz| {
+            let bins = (hz * 2f64.powf(-1.0 / 12.0) / step).ceil() as usize..=(hz * 2f64.powf(1.0 / 12.0) / step).floor() as usize;
+            let count = bins.clone().count() as f64;
+            power[bins].iter().sum::<f64>() / count
+        })
+        .collect()
+}
+
+#[test]
+fn pink_noise_takes_auditions_reverb_colour() {
+    let mut dry = pink(-23.0);
+    dry.resize(dry.len() + 3 * RATE as usize, 0.0);
+    let before = sixth_octave_power(&dry);
+    for (amount, want, tolerance) in [(50.0, PINK_50, 0.3), (100.0, PINK_100, 1.4)] {
+        let wet = run(&mut reverb(amount, RATE, 2), &[dry.clone(), dry.clone()]).remove(0);
+        let mut worst = 0.0f32;
+        for ((hz, (after, before)), want) in SIXTH_HZ.iter().zip(sixth_octave_power(&wet).iter().zip(&before)).zip(want) {
+            let got = db(after / before);
+            println!("Amount {amount}, {hz} Hz: {got:+.2} dB (Audition {want:+.2})");
+            worst = worst.max((got - want).abs());
+        }
+        println!("Amount {amount}: largest colour error {worst:.2} dB");
+        assert!(worst <= tolerance, "Amount {amount}: largest colour error {worst:.2} dB");
+    }
 }
 

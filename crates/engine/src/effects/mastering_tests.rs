@@ -390,6 +390,43 @@ fn the_maximizer_reaches_its_gain_at_a_step_onset() {
     assert!((gain_to_db(out[split]) + 0.75).abs() <= 0.01, "onset at {} dBFS", gain_to_db(out[split]));
 }
 
+fn residue_after(over: std::ops::Range<usize>, amount: f32, ms: &[f32]) -> (f32, Vec<f32>) {
+    let mut input = sine(1_000.0, -20.0, RATE as usize);
+    if over.len() == 1 {
+        input[over.start] = 4.0;
+    } else {
+        input[over.clone()].iter_mut().for_each(|v| *v *= 20.0);
+    }
+    let out = render(maximized(amount), std::slice::from_ref(&input)).remove(0);
+    let input_gain = db_to_gain(0.185 * amount);
+    let reduction = |i: usize| -gain_to_db(out[i] / (input[i] * input_gain));
+    let depth = over.clone().map(reduction).fold(0.0, f32::max);
+    let peak_near = |at: usize| at - (at % 24) + 12;
+    (depth, ms.iter().map(|q| reduction(peak_near(over.end + (q * RATE as f32 / 1_000.0) as usize)) / depth).collect())
+}
+
+#[test]
+fn isolated_overs_leave_the_residue_audition_measured() {
+    let ms = [2.0, 5.0, 10.0, 20.0, 50.0];
+    let start = RATE as usize / 2;
+    let rows: [(&str, std::ops::Range<usize>, [f32; 5]); 4] = [
+        ("click", start..start + 1, [0.056, 0.068, 0.064, 0.047, 0.022]),
+        ("1 ms burst", start..start + 48, [0.069, 0.076, 0.069, 0.049, 0.022]),
+        ("5 ms burst", start..start + 240, [0.121, 0.112, 0.091, 0.059, 0.024]),
+        ("20 ms burst", start..start + 960, [0.271, 0.223, 0.160, 0.087, 0.029]),
+    ];
+    let mut worst = 0.0f32;
+    for (name, over, want) in rows {
+        let (depth, got) = residue_after(over, 50.0, &ms);
+        for ((q, got), want) in ms.iter().zip(&got).zip(want) {
+            println!("{name} ({depth:.2} dB), {q} ms after: {got:.3} of the depth (Audition {want:.3})");
+            assert!((got - want).abs() <= 0.045, "{name}, {q} ms: {got:.3}, want {want:.3}");
+            worst = worst.max((got - want).abs());
+        }
+    }
+    println!("residue: max error {worst:.3}");
+}
+
 #[test]
 fn the_maximizer_releases_linearly_in_db_as_audition_measured() {
     let rows = [
@@ -409,8 +446,8 @@ fn the_maximizer_releases_linearly_in_db_as_audition_measured() {
         (200.0, 0.002),
     ];
     for (amount, quiet) in [(50.0, 0.01), (100.0, 0.001)] {
-        let end = RATE as usize / 5;
-        let input = steps(1.0, quiet, end, RATE as usize / 2);
+        let end = RATE as usize;
+        let input = steps(1.0, quiet, end, 3 * RATE as usize / 2);
         let out = render(maximized(amount), std::slice::from_ref(&input)).remove(0);
         let input_gain = db_to_gain(0.185 * amount);
         let reduction = |i: usize| -gain_to_db(out[i] / (input[i] * input_gain));
@@ -515,4 +552,16 @@ fn dads_preset_lifts_a_mid_side_probe_as_audition_rendered() {
     let s = rms_db(settled(&got_side)) - rms_db(settled(&side));
     println!("dad's preset, M/S probe: M {m:+.2}, S {s:+.2} dB (Audition +10.74, +14.65)");
     assert!((m - 10.74).abs() <= 0.5 && (s - 14.65).abs() <= 0.5, "M {m:.2}, S {s:.2}");
+}
+
+#[test]
+fn the_maximizer_envelope_settles_to_zero_after_an_over() {
+    let frames = RATE as usize * 12;
+    let mut mastering = maximized(45.0);
+    mastering.prepare(RATE, 1, frames as u64, frames);
+    let mut block = Planar::new(1, frames);
+    block.channel_mut(0)[..RATE as usize / 10].iter_mut().for_each(|v| *v = 4.0);
+    mastering.process(0, &mut block);
+    let envelope = &mastering.stages.maximizer.envelope;
+    assert_eq!((envelope.peak, envelope.hold, envelope.residue), (0.0, 0.0, 0.0), "subnormal tail after silence");
 }

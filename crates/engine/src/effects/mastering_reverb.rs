@@ -12,18 +12,21 @@ const INTO: usize = 5;
 const ONSET_MS: f32 = 23.25;
 const DIRECT_LOSS: f32 = 0.0015;
 const AMOUNTS: [f32; 5] = [10.0, 25.0, 50.0, 75.0, 100.0];
-const WET: [f32; 5] = [0.106_7, 0.267_3, 0.594_2, 0.967_1, 1.419_0];
-const DECAY_S: [f32; 5] = [0.669, 0.772, 0.998, 1.475, 2.449];
+const WET: [f32; 5] = [0.126_2, 0.310_1, 0.687_7, 1.108_2, 1.624_5];
+const DECAY_S: [f32; 5] = [0.705_4, 0.827_3, 1.066_8, 1.582_5, 2.624_8];
 const CORRELATION: [f32; 5] = [0.94, 0.69, 0.49, -0.23, -0.48];
 const DAMPING_HZ: f64 = 8_000.0;
 const DAMPING: f64 = 1.0;
 const TOP_HZ: f32 = 12_000.0;
 const TOP_Q: [f32; 2] = [0.541_196, 1.306_563];
-const EARLY: [(f32, f32, f32); 3] = [(83.15, 0.65, 51.27), (2_066.0, 20.0, 28.66), (5_932.3, 20.0, 35.07)];
+const TONE_PEAKS: [(f32, f32, f32); 3] = [(6_428.29, 1.708_35, 5.356_67), (2_537.6, 0.241_41, -4.487_12), (135.36, 0.595_56, -6.994_55)];
+const TONE_LOW_PASS: (f32, f32) = (7_974.51, 0.976_55);
+const TONE: usize = 6;
+const EARLY: [(f32, f32, f32); 3] = [(63.99, 2.0, 51.27), (1_695.94, 1.5, 28.66), (4_732.15, 1.5, 35.07)];
 const EARLY_GAIN: [[f32; 5]; 3] = [
-    [-0.042_84, -0.123_24, -0.366_0, -0.608_75, -1.063_64],
-    [0.074_66, 0.104_44, 0.217_5, 0.330_57, 0.412_59],
-    [0.032_53, 0.074_26, 0.229_7, 0.385_14, 0.652_5],
+    [-0.042_84, -0.123_24, -0.238_48, -0.081_91, -2.127_54],
+    [-0.007_41, -0.018_53, 0.002_28, -0.001_28, -0.014_3],
+    [0.006_85, 0.017_12, 0.007_79, 0.008_68, 0.014_78],
 ];
 const FLOOR: f32 = 1e-20;
 const MAX_INPUT: f32 = 1e6;
@@ -47,7 +50,7 @@ pub(super) struct MasteringReverb {
     diffusers: Vec<[f32; DIFFUSERS]>,
     lines: Vec<[f32; LINES]>,
     absorbed: [f32; LINES],
-    tops: [[Biquad; 2]; 2],
+    tone: [[Biquad; TONE]; 2],
     at: usize,
 }
 
@@ -119,7 +122,7 @@ impl MasteringReverb {
             diffusers: Vec::new(),
             lines: Vec::new(),
             absorbed: [0.0; LINES],
-            tops: [[Biquad::identity(); 2]; 2],
+            tone: [[Biquad::identity(); TONE]; 2],
             at: 0,
         }
     }
@@ -134,8 +137,11 @@ impl MasteringReverb {
         self.input = ring(self.early_lens.into_iter().fold(self.predelay, usize::max), 0.0);
         self.diffusers = ring(self.diffuser_lens.into_iter().max().unwrap_or(1), [0.0; DIFFUSERS]);
         self.lines = ring(self.lens.into_iter().max().unwrap_or(1), [0.0; LINES]);
-        let tops = TOP_Q.map(|q| Biquad::low_pass(rate, TOP_HZ.min(0.45 * rate as f32), q));
-        self.tops = [tops, tops];
+        let fit = |hz: f32| hz.min(0.45 * rate as f32);
+        let [top_a, top_b] = TOP_Q.map(|q| Biquad::low_pass(rate, fit(TOP_HZ), q));
+        let [lift, dip, low] = TONE_PEAKS.map(|(hz, q, db)| Biquad::peaking(rate, fit(hz), q, db));
+        let tone = [top_a, top_b, lift, dip, low, Biquad::low_pass(rate, fit(TONE_LOW_PASS.0), TONE_LOW_PASS.1)];
+        self.tone = [tone, tone];
         self.set(self.amount);
         self.reset();
     }
@@ -161,7 +167,7 @@ impl MasteringReverb {
         self.diffusers.fill([0.0; DIFFUSERS]);
         self.lines.fill([0.0; LINES]);
         self.absorbed = [0.0; LINES];
-        self.tops.iter_mut().flatten().chain(&mut self.early).for_each(Biquad::reset);
+        self.tone.iter_mut().flatten().chain(&mut self.early).for_each(Biquad::reset);
         self.at = 0;
     }
 
@@ -201,9 +207,9 @@ impl MasteringReverb {
         }
         self.lines[at & line_mask] = s;
         self.at = at.wrapping_add(1);
-        let [top_a, top_b] = &mut self.tops;
-        let a = top_a.iter_mut().fold(a, |v, f| f.process(v));
-        let b = top_b.iter_mut().fold(b, |v, f| f.process(v));
+        let [tone_a, tone_b] = &mut self.tone;
+        let a = tone_a.iter_mut().fold(a, |v, f| f.process(v));
+        let b = tone_b.iter_mut().fold(b, |v, f| f.process(v));
         (early + self.mid * a + self.side * b, early + self.mid * a - self.side * b)
     }
 

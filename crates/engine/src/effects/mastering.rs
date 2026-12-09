@@ -1,5 +1,6 @@
 use super::biquad::Biquad;
 use super::dynamics::{coefficient, lookahead_frames};
+use super::dynamics_sections::flush;
 use super::mastering_exciter::Exciter;
 use super::mastering_fir::ZeroPhaseHighpass;
 use super::mastering_reverb::MasteringReverb;
@@ -17,9 +18,11 @@ const WIDENER_TAPS: usize = 511;
 const GAIN_DB_PER_PERCENT: f32 = 0.185;
 const CEILING_DB_PER_PERCENT: f32 = -0.015;
 const LOOKAHEAD_MS: f32 = 1.0;
-const FAST_SHARE: f32 = 0.921;
-const FAST_RELEASE_MS: f32 = 10.58;
-const SLOW_RELEASE_MS: f32 = 54.4;
+const PEAK_RELEASE_MS: f32 = 3.59;
+const HOLD_CHARGE_MS: f32 = 51.7;
+const HOLD_RELEASE_MS: f32 = 11.61;
+const RESIDUE_CHARGE_MS: f32 = 36.65;
+const RESIDUE_RELEASE_MS: f32 = 92.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExciterMode {
@@ -171,16 +174,66 @@ impl Widener {
 }
 
 #[derive(Debug, Clone, Default)]
+struct Envelope {
+    peak: f32,
+    hold: f32,
+    residue: f32,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Releases {
+    peak: f32,
+    hold_charge: f32,
+    hold: f32,
+    residue_charge: f32,
+    residue: f32,
+}
+
+impl Releases {
+    fn new(rate: u32) -> Releases {
+        Releases {
+            peak: coefficient(PEAK_RELEASE_MS, rate),
+            hold_charge: 1.0 - coefficient(HOLD_CHARGE_MS, rate),
+            hold: coefficient(HOLD_RELEASE_MS, rate),
+            residue_charge: 1.0 - coefficient(RESIDUE_CHARGE_MS, rate),
+            residue: coefficient(RESIDUE_RELEASE_MS, rate),
+        }
+    }
+}
+
+impl Envelope {
+    fn level(&mut self, need: f32, k: &Releases) -> f32 {
+        let releasing = self.peak > need;
+        self.peak = if releasing { need + (self.peak - need) * k.peak } else { need };
+        self.hold = if need > self.hold { self.hold + (need - self.hold) * k.hold_charge } else { need + (self.hold - need) * k.hold };
+        if releasing && self.peak > self.residue {
+            self.residue += (self.peak - self.residue) * k.residue_charge;
+        } else {
+            let floor = self.peak.min(self.residue);
+            self.residue = floor + (self.residue - floor) * k.residue;
+        }
+        (self.peak, self.hold, self.residue) = (flush(self.peak), flush(self.hold), flush(self.residue));
+        need.max(self.hold).max(self.residue)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 struct Maximizer {
     input: f32,
     ceiling: f32,
-    fast: f32,
-    slow: f32,
-    reduction: (f32, f32),
+    releases: Releases,
+    envelope: Envelope,
     needs: Vec<f32>,
-    held: Vec<f32>,
+    levels: Vec<f32>,
+    window: Vec<f32>,
     frame: usize,
     lag: Lag,
+}
+
+fn hann(len: usize) -> Vec<f32> {
+    let raw: Vec<f64> = (0..len).map(|k| (std::f64::consts::PI * (k as f64 + 0.5) / len as f64).sin().powi(2)).collect();
+    let sum: f64 = raw.iter().sum();
+    raw.into_iter().map(|w| (w / sum) as f32).collect()
 }
 
 impl Maximizer {
@@ -189,18 +242,18 @@ impl Maximizer {
         Maximizer {
             input: 1.0,
             ceiling: 1.0,
-            fast: coefficient(FAST_RELEASE_MS, rate),
-            slow: coefficient(SLOW_RELEASE_MS, rate),
-            reduction: (0.0, 0.0),
+            releases: Releases::new(rate),
+            envelope: Envelope::default(),
             needs: vec![0.0; len + 1],
-            held: vec![0.0; len],
+            levels: vec![0.0; 2 * (len + 1)],
+            window: hann(len + 1),
             frame: 0,
             lag: Lag::new(channels, len),
         }
     }
 
     fn latency(&self) -> usize {
-        self.held.len()
+        self.lag.len
     }
 
     fn tune(&mut self, amount: f32) {
@@ -209,22 +262,22 @@ impl Maximizer {
     }
 
     fn clear(&mut self) {
-        self.reduction = (0.0, 0.0);
+        self.envelope = Envelope::default();
         self.needs.fill(0.0);
-        self.held.fill(0.0);
+        self.levels.fill(0.0);
         self.frame = 0;
         self.lag.clear();
     }
 
     fn reduction_db(&mut self, peak: f32) -> f32 {
-        let len = self.held.len();
-        self.needs[self.frame % (len + 1)] = if peak > self.ceiling { gain_to_db(peak / self.ceiling) } else { 0.0 };
-        self.held[self.frame % len] = self.needs.iter().copied().fold(0.0, f32::max);
+        let len = self.needs.len();
+        let at = self.frame % len;
+        self.needs[at] = if peak > self.ceiling { gain_to_db(peak / self.ceiling) } else { 0.0 };
+        let need = self.needs.iter().copied().fold(0.0, f32::max);
+        let level = self.envelope.level(need, &self.releases);
+        (self.levels[at], self.levels[at + len]) = (level, level);
         self.frame += 1;
-        let target = self.held.iter().sum::<f32>() / len as f32;
-        let follow = |level: f32, release: f32| if target > level { target } else { target + (level - target) * release };
-        self.reduction = (follow(self.reduction.0, self.fast), follow(self.reduction.1, self.slow));
-        (FAST_SHARE * self.reduction.0 + (1.0 - FAST_SHARE) * self.reduction.1).max(target)
+        self.window.iter().zip(&self.levels[at + 1..=at + len]).map(|(w, l)| w * l).sum()
     }
 
     fn process(&mut self, block: &mut Planar) {
