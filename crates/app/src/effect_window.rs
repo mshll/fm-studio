@@ -10,6 +10,7 @@ use rune::{El, Tx, canvas, col, el, row, text};
 const WIDTH: f32 = 560.0;
 const PREFIX: &str = "effect-";
 const LIGHT: f32 = 6.0;
+const BAR_INNER: f32 = 12.0;
 
 pub fn view(s: &State, d: &Dialog) -> El {
     let (width, body) = match d.kind {
@@ -33,11 +34,11 @@ pub fn view(s: &State, d: &Dialog) -> El {
         .fill(theme::PANEL)
         .border(1.0, theme::OUTLINE)
         .modal(false, |s: &mut State| s.close_dialog())
-        .child(header(s, d).px(theme::SPACE_XL).h(theme::BAR_H))
+        .child(header(s, d).px(theme::SPACE_XL).pt(theme::SPACE_XL).pb(BAR_INNER))
         .child(hairline())
         .child(col().w_full().padding(theme::SPACE_XL).child(body))
         .child(hairline())
-        .child(footer(s, d).px(theme::SPACE_XL).h(theme::BAR_H));
+        .child(footer(s, d).px(theme::SPACE_XL).pt(BAR_INNER).pb(theme::SPACE_XL));
     el().key("effect-scrim").absolute(0.0, 0.0).w_full().h_full().fill(theme::SCRIM).center().child(panel)
 }
 
