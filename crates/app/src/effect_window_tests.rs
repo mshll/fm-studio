@@ -1,4 +1,5 @@
 use crate::app::State;
+use crate::theme;
 use crate::dialog::{Configure, Dialog, Kind, Values};
 use fm_studio_engine::RackTarget;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -181,4 +182,37 @@ fn picking_broadband_sets_the_deesser_mode() {
     click(&mut rt, x, y);
 
     assert_eq!(mode(&rt), Some(0));
+}
+
+#[test]
+fn every_wide_effect_window_fits_a_small_app_window_with_its_buttons_in_view() {
+    let kinds = [Kind::Eq, Kind::Dynamics, Kind::DynamicsProcessing, Kind::Multiband, Kind::Mastering, Kind::Reverb, Kind::Delay];
+    for size in [(640.0, 360.0), (720.0, 560.0)] {
+        for kind in kinds {
+            let mut s = State::new();
+            s.dialog = Some(Dialog::new(kind));
+            let mut rt = rune::Runtime::new(s, crate::view::view, size, rune::Env::new(true, 1.0));
+            for t in [0.0, 1.0, 2.0] {
+                rt.frame(t);
+            }
+            let elements = rt.elements();
+            let rect = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect;
+            let inside = |r: [f32; 4]| r[0] >= 0.0 && r[1] >= 0.0 && r[0] + r[2] <= size.0 && r[1] + r[3] <= size.1;
+            for key in ["effect-dialog", "dialog-apply", "dialog-cancel"] {
+                assert!(inside(rect(key)), "{} at {size:?}: {key} {:?}", kind.name(), rect(key));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_noise_print_note_truncates_inside_the_window_width() {
+    let mut d = Dialog::new(Kind::NoiseReduction);
+    d.note = Some(format!("{} 0:01.000–0:02.000", "A very long recording name ".repeat(8)));
+    let rt = runtime(d);
+    let elements = rt.elements();
+    let panel = elements.iter().find(|e| e.key.as_deref() == Some("effect-dialog")).expect("panel").rect;
+    let note = elements.iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Noise print:"))).expect("note").rect;
+
+    assert!(note[0] + note[2] <= panel[0] + panel[2] - theme::SPACE_XL + 0.5, "{note:?} in {panel:?}");
 }
