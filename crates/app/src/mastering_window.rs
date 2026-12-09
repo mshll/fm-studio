@@ -1,17 +1,19 @@
 use crate::app::State;
 use crate::dialog::{Configure, Dialog, format_number};
 use crate::dialog_view::{changed, dialog_param};
-use crate::effect_window::segmented;
+use crate::effect_window::{self, segmented};
 use crate::eq_graph::{self, Axes, Grab, Handle};
-use crate::param_control::{Access, DIALOG, control, nudge, value_control};
+use crate::param_control::{Access, DIALOG, nudge, slider, value_control};
 use crate::sheet_view::checkbox;
 use crate::theme;
 use fm_studio_engine::{BandKind, Mastering, MasteringBand};
 use rune::{Drag, El, LineCap, Phase, Shape, Tx, WheelEvent, canvas, col, el, row, text};
 
-pub const WIDTH: f32 = 860.0;
-const GRAPH_W: f32 = 370.0;
-const GRAPH_H: f32 = 200.0;
+pub const WIDTH: f32 = 900.0;
+const INNER_W: f32 = WIDTH - 2.0 * theme::SPACE_XL;
+const GRAPH_W: f32 = INNER_W - DB_LABEL_W;
+const GRAPH_H: f32 = 260.0;
+const MIN_GRAPH_W: f32 = 320.0;
 const TOP_HZ: f32 = 20_000.0;
 const TOP_DB: f32 = 15.0;
 const BOTTOM_DB: f32 = -30.0;
@@ -22,15 +24,20 @@ const DB_LABEL_W: f32 = 28.0;
 const FREQ_LABEL_H: f32 = 16.0;
 const CURVE_POINTS: usize = 200;
 const HANDLE: f32 = 8.0;
-const ENABLE_W: f32 = 140.0;
+const ENABLE_W: f32 = 128.0;
 const FIELD_W: f32 = 86.0;
 const ROW_H: f32 = 28.0;
-const COLUMN_GAP: f32 = 24.0;
+const STRIP_GAP: f32 = 24.0;
+const CELL_GAP: f32 = 16.0;
+const SECTION_GAP: f32 = 20.0;
+const LEFT_W: f32 = 200.0;
+const VALUE_SCRUB_W: f32 = 200.0;
+const RIGHT_W: f32 = INNER_W - ENABLE_W - 3.0 * FIELD_W - 2.0 * STRIP_GAP - LEFT_W;
 const DEFAULT_RATE: u32 = 48_000;
 const BANDS: [(&str, &str, BandKind); 3] =
     [("Low Shelf Enable", "L", BandKind::LowShelf), ("Peaking Enable", "P", BandKind::Peak), ("High Shelf Enable", "H", BandKind::HighShelf)];
-const SIDE: Access = Access { label_w: 64.0, slider_w: 200.0, ..DIALOG };
-const GROUPS: [(&str, usize); 5] = [("Reverb", 9), ("Exciter", EXCITER), ("Widener", 11), ("Loudness Maximizer", 12), ("Output Gain", 13)];
+const LEFT: [(&str, usize); 2] = [("Reverb", 9), ("Exciter", EXCITER)];
+const RIGHT: [(&str, usize); 3] = [("Widener", 11), ("Loudness Maximizer", 12), ("Output Gain", 13)];
 const EXCITER: usize = 10;
 
 fn freq(b: usize) -> usize {
@@ -55,8 +62,12 @@ fn rate(s: &State, d: &Dialog) -> u32 {
     session.or_else(|| s.doc.as_ref().map(|doc| doc.rate())).unwrap_or(DEFAULT_RATE)
 }
 
-fn axes() -> Axes {
-    Axes { w: GRAPH_W, h: GRAPH_H, nyquist: TOP_HZ, range_db: TOP_DB - BOTTOM_DB }
+fn axes(w: f32) -> Axes {
+    Axes { w, h: GRAPH_H, nyquist: TOP_HZ, range_db: TOP_DB - BOTTOM_DB }
+}
+
+fn graph_w(window_w: f32) -> f32 {
+    (effect_window::fit(WIDTH, window_w) - 2.0 * theme::SPACE_XL - DB_LABEL_W).clamp(MIN_GRAPH_W, GRAPH_W)
 }
 
 fn y_of(axes: &Axes, db: f32) -> f32 {
@@ -82,20 +93,22 @@ fn curve(m: &Mastering, rate: u32, axes: &Axes) -> Vec<[f32; 2]> {
 }
 
 pub fn body(s: &State, d: &Dialog) -> El {
-    row().gap(COLUMN_GAP).items_start().child(equalizer(s, d)).child(side(d))
+    let m = d.values().mastering();
+    let strip = row()
+        .gap(STRIP_GAP)
+        .items_start()
+        .child(titled("Equalizer").child(table(d)))
+        .child(column(d, &LEFT, LEFT_W))
+        .child(column(d, &RIGHT, RIGHT_W));
+    col().gap(SECTION_GAP).child(graph(&m, rate(s, d), d, graph_w(s.window_w))).child(strip)
 }
 
 fn titled(title: &'static str) -> El {
-    col().role("group").label(title).gap(12.0).child(text(title).font(theme::LABEL).color(theme::INK))
+    col().role("group").label(title).gap(theme::SPACE_S).child(el().h(theme::FIELD_H).items_center().child(text(title).font(theme::LABEL).color(theme::INK)))
 }
 
-fn equalizer(s: &State, d: &Dialog) -> El {
-    let m = d.values().mastering();
-    titled("Equalizer").child(graph(&m, rate(s, d), d)).child(table(d))
-}
-
-fn graph(m: &Mastering, rate: u32, d: &Dialog) -> El {
-    let axes = axes();
+fn graph(m: &Mastering, rate: u32, d: &Dialog, w: f32) -> El {
+    let axes = axes(w);
     let grid = eq_graph::freq_grid(axes.nyquist);
     let dbs: Vec<i32> = (BOTTOM_DB as i32..=TOP_DB as i32).step_by(GRID_DB).collect();
     let mut shape = Shape::new();
@@ -240,15 +253,26 @@ fn toggle(s: &mut State, b: usize) {
     changed(s);
 }
 
-fn side(d: &Dialog) -> El {
-    GROUPS.into_iter().fold(col().gap(20.0), |c, (title, i)| c.child(group(d, title, i)))
+fn column(d: &Dialog, cells: &[(&'static str, usize)], w: f32) -> El {
+    cells.iter().fold(col().w(w).gap(CELL_GAP), |c, (title, i)| c.child(cell(d, title, *i, w)))
 }
 
-fn group(d: &Dialog, title: &'static str, i: usize) -> El {
+fn cell(d: &Dialog, title: &'static str, i: usize, w: f32) -> El {
+    let a = Access { slider_w: w, ..DIALOG };
+    let field = Access { slider_w: VALUE_SCRUB_W, ..DIALOG };
+    let group = col().role("group").label(title).w(w).gap(2.0);
+    let Some(p) = d.params.get(i) else { return group };
+    let head = row()
+        .key(format!("row-{i}"))
+        .gap(6.0)
+        .items_center()
+        .child(el().grow(1.0).min_w(0.0).child(text(title).font(theme::LABEL).color(theme::INK).truncate()))
+        .child(value_control(field, i, p, d.typing == Some(i)))
+        .child(text(p.unit).font(theme::NUM).color(theme::INK_DIM));
     let mode = d.choice.as_ref().filter(|_| i == EXCITER).map(|c| {
-        row().gap(12.0).items_center().child(el().w(SIDE.label_w).child(text(c.label).font(theme::LABEL).color(theme::INK_DIM))).child(segmented(c.options, c.index))
+        row().mt(theme::SPACE_S).gap(theme::SPACE_M).items_center().child(text(c.label).font(theme::LABEL).color(theme::INK_DIM)).child(segmented(c.options, c.index))
     });
-    titled(title).children(mode).children(d.params.get(i).map(|p| control(SIDE, i, p, d.typing == Some(i))))
+    group.child(head).child(slider(a, i, p)).children(mode)
 }
 
 #[cfg(test)]
