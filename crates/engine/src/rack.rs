@@ -546,6 +546,11 @@ impl Racks {
     pub(crate) fn update(&mut self, states: &[SlotState]) {
         self.all().for_each(|r| r.update(states));
     }
+
+    pub(crate) fn warm_up_frames(&self) -> u64 {
+        let track = self.tracks.iter().map(LiveRack::latency).max().unwrap_or(0);
+        track + self.bus_latency + self.master.latency()
+    }
 }
 
 impl Session {
