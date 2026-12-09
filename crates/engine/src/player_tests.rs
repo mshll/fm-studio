@@ -1383,3 +1383,62 @@ fn a_feed_from_the_streamer_arrives_with_its_racks_warmed_up() {
     assert!(full);
     assert_eq!(bits(&out), bits(&rendered_at(&session, 1_234)));
 }
+
+#[test]
+fn a_feed_is_primed_for_the_latency_its_racks_report_even_when_the_job_declares_less() {
+    let session = latent_routing();
+    let (mut streamer, mut feeds) = streamer(CHANNELS);
+    let job = Job {
+        generation: 1,
+        session: Arc::new(session.clone()),
+        from: 0,
+        bounds: Bounds::WHOLE,
+        latency: 0,
+        plugins: Vec::new(),
+        slots: session.slot_states(&[], &mut 0),
+    };
+    let mut buf = vec![0.0; BLOCK * CHANNELS];
+    let _source = streamer.start(job, &mut buf);
+    let feed = feeds.pop().map_err(|_| "feed").unwrap();
+
+    assert!(session.warm_up_frames() > 0);
+    assert_eq!(feed.owed, vec![0; feed.rings.len()]);
+    assert!(feed.rings.iter().map(rtrb::Consumer::slots).min().unwrap() / CHANNELS >= 8_192);
+}
+
+#[test]
+fn a_callback_that_panics_still_clears_its_rendering_flag() {
+    let flag = AtomicBool::new(false);
+
+    let caught = std::panic::catch_unwind(|| {
+        let _rendering = Rendering::begin(&flag);
+        panic!("callback failed");
+    });
+
+    assert!(caught.is_err());
+    assert!(!flag.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_plugin_removed_while_stopped_is_released_once_the_callback_takes_the_update() {
+    let dir = Dir::new("removed-stopped");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+    player.play(0);
+    pull_blocks(&mut pull, 1);
+    player.stop();
+    let mut emptied = session.clone();
+    emptied.remove_slot(crate::RackTarget::Track(0), id);
+
+    player.set_session(Arc::new(emptied));
+    let mut out = vec![0.0; STEP * CHANNELS];
+    pull.fill(&mut out);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !player.retired.is_empty() {
+        assert!(Instant::now() < deadline, "the removed plugin is still held");
+        std::thread::yield_now();
+        player.take_plugin_events();
+    }
+}
