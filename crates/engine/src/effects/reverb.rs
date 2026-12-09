@@ -12,28 +12,38 @@ const SMALLEST_ROOM: f32 = 0.3;
 const DIFFUSERS: usize = 4;
 const DIFFUSER_MS: [f32; DIFFUSERS] = [4.3, 3.1, 7.7, 5.9];
 const MAX_DIFFUSION: f32 = 0.75;
-const DECAY_RT: [(f32, f32); 6] = [(500.0, 0.304), (1_000.0, 0.485), (2_000.0, 0.85), (4_000.0, 1.84), (6_993.0, 9.2), (10_000.0, 12.28)];
-const SIZE_RT: [(f32, f32); 7] = [(10.0, 0.847), (25.0, 0.882), (40.0, 0.918), (60.0, 1.0), (75.0, 1.094), (90.0, 1.247), (100.0, 1.388)];
-const SIZE_DAMPED_LOSS_DB: [(f32, f32); 4] = [(60.0, 0.0), (75.0, 3.8), (90.0, 7.4), (100.0, 9.8)];
-const SIZE_DAMPING: [(f32, f32); 3] = [(10.0, 1.55), (60.0, 1.0), (90.0, 0.7)];
+const RT_SIZES: [f32; 9] = [10.0, 25.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0];
+const RT_DECAYS: [f32; 11] = [500.0, 1_000.0, 2_000.0, 3_000.0, 4_000.0, 5_000.0, 6_000.0, 6_500.0, 6_993.0, 8_000.0, 10_000.0];
+const RT_S: [[f32; 11]; 9] = [
+    [0.236, 0.402, 0.747, 1.22, 2.19, 5.11, 8.01, 7.97, 8.00, 8.00, 8.00],
+    [0.248, 0.419, 0.769, 1.23, 1.98, 3.85, 9.00, 9.00, 9.00, 9.00, 9.00],
+    [0.279, 0.451, 0.797, 1.22, 1.90, 3.23, 6.91, 10.18, 10.19, 10.19, 10.19],
+    [0.295, 0.476, 0.847, 1.23, 1.90, 2.97, 5.44, 8.38, 11.07, 11.07, 11.07],
+    [0.319, 0.515, 0.874, 1.25, 1.88, 2.81, 4.61, 6.38, 9.60, 12.35, 12.35],
+    [0.330, 0.542, 0.911, 1.31, 1.88, 2.67, 4.12, 5.30, 7.09, 13.92, 13.92],
+    [0.368, 0.587, 0.988, 1.37, 1.91, 2.65, 3.81, 4.71, 5.96, 10.89, 15.92],
+    [0.416, 0.658, 1.07, 1.50, 2.02, 2.70, 3.67, 4.37, 5.22, 8.24, 18.66],
+    [0.486, 0.763, 1.20, 1.67, 2.21, 2.80, 3.68, 4.26, 4.91, 6.99, 20.41],
+];
+const DAMPING_8K_DB_S: [(f32, f32); 2] = [(10.0, 137.0), (100.0, 51.0)];
+const DAMPING_WEIGHT: [(f32, f32); 5] = [(0.0, 0.0), (25.0, 0.145), (50.0, 0.35), (75.0, 0.6), (100.0, 1.0)];
+const DAMPING_DECAY: [(f32, f32); 4] = [(500.0, 1.3), (1_000.0, 1.14), (2_000.0, 1.0), (6_993.0, 0.916)];
 const LATE_DECAY_DB: [(f32, f32); 3] = [(500.0, -1.85), (2_000.0, -0.75), (10_000.0, -0.4)];
-const SIZE_LEVEL_DB: [(f32, f32); 3] = [(10.0, -1.0), (60.0, 0.0), (90.0, -0.4)];
-const SIZE_RAMP_DB: [(f32, f32); 4] = [(60.0, 0.0), (75.0, -0.9), (90.0, -1.3), (100.0, -1.85)];
-const DAMPING_RATE: f32 = 25.0;
-const DAMPING_DECAY_SLOPE: f32 = -0.2;
-const DAMPING_CORNER_HZ: f32 = 6_000.0;
-const SHELF_HZ: [f64; 2] = [5_000.0, 19_000.0];
+const SIZE_LEVEL_DB: [(f32, f32); 5] = [(10.0, -1.3), (40.0, -0.33), (60.0, -0.22), (80.0, -0.49), (100.0, -0.8)];
+const SIZE_RAMP_DB: [(f32, f32); 7] = [(10.0, -0.9), (30.0, -0.8), (60.0, -0.45), (70.0, -0.6), (80.0, -0.9), (90.0, -1.0), (100.0, -1.1)];
+const DAMPING_CORNER_HZ: f32 = 5_000.0;
+const SHELF_HZ: [f64; 2] = [5_000.0, 22_000.0];
 const DAMPING_REFERENCE_RATE: f64 = 48_000.0;
 const MAX_SHELF: f32 = 1.0;
 const ONSET_MS_SIZE: [f32; 2] = [2_500.0, 150.0];
-const GAP_MS: [(f32, f32); 3] = [(10.0, 17.4), (60.0, 22.4), (90.0, 22.4)];
+const EARLY_GAP_MS: [(f32, f32); 3] = [(0.0, 24.5), (20.0, 22.4), (40.0, 17.4)];
 const GAP_SCALE: [(f32, f32); 3] = [(0.0, 0.665), (0.5, 1.0), (1.0, 1.996)];
 const RAMP_TAPS: usize = 96;
 const RAMP_START_DB: [f32; 2] = [-16.0, -22.0];
 const RAMP_ATTACK_MS: f32 = 3.0;
 const RAMP_KNEE_DB: [f32; 2] = [-15.0, -8.0];
 const RAMP_STEP_MS: f32 = 2.0;
-const RAMP_RISE_MS: f32 = 10.0;
+const RAMP_RISE_MS: [(f32, f32); 3] = [(60.0, 10.0), (90.0, 15.0), (100.0, 22.0)];
 const RAMP_HOLD_MS: f32 = 15.0;
 const RAMP_FALL_MS: f32 = 30.0;
 const RAMP_END_DB: f32 = -12.0;
@@ -42,14 +52,15 @@ const FEED_TILT: f32 = 0.7;
 const LATE_CROSS: f32 = 0.04;
 const RAMP_LEVEL: f32 = 0.212;
 const LATE_LEVEL: f32 = 0.81;
-const EARLY_RAMP: f32 = 8.4;
-const EARLY_LATE: f32 = 17.5;
-const EARLY_CURVE: f32 = 2.2;
+const EARLY_RAMP_DB: [(f32, f32); 7] = [(0.0, 0.35), (10.0, 0.67), (20.0, 1.4), (30.0, 2.2), (50.0, 3.93), (70.0, 5.72), (100.0, 7.82)];
+const EARLY_LATE_DB: [(f32, f32); 7] = [(0.0, -0.2), (10.0, 0.85), (20.0, 1.81), (30.0, 2.84), (50.0, 5.29), (70.0, 8.22), (100.0, 13.86)];
+const EARLY_LATE_DECAY: [(f32, f32); 2] = [(2_000.0, 1.0), (6_993.0, 0.92)];
 const REFERENCE_DIFFUSION: f32 = 70.0;
 const DIFFUSION_LOSS: f32 = 0.5;
 const PLATEAU_FLOOR_DB: [f32; 2] = [-40.0, -21.0];
-const LOW_KNEE_DB_S: f32 = 75.0;
-const LOW_SLOPE: f32 = 0.35;
+const EARLY_FLOOR: (f32, f32) = (20.0, -8.0);
+const LOW_KNEE_DB_S: f32 = 125.0;
+const LOW_LIFT: f32 = 0.85;
 const LOW_SHELF_HZ: f32 = 150.0;
 const FLOOR: f32 = 1e-20;
 const MAX_INPUT: f32 = 1e6;
@@ -133,9 +144,17 @@ impl ReverbParams {
     }
 
     fn rt(self) -> f32 {
-        let undamped = log_log(&DECAY_RT, self.decay()) * clamped(&SIZE_RT, self.size());
-        let damped_loss = clamped(&SIZE_DAMPED_LOSS_DB, self.size()) * self.damping.clamp(0.0, 100.0) / 100.0;
-        60.0 / (60.0 / undamped + damped_loss)
+        let last = RT_SIZES.len() - 1;
+        let size = self.size().clamp(RT_SIZES[0], RT_SIZES[last]);
+        let i = RT_SIZES[1..].iter().position(|&s| size <= s).unwrap_or(last - 1);
+        let rate = |row: &[f32; 11]| line(&std::array::from_fn::<_, 11, _>(|j| (RT_DECAYS[j].ln(), row[j].recip())), self.decay().ln());
+        let at = (size - RT_SIZES[i]) / (RT_SIZES[i + 1] - RT_SIZES[i]);
+        (rate(&RT_S[i]) + at * (rate(&RT_S[i + 1]) - rate(&RT_S[i]))).recip()
+    }
+
+    fn damping_db_s(self) -> f32 {
+        let decay = clamped_log(&DAMPING_DECAY, self.decay());
+        clamped(&DAMPING_8K_DB_S, self.size()) * decay * clamped(&DAMPING_WEIGHT, self.damping) / damping_shape(8_000.0) as f32
     }
 
     fn diffusion_gain(self) -> f32 {
@@ -152,15 +171,16 @@ impl ReverbParams {
     }
 
     fn strong_ms(self) -> f32 {
-        self.onset_ms() + line(&GAP_MS, self.size()) * line(&GAP_SCALE, self.early_delay.clamp(0.0, 1.0))
+        self.onset_ms() + clamped(&EARLY_GAP_MS, self.early) * line(&GAP_SCALE, self.early_delay.clamp(0.0, 1.0))
     }
 
     fn ramp_db(self) -> [(f32, f32); 7] {
         let (onset, strong) = (self.onset_ms(), self.strong_ms());
-        let (peak, plateau) = (strong + RAMP_RISE_MS, self.plateau_db());
+        let (peak, plateau) = (strong + clamped(&RAMP_RISE_MS, self.size()), self.plateau_db());
+        let floor = |i: usize| clamped(&[(0.0, PLATEAU_FLOOR_DB[i]), EARLY_FLOOR], self.early);
         [
-            (onset, RAMP_START_DB[0] + plateau.max(PLATEAU_FLOOR_DB[0])),
-            (onset + RAMP_ATTACK_MS, RAMP_START_DB[1] + plateau.max(PLATEAU_FLOOR_DB[1])),
+            (onset, RAMP_START_DB[0] + plateau.max(floor(0))),
+            (onset + RAMP_ATTACK_MS, RAMP_START_DB[1] + plateau.max(floor(1))),
             (strong - RAMP_STEP_MS, RAMP_KNEE_DB[0]),
             (strong, RAMP_KNEE_DB[1]),
             (peak, 0.0),
@@ -180,8 +200,8 @@ fn clamped(points: &[(f32, f32)], x: f32) -> f32 {
     line(points, x.clamp(points[0].0, points[points.len() - 1].0))
 }
 
-fn log_log<const N: usize>(points: &[(f32, f32); N], x: f32) -> f32 {
-    line(&points.map(|(a, b)| (a.ln(), b.ln())), x.ln()).exp()
+fn clamped_log<const N: usize>(points: &[(f32, f32); N], x: f32) -> f32 {
+    clamped(&points.map(|(px, py)| (px.ln(), py)), x.ln())
 }
 
 fn frames(ms: f32, rate: u32) -> usize {
@@ -369,16 +389,11 @@ impl Reverb {
         let fs = rate as f32;
         let room = SMALLEST_ROOM + (1.0 - SMALLEST_ROOM) * p.size() / 100.0;
         let rt = p.rt();
-        let damping = DAMPING_RATE
-            * (p.decay() / 2_000.0).powf(DAMPING_DECAY_SLOPE)
-            * clamped(&SIZE_DAMPING, p.size())
-            * p.damping.clamp(0.0, 100.0)
-            / 100.0;
-        let early = (p.early.clamp(0.0, 100.0) / 100.0).powf(EARLY_CURVE);
+        let damping = p.damping_db_s();
         let t = &mut self.tuning;
         t.lens = LINE_MS.map(|ms| frames(ms * room, rate).max(1));
         t.gains = t.lens.map(|len| 10f32.powf(-3.0 * len as f32 / fs / rt));
-        let low_lift = (1.0 - LOW_SLOPE) * (60.0 / rt - LOW_KNEE_DB_S).max(0.0);
+        let low_lift = LOW_LIFT * (60.0 / rt - LOW_KNEE_DB_S).max(0.0);
         for (low, len) in self.lows.iter_mut().zip(t.lens) {
             low.retune(&Biquad::low_shelf(rate, LOW_SHELF_HZ, FRAC_1_SQRT_2, low_lift * len as f32 / fs));
         }
@@ -410,9 +425,10 @@ impl Reverb {
         for [a, b, _] in &mut t.tap_gains {
             *b = (*b - shared * *a) * apart;
         }
-        t.ramp = RAMP_LEVEL * 10f32.powf(clamped(&SIZE_RAMP_DB, p.size()) / 20.0) * (1.0 + EARLY_RAMP * early).sqrt() * p.diffusion_gain();
-        let late_db = clamped(&SIZE_LEVEL_DB, p.size()) + clamped(&LATE_DECAY_DB.map(|(d, v)| (d.ln(), v)), p.decay().ln());
-        t.late = LATE_LEVEL * 10f32.powf(late_db / 20.0) * (1.0 + EARLY_LATE * early).sqrt() * p.diffusion_gain();
+        let ramp_db = clamped(&SIZE_RAMP_DB, p.size()) + clamped(&EARLY_RAMP_DB, p.early);
+        t.ramp = RAMP_LEVEL * 10f32.powf(ramp_db / 20.0) * p.diffusion_gain();
+        let late_db = clamped(&SIZE_LEVEL_DB, p.size()) + clamped_log(&LATE_DECAY_DB, p.decay()) + clamped(&EARLY_LATE_DB, p.early) * clamped_log(&EARLY_LATE_DECAY, p.decay());
+        t.late = LATE_LEVEL * 10f32.powf(late_db / 20.0) * p.diffusion_gain();
         t.width = if self.mono || self.channels < 2 { 0.0 } else { p.width.clamp(0.0, 100.0) / 100.0 };
         t.dry = p.dry / 100.0;
         t.wet = p.wet / 100.0;
@@ -488,7 +504,7 @@ impl Effect for Reverb {
 
     fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
         (self.rate, self.channels) = (rate, channels);
-        let largest = ReverbParams { room_size: 100.0, early_delay: 1.0, ..self.params };
+        let largest = ReverbParams { room_size: 100.0, early_delay: 1.0, early: 0.0, ..self.params };
         self.input = ring(frames(largest.ramp_db()[6].0, rate) + 1, 0.0);
         self.diffusers = ring(DIFFUSER_MS.map(|ms| frames(ms, rate)).into_iter().max().unwrap_or(1), [0.0; DIFFUSERS]);
         self.lines = ring(LINE_MS.map(|ms| frames(ms, rate)).into_iter().max().unwrap_or(1), [0.0; LINES]);
