@@ -20,6 +20,8 @@ const ROOM_DBFS: [f64; 3] = [-60.0, -50.0, -40.0];
 const MAX_ROOM_CHANGE_DB: f64 = 1.0;
 const MASKED_ROOM: (f32, f64) = (1.0, -60.0);
 const MAX_MASKED_ROOM_CHANGE_DB: f64 = 1.5;
+const SILENT_GAP: usize = RATE as usize;
+const SETTLE: usize = 2 * RATE as usize;
 const LIVE_BLOCK: usize = 480;
 const CHANGE_WINDOW: usize = 2_400;
 const CLICK_MARGIN: f32 = 1.1;
@@ -196,8 +198,14 @@ fn convolve(x: &[f32], h: &[f32]) -> Vec<f32> {
 }
 
 fn reverberant(rt60: f32) -> Vec<f32> {
+    reverberant_from(rt60, 0)
+}
+
+fn reverberant_from(rt60: f32, from: usize) -> Vec<f32> {
     let r = RT60S.iter().position(|r| *r == rt60).unwrap_or(0);
-    convolve(&speech().0, &rir(rt60, 0x0dd_ba11 + r as u64))
+    let mut dry = speech().0;
+    dry[..from].fill(0.0);
+    convolve(&dry, &rir(rt60, 0x0dd_ba11 + r as u64))
 }
 
 fn tails(syllables: &[Syllable], len: usize) -> Vec<(usize, usize)> {
@@ -561,9 +569,22 @@ struct Room {
 }
 
 fn room(effect: DeReverb, rt60: f32, dbfs: f64) -> Room {
-    let (_, syllables) = speech();
-    let wet = reverberant(rt60);
-    let noise = pink(wet.len(), dbfs);
+    room_after_silence(effect, rt60, dbfs, None)
+}
+
+fn spliced(before: &[f32], after: &[f32], at: usize) -> Vec<f32> {
+    before[..at].iter().copied().chain(std::iter::repeat_n(0.0, SILENT_GAP)).chain(after[at..].iter().copied()).collect()
+}
+
+fn room_after_silence(effect: DeReverb, rt60: f32, dbfs: f64, gap: Option<usize>) -> Room {
+    let (_, mut syllables) = speech();
+    let mut wet = reverberant(rt60);
+    let mut noise = pink(wet.len(), dbfs);
+    let mut from = 0;
+    if let Some(at) = gap {
+        (wet, noise, from) = (spliced(&wet, &reverberant_from(rt60, at), at), spliced(&noise, &noise, at), SETTLE);
+        syllables.iter_mut().filter(|s| s.start >= at).for_each(|s| (s.start, s.end) = (s.start + SILENT_GAP, s.end + SILENT_GAP));
+    }
     let noisy: Vec<f32> = wet.iter().zip(&noise).map(|(x, n)| x + n).collect();
     let inputs: Vec<Vec<f32>> = [&noise, &wet]
         .into_iter()
@@ -573,7 +594,8 @@ fn room(effect: DeReverb, rt60: f32, dbfs: f64) -> Room {
     let shadow = |pair: &[Vec<f32>]| -> Vec<f32> { pair[0].iter().zip(&pair[1]).map(|(a, b)| (a - b) / (2.0 * SHADOW)).collect() };
     let (noise_out, wet_out) = (shadow(&out[..2]), shadow(&out[2..]));
     let change = |after: &[f32], before: &[f32], windows: &[(usize, usize)]| 10.0 * (energy(after, windows) / energy(before, windows)).log10();
-    let (tail, late) = (tails(&syllables, wet.len()), decayed(&syllables, wet.len(), rt60));
+    let settled = |windows: Vec<(usize, usize)>| -> Vec<(usize, usize)> { windows.into_iter().filter(|(a, _)| *a >= from).collect() };
+    let (tail, late) = (settled(tails(&syllables, wet.len())), settled(decayed(&syllables, wet.len(), rt60)));
     Room { tail_db: change(&noise_out, &noise, &tail), late_db: change(&noise_out, &noise, &late), cut_db: -change(&wet_out, &wet, &tail) }
 }
 
@@ -590,6 +612,20 @@ fn steady_room_tone_passes_within_1_db_while_the_reverb_over_it_drops_6_db() {
             if dbfs < -45.0 {
                 assert!(m.tail_db.abs() < most, "RT60 {rt60} s, {dbfs} dBFS: the room tone changed {} dB", m.tail_db);
             }
+        }
+    }
+}
+
+#[test]
+fn room_tone_after_digital_silence_is_protected_again_within_2_s() {
+    let (_, syllables) = speech();
+    for (place, at) in [("at the start", 0), ("mid-file", syllables[5].start)] {
+        for rt60 in [0.6, 1.0] {
+            let m = room_after_silence(dereverb(DAD, DeReverbFocus::Low), rt60, -50.0, Some(at));
+            println!("silence {place}, RT60 {rt60} s: tail {:.2} dB, decayed {:.2} dB, reverb cut {:.2} dB", m.tail_db, m.late_db, m.cut_db);
+
+            assert!(m.tail_db.abs() < MAX_ROOM_CHANGE_DB, "silence {place}, RT60 {rt60} s: the room tone changed {} dB", m.tail_db);
+            assert!(m.late_db.abs() < MAX_ROOM_CHANGE_DB, "silence {place}, RT60 {rt60} s: the decayed gaps changed {} dB", m.late_db);
         }
     }
 }
