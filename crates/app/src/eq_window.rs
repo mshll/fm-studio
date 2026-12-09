@@ -159,7 +159,7 @@ fn graph(eq: &Eq, rate: u32, axes: Axes, d: &Dialog) -> El {
         .label("Response")
         .w(axes.w)
         .h(axes.h)
-        .fill(theme::METER_TRACK)
+        .fill(theme::LANE)
         .child(canvas(shape.view_box(axes.w, axes.h)).absolute(0.0, 0.0).w(axes.w).h(axes.h));
     for h in eq_graph::handles(eq, rate, &axes) {
         area = handle(area, h, grabbed == Some(h.band), rate, axes);
@@ -366,7 +366,7 @@ fn band_toggle(b: usize, on: bool) -> El {
             }
             changed(s);
         })
-        .child(text(short).font(theme::LABEL).color(if on { theme::WAVE } else { theme::INK_DIM }));
+        .child(text(short).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }));
     if on { b_el.fill(theme::CONTROL_PRESS) } else { b_el.fill(theme::CONTROL) }
 }
 

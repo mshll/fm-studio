@@ -186,7 +186,7 @@ fn graph(d: &Dialog, points: &[Point]) -> El {
         .label("Transfer curve")
         .w(AXES.w)
         .h(AXES.h)
-        .fill(theme::METER_TRACK)
+        .fill(theme::LANE)
         .child(canvas(shape.view_box(AXES.w, AXES.h)).absolute(0.0, 0.0).w(AXES.w).h(AXES.h));
     points
         .iter()
