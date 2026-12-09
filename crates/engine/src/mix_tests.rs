@@ -626,3 +626,44 @@ fn under_the_constant_power_law_a_hard_panned_bus_gains_3_db() {
 
     assert_db(&mixed(&routed(track, bus), 1), [0.0, f32::NEG_INFINITY]);
 }
+
+fn limiter(lookahead_ms: f32) -> crate::EffectSettings {
+    let mut settings = crate::EffectSettings::of(crate::EffectKind::Limiter);
+    settings.values[2] = lookahead_ms;
+    settings
+}
+
+fn impulse_at(frame: usize) -> Track {
+    let mut samples = vec![0.0; 4_000];
+    samples[frame] = 0.1;
+    let mut track = Track::new("t");
+    track.clips.push(Clip::whole(source(samples), 0));
+    track
+}
+
+fn hot_frames(out: &[f32]) -> Vec<usize> {
+    out.chunks(2).enumerate().filter(|(_, f)| f[0].abs() > 0.01).map(|(i, _)| i).collect()
+}
+
+fn latent_routing() -> Session {
+    use crate::RackTarget::{Bus, Master, Track as On};
+    let mut voice = impulse_at(100);
+    voice.sends.push(send(1.0, true));
+    let mut music = impulse_at(300);
+    music.sends.push(crate::BusSend { bus: 1, level: 1.0, pan: 0.0, pre_fader: false });
+    let mut session = Session { buses: vec![crate::Bus::new("Reverb"), crate::Bus::new("Dry")], ..multitrack(vec![voice, music]) };
+    session.insert_slot(On(0), 0, limiter(1.0), None).unwrap();
+    session.insert_slot(On(1), 0, limiter(8.0), None).unwrap();
+    session.insert_slot(Bus(0), 0, limiter(3.0), None).unwrap();
+    session.insert_slot(Master, 0, limiter(4.0), None).unwrap();
+    session
+}
+
+#[test]
+fn impulses_through_tracks_sends_buses_and_master_with_different_latencies_arrive_on_their_own_frame() {
+    let session = latent_routing();
+
+    let hot = hot_frames(&mixed(&session, 4_000));
+
+    assert_eq!(hot, vec![100, 300], "copies at frames {hot:?}");
+}
