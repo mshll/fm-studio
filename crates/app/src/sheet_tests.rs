@@ -806,3 +806,35 @@ fn escape_in_a_typed_value_cancels_it_and_leaves_the_sheet_open() {
     assert_eq!(rt.state.sheets.typing, None);
     assert_eq!(rt.state.sheets.open, Some(Open::Export));
 }
+
+fn scene_at(name: &str, size: (f32, f32)) -> rune::Runtime<State> {
+    let mut s = State::new();
+    let (_, setup) = crate::scenes::SCENES.iter().find(|(n, _)| *n == name).expect("scene");
+    setup(&mut s);
+    let mut rt = rune::Runtime::new(s, crate::view::view, size, rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn rect(rt: &rune::Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect
+}
+
+#[test]
+fn a_running_batch_keeps_its_progress_and_cancel_in_view_in_a_small_window() {
+    for size in [(720.0, 560.0), (640.0, 360.0)] {
+        let rt = scene_at("batch-running", size);
+        let cancel = rect(&rt, "batch-cancel");
+        assert!(cancel[1] >= 0.0 && cancel[1] + cancel[3] <= size.1, "{size:?}: {cancel:?}");
+    }
+}
+
+#[test]
+fn the_step_buttons_line_up_in_columns() {
+    let rt = scene_at("batch", (1280.0, 760.0));
+    let x = |key: &str| rect(&rt, key)[0];
+
+    assert_eq!(x("batch-step-down-0"), x("batch-step-down-1"));
+    assert_eq!(x("batch-step-up-1"), x("batch-step-up-2"));
+    assert_eq!(x("batch-step-remove-0"), x("batch-step-remove-2"));
+}

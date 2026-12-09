@@ -14,10 +14,10 @@ const PLUGIN_NAME_W: f32 = 160.0;
 const FAVORITES_W: f32 = 520.0;
 const NAME_W: f32 = 280.0;
 const LABEL_W: f32 = 128.0;
-const VALUE_GAP: f32 = 12.0;
-const RULE_GAP: f32 = 12.0;
 const LIST_MAX_H: f32 = 120.0;
 const ROW_H: f32 = 26.0;
+const EDIT_W: f32 = 40.0;
+const GLYPH_W: f32 = 24.0;
 const LOCKED_OPACITY: f32 = 0.5;
 
 pub fn view(s: &State) -> Option<El> {
@@ -37,20 +37,23 @@ pub fn view(s: &State) -> Option<El> {
             .fill(theme::SCRIM)
             .items_center()
             .justify_center()
-            .child(
-                panel
-                    .role("dialog")
-                    .shrink()
-                    .min_h(0.0)
-                    .scroll(ScrollSpec::default())
-                    .padding(theme::SPACE_XL)
-                    .gap(theme::SPACE_XL)
-                    .radius(theme::PANEL_RADIUS)
-                    .fill(theme::PANEL)
-                    .border(1.0, theme::OUTLINE)
-                    .modal(false, sheet::cancel),
-            ),
+            .child(panel.modal(false, sheet::cancel)),
     )
+}
+
+pub fn frame(key: &str, label: &str, w: f32, body: El, footer: El) -> El {
+    col()
+        .key(key.to_string())
+        .role("dialog")
+        .label(label)
+        .w(w)
+        .shrink()
+        .min_h(0.0)
+        .radius(theme::PANEL_RADIUS)
+        .fill(theme::PANEL)
+        .border(1.0, theme::OUTLINE)
+        .child(body.w_full().shrink().min_h(0.0).scroll(ScrollSpec::default()).padding(theme::SPACE_XL).pb(theme::SPACE_L).gap(theme::SPACE_XL))
+        .child(footer)
 }
 
 fn title(label: &str) -> El {
@@ -58,7 +61,7 @@ fn title(label: &str) -> El {
 }
 
 pub fn labeled(label: &str, child: El) -> El {
-    row().min_h(ROW_H).gap(VALUE_GAP).items_center().child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DIM).w(LABEL_W)).child(child)
+    row().min_h(ROW_H).gap(theme::SPACE_L).items_center().child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DIM).w(LABEL_W)).child(child)
 }
 
 fn group() -> El {
@@ -67,10 +70,10 @@ fn group() -> El {
 
 pub fn footer() -> El {
     row()
-        .mx(-theme::SPACE_XL)
-        .mt(RULE_GAP - theme::SPACE_XL)
+        .w_full()
         .px(theme::SPACE_XL)
-        .pt(RULE_GAP)
+        .pt(theme::SPACE_L)
+        .pb(theme::SPACE_XL)
         .gap(theme::SPACE_M)
         .items_center()
         .border_sides([1.0, 0.0, 0.0, 0.0], theme::OUTLINE)
@@ -121,6 +124,10 @@ fn glyph_button(key: String, label: &str, a11y: &str, on: impl Fn(&mut State, &m
         .press_fill(theme::CONTROL_PRESS)
         .on_press_tx(on)
         .child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DIM))
+}
+
+fn cell(w: f32, button: Option<El>) -> El {
+    button.map_or_else(|| el().w(w), |b| b.w(w))
 }
 
 fn disabled_button(key: &str, label: &str) -> El {
@@ -205,7 +212,7 @@ fn export(s: &State) -> El {
         .child(el().grow(1.0))
         .child(dialog_view::button("export-cancel", "Cancel", |s, _| sheet::cancel(s)))
         .child(dialog_view::primary_button("export-confirm", "Export…", sheet::choose_export));
-    col().key("export-sheet").label("Export").w(EXPORT_W).child(heading).child(output(&s.sheets.export, s.sheets.typing)).child(footer)
+    frame("export-sheet", "Export", EXPORT_W, col().child(heading).child(output(&s.sheets.export, s.sheets.typing)), footer)
 }
 
 fn section(label: &str, actions: impl IntoIterator<Item = El>) -> El {
@@ -253,25 +260,25 @@ fn steps_editor(s: &State, key: &str, steps: &[Values], running: bool, actions: 
             if running {
                 return r;
             }
-            if v.kind.has_settings() {
-                r = r.child(glyph_button(format!("{key}-step-edit-{i}"), "Edit", "Edit", move |s, _| sheet::edit_step(s, i)));
-            }
-            if i > 0 {
-                r = r.child(glyph_button(format!("{key}-step-up-{i}"), "↑", "Move up", move |s, _| {
+            let edit = v.kind.has_settings().then(|| glyph_button(format!("{key}-step-edit-{i}"), "Edit", "Edit", move |s, _| sheet::edit_step(s, i)));
+            let up = (i > 0).then(|| {
+                glyph_button(format!("{key}-step-up-{i}"), "↑", "Move up", move |s, _| {
                     sheet::move_step(s.sheets.steps_mut(), i, true);
-                }));
-            }
-            if i + 1 < count {
-                r = r.child(glyph_button(format!("{key}-step-down-{i}"), "↓", "Move down", move |s, _| {
+                })
+            });
+            let down = (i + 1 < count).then(|| {
+                glyph_button(format!("{key}-step-down-{i}"), "↓", "Move down", move |s, _| {
                     sheet::move_step(s.sheets.steps_mut(), i, false);
-                }));
-            }
-            r.child(glyph_button(format!("{key}-step-remove-{i}"), "×", "Remove", move |s, _| {
+                })
+            });
+            let remove = glyph_button(format!("{key}-step-remove-{i}"), "×", "Remove", move |s, _| {
                 let steps = s.sheets.steps_mut();
                 if i < steps.len() {
                     steps.remove(i);
                 }
-            }))
+            });
+            r = r.child(cell(EDIT_W, edit)).child(cell(GLYPH_W, up)).child(cell(GLYPH_W, down));
+            r.child(cell(GLYPH_W, Some(remove)))
         })
         .collect();
     let has_print = s.noise_print.is_some();
@@ -329,9 +336,6 @@ fn batch(s: &State) -> El {
             running,
         ));
     let mut panel = col()
-        .key("batch-sheet")
-        .label("Batch Process")
-        .w(BATCH_W)
         .child(title("Batch Process"))
         .child(
             col()
@@ -365,7 +369,7 @@ fn batch(s: &State) -> El {
         });
         panel = panel.child(col().gap(4.0).child(text(sheet::summary(report)).font(theme::NUM).color(theme::INK)).child(failures));
     }
-    panel.child(batch_footer(s))
+    frame("batch-sheet", "Batch Process", BATCH_W, panel, batch_footer(s))
 }
 
 fn batch_footer(s: &State) -> El {
@@ -431,7 +435,7 @@ fn favorites_sheet(s: &State) -> El {
             if on { r.fill(theme::CONTROL_PRESS) } else { r.hover_fill(theme::CONTROL_HOVER).on_press(move |s: &mut State| favorites::select(s, i)) }
         })
         .collect::<Vec<_>>();
-    let mut panel = col().key("favorites-sheet").label("Favorites").w(FAVORITES_W).child(
+    let mut panel = col().child(
         row().w_full().items_center().child(title("Favorites")).child(el().grow(1.0)).child(action_button(
             "favorite-new".into(),
             "New",
@@ -463,7 +467,7 @@ fn favorites_sheet(s: &State) -> El {
         disabled_button("favorite-save", "Save")
     };
     footer = footer.child(el().grow(1.0)).child(dialog_view::button("favorite-cancel", "Cancel", |s, _| favorites::close(s))).child(save);
-    panel.child(footer)
+    frame("favorites-sheet", "Favorites", FAVORITES_W, panel, footer)
 }
 
 fn fact(label: &str, value: String) -> El {
@@ -495,16 +499,13 @@ fn preferences(s: &State) -> El {
         .child(el().grow(1.0))
         .child(dialog_view::button("preferences-cancel", "Cancel", |s, _| sheet::cancel(s)))
         .child(dialog_view::primary_button("preferences-ok", "OK", |s, _| sheet::confirm_preferences(s)));
-    col()
-        .key("preferences-sheet")
-        .label("Preferences")
-        .w(PREFERENCES_W)
+    let body = col()
         .child(title("Preferences"))
         .children(host)
         .child(col().gap(theme::SPACE_M).child(section("Recording latency", Vec::new())).child(latency))
         .child(plugin_folders(s))
-        .children(plugin_failures(s))
-        .child(footer)
+        .children(plugin_failures(s));
+    frame("preferences-sheet", "Preferences", PREFERENCES_W, body, footer)
 }
 
 fn plugin_folders(s: &State) -> El {
@@ -542,7 +543,7 @@ fn plugin_failures(s: &State) -> Option<El> {
             row()
                 .key(format!("plugin-failed-{i}"))
                 .w_full()
-                .gap(VALUE_GAP)
+                .gap(theme::SPACE_L)
                 .items_start()
                 .child(text(name).font(theme::LABEL).color(theme::INK).truncate().w(PLUGIN_NAME_W))
                 .child(text(why).font(theme::NUM).color(theme::INK_DIM).wrap().grow(1.0)),

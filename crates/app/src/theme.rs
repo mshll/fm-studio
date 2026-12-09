@@ -59,6 +59,7 @@ pub const HEAT: [[u8; 3]; 8] = [
 
 pub const RADIUS: f32 = 6.0;
 pub const RADIUS_SM: f32 = 4.0;
+pub const RADIUS_XS: f32 = 3.0;
 pub const RADIUS_SEGMENT: f32 = RADIUS - SEGMENT_PAD;
 pub const PANEL_RADIUS: f32 = 10.0;
 pub const CONTROL_H: f32 = 28.0;
@@ -73,6 +74,7 @@ pub const DIALOG_BUTTON_MIN_W: f32 = 72.0;
 pub const CHECK: f32 = 12.0;
 pub const SPACE_S: f32 = 4.0;
 pub const SPACE_M: f32 = 8.0;
+pub const SPACE_L: f32 = 12.0;
 pub const SPACE_XL: f32 = 20.0;
 pub const BAR_H: f32 = 44.0;
 pub const RULER_H: f32 = 24.0;
