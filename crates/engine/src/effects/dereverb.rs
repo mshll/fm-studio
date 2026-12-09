@@ -56,6 +56,9 @@ const MAX_INPUT: f32 = 1e6;
 const NOISE_SMOOTH_SECONDS: f32 = 0.07;
 const NOISE_WINDOW_SECONDS: f32 = 5.0;
 const NOISE_SECONDS: f32 = 0.2;
+const SILENT_POWER: f32 = 1e-12;
+const FADED: f32 = 0.01;
+const FADED_HOPS: usize = 2;
 const PRESENCE_SECONDS: f32 = 0.01;
 const PRESENCE_RATIO: f32 = 5.0;
 const ONSET_RATIO: f32 = 10.0;
@@ -397,7 +400,7 @@ impl Engine {
 
     fn frame(&mut self) {
         if self.analyze().is_some() {
-            self.noise.update(&self.power, self.late.falling);
+            self.noise.update(&self.power);
             self.late.update(&self.power, &self.noise.clean);
             self.shape();
             self.synthesize();
@@ -473,7 +476,6 @@ struct Late {
     whole: Run,
     trend: Trend,
     fallen: f32,
-    falling: f32,
     rt60: f32,
     decay: f32,
     span: usize,
@@ -557,7 +559,6 @@ impl Late {
             whole: Run::default(),
             trend: Trend::new(),
             fallen: 0.0,
-            falling: 0.0,
             rt60: START_RT60,
             decay: 0.0,
             span: MIN_SPAN,
@@ -574,7 +575,7 @@ impl Late {
             (band.level, band.run, band.start, band.peak, band.hold) = (START_LEVEL, Run::default(), 0.0, 0.0, 0.0);
             band.levels.fill(0.0);
         }
-        (self.whole, self.trend, self.fallen, self.falling) = (Run::default(), Trend::new(), 0.0, 0.0);
+        (self.whole, self.trend, self.fallen) = (Run::default(), Trend::new(), 0.0);
         self.set_rt60(START_RT60);
         self.spread(&[1.0; BANDS], &[0.0; BANDS], &[0.0; BANDS]);
     }
@@ -597,7 +598,6 @@ impl Late {
         let heard: f32 = power[span.clone()].iter().sum();
         let drop = self.whole.step(heard, heard > QUIET * span.len() as f32, false);
         let (falling, sustained) = self.trend.step(heard, self.span, self.rt60 / (60.0 * self.hop_seconds));
-        self.falling = falling;
         let whole_tail = self.whole.ramped(drop, TAIL_DB) * sustained;
         self.fallen = self.whole.ramped(drop, FALL_DB) * sustained;
         let reach = 1.0 / ((1.0 - self.decay) * self.decay.powi(self.fresh.len() as i32));
@@ -757,7 +757,9 @@ struct Noise {
     level: Vec<f32>,
     clean: Vec<f32>,
     frames: usize,
+    faded: usize,
     warm: usize,
+    trusted: bool,
     window: usize,
     keep_smooth: f32,
     keep_presence: f32,
@@ -779,7 +781,9 @@ impl Noise {
             level: vec![0.0; bins],
             clean: vec![0.0; bins],
             frames: 0,
+            faded: 0,
             warm: size / hop - 1,
+            trusted: false,
             window: ((NOISE_WINDOW_SECONDS / hop_seconds).round() as usize).max(1),
             keep_smooth: keep(NOISE_SMOOTH_SECONDS),
             keep_presence: keep(PRESENCE_SECONDS),
@@ -792,16 +796,23 @@ impl Noise {
         for v in all {
             v.fill(0.0);
         }
-        self.frames = 0;
+        (self.frames, self.faded, self.trusted) = (0, 0, false);
     }
 
-    fn update(&mut self, power: &[f32], falling: f32) {
-        if self.frames <= self.warm {
-            self.start(power);
-        } else {
-            self.track(power, falling);
+    fn update(&mut self, power: &[f32]) {
+        let heard: f32 = power.iter().sum();
+        if heard >= SILENT_POWER * power.len() as f32 {
+            if self.frames <= self.warm {
+                self.start(power);
+            } else {
+                let least: f32 = self.least.iter().sum();
+                self.faded = if heard < FADED * least { self.faded + 1 } else { 0 };
+                let loud = heard > ONSET_RATIO * least;
+                self.trusted |= loud;
+                self.track(power, loud);
+            }
+            self.frames += 1;
         }
-        self.frames += 1;
         for ((clean, p), n) in self.clean.iter_mut().zip(power).zip(&self.level) {
             *clean = (p - n).max(0.0);
         }
@@ -813,26 +824,37 @@ impl Noise {
         }
     }
 
-    fn track(&mut self, power: &[f32], falling: f32) {
+    fn track(&mut self, power: &[f32], loud: bool) {
         let restart = (self.frames - self.warm).is_multiple_of(self.window);
+        let faded = self.faded >= FADED_HOPS;
         for (k, &p) in power.iter().enumerate() {
-            let least = self.follow_minimum(k, p, restart);
-            let present = if self.smooth[k] > PRESENCE_RATIO * least { 1.0 } else { 0.0 };
-            self.presence[k] = self.keep_presence * self.presence[k] + (1.0 - self.keep_presence) * present;
-            let onset = if p > ONSET_RATIO * least { 1.0 } else { 0.0 };
-            let keep = self.keep_level + (1.0 - self.keep_level) * self.presence[k].max(onset).max(falling);
-            self.sum[k] = keep * self.sum[k] + (1.0 - keep) * p;
-            self.weight[k] = keep * self.weight[k] + (1.0 - keep);
-            let mean = if self.weight[k] > 0.0 { self.sum[k] / self.weight[k] } else { 0.0 };
-            self.level[k] = mean.min(PRESENCE_RATIO * least);
+            if p >= SILENT_POWER {
+                let least = self.follow_minimum(k, p, restart, faded);
+                self.learn(k, p, least, loud);
+            }
         }
     }
 
-    fn follow_minimum(&mut self, k: usize, p: f32, restart: bool) -> f32 {
+    fn learn(&mut self, k: usize, p: f32, least: f32, loud: bool) {
+        let present = if self.smooth[k] > PRESENCE_RATIO * least { 1.0 } else { 0.0 };
+        self.presence[k] = self.keep_presence * self.presence[k] + (1.0 - self.keep_presence) * present;
+        let busy = loud || p > ONSET_RATIO * least;
+        let keep = if busy { 1.0 } else { self.keep_level + (1.0 - self.keep_level) * self.presence[k] };
+        self.sum[k] = keep * self.sum[k] + (1.0 - keep) * p;
+        self.weight[k] = keep * self.weight[k] + (1.0 - keep);
+        let mean = if self.weight[k] > 0.0 { self.sum[k] / self.weight[k] } else { 0.0 };
+        if mean > PRESENCE_RATIO * least {
+            (self.sum[k], self.weight[k]) = (0.0, 0.0);
+        }
+        self.level[k] = if self.trusted { mean.min(PRESENCE_RATIO * least) } else { 0.0 };
+    }
+
+    fn follow_minimum(&mut self, k: usize, p: f32, restart: bool, faded: bool) -> f32 {
         let s = self.keep_smooth * self.smooth[k] + (1.0 - self.keep_smooth) * p;
         self.smooth[k] = s;
-        self.pending[k] = self.pending[k].min(s);
-        self.least[k] = if restart { self.pending[k] } else { self.least[k].min(s) };
+        let low = if faded { s.min(p) } else { s };
+        self.pending[k] = self.pending[k].min(low);
+        self.least[k] = if restart { self.pending[k] } else { self.least[k].min(low) };
         if restart {
             self.pending[k] = s;
         }
