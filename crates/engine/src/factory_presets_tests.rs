@@ -80,11 +80,25 @@ fn compressor_and_amplify_presets_are_read_in_display_units() {
 }
 
 #[test]
-fn eq_frequencies_follow_the_session_rate() {
-    let first = |rate| factory_presets(EffectKind::Eq, rate).remove(0);
-    let (low, high) = (first(44_100), first(48_000));
-    assert_eq!(low.name, high.name);
-    let frequency = |p: &FactoryPreset, band: usize| p.settings.values[band * 3];
-    assert!((0..crate::EQ_BANDS).any(|b| frequency(&low, b) != frequency(&high, b)), "{:?}", low.settings.values);
-    assert!((0..crate::EQ_BANDS).all(|b| frequency(&low, b) <= 22_050.0));
+fn eq_frequencies_stay_where_audition_puts_them_at_every_session_rate() {
+    for rate in RATES {
+        let found = factory_presets(EffectKind::Eq, rate).into_iter().find(|p| p.name == "Loudness Maximizer");
+        let settings = found.expect("Loudness Maximizer").settings;
+        let peaks: Vec<f32> = (2..7).map(|band| settings.values[band * 3]).collect();
+        let close = peaks.iter().zip([50.0, 200.0, 800.0, 3200.0, 12_800.0]).all(|(hz, want)| (hz - want).abs() < 0.5);
+        assert!(close, "{peaks:?} at {rate} Hz");
+    }
+}
+
+#[test]
+fn dynamics_processing_cutoffs_follow_the_session_rate_as_in_audition() {
+    let cutoffs = |rate| {
+        let found = factory_presets(EffectKind::DynamicsProcessing, rate).into_iter().find(|p| p.name == "DeEsser Hard");
+        let values = found.expect("DeEsser Hard").settings.values;
+        [values[7], values[8]]
+    };
+    let [low, high] = cutoffs(48_000);
+    assert!((low - 4352.0).abs() < 1.0 && (high - 13_060.0).abs() < 1.0, "{low} {high}");
+    let [low, high] = cutoffs(44_100);
+    assert!((low - 4000.0).abs() < 1.0 && (high - 12_000.0).abs() < 1.0, "{low} {high}");
 }
