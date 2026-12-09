@@ -3,7 +3,7 @@ use crate::dialog::Param;
 use crate::dialog_view;
 use crate::param_control::{self, Access};
 use crate::multi::{self, DuckForm};
-use crate::sheet_view::{footer, labeled};
+use crate::sheet_view::{footer, frame, labeled};
 use crate::theme;
 use crate::view::shortcut_tip;
 use fm_studio_engine::Session;
@@ -98,26 +98,16 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
         .child(el().grow(1.0))
         .child(shortcut_tip(dialog_view::button("duck-cancel", "Cancel", |s, _| s.multi.duck = None), "escape"))
         .child(run);
-    let panel = col()
-        .key("duck-form")
-        .role("dialog")
-        .label("Auto-Duck")
-        .w(WIDTH)
-        .padding(theme::SPACE_XL)
-        .gap(theme::SPACE_XL)
-        .radius(theme::PANEL_RADIUS)
-        .fill(theme::PANEL)
-        .border(1.0, theme::OUTLINE)
-        .modal(false, |s: &mut State| s.multi.duck = None)
-        .key_layer(keys)
-        .child(text(format!("Auto-Duck {music}")).font(theme::TITLE).color(theme::INK))
-        .child(rows)
-        .child(footer);
-    el().key("duck-scrim")
+    let body = col().child(text(format!("Auto-Duck {music}")).font(theme::TITLE).color(theme::INK)).child(rows);
+    let panel = frame("duck-form", "Auto-Duck", WIDTH, body, footer).modal(false, |s: &mut State| s.multi.duck = None).key_layer(keys);
+    col()
+        .key("duck-scrim")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
+        .padding(16.0)
         .fill(theme::SCRIM)
-        .center()
+        .items_center()
+        .justify_center()
         .child(panel)
 }
