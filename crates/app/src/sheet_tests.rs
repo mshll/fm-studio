@@ -349,6 +349,20 @@ fn batch_errors_show_inside_the_batch_sheet() {
     assert!(line.rect[1] >= sheet[1] && line.rect[1] + line.rect[3] <= sheet[1] + sheet[3]);
 }
 
+#[test]
+fn the_batch_overwrite_checkbox_toggles_from_anywhere_on_its_line() {
+    let mut s = State::new();
+    open_batch(&mut s);
+    let mut rt = runtime(s);
+    let sheet = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("batch-sheet")).expect("sheet").rect;
+    let check = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("batch-overwrite")).expect("checkbox").rect;
+    let (x, y) = (sheet[0] + sheet[2] - 40.0, check[1] + check[3] * 0.5);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0);
+    assert!(rt.state.sheets.batch.overwrite);
+}
+
 const BATCH_SETTINGS: [&str; 8] =
     ["batch-add-files", "batch-add-folder", "batch-add-effect", "format-1", "format-option-0", "loudness-1", "batch-folder", "batch-overwrite"];
 

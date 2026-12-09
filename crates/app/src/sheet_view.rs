@@ -351,7 +351,8 @@ fn batch(s: &State) -> El {
             group().child(locked(output(&b.output, s.sheets.typing), running)).child(labeled("Folder", folder)).child(row().min_h(ROW_H).items_center().child(locked(
                 checkbox("batch-overwrite", "Overwrite existing files, originals included", b.overwrite, |s| {
                     s.sheets.batch.overwrite = !s.sheets.batch.overwrite;
-                }),
+                })
+                .grow(1.0),
                 running,
             ))),
         );
