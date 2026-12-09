@@ -108,11 +108,11 @@ fn scan_lists_the_effects_of_a_shell_and_leaves_out_its_instruments_and_unusable
 }
 
 #[test]
-fn scan_leaves_out_an_instrument() {
+fn scan_refuses_an_instrument_saying_so() {
     let dir = Dir::new("synth");
     let file = install(&dir.0, "Test Synth");
 
-    assert_eq!(scan(&file), Ok(Vec::new()));
+    assert_eq!(scan(&file).map_err(|e| e.to_string()), Err("it is an instrument".into()));
 }
 
 #[test]

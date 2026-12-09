@@ -513,7 +513,7 @@ fn preferences_plugins(s: &mut State) {
     let folders = [r"C:\Program Files\Common Files\VST3", r"C:\Program Files\VSTPlugins", r"D:\Audio\Plugins\Waves"];
     s.sheets.folders = Some(folders.map(PathBuf::from).to_vec());
     let failed = [
-        (r"C:\Program Files\Common Files\VST3\Surge XT.vst3", "it has no effects FM Studio can use"),
+        (r"C:\Program Files\Common Files\VST3\Surge XT.vst3", "it is an instrument"),
         (r"C:\Program Files\VSTPlugins\OldVerb.dll", "it is a 32-bit plugin"),
         (r"D:\Audio\Plugins\Waves\WaveShell1-VST3 14.0_x64.vst3", "it did not finish loading within 60 seconds"),
     ];

@@ -1022,3 +1022,17 @@ fn loading_a_plugin_enters_com_on_the_loading_thread() {
 
     assert_eq!(entered, S_FALSE);
 }
+
+fn class(name: &str, effect: bool, instrument: bool) -> Found {
+    let info = PluginInfo { path: PathBuf::new(), class_id: name.into(), name: name.into(), vendor: String::new(), version: String::new() };
+    Found { cid: [0; 16], info, effect, instrument }
+}
+
+#[test]
+fn a_bundle_of_instruments_only_is_refused_as_an_instrument() {
+    let names = |r: Result<Vec<PluginInfo>, PluginError>| r.map(|infos| infos.into_iter().map(|i| i.name).collect::<Vec<_>>()).map_err(|e| e.to_string());
+
+    assert_eq!(names(effects(vec![class("Synth", false, true)])), Err("it is an instrument".into()));
+    assert_eq!(names(effects(vec![class("Synth", false, true), class("Chorus", true, false)])), Ok(vec!["Chorus".into()]));
+    assert_eq!(names(effects(vec![class("Analyzer", false, false)])), Ok(Vec::new()));
+}
