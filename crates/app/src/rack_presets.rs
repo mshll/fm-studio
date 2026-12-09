@@ -122,6 +122,7 @@ pub fn save_as(s: &mut State, confirm: impl FnOnce(String, &str) -> bool) {
     match save(&folder, &name, &rack) {
         Ok(path) => {
             s.multi.rack_naming = None;
+            s.multi.forget_rack_name(&name_of(&path));
             s.multi.name_rack(target, name_of(&path));
         }
         Err(e) => s.error = Some(format!("{name}: {e}")),
@@ -133,8 +134,9 @@ pub fn delete(s: &mut State, path: &Path, confirm: impl FnOnce(String, &str) -> 
     if !confirm(format!("Delete {name}?"), "Delete") {
         return;
     }
-    if let Err(e) = std::fs::remove_file(path) {
-        s.error = Some(format!("{name}: {e}"));
+    match std::fs::remove_file(path) {
+        Ok(()) => s.multi.forget_rack_name(&name),
+        Err(e) => s.error = Some(format!("{name}: {e}")),
     }
 }
 
