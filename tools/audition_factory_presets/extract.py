@@ -1,16 +1,3 @@
-"""Extract Adobe Audition 13.0 factory presets for FM Studio's built-in effects.
-
-Reads dvaaudiofilters.dll and AuAudioComponents.dll from the Audition install and writes
-each preset as a .sesx <component> (the form Audition stores in a session), so FM Studio
-converts it with the same code as an imported session.
-
-Table presets (Studio Reverb, Hard Limiter, Amplify, Parametric Equalizer, Dynamics
-Processing, Delay) are rows of an 8-byte name pointer and the plugin's parameter values.
-The other effects build their presets in a static initialiser; it is emulated with unicorn
-and the struct fields are mapped to parameters as each SetFactoryPreset function does.
-
-usage: uv run --with unicorn --with capstone python extract.py <Audition dir> <out.xml>
-"""
 import base64, re, struct, subprocess, sys, json, os
 from xml.sax.saxutils import quoteattr
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

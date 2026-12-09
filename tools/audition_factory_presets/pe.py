@@ -1,4 +1,3 @@
-"""Minimal PE reader: sections, address conversion, C strings."""
 import struct
 
 
