@@ -368,3 +368,22 @@ fn reopening_from_the_rack_attaches_a_window_without_an_open_editor_again() {
 
     assert!(s.plugin_windows.get(slot).is_some_and(|w| !w.attached));
 }
+
+fn shown_name(s: &State, slot: u64) -> Option<String> {
+    s.plugin_windows.get(slot).and_then(|w| w.preset.as_ref()).map(|(name, _)| name.clone())
+}
+
+#[test]
+fn a_preset_name_stays_through_its_own_load_and_turns_custom_when_a_knob_moves() {
+    let (mut s, slot) = loaded("custom");
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    let first = menu(&mut s, slot).and_then(|_| s.plugin_windows.get(slot).and_then(|w| w.factory.first().cloned())).expect("a program");
+    pick(&mut s, slot, &format!("{FACTORY}0"));
+    plugins::commit_edits(&mut s, PluginControl::take_edited);
+    assert_eq!(shown_name(&s, slot), Some(first));
+
+    control(&mut s, slot).expect("live").set_parameter(0, 0.9);
+    assert!(plugins::commit_edits(&mut s, |_| true));
+
+    assert_eq!(s.plugin_windows.get(slot).and_then(|w| w.preset.clone()), Some((crate::dialog::CUSTOM_PRESET.into(), None)));
+}
