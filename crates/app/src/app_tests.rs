@@ -676,6 +676,99 @@ fn recovering_a_session_closes_the_rack_dialog_and_keeps_the_recovered_slot() {
     std::fs::remove_dir_all(&data).expect("clean up");
 }
 
+fn voiced(level: f32) -> Session {
+    let mut session = Session::empty(48_000, 2);
+    let t = session.add_track("Voice");
+    let wave: Vec<f32> = (0..4_800).map(|i| level * ((i % 100) as f32 / 100.0 - 0.5)).collect();
+    let peaks = Peaks::build(Arc::new(fm_studio_engine::AudioData::from_vecs(48_000, vec![wave.clone(), wave])));
+    session.place(t, fm_studio_engine::Clip::whole(Arc::new(peaks), 0));
+    session
+}
+
+fn rendered(session: &Session) -> Vec<f32> {
+    let mut out = vec![0.0; 1_024];
+    fm_studio_engine::Renderer::new(session, 0, 2).expect("renders").render(&mut out);
+    out
+}
+
+#[test]
+fn recovering_a_session_in_multitrack_binds_the_player_to_it() {
+    let data = temp_data("rebind");
+    let old = crashed(&data, Want { wave: None, multi: Some((Arc::new(voiced(1.0)), MultiMeta { path: None })) });
+    let mut s = simulated();
+    s.set_mode(Mode::Multitrack);
+    let open = voiced(0.25);
+    s.multi.set_session(open.clone(), None);
+    let (player, mut pull) = Player::manual(48_000, 2);
+    s.player = Some(player);
+    multi::sync_player(&mut s);
+
+    s.recover(&old);
+    s.player.as_mut().expect("player").play(0);
+    while !pull.ready() {
+        std::thread::yield_now();
+    }
+    let mut out = vec![0.0; 1_024];
+    pull.fill(&mut out);
+
+    let recovered = s.multi.session().cloned().expect("recovered");
+    assert!(out == rendered(&recovered), "the player did not play the recovered session");
+    assert!(out != rendered(&open), "the player played the session open before recovery");
+    s.stop();
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn recovering_a_session_in_multitrack_reports_its_missing_plugin_at_once() {
+    use fm_studio_engine::{PluginInfo, PluginSlot, PluginState, RackTarget};
+    let data = temp_data("rebind-plugin");
+    let info = PluginInfo {
+        path: data.join("Gone.vst3"),
+        class_id: "0".repeat(32),
+        name: "Gone".into(),
+        vendor: String::new(),
+        version: "1.0".into(),
+    };
+    let mut recovered = voiced(1.0);
+    recovered.insert_plugin(RackTarget::Master, 0, PluginSlot { info, state: PluginState::default(), latency: 0 });
+    let old = crashed(&data, Want { wave: None, multi: Some((Arc::new(recovered), MultiMeta { path: None })) });
+    let mut s = simulated();
+    s.set_mode(Mode::Multitrack);
+    s.multi.set_session(voiced(0.25), None);
+
+    s.recover(&old);
+
+    let expected = "Gone could not load: the plugin file is missing. It stays in the rack but does nothing.";
+    assert_eq!(s.error.as_deref(), Some(expected));
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_partial_recovery_in_multitrack_keeps_saying_so_over_a_missing_plugin() {
+    use fm_studio_engine::{PluginInfo, PluginSlot, PluginState, RackTarget};
+    let data = temp_data("partial-plugin");
+    let info = PluginInfo {
+        path: data.join("Gone.vst3"),
+        class_id: "0".repeat(32),
+        name: "Gone".into(),
+        vendor: String::new(),
+        version: "1.0".into(),
+    };
+    let mut recovered = voiced(1.0);
+    recovered.insert_plugin(RackTarget::Master, 0, PluginSlot { info, state: PluginState::default(), latency: 0 });
+    let old = crashed(&data, Want { wave: None, multi: Some((Arc::new(recovered), MultiMeta { path: None })) });
+    std::fs::write(old.join("take.json"), "not json").expect("broken take");
+    let mut s = simulated();
+    s.set_mode(Mode::Multitrack);
+    s.multi.set_session(voiced(0.25), None);
+
+    s.recover(&old);
+
+    let error = s.error.clone().unwrap_or_default();
+    assert!(error.starts_with("Some changes could not be recovered: "), "{error}");
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
 #[test]
 fn a_file_given_at_launch_opens_at_once_with_nothing_unsaved() {
     let mut s = simulated();

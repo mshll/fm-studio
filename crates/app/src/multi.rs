@@ -1510,6 +1510,7 @@ fn close_rack_dialog(s: &mut State) {
 pub fn replace_session(s: &mut State, session: Session, path: Option<PathBuf>) {
     close_rack_dialog(s);
     s.multi.set_session(session, path);
+    sync_player(s);
 }
 
 pub fn new_session(s: &mut State) {
@@ -1799,7 +1800,6 @@ pub fn poll(s: &mut State) -> bool {
                             s.multi.mark_unsaved();
                         }
                         s.multi.notes = opened.notes;
-                        sync_player(s);
                     }
                     Err(e) => s.error = Some(e),
                 }
@@ -1814,7 +1814,6 @@ pub fn poll(s: &mut State) -> bool {
                         replace_session(s, imported.session, None);
                         s.multi.imported = Some(path);
                         s.multi.notes = imported.notes;
-                        sync_player(s);
                     }
                     Err(e) => s.error = Some(e),
                 }

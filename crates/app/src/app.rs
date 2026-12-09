@@ -356,9 +356,6 @@ impl State {
                 problems.push(e);
             }
         }
-        if !problems.is_empty() {
-            self.error = Some(format!("Some changes could not be recovered: {}", problems.join("; ")));
-        }
         let has_wave = wave.is_some();
         if let Some((session, meta)) = wave {
             self.set_mode(Mode::Waveform);
@@ -379,6 +376,9 @@ impl State {
             if !has_wave {
                 self.set_mode(Mode::Multitrack);
             }
+        }
+        if !problems.is_empty() {
+            self.error = Some(format!("Some changes could not be recovered: {}", problems.join("; ")));
         }
         if problems.is_empty() {
             self.recovered_from = Some(dir.to_path_buf());
