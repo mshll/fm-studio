@@ -1,0 +1,90 @@
+use super::*;
+
+const RATES: [u32; 2] = [44_100, 48_000];
+const COUNTS: [(EffectKind, usize); 12] = [
+    (EffectKind::Reverb, 14),
+    (EffectKind::Limiter, 9),
+    (EffectKind::Amplify, 8),
+    (EffectKind::Eq, 11),
+    (EffectKind::DynamicsProcessing, 32),
+    (EffectKind::Delay, 13),
+    (EffectKind::Compressor, 16),
+    (EffectKind::Dynamics, 10),
+    (EffectKind::DeEsser, 7),
+    (EffectKind::Multiband, 18),
+    (EffectKind::Mastering, 10),
+    (EffectKind::DeReverb, 2),
+];
+
+fn preset(kind: EffectKind, name: &str) -> EffectSettings {
+    let found = factory_presets(kind, 48_000).into_iter().find(|p| p.name == name);
+    found.unwrap_or_else(|| panic!("no {} preset named {name}", kind.name())).settings
+}
+
+fn assert_values(settings: &EffectSettings, want: &[f32], tolerance: f32) {
+    assert_eq!(settings.values.len(), want.len(), "{:?}", settings.values);
+    let close = settings.values.iter().zip(want).all(|(v, w)| (v - w).abs() <= tolerance);
+    assert!(close, "{:?} is not {want:?}", settings.values);
+}
+
+#[test]
+fn every_effect_with_an_audition_counterpart_gets_all_its_factory_presets() {
+    for rate in RATES {
+        for (kind, count) in COUNTS {
+            let presets = factory_presets(kind, rate);
+            assert_eq!(presets.len(), count, "{} at {rate} Hz", kind.name());
+            assert!(presets.iter().all(|p| p.settings.kind == kind && !p.name.is_empty()));
+        }
+    }
+}
+
+#[test]
+fn effects_without_an_audition_counterpart_get_none() {
+    let without = EffectKind::ALL.into_iter().filter(|k| COUNTS.iter().all(|(c, _)| c != k));
+    for kind in without {
+        assert!(factory_presets(kind, 48_000).is_empty(), "{}", kind.name());
+    }
+}
+
+#[test]
+fn every_factory_preset_fits_our_ranges() {
+    let mut clamped = Vec::new();
+    for rate in RATES {
+        for (kind, _) in COUNTS {
+            for (preset, unmapped) in converted(kind, rate) {
+                let notes = unmapped.into_iter().filter(|u| matches!(u, Unmapped::Clamped { .. }));
+                clamped.extend(notes.map(|u| format!("{} {} at {rate} Hz: {u:?}", kind.name(), preset.name)));
+            }
+        }
+    }
+    assert!(clamped.is_empty(), "{clamped:#?}");
+}
+
+#[test]
+fn great_hall_reads_as_audition_shows_it() {
+    let want = [300.0, 4000.0, 70.0, 85.0, 70.0, 100.0, 6000.0, 20.0, 0.5, 60.0, 40.0];
+    assert_values(&preset(EffectKind::Reverb, "Great Hall"), &want, 0.05);
+}
+
+#[test]
+fn female_voice_deesser_is_multiband() {
+    let settings = preset(EffectKind::DeEsser, "Female Voice DeEsser");
+    assert_eq!(settings.choice, 1);
+    assert_values(&settings, &[-20.0, 2300.0, 2000.0, 0.0], 0.01);
+}
+
+#[test]
+fn compressor_and_amplify_presets_are_read_in_display_units() {
+    assert_values(&preset(EffectKind::Compressor, "Brickwall Limiter"), &[-10.0, 20.0, 3.3, 24.0, 10.0], 1e-3);
+    assert_values(&preset(EffectKind::Amplify, "+3dB Boost"), &[3.0], 0.0);
+}
+
+#[test]
+fn eq_frequencies_follow_the_session_rate() {
+    let first = |rate| factory_presets(EffectKind::Eq, rate).remove(0);
+    let (low, high) = (first(44_100), first(48_000));
+    assert_eq!(low.name, high.name);
+    let frequency = |p: &FactoryPreset, band: usize| p.settings.values[band * 3];
+    assert!((0..crate::EQ_BANDS).any(|b| frequency(&low, b) != frequency(&high, b)), "{:?}", low.settings.values);
+    assert!((0..crate::EQ_BANDS).all(|b| frequency(&low, b) <= 22_050.0));
+}

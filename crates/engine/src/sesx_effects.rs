@@ -204,18 +204,34 @@ pub(crate) fn named_preset(name: &str) -> Option<String> {
     (!matches!(name, "" | "(Default)" | "(Custom)")).then(|| name.to_string())
 }
 
+pub(crate) fn component_kind(component: Node) -> Option<EffectKind> {
+    Some(match component.attribute("componentID")? {
+        PARAMETRIC_EQ => EffectKind::Eq,
+        DYNAMICS => EffectKind::Dynamics,
+        HARD_LIMITER => EffectKind::Limiter,
+        DELAY => EffectKind::Delay,
+        MULTIBAND => EffectKind::Multiband,
+        DEESSER => EffectKind::DeEsser,
+        STUDIO_REVERB => EffectKind::Reverb,
+        MASTERING => EffectKind::Mastering,
+        DYNAMICS_PROCESSING => EffectKind::DynamicsProcessing,
+        DEREVERB => EffectKind::DeReverb,
+        _ => return None,
+    })
+}
+
 pub(crate) fn mapped_effect(component: Node, rate: u32) -> Option<SlotImport> {
-    match component.attribute("componentID").unwrap_or_default() {
-        PARAMETRIC_EQ => parametric_eq(component, rate as f32),
-        DYNAMICS => dynamics(component),
-        HARD_LIMITER => hard_limiter(component),
-        DELAY => delay(component),
-        MULTIBAND => multiband(component),
-        DEESSER => deesser(component),
-        STUDIO_REVERB => reverb(component),
-        MASTERING => mastering(component),
-        DYNAMICS_PROCESSING => dynamics_processing(component, rate),
-        DEREVERB => dereverb(component),
+    match component_kind(component)? {
+        EffectKind::Eq => parametric_eq(component, rate as f32),
+        EffectKind::Dynamics => dynamics(component),
+        EffectKind::Limiter => hard_limiter(component),
+        EffectKind::Delay => delay(component),
+        EffectKind::Multiband => multiband(component),
+        EffectKind::DeEsser => deesser(component),
+        EffectKind::Reverb => reverb(component),
+        EffectKind::Mastering => mastering(component),
+        EffectKind::DynamicsProcessing => dynamics_processing(component, rate),
+        EffectKind::DeReverb => dereverb(component),
         _ => None,
     }
 }
