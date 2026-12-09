@@ -408,6 +408,44 @@ pub(crate) fn hard_limiter_xml(values: [f32; 5]) -> String {
     )
 }
 
+fn audition_13_hard_limiter_xml(values: [f32; 7]) -> String {
+    let params: String =
+        values.iter().enumerate().map(|(i, v)| format!(r#"<parameter index="{i}" name="p{i}" parameterValue="{v}"/>"#)).collect();
+    format!(
+        r#"<slot powered="true" slotIndex="0"><component componentID="e0b23f05-f1a7-4ef7-9b50-7ec3e3002058" name="Hard Limiter" presetName="(Default)">{params}</component></slot>"#
+    )
+}
+
+#[test]
+fn an_audition_13_hard_limiter_becomes_our_peak_limiter() {
+    let entry = parsed(&audition_13_hard_limiter_xml([0.999, 2.0 / 3.0, 0.133_333, 0.375, 1.0, 1.0, 0.0]));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.kind, EffectKind::Limiter);
+    assert_close(&settings.values, &[-0.1, 0.0, 7.0, 100.0]);
+    assert_eq!(settings.choice, 0);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn an_audition_13_true_peak_hard_limiter_becomes_our_true_peak_limiter() {
+    let entry = parsed(&audition_13_hard_limiter_xml([0.99, 2.0 / 3.0, 0.466_667, 1.0, 1.0, 1.0, 1.0]));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_close(&settings.values, &[-1.0, 0.0, 12.0, 200.0]);
+    assert_eq!(settings.choice, 1);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn an_audition_13_hard_limiter_that_does_not_decay_to_its_ceiling_is_reported() {
+    let entry = parsed(&audition_13_hard_limiter_xml([0.999, 2.0 / 3.0, 0.133_333, 0.375, 1.0, 0.0, 0.0]));
+
+    assert_eq!(mapped(&entry).1, [Unmapped::Feature("decay to ceiling off")]);
+}
+
 #[test]
 fn a_hard_limiter_becomes_our_limiter() {
     let entry = parsed(&hard_limiter_xml([0.999, 2.0 / 3.0, 0.133_333, 0.375, 1.0]));
@@ -899,6 +937,18 @@ fn dads_dereverb_becomes_ours_with_no_notes() {
 }
 
 #[test]
+fn a_fresh_audition_dereverb_with_six_floats_and_auto_gain_imports() {
+    let entry = parsed(&dereverb_slot(&dereverb_chunk(&[0.8, 0.0, 1.0, 0.0, 0.0, 0.0], 7, 0)));
+
+    let (settings, unmapped) = mapped(&entry);
+
+    assert_eq!(settings.kind, EffectKind::DeReverb);
+    assert!(settings.values.iter().zip([80.0, 0.0, 1.0]).all(|(v, w)| (v - w).abs() < 1e-4), "{:?}", settings.values);
+    assert_eq!(settings.choice, crate::DeReverbFocus::None as usize);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
 fn each_stored_dereverb_focus_maps_onto_the_focus_it_sounds_like() {
     use crate::DeReverbFocus::{High, InverseMid, Low, Mid, None};
     for (stored, focus) in [(0.0, None), (0.25, High), (0.5, Low), (0.75, InverseMid), (1.0, Mid)] {
@@ -934,7 +984,7 @@ fn a_malformed_dereverb_chunk_is_kept() {
     let cases = [
         ("header", foreign),
         ("count", dereverb_chunk(&DADS_DEREVERB[..6], 6, DEREVERB_BLOB)),
-        ("truncated", dereverb_chunk(&DADS_DEREVERB[..6], 7, 0)),
+        ("truncated", dereverb_chunk(&DADS_DEREVERB[..5], 7, 0)),
         ("not finite", dereverb_chunk(&not_finite, 7, DEREVERB_BLOB)),
     ];
     for (case, bytes) in cases {

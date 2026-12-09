@@ -7,6 +7,7 @@ use std::f32::consts::FRAC_1_SQRT_2;
 const PARAMETRIC_EQ: &str = "8edcd326-33de-4a4d-985b-f1bf48ed1427";
 const DYNAMICS: &str = "1eee85a7-3087-439e-906d-dc6204330e25";
 const HARD_LIMITER: &str = "57c2006b-d675-40bc-a1aa-f7764ef79959";
+const HARD_LIMITER_13: &str = "e0b23f05-f1a7-4ef7-9b50-7ec3e3002058";
 const DELAY: &str = "5e85f068-b39d-4c63-9912-2030f6f0041e";
 const MULTIBAND: &str = "3981e750-c8ae-40a2-889f-41a01c7efa03";
 const DEESSER: &str = "ffbe710f-cd69-4139-ad26-65603616d9d4";
@@ -130,6 +131,7 @@ const DEESSER_CONTROLS: [Control; 3] = [
 ];
 
 const DEREVERB_FIELDS: u32 = 7;
+const DEREVERB_FLOATS: usize = 6;
 const DEREVERB_FOCUS: [DeReverbFocus; 5] =
     [DeReverbFocus::None, DeReverbFocus::High, DeReverbFocus::Low, DeReverbFocus::InverseMid, DeReverbFocus::Mid];
 const DEREVERB_CONTROLS: [Control; 2] = [
@@ -208,7 +210,7 @@ pub(crate) fn component_kind(component: Node) -> Option<EffectKind> {
     Some(match component.attribute("componentID")? {
         PARAMETRIC_EQ => EffectKind::Eq,
         DYNAMICS => EffectKind::Dynamics,
-        HARD_LIMITER => EffectKind::Limiter,
+        HARD_LIMITER | HARD_LIMITER_13 => EffectKind::Limiter,
         DELAY => EffectKind::Delay,
         MULTIBAND => EffectKind::Multiband,
         DEESSER => EffectKind::DeEsser,
@@ -442,11 +444,12 @@ fn dereverb(component: Node) -> Option<SlotImport> {
     let mut chunk = Chunk { bytes: &bytes, at: 0 };
     (chunk.take::<8>()?[2..] == *b"nafetS").then_some(())?;
     (chunk.take().map(u32::from_le_bytes)? == DEREVERB_FIELDS).then_some(())?;
-    let fields = (0..DEREVERB_FIELDS).map(|_| chunk.float()).collect::<Option<Vec<f32>>>()?;
+    let fields = (0..DEREVERB_FLOATS).map(|_| chunk.float()).collect::<Option<Vec<f32>>>()?;
     let mut unmapped = Vec::new();
     let [amount, focus] = within(&[fields[0] * 100.0, fields[3]], &DEREVERB_CONTROLS, &mut unmapped)[..] else { return None };
     let mut settings = EffectSettings::of(EffectKind::DeReverb);
     settings.values[0] = amount;
+    settings.values[2] = f32::from(u8::from(fields[2] >= 0.5));
     settings.choice = DEREVERB_FOCUS[(focus * 4.0).round() as usize] as usize;
     Some(SlotImport::Mapped { settings, unmapped })
 }
@@ -514,8 +517,17 @@ fn dynamics_processing(component: Node, rate: u32) -> Option<SlotImport> {
 fn hard_limiter(component: Node) -> Option<SlotImport> {
     let raw = (0..LIMITER_SCALES.len()).map(|i| param(component, i)).collect::<Option<Vec<f32>>>()?;
     let scaled: Vec<f32> = raw.iter().zip(LIMITER_SCALES).map(|(v, (low, high))| low + v.clamp(0.0, 1.0) * (high - low)).collect();
-    let unmapped = if param(component, 4)? < 0.5 { vec![Unmapped::Feature("unlinked channels")] } else { Vec::new() };
-    Some(fitted(EffectKind::Limiter, &scaled, &LIMITER_CONTROLS, unmapped))
+    let mut unmapped = Vec::new();
+    if param(component, 4)? < 0.5 {
+        unmapped.push(Unmapped::Feature("unlinked channels"));
+    }
+    if param(component, 5).is_some_and(|v| v < 0.5) {
+        unmapped.push(Unmapped::Feature("decay to ceiling off"));
+    }
+    let mut settings = EffectSettings::of(EffectKind::Limiter);
+    settings.values = within(&scaled, &LIMITER_CONTROLS, &mut unmapped);
+    settings.choice = usize::from(param(component, 6).is_some_and(|v| v >= 0.5));
+    Some(SlotImport::Mapped { settings, unmapped })
 }
 
 fn fitted(kind: EffectKind, values: &[f32], controls: &[Control], mut unmapped: Vec<Unmapped>) -> SlotImport {
