@@ -1925,3 +1925,73 @@ fn collapsing_a_track_drops_its_selected_envelope_point() {
     assert!(!m.delete_point());
     assert_eq!(m.session().map(|s| s.tracks[0].clips.iter().map(|c| c.volume.points.len()).sum::<usize>()), Some(1));
 }
+
+fn slot_preset(s: &State, t: RackTarget) -> Option<String> {
+    s.multi.shown().and_then(|x| x.rack(t)?.slots.first()?.preset.clone())
+}
+
+fn dialog_preset(s: &State) -> String {
+    s.dialog.as_ref().map(Dialog::preset_name).unwrap_or_default()
+}
+
+#[test]
+fn a_named_slot_opens_under_its_name_and_an_edit_makes_it_custom() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+    let mut session = s.multi.session().map(|x| Session::clone(x)).expect("session");
+    let mut settings = Values::of(Kind::Reverb);
+    settings.values[2] = 60.25;
+    let id = session.insert_slot(t, 0, settings, None).expect("slot");
+    session.slot_mut(t, id).expect("slot").preset = Some("Great Hall".into());
+    s.multi.set_session(session, None);
+
+    edit_effect(&mut s, t, id);
+    assert_eq!(dialog_preset(&s), "Great Hall");
+    if let Some(d) = s.dialog.as_mut() {
+        d.params[3].set(50.0);
+    }
+    rack_dialog_changed(&mut s);
+    assert_eq!(dialog_preset(&s), "(Custom)");
+    assert_eq!(slot_preset(&s, t), None);
+    crate::sheet::confirm_configure(&mut s);
+
+    assert_eq!(slot_preset(&s, t), None);
+    s.multi.undo();
+    assert_eq!(slot_preset(&s, t), Some("Great Hall".into()));
+}
+
+#[test]
+fn a_factory_preset_picked_in_a_slot_dialog_names_the_slot() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+    s.multi.insert_effect(t, 0, Values::of(Kind::Amplify), None);
+    let id = ids(&s.multi, t)[0];
+
+    edit_effect(&mut s, t, id);
+    let menu = crate::effect_presets::menu(&s);
+    let picked = menu.entries().iter().find_map(|e| match e {
+        rune::PopupEntry::Item(item) if item.title() == "+3dB Boost" => Some(item.id().to_string()),
+        _ => None,
+    });
+    crate::effect_presets::pick(&mut s, &picked.expect("+3dB Boost in the menu"));
+    assert_eq!(slot_preset(&s, t).as_deref(), Some("+3dB Boost"), "heard while open");
+    crate::sheet::confirm_configure(&mut s);
+
+    assert_eq!(slot_preset(&s, t).as_deref(), Some("+3dB Boost"));
+    edit_effect(&mut s, t, id);
+    assert_eq!(dialog_preset(&s), "+3dB Boost");
+}
+
+#[test]
+fn naming_a_slot_with_unchanged_values_is_its_own_undo_step() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+    s.multi.insert_effect(t, 0, Values::of(Kind::Amplify), None);
+    let id = ids(&s.multi, t)[0];
+
+    assert!(s.multi.set_effect(t, id, Values::of(Kind::Amplify), false, Some("Flat".into())));
+
+    assert_eq!(slot_preset(&s, t).as_deref(), Some("Flat"));
+    s.multi.undo();
+    assert_eq!(slot_preset(&s, t), None);
+}

@@ -137,3 +137,123 @@ fn without_a_data_folder_presets_cannot_be_saved() {
     assert!(!can_save(&s));
     assert_eq!(menu(&s).find("default").map(PopupItem::title), Some("(Default)"));
 }
+
+fn entries(menu: &PopupMenu) -> Vec<String> {
+    menu.entries()
+        .iter()
+        .map(|e| match e {
+            rune::PopupEntry::Item(item) => item.title().to_string(),
+            _ => "-".to_string(),
+        })
+        .collect()
+}
+
+fn id_of(menu: &PopupMenu, title: &str) -> String {
+    let found = menu.entries().iter().find_map(|e| match e {
+        rune::PopupEntry::Item(item) if item.title() == title => Some(item.id().to_string()),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("no {title} in the menu"))
+}
+
+const AMPLIFY_FACTORY: [&str; 8] = ["+10dB Boost", "+1dB Boost", "+3dB Boost", "+6dB Boost", "-10dB Cut", "-1dB Cut", "-3dB Cut", "-6dB Cut"];
+
+#[test]
+fn the_menu_lists_default_then_factory_presets_then_user_presets() {
+    let data = temp("order");
+    save(&folder(&data, Kind::Amplify), "+3dB Boost", &Values::of(Kind::Amplify)).expect("saved");
+    let s = with_dialog(Kind::Amplify, Some(data));
+
+    let menu = menu(&s);
+
+    let want: Vec<&str> = ["(Default)"].into_iter().chain(AMPLIFY_FACTORY).chain(["-", "+3dB Boost"]).collect();
+    assert_eq!(entries(&menu), want);
+    let ids: Vec<&str> = menu.entries().iter().filter_map(|e| if let rune::PopupEntry::Item(i) = e { Some(i.id()) } else { None }).collect();
+    assert!(ids.iter().enumerate().all(|(i, id)| !ids[..i].contains(id)), "{ids:?}");
+}
+
+#[test]
+fn without_user_presets_the_factory_presets_end_the_menu() {
+    let s = with_dialog(Kind::Amplify, None);
+    let want: Vec<&str> = ["(Default)"].into_iter().chain(AMPLIFY_FACTORY).collect();
+    assert_eq!(entries(&menu(&s)), want);
+}
+
+#[test]
+fn an_effect_without_factory_presets_keeps_the_plain_menu() {
+    let data = temp("plain");
+    save(&folder(&data, Kind::Hum), "Studio", &Values::of(Kind::Hum)).expect("saved");
+    let s = with_dialog(Kind::Hum, Some(data));
+    assert_eq!(entries(&menu(&s)), ["(Default)", "-", "Studio"]);
+}
+
+#[test]
+fn a_factory_preset_loads_by_name_and_cannot_be_deleted_or_renamed() {
+    let mut s = with_dialog(Kind::Amplify, Some(temp("factory")));
+    let id = id_of(&menu(&s), "+3dB Boost");
+
+    pick(&mut s, &id);
+
+    assert_eq!(s.dialog.as_ref().map(|d| d.params[0].value), Some(3.0));
+    assert_eq!(name(&s), "+3dB Boost");
+    assert!(s.dialog.as_ref().is_some_and(|d| d.user_preset().is_none()));
+    delete(&mut s, |_, _| panic!("a factory preset is not deletable"));
+    start_naming(&mut s);
+    assert_eq!(naming(&mut s).text, "");
+    stop_naming(&mut s);
+    set(&mut s, 0, 2.0);
+    assert_eq!(name(&s), "(Custom)");
+}
+
+#[test]
+fn a_user_preset_keeps_delete_and_its_name_for_saving() {
+    let data = temp("user");
+    let path = save(&folder(&data, Kind::Amplify), "Mine", &Values::of(Kind::Amplify)).expect("saved");
+    let mut s = with_dialog(Kind::Amplify, Some(data));
+
+    pick(&mut s, &format!("user:{}", path.display()));
+    start_naming(&mut s);
+
+    assert_eq!(s.dialog.as_ref().and_then(|d| d.user_preset()).map(|p| p.path.clone()), Some(path));
+    assert_eq!(naming(&mut s).text, "Mine");
+}
+
+#[test]
+fn the_dialog_rate_follows_what_the_effect_runs_on() {
+    let mut s = with_dialog(Kind::Eq, None);
+    assert_eq!(rate(&s), 48_000);
+    let document = fm_studio_engine::Document::new(fm_studio_engine::Session::empty(32_000, 1));
+    s.doc = Some(Doc { id: 1, name: "a.wav".into(), path: PathBuf::from("a.wav"), document, format: None, markers_unread: false });
+    assert_eq!(rate(&s), 32_000);
+    s.multi.set_session(fm_studio_engine::Session::empty(44_100, 2), None);
+    if let Some(d) = &mut s.dialog {
+        d.configure = Some(Configure::Slot { target: fm_studio_engine::RackTarget::Master, id: 1 });
+    }
+    assert_eq!(rate(&s), 44_100);
+    if let Some(d) = &mut s.dialog {
+        d.configure = Some(Configure::Add);
+    }
+    assert_eq!(rate(&s), 48_000);
+}
+
+#[test]
+fn eq_factory_presets_load_at_the_session_rate() {
+    let mut s = with_dialog(Kind::Eq, None);
+    s.multi.set_session(fm_studio_engine::Session::empty(44_100, 2), None);
+    if let Some(d) = &mut s.dialog {
+        d.configure = Some(Configure::Insert { target: fm_studio_engine::RackTarget::Master, index: 0 });
+    }
+    let first = fm_studio_engine::factory_presets(Kind::Eq, 44_100).remove(0);
+    let id = id_of(&menu(&s), &first.name);
+
+    pick(&mut s, &id);
+
+    let loaded = |rate| {
+        let mut d = Dialog::new(Kind::Eq);
+        d.load(&fm_studio_engine::factory_presets(Kind::Eq, rate).remove(0).settings);
+        d.values()
+    };
+    assert_eq!(name(&s), first.name);
+    assert_eq!(s.dialog.as_ref().map(Dialog::values), Some(loaded(44_100)));
+    assert_ne!(loaded(44_100), loaded(48_000));
+}

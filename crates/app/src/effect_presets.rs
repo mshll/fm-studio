@@ -1,7 +1,8 @@
-use crate::app::State;
-use crate::dialog::{DEFAULT_PRESET, Kind, Values};
+use crate::app::{Doc, State};
+use crate::dialog::{Configure, DEFAULT_PRESET, Kind, Named, Values};
 use crate::dialog_view::changed;
 use crate::presets::{self, Preset};
+use fm_studio_engine::{FactoryPreset, factory_presets};
 use rune::{PopupItem, PopupMenu, TextEdit};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,6 +10,8 @@ use std::path::{Path, PathBuf};
 const EXTENSION: &str = "json";
 const DEFAULT: &str = "default";
 const USER: &str = "user:";
+const FACTORY: &str = "factory:";
+const NO_FILE_RATE: u32 = 48_000;
 
 pub fn folder(data_dir: &Path, kind: Kind) -> PathBuf {
     presets::folder(data_dir, kind.name())
@@ -39,9 +42,23 @@ pub fn can_save(s: &State) -> bool {
     s.data_dir.is_some()
 }
 
+pub fn rate(s: &State) -> u32 {
+    let rate = match s.dialog.as_ref().and_then(|d| d.configure) {
+        Some(Configure::Insert { .. } | Configure::Slot { .. }) => s.multi.session().map(|x| x.rate),
+        Some(Configure::Add | Configure::Step(_)) => None,
+        None => s.doc.as_ref().map(Doc::rate),
+    };
+    rate.unwrap_or(NO_FILE_RATE)
+}
+
+fn factory(s: &State) -> Vec<FactoryPreset> {
+    s.dialog.as_ref().map(|d| factory_presets(d.kind, rate(s))).unwrap_or_default()
+}
+
 pub fn menu(s: &State) -> PopupMenu {
     let user = user_folder(s).map(|f| list(&f)).unwrap_or_default();
-    let menu = PopupMenu::new().item(PopupItem::new(DEFAULT, DEFAULT_PRESET));
+    let factory = factory(s).into_iter().enumerate().map(|(i, p)| PopupItem::new(format!("{FACTORY}{i}"), p.name));
+    let menu = PopupMenu::new().item(PopupItem::new(DEFAULT, DEFAULT_PRESET)).items(factory);
     let menu = if user.is_empty() { menu } else { menu.separator() };
     menu.items(user.into_iter().map(|p| PopupItem::new(format!("{USER}{}", p.path.display()), p.name)))
 }
@@ -56,6 +73,11 @@ pub fn pick(s: &mut State, id: &str) {
     } else if let Some(path) = id.strip_prefix(USER) {
         load_user(s, Path::new(path));
         return;
+    } else if let Some(preset) = id.strip_prefix(FACTORY).and_then(|i| i.parse::<usize>().ok()).and_then(|i| factory(s).into_iter().nth(i))
+        && let Some(d) = &mut s.dialog
+    {
+        d.load(&preset.settings);
+        d.hold_preset(Named::Factory(preset.name));
     }
     changed(s);
 }
@@ -67,7 +89,7 @@ fn load_user(s: &mut State, path: &Path) {
             if let Some(d) = &mut s.dialog {
                 d.load(&values);
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                d.preset = Some((Preset { name, path: path.to_path_buf() }, d.values()));
+                d.hold_preset(Named::User(Preset { name, path: path.to_path_buf() }));
             }
             changed(s);
         }
@@ -109,7 +131,7 @@ pub fn save_as(s: &mut State, confirm: impl FnOnce(String, &str) -> bool) {
         Ok(path) => {
             if let Some(d) = &mut s.dialog {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                d.preset = Some((Preset { name, path }, values));
+                d.preset = Some((Named::User(Preset { name, path }), values));
                 d.naming = None;
             }
         }
