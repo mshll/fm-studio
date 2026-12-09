@@ -77,7 +77,7 @@ pub fn pick(s: &mut State, id: &str) {
         && let Some(d) = &mut s.dialog
     {
         d.load(&preset.settings);
-        d.hold_preset(Named::Factory(preset.name));
+        d.hold_preset(Named::ReadOnly(preset.name));
     }
     changed(s);
 }

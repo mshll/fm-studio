@@ -15,7 +15,7 @@ pub fn factory_presets(kind: EffectKind, rate: u32) -> Vec<FactoryPreset> {
 }
 
 pub(crate) fn converted(kind: EffectKind, rate: u32) -> Vec<(FactoryPreset, Vec<Unmapped>)> {
-    let Ok(doc) = Document::parse(PRESETS) else { return Vec::new() };
+    let doc = Document::parse(PRESETS).expect("factory_presets.xml parses");
     doc.root_element()
         .children()
         .filter(|c| c.has_tag_name("component") && kind_of(*c) == Some(kind))

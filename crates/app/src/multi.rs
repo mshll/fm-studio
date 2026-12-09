@@ -1114,7 +1114,7 @@ fn open_rack_dialog(s: &mut State, values: &Values, configure: Configure, on: bo
     let mut dialog = Dialog::configure(values, configure);
     dialog.on = on;
     if let Some(name) = preset {
-        dialog.hold_preset(Named::Slot(name));
+        dialog.hold_preset(Named::ReadOnly(name));
     }
     if values.kind == Kind::NoiseReduction {
         dialog.note = s.noise_from.clone();

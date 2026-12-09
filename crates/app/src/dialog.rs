@@ -172,15 +172,14 @@ pub enum Configure {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Named {
     User(Preset),
-    Factory(String),
-    Slot(String),
+    ReadOnly(String),
 }
 
 impl Named {
     pub fn name(&self) -> &str {
         match self {
             Named::User(preset) => &preset.name,
-            Named::Factory(name) | Named::Slot(name) => name,
+            Named::ReadOnly(name) => name,
         }
     }
 }
@@ -200,6 +199,8 @@ pub struct Dialog {
     pub curve: CurveEdit,
     defaults: Values,
 }
+
+const MAX_HZ: f32 = 96_000.0;
 
 pub const DEFAULT_PRESET: &str = "(Default)";
 const CUSTOM_PRESET: &str = "(Custom)";
@@ -288,7 +289,7 @@ impl Dialog {
             }
             Kind::Eq => {
                 for band in Eq::default().bands {
-                    d.params.push(Param::new("Frequency", "Hz", (20.0, 24_000.0, 1.0), 0, 0.0).log());
+                    d.params.push(Param::new("Frequency", "Hz", (20.0, MAX_HZ, 1.0), 0, 0.0).log());
                     match band.kind.is_pass() {
                         true => d.params.push(Param::new("Slope", "dB/oct", (6.0, MAX_SLOPE, 6.0), 0, 0.0)),
                         false => d.params.push(Param::new("Gain", "dB", (-48.0, 48.0, 0.5), 1, 0.0)),
@@ -330,7 +331,7 @@ impl Dialog {
             Kind::DynamicsProcessing => {
                 let ms = |label, max| Param::new(label, "ms", (0.0, max, 1.0), 3, 0.0);
                 let db = |label| Param::new(label, "dB", (-48.0, 48.0, 0.1), 1, 0.0);
-                let hz = |label| Param::new(label, "Hz", (20.0, 24_000.0, 1.0), 0, 0.0).log();
+                let hz = |label| Param::new(label, "Hz", (20.0, MAX_HZ, 1.0), 0, 0.0).log();
                 let flag = |label| Param::new(label, "", (0.0, 1.0, 1.0), 0, 0.0);
                 for _ in 0..2 {
                     d.params.extend([ms("Attack Time", 500.0), ms("Release Time", 2000.0)]);
@@ -403,7 +404,7 @@ impl Dialog {
     pub fn user_preset(&self) -> Option<&Preset> {
         match self.held()? {
             Named::User(preset) => Some(preset),
-            Named::Factory(_) | Named::Slot(_) => None,
+            Named::ReadOnly(_) => None,
         }
     }
 
