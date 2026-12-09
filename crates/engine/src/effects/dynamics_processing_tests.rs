@@ -42,8 +42,12 @@ fn with_points(p: &mut DynamicsProcessingParams, points: &[(f32, f32)]) {
 }
 
 fn run(p: DynamicsProcessingParams, input: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    run_at(RATE, p, input)
+}
+
+fn run_at(rate: u32, p: DynamicsProcessingParams, input: &[Vec<f32>]) -> Vec<Vec<f32>> {
     let mut effect = DynamicsProcessing::new(p);
-    effect.prepare(RATE, input.len(), 0, BLOCK);
+    effect.prepare(rate, input.len(), 0, BLOCK);
     let latency = effect.latency() as usize;
     let total = input[0].len() + latency;
     let mut out = vec![Vec::with_capacity(total); input.len()];
@@ -324,6 +328,31 @@ fn linked_channels_follow_the_louder_one() {
         let got = held(link);
         println!("link {link}: L {:.2}, R {:.2} (Audition L {:.2}, R {:.2})", got[0], got[1], want[0], want[1]);
         assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 0.3), "link {link}: {got:?}");
+    }
+}
+
+const RATE_TOLERANCE_DB: f32 = 0.1;
+
+fn held_at(rate: u32, freq: f64) -> f32 {
+    let second = rate as usize;
+    let input: Vec<f32> = (0..second).map(|i| db_to_gain(-10.0) * (TAU * freq * i as f64 / f64::from(rate)).sin() as f32).collect();
+    let output = run_at(rate, dad(), std::slice::from_ref(&input)).remove(0);
+    let s = second / 2..second * 19 / 20;
+    rms_db(&output[s.clone()]) - rms_db(&input[s])
+}
+
+#[test]
+fn the_rms_detector_reads_a_sine_higher_as_the_rate_rises_as_audition_does() {
+    let audition = [(1_000.0, [(44_100, -14.23), (48_000, -14.30), (96_000, -14.97)]), (5_000.0, [(44_100, -13.47), (48_000, -13.49), (96_000, -13.71)])];
+    for (freq, rates) in audition {
+        let at_48 = held_at(48_000, freq);
+        for (rate, want) in rates {
+            let got = held_at(rate, freq);
+            let (shift, want_shift) = (got - at_48, want - rates[1].1);
+            println!("{freq} Hz at {rate} Hz: {got:.2} dB, {shift:+.2} re 48 kHz (Audition {want:.2}, {want_shift:+.2})");
+            assert!((shift - want_shift).abs() <= RATE_TOLERANCE_DB, "{freq} Hz at {rate} Hz: shift {shift:+.2}, want {want_shift:+.2}");
+            assert!((got - want).abs() <= 0.3, "{freq} Hz at {rate} Hz: {got:.2}, want {want:.2}");
+        }
     }
 }
 
