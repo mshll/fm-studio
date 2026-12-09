@@ -1939,9 +1939,7 @@ fn a_named_slot_opens_under_its_name_and_an_edit_makes_it_custom() {
     let mut s = rack_shell();
     let t = RackTarget::Track(0);
     let mut session = s.multi.session().map(|x| Session::clone(x)).expect("session");
-    let mut settings = Values::of(Kind::Reverb);
-    settings.values[2] = 60.25;
-    let id = session.insert_slot(t, 0, settings, None).expect("slot");
+    let id = session.insert_slot(t, 0, great_hall(NEW_RATE), None).expect("slot");
     session.slot_mut(t, id).expect("slot").preset = Some("Great Hall".into());
     s.multi.set_session(session, None);
 
@@ -1958,6 +1956,112 @@ fn a_named_slot_opens_under_its_name_and_an_edit_makes_it_custom() {
     assert_eq!(slot_preset(&s, t), None);
     s.multi.undo();
     assert_eq!(slot_preset(&s, t), Some("Great Hall".into()));
+}
+
+fn great_hall(rate: u32) -> Values {
+    fm_studio_engine::factory_presets(Kind::Reverb, rate).into_iter().find(|p| p.name == "Great Hall").expect("Great Hall").settings
+}
+
+fn named_reverb_session(settings: Values, name: &str) -> Session {
+    let mut next = session(1);
+    let id = next.insert_slot(RackTarget::Track(0), 0, settings, None).expect("slot");
+    next.slot_mut(RackTarget::Track(0), id).expect("slot").preset = Some(name.into());
+    next
+}
+
+fn dads_great_hall() -> Values {
+    let mut settings = great_hall(NEW_RATE);
+    settings.values[2] += 10.0;
+    settings
+}
+
+fn imported(s: &mut State, session: Session) {
+    let path = PathBuf::from("dad.sesx");
+    s.multi.opening = Some(path.clone());
+    deliver(s, Done::Imported { generation: s.multi.generation, path, result: Ok(Imported { session, notes: Vec::new() }) });
+    poll(s);
+}
+
+fn opened(s: &mut State, session: Session) {
+    let path = PathBuf::from("dad.fmsession");
+    s.multi.opening = Some(path.clone());
+    deliver(s, Done::Opened { generation: s.multi.generation, path, result: Ok(Opened { session, notes: Vec::new(), resolved: 0 }) });
+    poll(s);
+}
+
+fn first_dialog_preset(s: &mut State) -> String {
+    let id = ids(&s.multi, RackTarget::Track(0))[0];
+    edit_effect(s, RackTarget::Track(0), id);
+    dialog_preset(s)
+}
+
+#[test]
+fn an_imported_slot_whose_values_differ_from_its_preset_is_custom() {
+    let mut s = rack_shell();
+    imported(&mut s, named_reverb_session(dads_great_hall(), "Great Hall"));
+
+    assert_eq!(slot_preset(&s, RackTarget::Track(0)), None);
+    assert_eq!(first_dialog_preset(&mut s), "(Custom)");
+}
+
+#[test]
+fn an_imported_slot_equal_to_its_factory_preset_keeps_the_name() {
+    let mut s = rack_shell();
+    imported(&mut s, named_reverb_session(great_hall(NEW_RATE), "Great Hall"));
+
+    assert_eq!(slot_preset(&s, RackTarget::Track(0)).as_deref(), Some("Great Hall"));
+    assert_eq!(first_dialog_preset(&mut s), "Great Hall");
+}
+
+#[test]
+fn a_difference_the_dialog_does_not_show_keeps_the_name() {
+    let mut s = rack_shell();
+    let mut settings = great_hall(NEW_RATE);
+    settings.values[2] += 1e-4;
+    imported(&mut s, named_reverb_session(settings, "Great Hall"));
+
+    assert_eq!(slot_preset(&s, RackTarget::Track(0)).as_deref(), Some("Great Hall"));
+}
+
+#[test]
+fn a_loaded_slot_whose_values_differ_from_its_preset_is_custom() {
+    let mut s = rack_shell();
+    opened(&mut s, named_reverb_session(dads_great_hall(), "Great Hall"));
+    assert_eq!(slot_preset(&s, RackTarget::Track(0)), None);
+
+    opened(&mut s, named_reverb_session(great_hall(NEW_RATE), "Great Hall"));
+    assert_eq!(slot_preset(&s, RackTarget::Track(0)).as_deref(), Some("Great Hall"));
+}
+
+#[test]
+fn a_slot_named_after_a_user_preset_keeps_the_name_only_while_equal() {
+    let data = std::env::temp_dir().join(format!("fm-studio-multi-user-preset-{}", std::process::id()));
+    if data.exists() {
+        std::fs::remove_dir_all(&data).expect("clear old test files");
+    }
+    let mut mine = great_hall(NEW_RATE);
+    mine.values[2] = 40.0;
+    crate::effect_presets::save(&crate::effect_presets::folder(&data, Kind::Reverb), "FHD Hall", &mine).expect("saved");
+    let mut s = rack_shell();
+    s.data_dir = Some(data);
+
+    imported(&mut s, named_reverb_session(mine.clone(), "FHD Hall"));
+    assert_eq!(slot_preset(&s, RackTarget::Track(0)).as_deref(), Some("FHD Hall"));
+
+    imported(&mut s, named_reverb_session(great_hall(NEW_RATE), "FHD Hall"));
+    assert_eq!(slot_preset(&s, RackTarget::Track(0)), None);
+}
+
+#[test]
+fn an_applied_rack_preset_keeps_slot_names_only_while_equal() {
+    let mut s = rack_shell();
+    let rack = |settings: Values| named_reverb_session(settings, "Great Hall").tracks[0].rack.clone();
+
+    apply_rack(&mut s, RackTarget::Track(0), rack(dads_great_hall()));
+    assert_eq!(slot_preset(&s, RackTarget::Track(0)), None);
+
+    apply_rack(&mut s, RackTarget::Track(0), rack(great_hall(NEW_RATE)));
+    assert_eq!(slot_preset(&s, RackTarget::Track(0)).as_deref(), Some("Great Hall"));
 }
 
 #[test]
