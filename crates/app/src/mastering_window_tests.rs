@@ -88,7 +88,7 @@ fn dragging_the_peak_handle_right_and_up_raises_only_its_frequency_and_gain() {
 
 #[test]
 fn the_gain_axis_runs_from_15_db_at_the_top_to_minus_30_at_the_bottom() {
-    let a = axes();
+    let a = axes(GRAPH_W);
     assert_eq!(y_of(&a, TOP_DB), 0.0);
     assert_eq!(y_of(&a, BOTTOM_DB), GRAPH_H);
     assert!((a.x(TOP_HZ) - GRAPH_W).abs() < 1e-3);
@@ -100,7 +100,7 @@ fn the_wheel_over_a_handle_changes_its_q_even_at_the_bottom_of_the_range() {
     let mut d = Dialog::new(Kind::Mastering);
     d.params[q(PEAK)].set(0.2);
     s.dialog = Some(d);
-    let a = axes();
+    let a = axes(GRAPH_W);
     let h = handles(&s.dialog.as_ref().expect("dialog").values().mastering(), &a)[0];
     let q_now = |s: &State| s.dialog.as_ref().map(|d| d.params[q(PEAK)].current()).expect("dialog");
 
@@ -108,4 +108,25 @@ fn the_wheel_over_a_handle_changes_its_q_even_at_the_bottom_of_the_range() {
     assert!((q_now(&s) - 0.3).abs() < 1e-4, "q {}", q_now(&s));
     assert!(graph_wheel(&mut s, &WheelEvent::new(0.0, 1.0).at(h.x, h.y), a, (0.0, 0.0)));
     assert!((q_now(&s) - 0.2).abs() < 1e-4, "q {}", q_now(&s));
+}
+
+#[test]
+fn the_graph_narrows_to_a_small_window_and_keeps_its_handles_on_the_curve() {
+    let mut s = State::new();
+    s.dialog = Some(Dialog::new(Kind::Mastering));
+    let mut rt = Runtime::new(s, crate::view::view, (720.0, 560.0), Env::new(true, 1.0));
+    for t in [0.0, 1.0, 2.0] {
+        rt.frame(t);
+    }
+    let elements = rt.elements();
+    let rect = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect;
+    let graph = rect("mastering-graph");
+    let body = rect("effect-body");
+
+    assert!(graph[2] < GRAPH_W, "{graph:?}");
+    assert!(graph[0] >= body[0] && graph[0] + graph[2] + DB_LABEL_W <= body[0] + body[2] + 0.5, "{graph:?} in {body:?}");
+    let m = rt.state.dialog.as_ref().expect("dialog").values().mastering();
+    let a = axes(graph[2]);
+    let handle = rect("mastering-handle-1");
+    assert!((handle[0] + handle[2] / 2.0 - graph[0] - a.x(m.peak.freq)).abs() < 0.5);
 }
