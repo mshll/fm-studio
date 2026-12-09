@@ -1449,16 +1449,24 @@ fn a_plugin_removed_while_stopped_is_released_once_the_callback_takes_the_update
 
 const PREROLL: u64 = 3 * 48_000;
 
-fn dereverbed(offset: u64) -> Session {
+fn eight_seconds(offset: u64) -> Session {
     let frames = 8 * 48_000;
     let mut clip = Clip::whole(source(vec![noise(7, frames), noise(11, frames)]), 0);
     (clip.offset, clip.len) = (offset, clip.len - offset);
     let mut track = Track::new("a");
     track.clips.push(clip);
-    let mut session = Session { tracks: vec![track], ..Session::empty(48_000, 2) };
+    Session { tracks: vec![track], ..Session::empty(48_000, 2) }
+}
+
+fn dereverb() -> crate::EffectSettings {
     let mut dereverb = crate::EffectSettings::of(crate::EffectKind::DeReverb);
     (dereverb.values, dereverb.choice) = (vec![15.41, 0.0, 0.0], 1);
-    session.insert_slot(crate::RackTarget::Track(0), 0, dereverb, None).expect("slot");
+    dereverb
+}
+
+fn dereverbed(offset: u64) -> Session {
+    let mut session = eight_seconds(offset);
+    session.insert_slot(crate::RackTarget::Track(0), 0, dereverb(), None).expect("slot");
     session
 }
 
@@ -1514,4 +1522,112 @@ fn a_dereverb_pre_roll_primes_rings_of_the_same_size() {
 
     assert_eq!(session.preroll_frames(), PREROLL);
     assert_eq!(rolled, plain);
+}
+
+fn played_after_seek(session: &Session, at: u64) -> (Player, Vec<Vec<u32>>) {
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+    player.play(at);
+    let blocks = (0..4).map(|_| bits(&pulled(&mut pull))).collect();
+    assert_eq!(player.underruns(), 0);
+    (player, blocks)
+}
+
+fn continued_bits(session: &Session, skip: u64) -> Vec<Vec<u32>> {
+    continued(session, skip, 4).iter().map(|block| bits(block)).collect()
+}
+
+#[test]
+fn a_seek_less_than_3_s_into_a_dereverb_session_plays_on_as_if_played_from_its_start() {
+    let at = 48_000;
+
+    let (_player, played) = played_after_seek(&dereverbed(0), at);
+
+    assert_eq!(played, continued_bits(&dereverbed(0), at));
+}
+
+fn two_dereverbed(offset: u64) -> Session {
+    let frames = 8 * 48_000;
+    let mut session = dereverbed(offset);
+    let mut clip = Clip::whole(source(vec![noise(13, frames), noise(17, frames)]), 0);
+    (clip.offset, clip.len) = (offset, clip.len - offset);
+    let mut track = Track::new("b");
+    track.clips.push(clip);
+    track.output = crate::Route::Bus(0);
+    session.tracks.push(track);
+    session.buses = vec![crate::Bus::new("Room")];
+    session.insert_slot(crate::RackTarget::Track(1), 0, dereverb(), None).expect("slot");
+    session
+}
+
+#[test]
+fn a_seek_into_a_session_with_dereverbs_on_two_tracks_plays_on_as_if_played_from_3_s_earlier() {
+    let at = 5 * 48_000;
+
+    let (_player, played) = played_after_seek(&two_dereverbed(0), at);
+
+    assert_eq!(played, continued_bits(&two_dereverbed(at - PREROLL), PREROLL));
+}
+
+fn bussed(offset: u64, racked: bool) -> Session {
+    let mut session = eight_seconds(offset);
+    session.buses = vec![crate::Bus::new("Room")];
+    session.tracks[0].output = crate::Route::Bus(0);
+    if racked {
+        session.insert_slot(crate::RackTarget::Bus(0), 0, dereverb(), None).expect("slot");
+    }
+    session
+}
+
+#[test]
+fn a_seek_into_a_session_with_a_bus_dereverb_plays_on_as_if_played_from_3_s_earlier() {
+    let at = 5 * 48_000;
+
+    let (_player, played) = played_after_seek(&bussed(0, true), at);
+
+    assert_eq!(played, continued_bits(&bussed(at - PREROLL, true), PREROLL));
+    assert_ne!(played, continued_bits(&bussed(at - PREROLL, false), PREROLL));
+}
+
+#[test]
+fn a_seek_into_a_track_with_a_plugin_and_a_dereverb_plays_on_as_if_played_from_3_s_earlier() {
+    let dir = Dir::new("plugin-dereverb");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let plugged = |offset| {
+        let mut session = two_dereverbed(offset);
+        session.insert_plugin(crate::RackTarget::Track(0), 0, test_plugin(&bundle, amount(0.6))).expect("plugin slot");
+        session
+    };
+    let at = 5 * 48_000;
+
+    let (mut player, played) = played_after_seek(&plugged(0), at);
+
+    assert_eq!(played, continued_bits(&plugged(at - PREROLL), PREROLL));
+    assert!(matches!(player.take_plugin_events()[..], [PluginEvent::Loaded { latency: 0, .. }]));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn a_seek_into_a_track_with_a_vst2_effect_and_a_dereverb_plays_on_as_if_played_from_3_s_earlier() {
+    use crate::plugin::test_effect::{GAIN_ID, install};
+    let dir = Dir::new("vst2-dereverb");
+    let info = PluginInfo {
+        path: install(&dir.0, "Gain"),
+        class_id: GAIN_ID.into(),
+        name: "FM Studio Test Gain".into(),
+        vendor: "FM Studio".into(),
+        version: "1.2.3".into(),
+    };
+    let plugged = |offset| {
+        let mut session = two_dereverbed(offset);
+        let gain = PluginSlot { info: info.clone(), state: crate::PluginState::default(), latency: 32 };
+        session.insert_plugin(crate::RackTarget::Track(0), 0, gain).expect("plugin slot");
+        session
+    };
+    let at = 5 * 48_000;
+
+    let (mut player, played) = played_after_seek(&plugged(0), at);
+
+    assert_eq!(played, continued_bits(&plugged(at - PREROLL), PREROLL));
+    assert!(matches!(player.take_plugin_events()[..], [PluginEvent::Loaded { latency: 32, .. }]));
 }

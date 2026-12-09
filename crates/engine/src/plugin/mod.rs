@@ -8,6 +8,8 @@ mod processor;
 pub(crate) mod test_plugin;
 mod vst2;
 mod vstpreset;
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) use vst2::test_effect;
 #[cfg(target_os = "windows")]
 mod window;
 

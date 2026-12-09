@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-pub(super) const GAIN_ID: &str = "464D7347";
+pub(crate) const GAIN_ID: &str = "464D7347";
 pub(super) const WIDE_ID: &str = "464D7357";
 pub(super) const LEGACY_ID: &str = "464D734C";
 pub(super) const WINDOWED_ID: &str = "464D7345";
@@ -25,7 +25,7 @@ fn library() -> &'static Path {
     })
 }
 
-pub(super) fn install(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn install(dir: &Path, name: &str) -> PathBuf {
     let file = dir.join(format!("{name}.dll"));
     fs::copy(library(), &file).expect("effect copied");
     file

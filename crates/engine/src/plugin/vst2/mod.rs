@@ -30,7 +30,7 @@ pub(super) use processor::Processor;
 pub(super) use unsupported::{Control, Processor, load, precheck, scan};
 
 #[cfg(all(test, target_os = "windows"))]
-mod test_effect;
+pub(crate) mod test_effect;
 
 #[cfg(all(test, target_os = "windows"))]
 #[path = "vst2_tests.rs"]
