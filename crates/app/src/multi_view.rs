@@ -26,6 +26,7 @@ pub const HANDLE: f32 = 8.0;
 const HANDLE_SLOP: f32 = 3.0;
 pub const EDGE: f32 = 5.0;
 const FADE_STEPS: u64 = 32;
+const PRECISE_NOTCH: f32 = 40.0;
 const TOGGLE_W: f32 = 22.0;
 const VOLUME_W: f32 = 84.0;
 const PAN_W: f32 = 56.0;
@@ -229,7 +230,8 @@ fn ruler(s: &State, session: &Session) -> El {
             let frame = s.multi.frame_at(d.x);
             s.multi.cursor = frame;
             s.multi.selection = None;
-        });
+        })
+        .on_wheel(|s: &mut State, e: WheelEvent, _: &mut Tx| ruler_wheel(s, e));
     let step = TICK_STEPS.iter().copied().find(|t| t * rate / v.frames_per_point >= MIN_TICK_GAP).unwrap_or(3600.0);
     let step_frames = step * rate;
     let first = (v.start / step_frames).floor() as u64;
@@ -640,17 +642,31 @@ fn lane(s: &State, t: usize, track: &Track, stereo: bool, size: Lane) -> El {
 }
 
 fn wheel(s: &mut State, e: WheelEvent, _: &mut Tx) -> bool {
+    if e.mods.shift || e.dx.abs() > e.dy.abs() || e.mods.cmd {
+        return ruler_wheel(s, e);
+    }
+    if !e.mods.alt {
+        return false;
+    }
+    if e.dy != 0.0 {
+        s.multi.zoom_tracks(track_height::ZOOM_STEP.powf(notches(&e)));
+    }
+    true
+}
+
+fn ruler_wheel(s: &mut State, e: WheelEvent) -> bool {
     let frames = s.multi.extent();
     if e.mods.shift || e.dx.abs() > e.dy.abs() {
         let d = if e.dx != 0.0 { e.dx } else { e.dy };
         s.multi.viewport.scroll_by(-d, frames);
-    } else if e.precise && !e.mods.cmd {
-        return false;
-    } else {
-        let factor = if e.dy > 0.0 { 0.8 } else { 1.25 };
-        s.multi.viewport.zoom_at(e.x, factor, frames);
+    } else if e.dy != 0.0 {
+        s.multi.viewport.zoom_at(e.x, 0.8f64.powf(f64::from(notches(&e))), frames);
     }
     true
+}
+
+fn notches(e: &WheelEvent) -> f32 {
+    if e.precise { e.dy / PRECISE_NOTCH } else { e.dy.signum() }
 }
 
 #[derive(Clone, Copy)]

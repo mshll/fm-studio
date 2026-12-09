@@ -700,24 +700,88 @@ fn fitting_shares_the_measured_tracks_area_between_the_rows() {
     assert!(rows <= area && rows > area - 7.0, "{rows} of {area}");
 }
 
+fn wheel_over(rt: &mut rune::Runtime<State>, key: &str, mods: rune::Mods, dy: f32, at: f64) {
+    let r = rect(rt, key);
+    rt.wheel_event(rune::WheelEvent::new(0.0, dy).at(r[0] + 200.0, r[1] + 10.0).mods(mods));
+    rt.frame(at);
+}
+
 #[test]
-fn a_wheel_over_a_header_scrolls_the_tracks_and_over_a_lane_zooms_time() {
+fn a_wheel_over_a_header_scrolls_the_tracks() {
+    let mut rt = rows_runtime(12);
+    rt.set_wheel_glide(false);
+    let top = rect(&rt, "track-0")[1];
+
+    let name = rect(&rt, "collapse-3");
+    rt.wheel_event(rune::WheelEvent::new(0.0, -120.0).at(name[0] + 60.0, name[1]));
+    rt.frame(2.0);
+    assert!(rect(&rt, "track-0")[1] < top);
+}
+
+#[test]
+fn a_plain_wheel_over_a_lane_scrolls_the_tracks_and_keeps_the_zoom() {
+    let mut rt = rows_runtime(12);
+    rt.set_wheel_glide(false);
+    let top = rect(&rt, "track-0")[1];
+    let (zoom, start) = (rt.state.multi.viewport.frames_per_point, rt.state.multi.viewport.start);
+    assert_eq!(rect(&rt, "track-11")[3], LANE_H);
+
+    wheel_over(&mut rt, "lane-3", rune::Mods::default(), -120.0, 2.0);
+
+    assert!(rect(&rt, "track-0")[1] < top);
+    assert_eq!((rt.state.multi.viewport.frames_per_point, rt.state.multi.viewport.start), (zoom, start));
+}
+
+#[test]
+fn ctrl_wheel_over_a_lane_zooms_time_and_keeps_the_tracks_still() {
     let mut rt = rows_runtime(12);
     rt.set_wheel_glide(false);
     let top = rect(&rt, "track-0")[1];
     let zoom = rt.state.multi.viewport.frames_per_point;
-    let lane = rect(&rt, "lane-3");
-    assert_eq!(rect(&rt, "track-11")[3], LANE_H);
 
-    rt.wheel_event(rune::WheelEvent::new(0.0, 120.0).at(lane[0] + 200.0, lane[1] + 10.0));
-    rt.frame(2.0);
+    wheel_over(&mut rt, "lane-3", rune::Mods { cmd: true, ctrl: true, ..rune::Mods::default() }, 120.0, 2.0);
+
     assert!(rt.state.multi.viewport.frames_per_point < zoom);
     assert_eq!(rect(&rt, "track-0")[1], top);
+}
 
-    let name = rect(&rt, "collapse-3");
-    rt.wheel_event(rune::WheelEvent::new(0.0, -120.0).at(name[0] + 60.0, name[1]));
-    rt.frame(3.0);
-    assert!(rect(&rt, "track-0")[1] < top);
+#[test]
+fn shift_wheel_over_a_lane_scrolls_time() {
+    let mut rt = rows_runtime(12);
+    rt.set_wheel_glide(false);
+    rt.state.multi.viewport.zoom_at(0.0, 0.1, rt.state.multi.extent());
+    rt.frame(2.0);
+    let (zoom, start) = (rt.state.multi.viewport.frames_per_point, rt.state.multi.viewport.start);
+
+    wheel_over(&mut rt, "lane-3", rune::Mods { shift: true, ..rune::Mods::default() }, -120.0, 3.0);
+
+    assert!(rt.state.multi.viewport.start > start);
+    assert_eq!(rt.state.multi.viewport.frames_per_point, zoom);
+}
+
+#[test]
+fn alt_wheel_over_a_lane_zooms_the_track_heights() {
+    let mut rt = rows_runtime(3);
+    rt.set_wheel_glide(false);
+    let alt = rune::Mods { alt: true, ..rune::Mods::default() };
+
+    wheel_over(&mut rt, "lane-1", alt, 120.0, 2.0);
+    assert!(rect(&rt, "track-0")[3] > LANE_H);
+
+    wheel_over(&mut rt, "lane-1", alt, -120.0, 3.0);
+    wheel_over(&mut rt, "lane-1", alt, -120.0, 4.0);
+    assert!(rect(&rt, "track-0")[3] < LANE_H);
+}
+
+#[test]
+fn a_plain_wheel_over_the_ruler_zooms_time() {
+    let mut rt = rows_runtime(3);
+    rt.set_wheel_glide(false);
+    let zoom = rt.state.multi.viewport.frames_per_point;
+
+    wheel_over(&mut rt, "multi-ruler", rune::Mods::default(), 120.0, 2.0);
+
+    assert!(rt.state.multi.viewport.frames_per_point < zoom);
 }
 
 fn slot_key(rt: &rune::Runtime<State>, target: RackTarget, part: &str, i: usize) -> String {
@@ -820,3 +884,54 @@ fn a_rack_drag_keeps_each_effects_controls_keyed_to_it() {
     assert_eq!(labelled_key(&rt, "Hard Limiter"), held);
 }
 
+
+fn swipe_over(rt: &mut rune::Runtime<State>, key: &str, mods: rune::Mods, dys: &[f32], at: f64) {
+    let r = rect(rt, key);
+    for &dy in dys {
+        rt.wheel_event(rune::WheelEvent::new(0.0, dy).at(r[0] + 200.0, r[1] + 10.0).mods(mods).precise(true));
+    }
+    rt.frame(at);
+}
+
+#[test]
+fn a_trackpad_swipe_over_the_ruler_zooms_by_its_distance_not_its_event_count() {
+    let mut rt = rows_runtime(3);
+    rt.set_wheel_glide(false);
+    let zoom = rt.state.multi.viewport.frames_per_point;
+
+    swipe_over(&mut rt, "multi-ruler", rune::Mods::default(), &[4.0; 10], 2.0);
+
+    let ratio = rt.state.multi.viewport.frames_per_point / zoom;
+    assert!((ratio - 0.8).abs() < 0.01, "{ratio}");
+}
+
+#[test]
+fn an_empty_gesture_event_over_the_ruler_or_a_lane_zooms_nothing() {
+    let mut rt = rows_runtime(3);
+    rt.set_wheel_glide(false);
+    let zoom = rt.state.multi.viewport.frames_per_point;
+    let height = rect(&rt, "track-0")[3];
+
+    let mods = [rune::Mods::default(), rune::Mods { alt: true, ..rune::Mods::default() }, rune::Mods { cmd: true, ctrl: true, ..rune::Mods::default() }];
+    for (n, (key, mods)) in ["multi-ruler", "lane-1", "lane-1"].into_iter().zip(mods).enumerate() {
+        let r = rect(&rt, key);
+        for phase in [rune::GesturePhase::Began, rune::GesturePhase::Ended] {
+            rt.wheel_event(rune::WheelEvent::new(0.0, 0.0).at(r[0] + 200.0, r[1] + 10.0).mods(mods).precise(true).phase(phase));
+        }
+        rt.frame(2.0 + n as f64);
+    }
+
+    assert_eq!(rt.state.multi.viewport.frames_per_point, zoom);
+    assert_eq!(rect(&rt, "track-0")[3], height);
+}
+
+#[test]
+fn an_alt_trackpad_swipe_over_a_lane_zooms_the_heights_by_its_distance() {
+    let mut rt = rows_runtime(3);
+    rt.set_wheel_glide(false);
+
+    swipe_over(&mut rt, "lane-1", rune::Mods { alt: true, ..rune::Mods::default() }, &[4.0; 10], 2.0);
+
+    let ratio = rect(&rt, "track-0")[3] / LANE_H;
+    assert!((ratio - 1.25).abs() < 0.03, "{ratio}");
+}
