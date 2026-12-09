@@ -66,7 +66,7 @@ for name, row, at in table(COMPONENTS, 'Delay', 40):
 
 for n, r, at in emulated(FILTERS, '0x180013966'):
     out.append(component('compressor', n, f'{dll} {at}', [F(r, 0x28), F(r, 0x2c), F(r, 0x30), F(r, 0x34), F(r, 0x24)]))
-for n, r, at in emulated(FILTERS, '0x1800120ff'):
+for n, r, at in sorted(emulated(FILTERS, '0x1800120ff')):
     ch = struct.pack('<I', 18)
     for on, first, count in ((0x20, 0x24, 4), (0x34, 0x38, 5), (0x4c, 0x50, 2), (0x58, 0x5c, 2)):
         ch += bytes([B(r, on)]) + struct.pack('<%df' % count, *(F(r, first + 4 * k) for k in range(count)))
