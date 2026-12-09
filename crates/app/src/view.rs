@@ -156,9 +156,9 @@ fn strip(children: impl IntoIterator<Item = El>) -> El {
     children.into_iter().fold(strip, El::child)
 }
 
-fn toggle(b: El, on: bool) -> El {
+fn toggle(b: El, on: bool, enabled: bool) -> El {
     let b = b.checked(on);
-    if on { b.fill(theme::CONTROL_PRESS) } else { b }
+    if on && enabled { b.fill(theme::CONTROL_PRESS) } else { b }
 }
 
 pub(crate) fn button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
@@ -259,7 +259,7 @@ fn toolbar(s: &State) -> El {
 fn spectral_toggle(s: &State) -> El {
     let color = if s.spectral.shown { theme::WAVE } else { theme::INK };
     let spectral = icon_button("spectral-toggle", "Spectral display", Glyph::Spectral, color, true, |s, _| s.spectral.toggle()).fill(theme::CONTROL);
-    tip(toggle(spectral, s.spectral.shown), "Spectral display", Some("shift+d"))
+    tip(toggle(spectral, s.spectral.shown, true), "Spectral display", Some("shift+d"))
 }
 
 fn view_tools(s: &State) -> El {
@@ -488,7 +488,7 @@ fn transport(s: &State, time: bool) -> El {
         tip(to_start, "Go to start", Some("home")),
         tip(play, label, Some("space")),
         tip(record_button(s), "Record", Some("shift+space")),
-        tip(toggle(loop_on, s.looping), "Loop", Some("mod+l")),
+        tip(toggle(loop_on, s.looping, can_play), "Loop", Some("mod+l")),
     ])];
     if let Some(rate) = rate.filter(|_| time) {
         let readout = text(timecode(s.marker(), rate))
