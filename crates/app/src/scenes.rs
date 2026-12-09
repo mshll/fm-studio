@@ -39,6 +39,7 @@ pub const SCENES: &[Scene] = &[
     ("mixing", mixing),
     ("mixing-rack", mixing_rack),
     ("mixing-rack-plugins", mixing_rack_plugins),
+    ("mixing-rack-preset-name", mixing_rack_preset_name),
     ("plugin-window", plugin_window),
     ("plugin-window-save", plugin_window_save),
     ("mixing-envelope", mixing_envelope),
@@ -431,6 +432,11 @@ fn mixing_rack(s: &mut State) {
     s.multi.fit();
     s.multi.selected = Some((0, 0));
     s.multi.cursor = frames(4.0);
+}
+
+fn mixing_rack_preset_name(s: &mut State) {
+    mixing_rack(s);
+    s.multi.rack_naming = Some((RackTarget::Track(0), rune::TextEdit::new("Voice Over")));
 }
 
 fn mixing_rack_plugins(s: &mut State) {

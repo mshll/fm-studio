@@ -34,6 +34,7 @@ mod plugin_window;
 mod plugins;
 mod preset_bar;
 mod presets;
+mod rack_presets;
 mod record;
 mod recovery;
 mod reverb_window;

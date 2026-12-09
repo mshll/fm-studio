@@ -8,7 +8,7 @@ use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
 use track_height::Row;
 use fm_studio_engine::{
     CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, Height, ImportNote, Imported, Marker, NoisePrint, Opened, Peaks,
-    PluginSlot, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session_with_notes,
+    PluginSlot, Rack, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session_with_notes,
     resample, save_session,
 };
 use rune::{
@@ -152,6 +152,7 @@ pub struct Multi {
     pub adding: usize,
     pub rack: Option<RackTarget>,
     pub rack_drag: Option<RackDrag>,
+    pub rack_naming: Option<(RackTarget, TextEdit)>,
     pub point: Option<PointRef>,
     pub hover_line: Option<(usize, Hit)>,
     pub duck: Option<DuckForm>,
@@ -185,6 +186,7 @@ impl Multi {
             adding: 0,
             rack: None,
             rack_drag: None,
+            rack_naming: None,
             point: None,
             hover_line: None,
             duck: None,
@@ -291,6 +293,7 @@ impl Multi {
         self.editing = None;
         self.rack = None;
         self.rack_drag = None;
+        self.rack_naming = None;
         self.point = None;
         self.hover_line = None;
         self.duck = None;
@@ -872,6 +875,10 @@ impl Multi {
         })
     }
 
+    pub fn apply_rack(&mut self, target: RackTarget, rack: Rack) -> bool {
+        self.rack_edit(|s| s.replace_rack(target, rack))
+    }
+
     pub fn add_chain(&mut self, target: RackTarget, chain: &Chain, print: Option<Arc<NoisePrint>>) -> Vec<Kind> {
         let (live, left): (Vec<&Values>, Vec<&Values>) = chain.steps.iter().partition(|v| runs_live(v.kind, print.is_some()));
         if !live.is_empty() {
@@ -1107,6 +1114,16 @@ pub fn insert_favorite(s: &mut State, target: RackTarget, i: usize) {
     let left = s.multi.add_chain(target, &favorite.chain, print);
     s.error = left_out(&left);
     sync_player(s);
+}
+
+pub fn apply_rack(s: &mut State, target: RackTarget, rack: Rack) {
+    if !editable(s) {
+        return;
+    }
+    close_rack_dialog(s);
+    if s.multi.apply_rack(target, rack) {
+        sync_player(s);
+    }
 }
 
 pub fn rack_edit(s: &mut State, edit: impl FnOnce(&mut Multi) -> bool) {
