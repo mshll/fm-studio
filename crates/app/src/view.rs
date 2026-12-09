@@ -9,7 +9,7 @@ use crate::wave::{self, WaveView};
 use crate::{dialog_view, favorites, marker_view, multi, multi_view, sheet, theme};
 use fm_studio_engine::WavFormat;
 use rune::{
-    Color, Cursor, Cx, El, FileDialogOptions, KeyPlatform, Keybind, LineCap, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent,
+    Align, Color, Cursor, Cx, El, FileDialogOptions, KeyPlatform, Keybind, LineCap, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent,
     canvas, canvas_with, col, el, memo, row, text,
 };
 use std::sync::Arc;
@@ -22,7 +22,7 @@ const MIN_TICK_GAP: f64 = 90.0;
 const EDGE_HIT: f32 = 8.0;
 const SCALE_H: f32 = 12.0;
 const SCALE_LABEL_W: f32 = 24.0;
-const INPUT_TICKS: [f32; 4] = [-48.0, -24.0, -12.0, 0.0];
+const INPUT_TICKS: [f32; 3] = [-48.0, -24.0, 0.0];
 const PLAY_TICKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
 const PLAY_METER_H: f32 = 36.0;
 const DB_LABEL_HALF_H: f32 = 7.0;
@@ -111,17 +111,7 @@ pub(crate) fn shortcut_tip(e: El, spec: &str) -> El {
     e.help(Keybind::new(spec).label())
 }
 
-fn icon_button(key: &str, label: &str, glyph: Glyph, color: Color, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let b = el()
-        .key(key)
-        .role("button")
-        .label(label)
-        .w(theme::CONTROL_H)
-        .h(theme::CONTROL_H)
-        .center()
-        .radius(theme::RADIUS)
-        .fill(theme::CONTROL)
-        .child(canvas(icons::glyph(glyph, if enabled { color } else { theme::INK_DISABLED })).w(icons::SIZE).h(icons::SIZE));
+fn pressable(b: El, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     if !enabled {
         return b.disabled(true);
     }
@@ -133,6 +123,37 @@ fn icon_button(key: &str, label: &str, glyph: Glyph, color: Color, enabled: bool
             on(s, tx);
             s.sync_title(tx);
         })
+}
+
+fn icon_button(key: &str, label: &str, glyph: Glyph, color: Color, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let b = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .w(theme::CONTROL_H)
+        .h(theme::CONTROL_H)
+        .center()
+        .radius(theme::RADIUS)
+        .child(canvas(icons::glyph(glyph, if enabled { color } else { theme::INK_DISABLED })).w(icons::SIZE).h(icons::SIZE));
+    pressable(b, enabled, on)
+}
+
+fn segment_button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let b = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(theme::CONTROL_H)
+        .px(theme::BUTTON_PX)
+        .items_center()
+        .radius(theme::RADIUS)
+        .child(text(label).font(theme::LABEL).color(if enabled { theme::INK } else { theme::INK_DISABLED }));
+    pressable(b, enabled, on)
+}
+
+fn strip(children: impl IntoIterator<Item = El>) -> El {
+    let strip = row().h(theme::CONTROL_H).gap(theme::SPACE_S).items_center().radius(theme::RADIUS).fill(theme::CONTROL);
+    children.into_iter().fold(strip, El::child)
 }
 
 fn toggle(b: El, on: bool) -> El {
@@ -202,8 +223,8 @@ fn toolbar(s: &State) -> El {
     let mut bar = row().key("toolbar").w_full().h(theme::BAR_H).px(12.0).gap(12.0).items_center();
     let file = file_button();
     bar = match s.mode {
-        Mode::Waveform => bar.child(group([file, edit_button(), save_button(s)]).key("file-group")),
-        Mode::Multitrack => bar.child(group([file, view_button(s)]).key("file-group")),
+        Mode::Waveform => bar.child(strip([file, edit_button(), save_button(s)]).key("file-group")),
+        Mode::Multitrack => bar.child(strip([file, view_button(s)]).key("file-group")),
     };
     bar = bar.child(views(s)).child(transport(s, shown.time));
     if shown.input {
@@ -215,9 +236,9 @@ fn toolbar(s: &State) -> El {
         Mode::Multitrack => {
             if shown.undo {
                 bar = bar.child(
-                    group([
-                        shortcut_tip(button("undo", "Undo", s.multi.can_undo() && !recording, |s, _| multi::undo(s)), "mod+z"),
-                        shortcut_tip(button("redo", "Redo", s.multi.can_redo() && !recording, |s, _| multi::redo(s)), "mod+shift+z"),
+                    strip([
+                        shortcut_tip(segment_button("undo", "Undo", s.multi.can_undo() && !recording, |s, _| multi::undo(s)), "mod+z"),
+                        shortcut_tip(segment_button("redo", "Redo", s.multi.can_redo() && !recording, |s, _| multi::redo(s)), "mod+shift+z"),
                     ])
                     .key("history"),
                 );
@@ -237,13 +258,13 @@ fn toolbar(s: &State) -> El {
 
 fn spectral_toggle(s: &State) -> El {
     let color = if s.spectral.shown { theme::WAVE } else { theme::INK };
-    let spectral = icon_button("spectral-toggle", "Spectral display", Glyph::Spectral, color, true, |s, _| s.spectral.toggle());
+    let spectral = icon_button("spectral-toggle", "Spectral display", Glyph::Spectral, color, true, |s, _| s.spectral.toggle()).fill(theme::CONTROL);
     tip(toggle(spectral, s.spectral.shown), "Spectral display", Some("shift+d"))
 }
 
 fn view_tools(s: &State) -> El {
     let wave = s.mode == Mode::Waveform;
-    let zoom = group([
+    let zoom = strip([
         tip(icon_button("zoom-out", "Zoom out", Glyph::ZoomOut, theme::INK, true, |s, _| zoom(s, 2.0)), "Zoom out", Some("-")),
         tip(icon_button("zoom-in", "Zoom in", Glyph::ZoomIn, theme::INK, true, |s, _| zoom(s, 0.5)), "Zoom in", Some("=")),
         tip(
@@ -260,11 +281,11 @@ fn view_tools(s: &State) -> El {
 }
 
 fn save_button(s: &State) -> El {
-    shortcut_tip(button("save", "Save", s.can_save(), |s, tx| s.save(tx)), "mod+s")
+    shortcut_tip(segment_button("save", "Save", s.can_save(), |s, tx| s.save(tx)), "mod+s")
 }
 
 fn file_button() -> El {
-    button("file", "File", true, |s, tx| {
+    segment_button("file", "File", true, |s, tx| {
         tx.popup_menu(file_menu(s), "file", |s: &mut State, picked, tx| {
             if let Some(id) = picked {
                 file_command(s, id, tx);
@@ -286,7 +307,7 @@ pub fn view_menu(s: &State) -> PopupMenu {
 }
 
 fn view_button(s: &State) -> El {
-    button("view", "View", s.multi.session().is_some(), |s, tx| {
+    segment_button("view", "View", s.multi.session().is_some(), |s, tx| {
         tx.popup_menu(view_menu(s), "view", |s: &mut State, picked, tx| {
             if let Some((.., zoom)) = VERTICAL_ZOOM.iter().find(|x| Some(x.0) == picked) {
                 s.multi.vertical_zoom(*zoom);
@@ -297,7 +318,7 @@ fn view_button(s: &State) -> El {
 }
 
 fn edit_button() -> El {
-    button("edit", "Edit", true, |s, tx| {
+    segment_button("edit", "Edit", true, |s, tx| {
         tx.popup_menu(edit_menu(s), "edit", |s: &mut State, picked, tx| {
             if let Some(id) = picked {
                 edit_command(s, id);
@@ -463,21 +484,20 @@ fn transport(s: &State, time: bool) -> El {
     let loop_on = icon_button("loop", "Loop", Glyph::Loop, if s.looping { theme::WAVE } else { theme::INK }, can_play, |s, _| {
         s.toggle_loop();
     });
-    let mut items = vec![
+    let mut items = vec![strip([
         tip(to_start, "Go to start", Some("home")),
         tip(play, label, Some("space")),
         tip(record_button(s), "Record", Some("shift+space")),
         tip(toggle(loop_on, s.looping), "Loop", Some("mod+l")),
-    ];
+    ])];
     if let Some(rate) = rate.filter(|_| time) {
-        items.push(
-            text(timecode(s.marker(), rate))
-                .live_text(&s.live_time)
-                .min_w(150.0)
-                .pl(6.0)
-                .font(theme::TIME)
-                .color(if running || recording { theme::PLAYHEAD } else { theme::INK }),
-        );
+        let readout = text(timecode(s.marker(), rate))
+            .live_text(&s.live_time)
+            .min_w(144.0)
+            .align(Align::Center)
+            .font(theme::TIME)
+            .color(if running || recording { theme::PLAYHEAD } else { theme::INK });
+        items.push(row().h(theme::CONTROL_H).px(3.0).items_center().radius(theme::RADIUS).fill(theme::LANE).child(readout));
     }
     group(items).key("transport")
 }
@@ -575,22 +595,22 @@ fn edit_groups(s: &State, shown: Shown) -> El {
     let selected = s.can_edit_selection();
     let mut clipboard = Vec::new();
     if shown.clipboard {
-        clipboard.push(shortcut_tip(button("cut", "Cut", selected, |s, _| s.cut()), "mod+x"));
-        clipboard.push(shortcut_tip(button("copy", "Copy", selected, |s, _| s.copy()), "mod+c"));
-        clipboard.push(shortcut_tip(button("paste", "Paste", s.can_paste(), |s, _| s.paste()), "mod+v"));
+        clipboard.push(shortcut_tip(segment_button("cut", "Cut", selected, |s, _| s.cut()), "mod+x"));
+        clipboard.push(shortcut_tip(segment_button("copy", "Copy", selected, |s, _| s.copy()), "mod+c"));
+        clipboard.push(shortcut_tip(segment_button("paste", "Paste", s.can_paste(), |s, _| s.paste()), "mod+v"));
     }
     if shown.delete {
-        clipboard.push(shortcut_tip(button("delete", "Delete", selected, |s, _| s.delete()), "delete"));
+        clipboard.push(shortcut_tip(segment_button("delete", "Delete", selected, |s, _| s.delete()), "delete"));
     }
     let mut edit = row().key("edit-tools").gap(12.0).items_center();
     if shown.undo {
-        edit = edit.child(group([
-            shortcut_tip(button("undo", "Undo", s.can_undo(), |s, _| s.undo()), "mod+z"),
-            shortcut_tip(button("redo", "Redo", s.can_redo(), |s, _| s.redo()), "mod+shift+z"),
+        edit = edit.child(strip([
+            shortcut_tip(segment_button("undo", "Undo", s.can_undo(), |s, _| s.undo()), "mod+z"),
+            shortcut_tip(segment_button("redo", "Redo", s.can_redo(), |s, _| s.redo()), "mod+shift+z"),
         ]));
     }
     if !clipboard.is_empty() {
-        edit = edit.child(group(clipboard));
+        edit = edit.child(strip(clipboard));
     }
     edit.child(effects_button(s))
 }
@@ -869,7 +889,7 @@ fn wave_overlays(s: &State, doc: &Doc, mut area: El) -> El {
 fn play_meter(s: &State, doc: &Doc) -> El {
     let width = (s.viewport.width - 24.0).max(0.0);
     let bar = |c: usize| {
-        el().w(width).h(5.0).radius(1.0).fill(theme::CONTROL).child(
+        el().w(width).h(5.0).radius(1.0).fill(theme::METER_TRACK).child(
             el().w_full().h_full().radius(1.0).fill(theme::WAVE).origin(0.0, 0.5).live_w_frac(&s.play_meter[c]),
         )
     };
