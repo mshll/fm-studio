@@ -4,16 +4,18 @@ use realfft::num_complex::Complex;
 use std::f64::consts::TAU;
 
 const RATE: u32 = 48_000;
-const ROW_SECONDS: f32 = 0.4;
+const ROW_SECONDS: f32 = 0.6;
+const STEP_SECONDS: f32 = 0.4;
+const STAIRS_DB: std::ops::RangeInclusive<i32> = -25..=0;
 const WINDOW_SECONDS: f32 = 0.1;
 const LEVELS: [f32; 10] = [-50.0, -38.0, -30.0, -26.0, -22.0, -18.0, -14.0, -10.0, -6.0, -2.0];
 const DAD_THRESHOLD_DB: f32 = -26.288;
 const DAD_CENTER_HZ: f32 = 6828.4;
 const DAD_BANDWIDTH_HZ: f32 = 6744.42;
-const PINK_RMS_DB: f32 = -23.0;
+const PINK_RMS_DB: f32 = -20.0;
 const PINK_SECONDS: f32 = 6.0;
 const PINK_FFT: usize = 4096;
-const PINK_TOLERANCE_DB: f32 = 0.5;
+const PINK_TOLERANCE_DB: f32 = 0.3;
 
 fn deesser(mode: DeEssMode, threshold_db: f32, center_hz: f32, bandwidth_hz: f32) -> DeEsser {
     DeEsser { threshold_db, center_hz, bandwidth_hz, mode, ..DeEsser::default() }
@@ -37,6 +39,18 @@ fn sib(rate: u32, level_db: f32) -> Vec<f32> {
     mixed(&[tone(rate, 1_000.0, -20.0, frames), tone(rate, 7_000.0, level_db, frames)])
 }
 
+fn step_frames(rate: u32) -> usize {
+    (STEP_SECONDS * rate as f32) as usize
+}
+
+fn sib_stairs(rate: u32) -> Vec<f32> {
+    let step = step_frames(rate);
+    let frames = step * STAIRS_DB.count();
+    let unit = tone(rate, 7_000.0, 0.0, frames);
+    let stairs = (0..frames).map(|i| unit[i] * db_to_gain(2.0 * (*STAIRS_DB.start() + (i / step) as i32) as f32)).collect();
+    mixed(&[tone(rate, 1_000.0, -20.0, frames), stairs])
+}
+
 fn run(mut effect: DeEsser, rate: u32, channels: &[Vec<f32>]) -> Vec<Vec<f32>> {
     let frames = channels[0].len();
     effect.prepare(rate, channels.len(), frames as u64, frames);
@@ -52,20 +66,29 @@ fn processed(effect: DeEsser, rate: u32, wave: &[f32]) -> Vec<f32> {
     run(effect, rate, &[wave.to_vec()]).remove(0)
 }
 
-fn gain_db_at(rate: u32, input: &[f32], output: &[f32], freq: f64) -> f32 {
-    let from = input.len() - (WINDOW_SECONDS * rate as f32) as usize;
+fn gain_db_over(rate: u32, input: &[f32], output: &[f32], frames: std::ops::Range<usize>, freq: f64) -> f32 {
     let project = |wave: &[f32]| {
-        (from..wave.len()).fold(Complex::new(0.0, 0.0), |sum, i| {
-            sum + Complex::from_polar(f64::from(wave[i]), -TAU * freq * i as f64 / f64::from(rate))
-        })
+        frames.clone().fold(Complex::new(0.0, 0.0), |sum, i| sum + Complex::from_polar(f64::from(wave[i]), -TAU * freq * i as f64 / f64::from(rate)))
     };
     gain_to_db((project(output).norm() / project(input).norm()) as f32)
 }
 
-fn sib_gains(effect: &DeEsser, rate: u32, level_db: f32) -> (f32, f32) {
-    let input = sib(rate, level_db);
+fn gain_db_at(rate: u32, input: &[f32], output: &[f32], freq: f64) -> f32 {
+    gain_db_over(rate, input, output, input.len() - (WINDOW_SECONDS * rate as f32) as usize..input.len(), freq)
+}
+
+fn sib_gains(effect: &DeEsser, rate: u32) -> Vec<(f32, f32)> {
+    let input = sib_stairs(rate);
     let output = processed(effect.clone(), rate, &input);
-    (gain_db_at(rate, &input, &output, 7_000.0), gain_db_at(rate, &input, &output, 1_000.0))
+    let step = step_frames(rate);
+    LEVELS
+        .into_iter()
+        .map(|level| {
+            let at = (level as i32 / 2 - *STAIRS_DB.start()) as usize * step;
+            let half = at + step / 2..at + step;
+            (gain_db_over(rate, &input, &output, half.clone(), 7_000.0), gain_db_over(rate, &input, &output, half, 1_000.0))
+        })
+        .collect()
 }
 
 fn assert_column(effect: &DeEsser, want: [(f32, f32); 10], tolerance: (f32, f32), what: &str) {
@@ -74,8 +97,7 @@ fn assert_column(effect: &DeEsser, want: [(f32, f32); 10], tolerance: (f32, f32)
 
 fn assert_column_at(rate: u32, effect: &DeEsser, want: [(f32, f32); 10], tolerance: (f32, f32), what: &str) {
     let mut misses = Vec::new();
-    for (level, (want_7k, want_1k)) in LEVELS.into_iter().zip(want) {
-        let (got_7k, got_1k) = sib_gains(effect, rate, level);
+    for ((level, (want_7k, want_1k)), (got_7k, got_1k)) in LEVELS.into_iter().zip(want).zip(sib_gains(effect, rate)) {
         println!("{what} at {rate} Hz, {level} dBFS: 7 kHz {got_7k:.2} (Audition {want_7k:.2}), 1 kHz {got_1k:.2} (Audition {want_1k:.2})");
         if (got_7k - want_7k).abs() > tolerance.0 || (got_1k - want_1k).abs() > tolerance.1 {
             misses.push(level);
@@ -102,16 +124,16 @@ fn broadband_lowers_the_whole_signal_by_eight_to_one_above_the_threshold() {
 }
 
 const DAD_MULTIBAND: [(f32, f32); 10] = [
-        (0.27, 0.01),
-        (0.27, 0.01),
-        (0.27, 0.01),
-        (-0.07, 0.01),
-        (-3.44, -0.01),
-        (-6.80, -0.03),
-        (-10.05, -0.04),
-        (-13.07, -0.04),
-        (-15.69, -0.05),
-        (-17.75, -0.05),
+    (0.27, 0.01),
+    (0.27, 0.01),
+    (0.27, 0.01),
+    (-0.07, 0.01),
+    (-3.44, -0.01),
+    (-6.80, -0.03),
+    (-10.05, -0.04),
+    (-13.07, -0.04),
+    (-15.69, -0.05),
+    (-17.75, -0.05),
 ];
 
 #[test]
@@ -120,13 +142,50 @@ fn multiband_lowers_only_the_band_as_audition_renders_dads_settings() {
 }
 
 #[test]
-fn dads_settings_render_the_same_column_at_44_1_khz() {
-    assert_column_at(44_100, &dad(DeEssMode::Multiband), DAD_MULTIBAND, (0.3, 0.1), "dad multiband");
+fn dads_settings_render_audition_s_column_at_44_1_khz() {
+    let want = [
+        (0.39, 0.01),
+        (0.39, 0.01),
+        (0.39, 0.01),
+        (0.02, 0.01),
+        (-3.33, -0.01),
+        (-6.68, -0.03),
+        (-9.94, -0.04),
+        (-13.00, -0.04),
+        (-15.71, -0.05),
+        (-17.92, -0.05),
+    ];
+    assert_column_at(44_100, &dad(DeEssMode::Multiband), want, (0.4, 0.1), "dad multiband");
 }
 
 #[test]
-fn dads_settings_render_the_same_column_at_96_khz() {
-    assert_column_at(96_000, &dad(DeEssMode::Multiband), DAD_MULTIBAND, (0.6, 0.1), "dad multiband");
+fn dads_settings_render_audition_s_column_at_96_khz() {
+    let want = [
+        (-0.28, 0.01),
+        (-0.28, 0.01),
+        (-0.28, 0.01),
+        (-0.33, 0.01),
+        (-3.66, -0.01),
+        (-7.00, -0.03),
+        (-10.18, -0.04),
+        (-13.01, -0.04),
+        (-15.25, -0.05),
+        (-16.74, -0.05),
+    ];
+    assert_column_at(96_000, &dad(DeEssMode::Multiband), want, (0.4, 0.1), "dad multiband");
+}
+
+#[test]
+fn the_default_band_levels_seven_khz_off_near_minus_4_5_db_as_audition_renders() {
+    let columns: [(u32, f32, [f32; 10], [f32; 10]); 3] = [
+        (44_100, 0.2, [0.07, 0.07, 0.07, -0.72, -2.29, -3.29, -3.87, -4.19, -4.35, -4.44], [0.04, 0.04, 0.04, 0.03, 0.0, -0.01, -0.03, -0.03, -0.04, -0.04]),
+        (48_000, 0.2, [0.0, 0.0, 0.0, -0.71, -2.35, -3.37, -3.94, -4.24, -4.40, -4.48], [0.05, 0.05, 0.05, 0.03, 0.01, -0.01, -0.03, -0.03, -0.04, -0.04]),
+        (96_000, 0.4, [-0.31, -0.31, -0.31, -1.22, -2.78, -3.72, -4.22, -4.45, -4.56, -4.61], [0.05, 0.05, 0.05, 0.03, 0.0, -0.01, -0.03, -0.04, -0.04, -0.04]),
+    ];
+    for (rate, tolerance, band, rest) in columns {
+        let want = std::array::from_fn(|k| (band[k], rest[k]));
+        assert_column_at(rate, &DeEsser::default(), want, (tolerance, 0.1), "default multiband");
+    }
 }
 
 const IDLE_SETTINGS: [(f32, f32); 8] = [
@@ -190,18 +249,17 @@ fn a_high_threshold_starts_reducing_only_above_it() {
 
 #[test]
 fn a_narrow_band_below_seven_khz_leaves_both_tones_near_unity() {
-    let mut want = [(0.46, 0.30); 10];
-    want[7..].copy_from_slice(&[(0.44, 0.30), (0.20, 0.16), (0.03, 0.06)]);
+    let mut above_idle = [(0.0, 0.0); 10];
+    above_idle[7..].copy_from_slice(&[(-0.02, 0.0), (-0.26, -0.14), (-0.43, -0.24)]);
     let effect = deesser(DeEssMode::Multiband, DAD_THRESHOLD_DB, 3_000.0, 1_000.0);
-    assert_column(&effect, want, (0.5, 0.5), "center 3000 bandwidth 1000");
+    assert_column(&effect, above_idle, (0.2, 0.2), "center 3000 bandwidth 1000, re Audition's idle +0.46 / +0.30 dB");
 }
 
 #[test]
 fn sibilance_only_outputs_the_band_without_reduction_in_either_mode() {
     let mut only = dad(DeEssMode::Multiband);
     only.sibilance_only = true;
-    for level in LEVELS {
-        let (got_7k, got_1k) = sib_gains(&only, RATE, level);
+    for (level, (got_7k, got_1k)) in LEVELS.into_iter().zip(sib_gains(&only, RATE)) {
         println!("sibilance only at {level} dBFS: 7 kHz {got_7k:.2} (Audition 0.18), 1 kHz {got_1k:.2} (Audition -41.87)");
         assert!((got_7k - 0.18).abs() <= 0.3, "7 kHz at {level} dBFS: {got_7k:.2} dB");
         assert!((got_1k + 41.87).abs() <= 3.0, "1 kHz at {level} dBFS: {got_1k:.2} dB");
@@ -220,25 +278,20 @@ fn pink(rate: u32) -> Vec<f32> {
         state ^= state << 17;
         ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
     };
-    let mut b = [0.0f64; 7];
-    let mut wave: Vec<f64> = (0..(PINK_SECONDS * rate as f32) as usize)
-        .map(|_| {
-            let white = (-2.0 * uniform().ln()).sqrt() * (TAU * uniform()).cos();
-            b[0] = 0.99886 * b[0] + white * 0.0555179;
-            b[1] = 0.99332 * b[1] + white * 0.0750759;
-            b[2] = 0.96900 * b[2] + white * 0.1538520;
-            b[3] = 0.86650 * b[3] + white * 0.3104856;
-            b[4] = 0.55000 * b[4] + white * 0.5329522;
-            b[5] = -0.7616 * b[5] - white * 0.0168980;
-            let pink = b[..6].iter().sum::<f64>() + b[6] + white * 0.5362;
-            b[6] = white * 0.115926;
-            pink
-        })
-        .collect();
-    let rms = (wave.iter().map(|v| v * v).sum::<f64>() / wave.len() as f64).sqrt();
+    let frames = (PINK_SECONDS * rate as f32) as usize;
+    let mut white: Vec<f64> = (0..frames).map(|_| (-2.0 * uniform().ln()).sqrt() * (TAU * uniform()).cos()).collect();
+    let mut planner = RealFftPlanner::<f64>::new();
+    let mut spectrum = planner.plan_fft_forward(frames).make_output_vec();
+    planner.plan_fft_forward(frames).process(&mut white, &mut spectrum).expect("fft");
+    spectrum[0] = Complex::new(0.0, 0.0);
+    for (k, bin) in spectrum.iter_mut().enumerate().skip(1) {
+        *bin /= (k as f64 * f64::from(rate) / frames as f64).sqrt();
+    }
+    let mut wave = vec![0.0; frames];
+    planner.plan_fft_inverse(frames).process(&mut spectrum, &mut wave).expect("inverse fft");
+    let rms = (wave.iter().map(|v| v * v).sum::<f64>() / frames as f64).sqrt();
     let scale = f64::from(db_to_gain(PINK_RMS_DB)) / rms;
-    wave.iter_mut().for_each(|v| *v *= scale);
-    wave.into_iter().map(|v| v as f32).collect()
+    wave.into_iter().map(|v| (v * scale) as f32).collect()
 }
 
 fn settled(wave: &[f32]) -> &[f32] {
@@ -319,6 +372,44 @@ fn a_narrow_band_reads_a_tone_at_its_center_at_the_tone_level() {
     }
 }
 
+fn rise_and_fall(rate: u32) -> Vec<(f32, f32)> {
+    let level_at = |i: usize| if (rate as usize..2 * rate as usize).contains(&i) { -10.0 } else { -50.0 };
+    let unit = tone(rate, 7_000.0, 0.0, 4 * rate as usize);
+    let input: Vec<f32> = unit.iter().enumerate().map(|(i, v)| v * db_to_gain(level_at(i))).collect();
+    let output = processed(DeEsser { mode: DeEssMode::Broadband, ..DeEsser::default() }, rate, &input);
+    (0..input.len()).filter(|&i| unit[i].abs() >= 0.8).map(|i| (i as f32 / rate as f32, output[i] / input[i])).collect()
+}
+
+fn gain_near(trace: &[(f32, f32)], seconds: f32) -> f32 {
+    trace.iter().min_by(|a, b| (a.0 - seconds).abs().total_cmp(&(b.0 - seconds).abs())).map_or(f32::NAN, |p| p.1)
+}
+
+fn e_fold_ms(trace: &[(f32, f32)], from: f32, settled: f32) -> f32 {
+    let gap = |g: f32| (g - settled).abs();
+    let start = gap(gain_near(trace, from));
+    trace.iter().find(|p| p.0 >= from && gap(p.1) <= start / std::f32::consts::E).map_or(f32::NAN, |p| 1000.0 * (p.0 - from))
+}
+
+#[test]
+fn the_detector_rises_and_falls_as_audition_s_default_attack_and_release() {
+    let rise = [(10.0, -1.98), (20.0, -3.32), (50.0, -6.91), (100.0, -11.27)];
+    let fall = [(50.0, -2.96), (100.0, -0.97), (200.0, -0.13), (300.0, -0.02)];
+    for rate in [44_100, 48_000, 96_000] {
+        let trace = rise_and_fall(rate);
+        for (start, points, tolerance) in [(1.0, &rise[..], 0.7), (2.0, &fall[..], 0.5)] {
+            for &(ms, want) in points {
+                let got = gain_to_db(gain_near(&trace, start + ms / 1000.0));
+                println!("{rate} Hz, {ms} ms after the step at {start} s: {got:.2} dB (Audition {want:.2})");
+                assert!((got - want).abs() <= tolerance, "{rate} Hz, {ms} ms after {start} s: {got:.2} dB, Audition {want:.2} (it acts 2 to 5 ms early)");
+            }
+        }
+        let (attack, release) = (e_fold_ms(&trace, 1.02, gain_near(&trace, 1.95)), e_fold_ms(&trace, 2.02, 1.0));
+        println!("{rate} Hz: attack e-fold {attack:.1} ms (Audition 49.6), release e-fold {release:.1} ms (Audition 50.0)");
+        assert!((attack - 49.6).abs() <= 3.0, "{rate} Hz: attack e-fold {attack:.1} ms");
+        assert!((release - 50.0).abs() <= 3.0, "{rate} Hz: release e-fold {release:.1} ms");
+    }
+}
+
 #[test]
 fn a_band_whose_lower_edge_falls_below_zero_becomes_a_low_pass() {
     for rate in [44_100, 48_000, 96_000] {
@@ -335,6 +426,27 @@ fn a_band_whose_upper_edge_reaches_nyquist_becomes_a_high_pass() {
     let (band, rest) = band_and_rest_gains_db(effect, 22_050, 10_000.0, 1_000.0);
     assert!(band < -15.0, "10 kHz {band:.2} dB");
     assert!(rest.abs() < 0.2, "1 kHz {rest:.2} dB");
+}
+
+#[test]
+fn stereo_channels_share_the_gain_of_the_louder_band_as_audition_measured() {
+    let frames = (ROW_SECONDS * RATE as f32) as usize;
+    let (left, right) = (tone(RATE, 7_000.0, -10.0, frames), tone(RATE, 7_000.0, -40.0, frames));
+    let effect = DeEsser { mode: DeEssMode::Broadband, ..DeEsser::default() };
+    let out = run(effect, RATE, &[left.clone(), right.clone()]);
+    let (left_db, right_db) = (gain_db_at(RATE, &left, &out[0], 7_000.0), gain_db_at(RATE, &right, &out[1], 7_000.0));
+    assert!((left_db + 15.31).abs() <= 0.3, "left {left_db:.2} dB, Audition -15.31");
+    assert!((right_db - left_db).abs() <= 0.01, "right {right_db:.2} dB, left {left_db:.2} dB");
+}
+
+#[test]
+fn multiband_leaves_a_channel_without_band_content_untouched() {
+    let frames = (ROW_SECONDS * RATE as f32) as usize;
+    let (left, right) = (tone(RATE, 7_000.0, -10.0, frames), tone(RATE, 1_000.0, -20.0, frames));
+    let out = run(DeEsser::default(), RATE, &[left.clone(), right.clone()]);
+    let (left_db, right_db) = (gain_db_at(RATE, &left, &out[0], 7_000.0), gain_db_at(RATE, &right, &out[1], 1_000.0));
+    assert!((left_db + 4.25).abs() <= 0.3, "left 7 kHz {left_db:.2} dB, Audition -4.25");
+    assert!((right_db + 0.03).abs() <= 0.1, "right 1 kHz {right_db:.2} dB, Audition -0.03");
 }
 
 #[test]
@@ -363,7 +475,7 @@ fn a_non_finite_or_huge_sample_leaves_the_output_finite_and_the_gain_unlatched()
 
 #[test]
 fn a_band_above_nyquist_passes_the_audio_through() {
-    for (rate, center, bandwidth) in [(8_000, 5_000.0, 100.0), (22_050, 11_500.0, 500.0), (22_050, 12_000.0, 100.0)] {
+    for (rate, center, bandwidth) in [(8_000, 5_000.0, 100.0), (22_050, 11_500.0, 500.0), (22_050, 12_000.0, 100.0), (22_050, 12_000.0, 3_000.0), (22_050, 11_000.0, 1_000.0), (8_000, 5_000.0, 2_000.0), (8_000, 4_000.0, 500.0)] {
         let input = tone(rate, 440.0, -20.0, (ROW_SECONDS * rate as f32) as usize);
         for mode in [DeEssMode::Broadband, DeEssMode::Multiband] {
             let output = processed(deesser(mode, -30.0, center, bandwidth), rate, &input);
@@ -412,5 +524,3 @@ fn silence_stays_silent_and_leaves_no_subnormal_level() {
     assert!(!effect.level.is_subnormal(), "level parked at {:e}", effect.level);
     assert!((0..2).all(|c| block.channel(c).iter().all(|v| v.abs() < 1e-20)));
 }
-
-
