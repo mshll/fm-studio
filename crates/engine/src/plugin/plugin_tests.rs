@@ -43,6 +43,7 @@ const TIMED: &str = "464D53747564696F5465737443747874";
 const DOUBLE: &str = "464D53747564696F5465737444626C36";
 const SIDECHAIN: &str = "464D53747564696F5465737453696465";
 const SETTLING: &str = "464D53747564696F546573745374746C";
+const UNITS: &str = "464D53747564696F54657374556E6974";
 #[cfg(target_os = "windows")]
 const WINDOWED: &str = "464D53747564696F5465737457696E64";
 
@@ -811,6 +812,19 @@ fn each_factory_preset_changes_the_output_and_marks_an_edit() {
     }
     assert_eq!(woken.load(Ordering::Relaxed), 3);
     assert!(matches!(control.load_factory_preset(3), Err(PluginError::State(_))));
+}
+
+#[test]
+fn programs_on_a_unit_below_the_root_are_listed_and_load() {
+    let dir = Dir::new("factory-unit");
+    let plugin = Plugin::load(&install(&dir.0), UNITS, ProcessMode::Offline, RATE, 2, MAX_BLOCK).expect("the test plugin loads");
+    let (mut fx, mut control) = plugin.split();
+    let input = signal(2, 300);
+
+    assert_eq!(control.factory_presets(), ["Default", "Smooth", "Open"]);
+    assert_eq!(control.load_factory_preset(2), Ok(()));
+    fx.reset();
+    assert_eq!(run(&mut fx, &input, 100)[0], filtered(&input[0], 0.75));
 }
 
 #[test]

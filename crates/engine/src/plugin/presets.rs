@@ -40,12 +40,12 @@ fn wide(text: &[TChar]) -> String {
     String::from_utf16_lossy(&text[..end])
 }
 
-fn program_names(controller: &ComPtr<IEditController>) -> Vec<String> {
+fn program_names(controller: &ComPtr<IEditController>, unit_id: UnitID) -> Vec<String> {
     let Some(units) = controller.cast::<IUnitInfo>() else { return Vec::new() };
     let list = (0..unsafe { units.getUnitCount() }).find_map(|i| {
         // SAFETY: UnitInfo is a plain C struct of integers and a UTF-16 array.
         let mut unit: UnitInfo = unsafe { std::mem::zeroed() };
-        let found = unsafe { units.getUnitInfo(i, &mut unit) } == kResultOk && unit.id == kRootUnitId;
+        let found = unsafe { units.getUnitInfo(i, &mut unit) } == kResultOk && unit.id == unit_id;
         found.then_some(unit.programListId)
     });
     let Some(list) = list.filter(|&id| id != kNoProgramListId) else { return Vec::new() };
@@ -78,11 +78,8 @@ impl Special {
             if special.bypass.is_none() && flags(&info, ParameterInfo_::ParameterFlags_::kIsBypass) {
                 special.bypass = Some(info.id);
             }
-            if special.programs.is_none()
-                && info.unitId == kRootUnitId
-                && flags(&info, ParameterInfo_::ParameterFlags_::kIsProgramChange)
-            {
-                let names = program_names(controller);
+            if special.programs.is_none() && flags(&info, ParameterInfo_::ParameterFlags_::kIsProgramChange) {
+                let names = program_names(controller, info.unitId);
                 special.programs =
                     (names.len() >= 2).then_some(Programs { parameter: info.id, steps: info.stepCount, names });
             }
