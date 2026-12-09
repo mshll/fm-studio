@@ -130,3 +130,28 @@ fn the_graph_narrows_to_a_small_window_and_keeps_its_handles_on_the_curve() {
     let handle = rect("mastering-handle-1");
     assert!((handle[0] + handle[2] / 2.0 - graph[0] - a.x(m.peak.freq)).abs() < 0.5);
 }
+
+#[test]
+fn a_handle_drag_in_a_small_window_moves_by_the_narrowed_graph_scale() {
+    let mut s = State::new();
+    s.dialog = Some(Dialog::new(Kind::Mastering));
+    let mut rt = Runtime::new(s, crate::view::view, (720.0, 560.0), Env::new(true, 1.0));
+    for t in [0.0, 1.0, 2.0] {
+        rt.frame(t);
+    }
+    let graph = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("mastering-graph")).expect("graph").rect;
+    let a = axes(graph[2]);
+    let from = value(&rt, freq(PEAK));
+    let (x, y) = rt.find("mastering-handle-1").expect("handle");
+
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 20.0, y - 10.0);
+    rt.pointer_move(x + 40.0, y - 20.0);
+    rt.pointer_up(x + 40.0, y - 20.0);
+    rt.frame(0.0);
+
+    let want_hz = a.hz(a.x(from) + 40.0);
+    assert!((value(&rt, freq(PEAK)) / want_hz - 1.0).abs() < 0.02, "frequency {} want {want_hz}", value(&rt, freq(PEAK)));
+    let want_db = 20.0 * (TOP_DB - BOTTOM_DB) / GRAPH_H;
+    assert!((value(&rt, gain(PEAK)) - want_db).abs() < 0.11, "gain {}", value(&rt, gain(PEAK)));
+}
