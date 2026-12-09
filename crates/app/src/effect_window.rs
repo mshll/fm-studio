@@ -38,7 +38,7 @@ pub fn view(s: &State, d: &Dialog) -> El {
         .modal(false, |s: &mut State| s.close_dialog())
         .child(header(s, d).px(theme::SPACE_XL).pt(theme::SPACE_XL).pb(theme::SPACE_L))
         .child(separator())
-        .child(col().key("effect-body").w_full().shrink().min_h(0.0).scroll_xy().child(col().w(width).px(theme::SPACE_XL).py(theme::SPACE_L).child(body)))
+        .child(col().key("effect-body").w_full().shrink().min_h(0.0).scroll_xy().child(col().w(content_w(d.kind, width, s.window_w)).px(theme::SPACE_XL).py(theme::SPACE_L).child(body)))
         .child(separator())
         .child(footer(s, d).px(theme::SPACE_XL).pt(theme::SPACE_L).pb(theme::SPACE_XL));
     col()
@@ -51,6 +51,13 @@ pub fn view(s: &State, d: &Dialog) -> El {
         .items_center()
         .justify_center()
         .child(panel)
+}
+
+fn content_w(kind: Kind, width: f32, window_w: f32) -> f32 {
+    match kind {
+        Kind::Mastering => mastering_window::content_w(window_w),
+        _ => width,
+    }
 }
 
 pub(crate) fn fit(width: f32, window_w: f32) -> f32 {
