@@ -1,10 +1,13 @@
 use crate::app::State;
+use crate::icons::{self, Glyph};
 use crate::multi::{self, Multi, RackDrag};
 use crate::plugins::{self, Status};
+use crate::preset_bar::{self, Actions, Bar};
+use crate::rack_presets;
 use crate::theme;
 use crate::view::button;
 use fm_studio_engine::{RackTarget, Session, Slot};
-use rune::{Drag, El, Phase, PopupItem, PopupMenu, Tx, col, el, row, text};
+use rune::{Drag, El, Phase, PopupItem, PopupMenu, Tx, canvas, col, el, row, text};
 
 pub const RACK_W: f32 = 264.0;
 const ROW_H: f32 = 28.0;
@@ -12,6 +15,8 @@ const STEP_W: f32 = 22.0;
 const LIST_GAP: f32 = 2.0;
 const PITCH: f32 = ROW_H + LIST_GAP;
 const LINE: f32 = 2.0;
+const PRESETS: &str = "rack-presets";
+const NAMING: &str = "rack-";
 
 pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
     let name = multi::target_name(session, target);
@@ -55,9 +60,56 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
         .padding(12.0)
         .gap(12.0)
         .fill(theme::PANEL)
-        .child(head)
+        .child(col().w_full().gap(8.0).child(head).child(presets(s, target)))
         .child(list)
         .child(row().child(add))
+}
+
+fn presets(s: &State, target: RackTarget) -> El {
+    if let Some((_, edit)) = s.multi.rack_naming.as_ref().filter(|(t, _)| *t == target) {
+        let bar = Bar { prefix: NAMING, current: "", placeholder: true, naming: Some(edit), can_save: true, can_delete: false };
+        return row().w_full().child(preset_bar::view(bar, naming_actions()));
+    }
+    el().key(PRESETS)
+        .role("button")
+        .label("Rack presets")
+        .help("Rack presets")
+        .w_full()
+        .h(theme::CONTROL_H)
+        .pl(10.0)
+        .pr(6.0)
+        .gap(6.0)
+        .items_center()
+        .radius(theme::RADIUS)
+        .fill(theme::CONTROL)
+        .focusable(true)
+        .keyboard_focus_only()
+        .hover_fill(theme::CONTROL_HOVER)
+        .press_fill(theme::CONTROL_PRESS)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            tx.popup_menu(rack_presets::menu(s), PRESETS, move |s: &mut State, picked, tx| {
+                let Some(id) = picked else { return };
+                rack_presets::pick(s, target, id, preset_bar::confirm);
+                if rack_presets::is_save(id) {
+                    tx.focus_when_shown(preset_bar::name_key(NAMING), true);
+                }
+                s.sync_title(tx);
+            });
+        })
+        .child(el().grow(1.0).min_w(0.0).child(text("Presets").font(theme::BODY).color(theme::INK_DIM).truncate()))
+        .child(canvas(icons::glyph(Glyph::Chevron, theme::INK_DIM)).w(icons::SIZE).h(icons::SIZE))
+}
+
+fn naming_actions() -> Actions {
+    Actions {
+        owner: 0,
+        menu: |_, _, _| {},
+        name: |_, _, _| {},
+        delete: |_, _| {},
+        edit: |s, _| rack_presets::naming(s),
+        save: |s, _| rack_presets::save_as(s, preset_bar::confirm),
+        cancel: |s, _| rack_presets::stop_naming(s),
+    }
 }
 
 struct Face {
