@@ -246,7 +246,9 @@ fn every_live_kind_reports_the_latency_it_builds_with() {
         s
     };
     let kinds = EffectKind::ALL.into_iter().filter(|k| k.is_live() && *k != EffectKind::Plugin);
-    for s in kinds.map(settings).chain([early, attack(0.0), attack(20.0)]) {
+    let mut true_peak = settings(EffectKind::Limiter);
+    true_peak.choice = 1;
+    for s in kinds.map(settings).chain([early, attack(0.0), attack(20.0), true_peak]) {
         let slot = Slot { id: 1, settings: s, bypass: false, print: Some(print.clone()), plugin: None, imported: None, preset: None };
         let effect = build(&slot, RATE, 2, 2, 512).expect("builds");
         assert_eq!(effect.latency(), latency(&slot, RATE), "{:?}", slot.settings.values);
@@ -321,6 +323,20 @@ fn a_limiter_look_ahead_change_moves_its_latency_without_a_rebuild() {
     effect.set(&s);
 
     assert_eq!(effect.latency(), 960);
+}
+
+#[test]
+fn switching_a_limiter_to_true_peak_moves_its_latency_without_a_rebuild() {
+    let mut s = settings(EffectKind::Limiter);
+    let mut effect = build(&Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None, imported: None, preset: None }, RATE, 2, 2, 512)
+        .expect("limiter");
+    let peak = effect.latency();
+
+    s.choice = 1;
+    effect.set(&s);
+
+    assert_eq!(effect.latency(), peak + 8);
+    assert_eq!(effect.latency(), latency(&Slot { id: 1, settings: s, bypass: false, print: None, plugin: None, imported: None, preset: None }, RATE));
 }
 
 #[test]

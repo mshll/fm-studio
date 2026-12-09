@@ -1,5 +1,5 @@
 use crate::effects::{
-    Live, MAX_LOOKAHEAD_MS, MAX_PREROLL_SECONDS, NOISE_LATENCY, compressor_latency, dereverb_latency, dereverb_preroll, dynamics_latency, dynamics_processing_latency,
+    INTER_SAMPLE_DELAY, Live, MAX_LOOKAHEAD_MS, MAX_PREROLL_SECONDS, NOISE_LATENCY, compressor_latency, dereverb_latency, dereverb_preroll, dynamics_latency, dynamics_processing_latency,
     lookahead_frames, mastering_latency, multiband_latency,
 };
 use crate::session_file::MAX_ID;
@@ -247,7 +247,11 @@ fn live_print(print: &NoisePrint, rate: u32) -> bool {
 
 fn latency(slot: &Slot, rate: u32) -> u64 {
     match slot.settings.kind {
-        EffectKind::Limiter => lookahead_frames(slot.settings.limiter().lookahead_ms.min(MAX_LOOKAHEAD_MS), rate) as u64,
+        EffectKind::Limiter => {
+            let limiter = slot.settings.limiter();
+            let inter = if limiter.true_peak { INTER_SAMPLE_DELAY } else { 0 };
+            (lookahead_frames(limiter.lookahead_ms.min(MAX_LOOKAHEAD_MS), rate) + inter) as u64
+        }
         EffectKind::Compressor => compressor_latency(rate),
         EffectKind::Dynamics => dynamics_latency(rate),
         EffectKind::DynamicsProcessing => dynamics_processing_latency(&slot.settings, rate),

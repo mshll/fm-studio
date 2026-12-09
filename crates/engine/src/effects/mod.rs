@@ -47,7 +47,7 @@ pub use repair::{DcRemove, HumRemoval, Mains, dc_offset};
 pub use reverb::{Reverb, ReverbParams};
 pub(crate) use repair::dc_offset_cancellable;
 pub use true_peak::{TruePeakLimiter, true_peak_db};
-pub(crate) use true_peak::TruePeakMeter;
+pub(crate) use true_peak::{INTER_SAMPLE_DELAY, TruePeakMeter};
 pub use volume::{Amplify, NormalizeTarget, normalize, peak_db};
 pub(crate) use volume::normalize_cancellable;
 

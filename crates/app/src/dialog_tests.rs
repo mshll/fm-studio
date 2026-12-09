@@ -318,6 +318,17 @@ fn the_preset_name_follows_the_values() {
 }
 
 #[test]
+fn a_hard_limiter_dialog_switches_between_peak_and_true_peak() {
+    let mut values = Values::of(Kind::Limiter);
+    values.choice = 1;
+
+    let d = Dialog::configure(&values, Configure::Add);
+
+    assert_eq!(d.choice.as_ref().map(|c| (c.options, c.index)), Some((&["Peak", "True Peak"][..], 1)));
+    assert_eq!(d.values().choice, 1);
+}
+
+#[test]
 fn a_log_param_puts_the_geometric_middle_of_its_range_in_the_middle() {
     let attack = Param::new("Attack", "ms", (0.1, 500.0, 1.0), 1, 10.0).log();
     assert!((attack.at_frac(0.5) - 50f32.sqrt()).abs() < 1e-3);

@@ -53,7 +53,7 @@ dll = 'dvaaudiofilters.dll'
 for name, row, at in table(FILTERS, 'StudioReverb', 64):
     out.append(component('Studio Reverb', name, f'{dll} {at}', row[:13], cid='7ea99d31-ca8f-454f-acd7-81a258efb336'))
 for name, row, at in table(FILTERS, 'HardLimiter', 40):
-    out.append(component('Hard Limiter', name, f'{dll} {at}', row[:5], cid='57c2006b-d675-40bc-a1aa-f7764ef79959'))
+    out.append(component('Hard Limiter', name, f'{dll} {at}', row[:7], cid='e0b23f05-f1a7-4ef7-9b50-7ec3e3002058'))
 for name, row, at in table(FILTERS, 'Amplify', 152):
     out.append(component('amplify', name, f'{dll} {at}', [row[2] * 144 - 96]))
 for name, row, at in table(FILTERS, 'ParametricEQ', 192):

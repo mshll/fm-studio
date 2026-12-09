@@ -100,14 +100,45 @@ pub fn true_peak_db(session: &Session, span: Span) -> f32 {
     measured.map_or(f32::NEG_INFINITY, |()| meter.db())
 }
 
+pub(crate) const INTER_SAMPLE_DELAY: usize = HALF;
+
 #[derive(Debug, Clone, Default)]
-struct State {
+pub(super) struct InterSample {
     kernel: Kernel,
-    ceiling: f32,
     detectors: Vec<Detector>,
     delay: Vec<[f32; HALF]>,
     at: usize,
     last: f32,
+}
+
+impl InterSample {
+    pub(super) fn new(channels: usize) -> InterSample {
+        InterSample { kernel: kernel(), detectors: vec![Detector::default(); channels], delay: vec![[0.0; HALF]; channels], at: 0, last: 0.0 }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.detectors.iter_mut().for_each(|d| *d = Detector::default());
+        self.delay.iter_mut().for_each(|d| d.fill(0.0));
+        self.at = 0;
+        self.last = 0.0;
+    }
+
+    pub(super) fn peak(&mut self, block: &mut Planar, i: usize, input: f32) -> f32 {
+        let mut peak = 0f32;
+        for (c, (detector, delay)) in self.detectors.iter_mut().zip(&mut self.delay).enumerate().take(block.channels()) {
+            let v = &mut block.channel_mut(c)[i];
+            peak = peak.max(detector.push(*v * input, &self.kernel));
+            *v = std::mem::replace(&mut delay[self.at], *v);
+        }
+        self.at = (self.at + 1) % HALF;
+        peak.max(std::mem::replace(&mut self.last, peak))
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct State {
+    ceiling: f32,
+    inter: InterSample,
     lookahead: Lookahead,
 }
 
@@ -133,15 +164,8 @@ impl Effect for TruePeakLimiter {
         limiter.ceiling_db = self.ceiling_dbtp;
         limiter.lookahead_ms = LOOKAHEAD_MS;
         limiter.release_ms = RELEASE_MS;
-        self.state = State {
-            kernel: kernel(),
-            ceiling: db_to_gain(self.ceiling_dbtp),
-            detectors: vec![Detector::default(); channels],
-            delay: vec![[0.0; HALF]; channels],
-            at: 0,
-            last: 0.0,
-            lookahead: Lookahead::new(&limiter, rate, channels),
-        };
+        self.state =
+            State { ceiling: db_to_gain(self.ceiling_dbtp), inter: InterSample::new(channels), lookahead: Lookahead::new(&limiter, rate, channels) };
     }
 
     fn latency(&self) -> u64 {
@@ -151,14 +175,7 @@ impl Effect for TruePeakLimiter {
     fn process(&mut self, _pos: u64, block: &mut Planar) {
         let state = &mut self.state;
         for i in 0..block.frames() {
-            let mut peak = 0f32;
-            for (c, (detector, delay)) in state.detectors.iter_mut().zip(&mut state.delay).enumerate() {
-                let v = &mut block.channel_mut(c)[i];
-                peak = peak.max(detector.push(*v, &state.kernel));
-                *v = std::mem::replace(&mut delay[state.at], *v);
-            }
-            state.at = (state.at + 1) % HALF;
-            let around = peak.max(std::mem::replace(&mut state.last, peak));
+            let around = state.inter.peak(block, i, 1.0);
             let need = if around > state.ceiling { state.ceiling / around } else { 1.0 };
             state.lookahead.limit(need, block, i);
         }
