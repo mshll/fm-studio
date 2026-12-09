@@ -2,8 +2,8 @@ use crate::mix::{self, Mixer, Routing};
 use crate::rack::{self, Fitted, Racks, SharedPlugin, SlotState};
 use crate::record::Latency;
 use crate::{
-    AudioHost, Clip, EffectKind, Plugin, PluginControl, PluginError, PluginInfo, PluginSlot, ProcessMode, Session, Slot,
-    Span, Track,
+    AudioHost, Clip, EffectKind, Plugin, PluginControl, PluginError, PluginInfo, PluginSlot, ProcessMode, RackEffect,
+    Session, Slot, Span, Track,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
@@ -115,7 +115,6 @@ struct Params {
     master: f32,
     frames: u64,
     slots: Vec<SlotState>,
-    racks: Option<Racks>,
 }
 
 impl Params {
@@ -126,7 +125,6 @@ impl Params {
             master: session.master,
             frames: session.frames(),
             slots: Vec::new(),
-            racks: None,
         }
     }
 }
@@ -175,6 +173,7 @@ struct Feed {
     rings: Vec<rtrb::Consumer<f32>>,
     owed: Vec<usize>,
     bounds: Bounds,
+    racks: Option<Racks>,
 }
 
 struct Job {
@@ -183,11 +182,14 @@ struct Job {
     from: u64,
     bounds: Bounds,
     latency: u64,
+    plugins: Vec<(u64, Box<dyn RackEffect>)>,
+    slots: Vec<SlotState>,
 }
 
 #[derive(Default)]
 struct Shared {
     state: AtomicU64,
+    rendering: AtomicBool,
     primed: AtomicU64,
     demand: AtomicU64,
     underruns: AtomicU64,
@@ -268,7 +270,6 @@ struct Callback {
     feed: Option<Box<Feed>>,
     shared: Arc<Shared>,
     mixer: Mixer,
-    warm: bool,
     mix: Vec<f32>,
     channels: usize,
     rate: u32,
@@ -297,18 +298,13 @@ impl Callback {
                 channels.min(2),
                 MAX_BLOCK,
             ),
-            warm: false,
             mix: vec![0.0; MAX_BLOCK * channels],
             channels,
             rate,
         }
     }
 
-    fn adopt(&mut self, mut params: Box<Params>) {
-        if let Some(racks) = &mut params.racks {
-            std::mem::swap(&mut self.mixer.racks, racks);
-            self.warm = true;
-        }
+    fn adopt(&mut self, params: Box<Params>) {
         self.mixer.racks.update(&params.slots);
         if let Some(old) = self.params.replace(params) {
             // WARNING: callers check for a free used slot first, so nothing is freed on the audio thread.
@@ -316,21 +312,24 @@ impl Callback {
         }
     }
 
-    fn defer(&mut self, mut params: Box<Params>) {
-        if let Some(mut old) = self.pending.take() {
-            if params.racks.is_none() {
-                params.racks = old.racks.take();
-            }
+    fn defer(&mut self, params: Box<Params>) {
+        if let Some(old) = self.pending.replace(params) {
             // WARNING: callers check for a free used slot first, so nothing is freed on the audio thread.
             let _ = self.used_params.push(old);
         }
-        self.pending = Some(params);
     }
 
     fn drain(&mut self) {
+        let mut swapped = false;
         while self.used_feeds.slots() > 0 {
-            let Ok(feed) = self.feeds.pop() else { break };
-            self.warm = true;
+            let Ok(mut feed) = self.feeds.pop() else { break };
+            if let Some(racks) = &mut feed.racks {
+                std::mem::swap(&mut self.mixer.racks, racks);
+                swapped = true;
+            }
+            if let Some(old) = &mut self.feed {
+                std::mem::swap(&mut old.racks, &mut feed.racks);
+            }
             if let Some(old) = self.feed.replace(feed) {
                 // WARNING: the slot check above keeps this push from failing, so nothing is freed on the audio thread.
                 let _ = self.used_feeds.push(old);
@@ -351,10 +350,14 @@ impl Callback {
                 self.defer(params);
             }
         }
+        if swapped && let Some(params) = &self.params {
+            self.mixer.racks.update(&params.slots);
+        }
     }
 
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T]) {
         let started = Instant::now();
+        self.shared.rendering.store(true, Ordering::SeqCst);
         let frames = out.len() / self.channels;
         self.shared.demand.fetch_max(frames as u64, Ordering::Relaxed);
         self.drain();
@@ -365,11 +368,12 @@ impl Callback {
                 *o = T::from_sample(*s);
             }
         }
+        self.shared.rendering.store(false, Ordering::SeqCst);
         self.shared.timing.record(started.elapsed(), frames, self.rate);
     }
 
     fn render(&mut self, n: usize) {
-        let state = self.shared.state.load(Ordering::Acquire);
+        let state = self.shared.state.load(Ordering::SeqCst);
         self.render_at(state, n);
     }
 
@@ -383,10 +387,6 @@ impl Callback {
         let tracks = feed.rings.len();
         let Feed { rings, owed, .. } = &mut **feed;
         let mut pull = |i: usize, layer: &mut [f32]| pop(&mut rings[i], &mut owed[i], layer);
-        if self.warm {
-            self.mixer.warm_up(tracks, &mut pull, &params.routing);
-            self.warm = false;
-        }
         if !self.mixer.render(tracks, &mut pull, &params.routing, params.master, mix) {
             self.shared.underruns.fetch_add(1, Ordering::Relaxed);
         }
@@ -504,20 +504,35 @@ impl Streamer {
     }
 
     fn start(&mut self, job: Job, buf: &mut [f32]) -> Source {
+        let Job { generation, session, from, bounds, latency, mut plugins, slots } = job;
+        let (channels, used) = (self.channels, self.channels.min(2));
+        let mut claim = |slot: &Slot| {
+            let at = plugins.iter().position(|(id, _)| *id == slot.id)?;
+            Some(plugins.swap_remove(at).1)
+        };
+        let mut racks = Racks::new(&session, used, channels, MAX_BLOCK, &mut claim);
+        racks.update(&slots);
+        let routing = mix::routing(&session);
         let demand = usize::try_from(self.shared.demand.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
-        let latency = usize::try_from(job.latency).unwrap_or(usize::MAX);
+        let latency = usize::try_from(latency).unwrap_or(usize::MAX);
         let prime = PRIME_FRAMES.max(demand).saturating_add(latency).div_ceil(BLOCK);
-        let capacity = (2 * prime).max(RING_BLOCKS) * BLOCK * self.channels;
-        let (rings, consumers): (Vec<_>, Vec<_>) =
-            job.session.tracks.iter().map(|_| rtrb::RingBuffer::new(capacity)).unzip();
-        let mut source = Source { session: job.session, next: job.from, rings, bounds: job.bounds };
+        let capacity = (2 * prime).max(RING_BLOCKS) * BLOCK * channels;
+        let (rings, mut consumers): (Vec<_>, Vec<_>) =
+            session.tracks.iter().map(|_| rtrb::RingBuffer::new(capacity)).unzip();
+        let mut source = Source { session, next: from, rings, bounds };
         for _ in 0..prime {
-            source.render_block(buf, self.channels);
+            source.render_block(buf, channels);
         }
-        let owed = vec![0; consumers.len()];
-        let feed = Box::new(Feed { generation: job.generation, rings: consumers, owed, bounds: job.bounds });
+        let mut owed = vec![0; consumers.len()];
+        let mut mixer = Mixer::new(racks, channels, used, MAX_BLOCK);
+        // WARNING: SeqCst pairs this wait with `Callback::fill`; warming shared plugins during an old render skips them.
+        while self.shared.rendering.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        mixer.warm_up(consumers.len(), &mut |i, layer| pop(&mut consumers[i], &mut owed[i], layer), &routing);
+        let feed = Box::new(Feed { generation, rings: consumers, owed, bounds, racks: Some(mixer.racks) });
         if self.feeds.push(feed).is_ok() {
-            self.shared.primed.store(job.generation, Ordering::Release);
+            self.shared.primed.store(generation, Ordering::Release);
         }
         source
     }
@@ -687,13 +702,7 @@ impl Player {
         let refill = !same && self.is_playing();
         let generation = self.generation + u64::from(refill);
         let slots = session.slot_states(&self.states, &mut self.version);
-        let plugins = &self.plugins;
-        let mut live = |slot: &Slot| plugins.iter().find(|p| p.slot == slot.id).map(|p| p.shared.claim());
-        let params = Params {
-            slots: slots.clone(),
-            racks: rebuild.then(|| Racks::new(&session, self.channels.min(2), self.channels, MAX_BLOCK, &mut live)),
-            ..Params::of(&session, generation)
-        };
+        let params = Params { slots: slots.clone(), ..Params::of(&session, generation) };
         if self.params.push(Box::new(params)).is_err() {
             log::warn!("player: the parameter ring is full");
             return;
@@ -843,9 +852,17 @@ impl Player {
         self.generation += 1;
         let bounds = self.session.as_ref().map_or(self.bounds, |s| self.bounds.within(s.frames()));
         let from = if bounds.looping && from >= bounds.span.end { bounds.span.start } else { from };
-        self.shared.state.store(state(from, self.generation, true), Ordering::Release);
+        self.shared.state.store(state(from, self.generation, true), Ordering::SeqCst);
         let (Some(jobs), Some(session)) = (&self.jobs, &self.session) else { return };
-        let job = Job { generation: self.generation, session: session.clone(), from, bounds, latency: session.warm_up_frames() };
+        let job = Job {
+            generation: self.generation,
+            session: session.clone(),
+            from,
+            bounds,
+            latency: session.warm_up_frames(),
+            plugins: self.plugins.iter().map(|p| (p.slot, p.shared.claim())).collect(),
+            slots: self.states.clone(),
+        };
         if jobs.send(job).is_err() {
             log::warn!("player: the streamer thread has stopped");
         }

@@ -297,19 +297,21 @@ fn stop_silences_the_output_and_holds_the_position() {
     assert!(!player.is_playing());
 }
 
-fn hand_fed(frames: &[f32]) -> (Callback, rtrb::Producer<f32>) {
+fn hand_fed(frames: &[f32], rack: crate::Rack) -> (Callback, rtrb::Producer<f32>) {
     let shared = Arc::new(Shared::default());
     let (mut params_tx, params_rx) = rtrb::RingBuffer::new(4);
     let (mut feeds_tx, feeds) = rtrb::RingBuffer::new(4);
     let (used_params, _used_params_rx) = rtrb::RingBuffer::new(4);
     let (used_feeds, _used_feeds_rx) = rtrb::RingBuffer::new(4);
-    let (mut ring, consumer) = rtrb::RingBuffer::new(64);
+    let (mut ring, consumer) = rtrb::RingBuffer::new(frames.len().max(64));
     ring.push_entire_slice(frames).unwrap();
     let mut track = Track::new("a");
     track.clips.push(Clip::silence(1_000, 0));
+    track.rack = rack;
     let session = Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 1) };
     params_tx.push(Box::new(Params::of(&session, 1))).map_err(|_| "params").unwrap();
-    let feed = Feed { generation: 1, rings: vec![consumer], owed: vec![0], bounds: Bounds::WHOLE };
+    let racks = Racks::new(&session, 1, 1, MAX_BLOCK, &mut |_| None);
+    let feed = Feed { generation: 1, rings: vec![consumer], owed: vec![0], bounds: Bounds::WHOLE, racks: Some(racks) };
     feeds_tx.push(Box::new(feed)).map_err(|_| "feed").unwrap();
     shared.state.store(state(0, 1, true), Ordering::Release);
     (Callback::new((48_000, 1), shared, params_rx, feeds, (used_params, used_feeds)), ring)
@@ -317,7 +319,7 @@ fn hand_fed(frames: &[f32]) -> (Callback, rtrb::Producer<f32>) {
 
 #[test]
 fn an_underrun_plays_silence_and_keeps_the_track_in_time() {
-    let (mut callback, mut ring) = hand_fed(&[1.0, 2.0]);
+    let (mut callback, mut ring) = hand_fed(&[1.0, 2.0], crate::Rack::default());
     let mut out = [9.0f32; 4];
 
     callback.fill(&mut out);
@@ -328,6 +330,19 @@ fn an_underrun_plays_silence_and_keeps_the_track_in_time() {
     callback.fill(&mut out);
     assert_eq!(out, [5.0, 6.0, 7.0, 8.0]);
     assert_eq!(callback.shared.underruns.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn the_callback_plays_a_latent_feed_without_pulling_a_pre_roll() {
+    let limiter = Slot { id: 1, settings: limiter(-1.0, 0.0), bypass: false, print: None, plugin: None, imported: None };
+    let (mut callback, _ring) = hand_fed(&[0.25; 4_096], crate::Rack { slots: vec![limiter] });
+    let mut out = [9.0f32; 512];
+
+    callback.fill(&mut out);
+
+    assert!(callback.mixer.racks.tracks[0].latency() > 0);
+    assert_eq!(callback.feed.as_ref().expect("feed").rings[0].slots(), 4_096 - 512);
+    assert_eq!(callback.shared.underruns.load(Ordering::Relaxed), 0);
 }
 
 #[test]
@@ -396,7 +411,15 @@ fn streamer(channels: usize) -> (Streamer, rtrb::Consumer<Box<Feed>>) {
 }
 
 fn primed_frames(streamer: &mut Streamer, feeds: &mut rtrb::Consumer<Box<Feed>>) -> usize {
-    let job = Job { generation: 1, session: Arc::new(session()), from: 0, bounds: Bounds::WHOLE, latency: 0 };
+    let job = Job {
+        generation: 1,
+        session: Arc::new(session()),
+        from: 0,
+        bounds: Bounds::WHOLE,
+        latency: 0,
+        plugins: Vec::new(),
+        slots: Vec::new(),
+    };
     let mut buf = vec![0.0; BLOCK * streamer.channels];
     let _source = streamer.start(job, &mut buf);
     let feed = feeds.pop().map_err(|_| "feed").unwrap();
@@ -429,7 +452,7 @@ fn a_stream_error_is_counted_for_the_streamer_to_report() {
 
 #[test]
 fn a_stopped_player_is_ready_even_with_a_drained_ring() {
-    let (mut callback, _ring) = hand_fed(&[1.0, 2.0]);
+    let (mut callback, _ring) = hand_fed(&[1.0, 2.0], crate::Rack::default());
     callback.fill(&mut [0.0f32; 4]);
     callback.shared.state.fetch_and(!1, Ordering::AcqRel);
 
@@ -593,7 +616,15 @@ fn reordering_two_slots_of_one_kind_and_latency_while_playing_refills_with_the_n
 #[test]
 fn a_feed_is_primed_with_the_rack_warm_up_on_top() {
     let (mut streamer, mut feeds) = streamer(CHANNELS);
-    let job = Job { generation: 1, session: Arc::new(session()), from: 0, bounds: Bounds::WHOLE, latency: 3_000 };
+    let job = Job {
+        generation: 1,
+        session: Arc::new(session()),
+        from: 0,
+        bounds: Bounds::WHOLE,
+        latency: 3_000,
+        plugins: Vec::new(),
+        slots: Vec::new(),
+    };
     let mut buf = vec![0.0; BLOCK * CHANNELS];
     let _source = streamer.start(job, &mut buf);
     let feed = feeds.pop().map_err(|_| "feed").unwrap();
@@ -1246,6 +1277,27 @@ fn an_offline_render_compensates_the_latency_of_the_restored_state() {
 }
 
 #[test]
+fn a_latent_plugin_plays_like_its_export_after_a_seek() {
+    let dir = Dir::new("latent-seek");
+    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let delayed = PluginSlot { latency: 64, ..test_plugin(&bundle, crate::plugin::tests::delayed_state(0.6, 64)) };
+    let (session, _) = plugged(2, crate::RackTarget::Track(0), delayed);
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+    player.play(0);
+    pull_blocks(&mut pull, 3);
+
+    player.play(5_000);
+
+    for block in 0..4 {
+        let at = player.position();
+        assert_eq!(bits(&pulled(&mut pull)), bits(&rendered_at(&session, at)), "block {block} at {at}");
+    }
+    assert!(matches!(player.take_plugin_events()[..], [PluginEvent::Loaded { latency: 64, .. }]));
+    assert_eq!(player.underruns(), 0);
+}
+
+#[test]
 fn an_edit_while_stopped_reaches_the_state_read_for_saving() {
     let dir = Dir::new("stopped-edit");
     let bundle = crate::plugin::test_plugin::install(&dir.0);
@@ -1302,4 +1354,32 @@ fn tracks_sends_and_buses_with_different_latencies_play_like_their_export_throug
         }
     }
     assert_eq!(player.underruns(), 0);
+}
+
+#[test]
+fn a_feed_from_the_streamer_arrives_with_its_racks_warmed_up() {
+    let session = latent_routing();
+    let (mut streamer, mut feeds) = streamer(CHANNELS);
+    let job = Job {
+        generation: 1,
+        session: Arc::new(session.clone()),
+        from: 1_234,
+        bounds: Bounds::WHOLE,
+        latency: session.warm_up_frames(),
+        plugins: Vec::new(),
+        slots: session.slot_states(&[], &mut 0),
+    };
+    let mut buf = vec![0.0; BLOCK * CHANNELS];
+    let _source = streamer.start(job, &mut buf);
+    let mut feed = feeds.pop().map_err(|_| "feed").unwrap();
+    let mut mixer = Mixer::new(feed.racks.take().expect("racks"), CHANNELS, CHANNELS.min(2), MAX_BLOCK);
+    let Feed { rings, owed, .. } = &mut *feed;
+    let tracks = rings.len();
+    let mut pull = |i: usize, layer: &mut [f32]| pop(&mut rings[i], &mut owed[i], layer);
+    let mut out = vec![9.0; STEP * CHANNELS];
+
+    let full = mixer.render(tracks, &mut pull, &mix::routing(&session), session.master, &mut out);
+
+    assert!(full);
+    assert_eq!(bits(&out), bits(&rendered_at(&session, 1_234)));
 }
