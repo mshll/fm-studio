@@ -66,17 +66,28 @@ pub struct Param {
     pub value: f32,
     pub edit: TextEdit,
     pub log: bool,
+    pub trim: bool,
+    typed: bool,
 }
 
 const LOG_STEP: f32 = 0.01;
 
 impl Param {
     pub fn new(label: &'static str, unit: &'static str, (min, max, step): (f32, f32, f32), decimals: usize, value: f32) -> Param {
-        Param { label, unit, min, max, step, decimals, value, edit: TextEdit::new(format_value(value, decimals)), log: false }
+        Param { label, unit, min, max, step, decimals, value, edit: TextEdit::new(shown_value(value, decimals, true)), log: false, trim: true, typed: false }
     }
 
     pub fn log(self) -> Param {
         Param { log: self.min > 0.0, ..self }
+    }
+
+    pub fn keep_zeros(self) -> Param {
+        let text = shown_value(self.value, self.decimals, false);
+        Param { trim: false, edit: TextEdit::new(text), ..self }
+    }
+
+    fn text_of(&self, value: f32) -> String {
+        shown_value(value, self.decimals, self.trim)
     }
 
     pub fn frac_of(&self, value: f32) -> f32 {
@@ -100,15 +111,22 @@ impl Param {
 
     pub fn set(&mut self, value: f32) {
         self.value = value.clamp(self.min, self.max);
-        self.edit.replace_text(format_value(self.value, self.decimals));
+        self.edit.replace_text(self.text_of(self.value));
+        self.typed = false;
+    }
+
+    pub fn mark_typed(&mut self) {
+        self.typed = true;
     }
 
     pub fn commit_text(&mut self) {
-        let value = parse_value(&self.edit.text, self.min, self.max).unwrap_or(self.value);
-        self.set(value);
+        self.set(self.current());
     }
 
     pub fn current(&self) -> f32 {
+        if !self.typed && self.edit.text == self.text_of(self.value) {
+            return self.value;
+        }
         parse_value(&self.edit.text, self.min, self.max).unwrap_or(self.value)
     }
 
@@ -147,7 +165,7 @@ impl Param {
     }
 
     pub fn display(&self) -> String {
-        format_number(self.current(), self.decimals)
+        true_minus(self.text_of(self.current()))
     }
 
     pub fn step_by(&mut self, steps: i32) {
@@ -223,7 +241,7 @@ impl Dialog {
             defaults: Values::of(kind),
         };
         match kind {
-            Kind::Amplify => d.params.push(Param::new("Gain", "dB", (-48.0, 48.0, 0.5), 1, 0.0)),
+            Kind::Amplify => d.params.push(Param::new("Gain", "dB", (-96.0, 48.0, 0.5), 1, 0.0)),
             Kind::Normalize => {
                 d.choice = Some(Choice { label: "Normalize to", options: &["Peak", "Loudness"], index: 0 });
                 d.params.push(Param::new("Peak", "dBFS", (-60.0, 0.0, 0.5), 1, 0.0));
@@ -233,23 +251,23 @@ impl Dialog {
                 d.choice = Some(Choice { label: "Shape", options: &["Linear", "Logarithmic", "S-curve"], index: 0 });
             }
             Kind::Compressor => {
-                d.params.push(Param::new("Threshold", "dB", (-60.0, 0.0, 0.5), 1, 0.0));
-                d.params.push(Param::new("Ratio", ": 1", (1.0, 30.0, 0.5), 1, 0.0));
-                d.params.push(Param::new("Attack", "ms", (0.1, 500.0, 1.0), 1, 0.0).log());
-                d.params.push(Param::new("Release", "ms", (1.0, 5000.0, 10.0), 0, 0.0).log());
-                d.params.push(Param::new("Output gain", "dB", (-24.0, 24.0, 0.5), 1, 0.0));
+                d.params.push(Param::new("Threshold", "dB", (-60.0, 0.0, 0.1), 1, 0.0));
+                d.params.push(Param::new("Ratio", "x:1", (1.0, 30.0, 1.0), 1, 0.0));
+                d.params.push(Param::new("Attack", "ms", (0.0, 500.0, 1.0), 1, 0.0));
+                d.params.push(Param::new("Release", "ms", (0.0, 5000.0, 1.0), 1, 0.0));
+                d.params.push(Param::new("Output Gain", "dB", (-30.0, 30.0, 0.1), 1, 0.0));
             }
             Kind::Limiter => {
-                d.params.push(Param::new("Maximum amplitude", "dB", (-30.0, 0.0, 0.5), 1, 0.0));
-                d.params.push(Param::new("Input boost", "dB", (-100.0, 50.0, 0.5), 1, 0.0));
-                d.params.push(Param::new("Look-ahead", "ms", (0.0, 20.0, 0.5), 1, 0.0));
-                d.params.push(Param::new("Release", "ms", (1.0, 1000.0, 5.0), 0, 0.0));
+                d.params.push(Param::new("Maximum Amplitude", "dB", (-100.0, 0.0, 0.1), 1, 0.0).keep_zeros());
+                d.params.push(Param::new("Input Boost", "dB", (-100.0, 50.0, 0.1), 1, 0.0).keep_zeros());
+                d.params.push(Param::new("Look-Ahead Time", "ms", (5.0, 20.0, 0.1), 1, 0.0));
+                d.params.push(Param::new("Release Time", "ms", (40.0, 200.0, 1.0), 0, 0.0));
                 d.choice = Some(Choice { label: "Mode", options: &["Peak", "True Peak"], index: 0 });
             }
             Kind::Dynamics => {
                 let threshold = || Param::new("Threshold", "dB", (-60.0, 0.0, 0.1), 1, 0.0);
-                let ratio = || Param::new("Ratio", ": 1", (1.0, 8.0, 0.1), 1, 0.0);
-                let ms = |label, range: (f32, f32)| Param::new(label, "ms", (range.0, range.1, 0.1), 1, 0.0).log();
+                let ratio = || Param::new("Ratio", "", (1.0, 8.0, 0.1), 1, 0.0);
+                let ms = |label, range: (f32, f32)| Param::new(label, "ms", (range.0, range.1, 0.1), 1, 0.0);
                 d.params.extend([threshold(), ms("Attack", (0.1, 10.0)), ms("Release", (50.0, 500.0)), ms("Hold", (0.1, 100.0))]);
                 d.params.extend([threshold(), ratio(), ms("Attack", (0.1, 10.0)), ms("Release", (10.0, 500.0))]);
                 d.params.push(Param::new("MakeUp", "dB", (0.0, 24.0, 0.1), 1, 0.0));
@@ -258,10 +276,10 @@ impl Dialog {
             Kind::Multiband => {
                 let db = |label, range: (f32, f32)| Param::new(label, "dB", (range.0, range.1, 0.1), 1, 0.0);
                 let ms = |label, max| Param::new(label, "ms", (0.0, max, 0.1), 1, 0.0);
-                let crossover = |label| Param::new(label, "Hz", (20.0, 20_000.0, 1.0), 0, 0.0).log();
+                let crossover = |label| Param::new(label, "Hz", (20.0, 20_000.0, 1.0), 1, 0.0).log();
                 d.params.extend([db("Output Gain", (-18.0, 18.0)), crossover("Low"), crossover("Mid"), crossover("High")]);
                 for _ in 0..4 {
-                    d.params.extend([db("Threshold", (-60.0, 0.0)), Param::new("Ratio", ": 1", (1.0, 30.0, 0.1), 1, 0.0)]);
+                    d.params.extend([db("Threshold", (-60.0, 0.0)), Param::new("Ratio", ":1", (1.0, 30.0, 0.1), 1, 0.0).log()]);
                     d.params.extend([ms("Attack", 500.0), ms("Release", 5000.0), db("Gain", (-18.0, 18.0))]);
                 }
                 d.params.extend([db("Threshold", (-60.0, 0.0)), db("Margin", (-60.0, 0.0)), ms("Attack", 20.0), ms("Release", 5000.0)]);
@@ -279,13 +297,13 @@ impl Dialog {
             }
             Kind::DeReverb => {
                 d.choice = Some(Choice { label: "Processing Focus", options: &["None", "Low", "Mid", "Inverse Mid", "High"], index: 0 });
-                d.params.push(Param::new("Amount", "%", (0.0, 100.0, 1.0), 2, 0.0));
-                d.params.push(Param::new("Gain", "dB", (-24.0, 24.0, 0.1), 1, 0.0));
+                d.params.push(Param::new("Amount", "%", (0.0, 100.0, 1.0), 0, 0.0));
+                d.params.push(Param::new("Gain", "dB", (0.0, 20.0, 1.0), 0, 0.0));
                 d.params.push(Param::new("Auto Gain", "", (0.0, 1.0, 1.0), 0, 0.0));
             }
             Kind::Hum => {
                 d.choice = Some(Choice { label: "Mains", options: &["50 Hz", "60 Hz"], index: 0 });
-                d.params.push(Param::new("Harmonics", "", (1.0, 10.0, 1.0), 0, 0.0));
+                d.params.push(Param::new("Number of Harmonics", "", (1.0, 8.0, 1.0), 0, 0.0));
                 d.params.push(Param::new("Q", "", (5.0, 200.0, 1.0), 0, 0.0));
             }
             Kind::Eq => {
@@ -293,24 +311,24 @@ impl Dialog {
                     d.params.push(Param::new("Frequency", "Hz", (20.0, MAX_HZ, 1.0), 0, 0.0).log());
                     match band.kind.is_pass() {
                         true => d.params.push(Param::new("Slope", "dB/oct", (6.0, MAX_SLOPE, 6.0), 0, 0.0)),
-                        false => d.params.push(Param::new("Gain", "dB", (-48.0, 48.0, 0.5), 1, 0.0)),
+                        false => d.params.push(Param::new("Gain", "dB", (-48.0, 48.0, 0.1), 1, 0.0)),
                     }
                     d.params.push(Param::new("Q", "", (0.1, 100.0, 0.1), 2, 0.0).log());
                 }
-                d.params.push(Param::new("Master gain", "dB", (-96.0, 48.0, 0.1), 1, 0.0));
+                d.params.push(Param::new("Master Gain", "dB", (-96.0, 48.0, 0.1), 1, 0.0));
             }
             Kind::Delay => {
                 for _ in 0..2 {
-                    d.params.push(Param::new("Delay Time", "ms", (-500.0, 500.0, 1.0), 1, 0.0));
+                    d.params.push(Param::new("Delay Time", "ms", (-500.0, 500.0, 1.0), 2, 0.0).keep_zeros());
                     d.params.push(Param::new("Invert", "", (0.0, 1.0, 1.0), 0, 0.0));
-                    d.params.push(Param::new("Mix", "%", (0.0, 100.0, 1.0), 1, 0.0));
+                    d.params.push(Param::new("Mix", "%", (0.0, 100.0, 1.0), 0, 0.0));
                 }
             }
             Kind::Reverb => {
                 let percent = |label| Param::new(label, "%", (0.0, 100.0, 1.0), 1, 0.0);
                 d.params.push(Param::new("Low Frequency Cut", "Hz", (20.0, 4000.0, 1.0), 0, 0.0).log());
                 d.params.push(Param::new("High Frequency Cut", "Hz", (20.0, 20_000.0, 1.0), 0, 0.0).log());
-                d.params.push(Param::new("Room Size", "", (1.0, 100.0, 1.0), 2, 0.0));
+                d.params.push(Param::new("Room Size", "", (1.0, 100.0, 1.0), 1, 0.0));
                 d.params.push(Param::new("Width", "", (0.0, 100.0, 1.0), 1, 0.0));
                 d.params.extend([percent("Diffusion"), percent("Damping")]);
                 d.params.push(Param::new("Decay", "ms", (200.0, 10_000.0, 10.0), 1, 0.0).log());
@@ -321,16 +339,16 @@ impl Dialog {
             Kind::Mastering => {
                 d.choice = Some(Choice { label: "Mode", options: &["Retro", "Tape", "Tube"], index: 0 });
                 for _ in 0..3 {
-                    d.params.push(Param::new("Frequency", "Hz", (20.0, 20_000.0, 1.0), 0, 0.0).log());
+                    d.params.push(Param::new("Frequency", "Hz", (20.0, 20_000.0, 1.0), 1, 0.0).log());
                     d.params.push(Param::new("Gain", "dB", (-30.0, 15.0, 0.1), 1, 0.0));
-                    d.params.push(Param::new("Q", "", (0.2, 12.0, 0.1), 1, 0.0));
+                    d.params.push(Param::new("Q", "Q", (0.2, 12.0, 0.1), 1, 0.0));
                 }
                 let amount = |min| Param::new("Amount", "%", (min, 100.0, 1.0), 0, 0.0);
                 d.params.extend([amount(0.0), amount(0.0), amount(-100.0), amount(0.0)]);
                 d.params.push(Param::new("Gain", "dB", (-30.0, 15.0, 0.1), 1, 0.0));
             }
             Kind::DynamicsProcessing => {
-                let ms = |label, max| Param::new(label, "ms", (0.0, max, 1.0), 3, 0.0);
+                let ms = |label, max| Param::new(label, "ms", (0.0, max, 1.0), 0, 0.0);
                 let db = |label| Param::new(label, "dB", (-48.0, 48.0, 0.1), 1, 0.0);
                 let hz = |label| Param::new(label, "Hz", (20.0, MAX_HZ, 1.0), 0, 0.0).log();
                 let flag = |label| Param::new(label, "", (0.0, 1.0, 1.0), 0, 0.0);
@@ -339,7 +357,7 @@ impl Dialog {
                 }
                 d.params.push(ms("Look-Ahead Time", 500.0));
                 d.params.extend([db("Input Gain"), db("Output Gain"), hz("Low Cutoff"), hz("High Cutoff")]);
-                d.params.extend([flag("Link Channels"), flag("RMS"), flag("Spline Curves"), flag("Noise Gating")]);
+                d.params.extend([flag("Link Channels"), flag("RMS"), flag("Spline Curves"), flag("Noise Gating (if expanding more than 50:1)")]);
                 d.params.push(Param::new("Make-Up Gain", "dB", (0.0, 100.0, 0.1), 1, 0.0));
                 d.params.push(Param::new("Points", "", (MIN_POINTS as f32, MAX_POINTS as f32, 1.0), 0, 0.0));
                 for _ in 0..MAX_POINTS {
@@ -462,11 +480,25 @@ pub fn parse_value(text: &str, min: f32, max: f32) -> Option<f32> {
 }
 
 pub fn format_value(value: f32, decimals: usize) -> String {
-    format!("{value:.decimals$}")
+    let scale = 10f64.powi(decimals as i32);
+    let rounded = (f64::from(value) * scale).round() / scale;
+    format!("{:.decimals$}", rounded + 0.0)
+}
+
+pub fn shown_value(value: f32, decimals: usize, trim: bool) -> String {
+    let text = format_value(value, decimals);
+    match trim && text.contains('.') {
+        true => text.trim_end_matches('0').trim_end_matches('.').to_string(),
+        false => text,
+    }
+}
+
+fn true_minus(text: String) -> String {
+    text.replace('-', "\u{2212}")
 }
 
 pub fn format_number(value: f32, decimals: usize) -> String {
-    format_value(value + 0.0, decimals).replace('-', "\u{2212}")
+    true_minus(format_value(value, decimals))
 }
 
 pub struct Ticks {
@@ -475,15 +507,28 @@ pub struct Ticks {
     pub decimals: usize,
 }
 
-pub fn log_ticks(min: f32, max: f32) -> Ticks {
+const TICK_LABEL_PAD: f32 = 4.0;
+
+pub fn log_ticks_spaced(min: f32, max: f32, width: f32, char_w: f32) -> Ticks {
     if !(min > 0.0 && max > min) {
         return Ticks { major: Vec::new(), minor: Vec::new(), decimals: 0 };
     }
     let slack = 1.0 + 1e-4;
     let decades = min.log10().floor() as i32..=max.log10().ceil() as i32;
     let along = |m: f32| decades.clone().map(move |e| m * 10f32.powi(e)).filter(|v| *v * slack >= min && *v <= max * slack);
-    let major: Vec<f32> = along(1.0).collect();
-    let minor = (2..10).flat_map(|m| along(m as f32)).collect();
+    let at = |v: f32| (v / min).ln() / (max / min).ln() * width;
+    let chars = |v: f32| format_number(v, tick_decimals(v)).chars().count() as f32;
+    let clears = |u: f32, v: f32| (at(u) - at(v)).abs() >= (chars(u) + chars(v)) / 2.0 * char_w + TICK_LABEL_PAD;
+    let mut major: Vec<f32> = along(1.0).collect();
+    for m in [2.0, 4.0, 6.0, 8.0, 3.0, 5.0] {
+        for v in along(m) {
+            if width > 0.0 && major.iter().all(|u| clears(*u, v)) {
+                major.push(v);
+            }
+        }
+    }
+    major.sort_by(f32::total_cmp);
+    let minor = (2..10).flat_map(|m| along(m as f32)).filter(|v| !major.contains(v)).collect();
     let decimals = major.first().map_or(0, |v| tick_decimals(*v));
     Ticks { major, minor, decimals }
 }
@@ -493,13 +538,16 @@ pub fn tick_decimals(value: f32) -> usize {
 }
 
 pub fn ticks(min: f32, max: f32, count: usize, step: f32) -> Ticks {
+    ticks_spaced(min, max, (max - min) / count.max(1) as f32, step)
+}
+
+pub fn ticks_spaced(min: f32, max: f32, spacing: f32, step: f32) -> Ticks {
     let span = max - min;
-    if span.is_nan() || span <= 0.0 {
+    if span.is_nan() || span <= 0.0 || spacing.is_nan() || spacing <= 0.0 {
         return Ticks { major: Vec::new(), minor: Vec::new(), decimals: 0 };
     }
-    let raw = span / count.max(1) as f32;
-    let magnitude = 10f32.powf(raw.log10().floor());
-    let m = [1.0, 2.0, 5.0, 10.0].into_iter().find(|m| m * magnitude >= raw * 0.999).unwrap_or(10.0);
+    let magnitude = 10f32.powf(spacing.log10().floor());
+    let m = [1.0, 2.0, 5.0, 10.0].into_iter().find(|m| m * magnitude >= spacing * 0.999).unwrap_or(10.0);
     let major = m * magnitude;
     let minor = (major / if m == 2.0 { 4.0 } else { 5.0 }).max(step);
     let slack = span * 1e-4;

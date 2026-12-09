@@ -1,6 +1,6 @@
 use crate::app::State;
 use crate::dialog::{Configure, Dialog, Param};
-use crate::param_control::Access;
+use crate::param_control::{self, Access};
 use crate::{effect_window, multi, theme};
 use rune::{El, TextEdit, Tx, el, text, text_input};
 
@@ -70,7 +70,7 @@ pub fn field(a: Access, i: usize, p: &Param, w: f32) -> El {
         .single_line()
         .w_full()
         .on_edit(move |s: &mut State| (a.edit)(s, i))
-        .on_input_change(move |s: &mut State, _| (a.changed)(s))
+        .on_input_change(move |s: &mut State, _| param_control::typed(a, s, i))
         .on_step(move |s: &mut State, steps, _| {
             if let Some(p) = (a.param)(s, i) {
                 p.step_by(steps);

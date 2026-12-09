@@ -98,7 +98,7 @@ fn arrow_keys_on_a_handle_move_frequency_gain_and_with_alt_q() {
     key(&mut rt, Key::Up, Mods { alt: true, ..Mods::default() });
 
     assert!(value(&rt, PEAK_3 * 3) > 800.0);
-    assert!((value(&rt, PEAK_3 * 3 + 1) - 0.5).abs() < 1e-4);
+    assert!((value(&rt, PEAK_3 * 3 + 1) - 0.1).abs() < 1e-4);
     assert!(value(&rt, PEAK_3 * 3 + 2) > 2.0);
 }
 

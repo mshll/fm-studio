@@ -1,5 +1,5 @@
 use crate::app::{Doc, State};
-use crate::dialog::{Configure, DEFAULT_PRESET, Dialog, Kind, Named, Values};
+use crate::dialog::{Configure, DEFAULT_PRESET, Dialog, Kind, Named, Param, Values};
 use crate::dialog_view::changed;
 use crate::presets::{self, Preset};
 use fm_studio_engine::{FactoryPreset, Rack, Session, factory_presets};
@@ -55,7 +55,9 @@ fn shows_preset(values: &Values, name: &str, rate: u32, data_dir: Option<&Path>)
     let shown = |v: &Values| {
         let mut d = Dialog::new(v.kind);
         d.load(v);
-        d.values()
+        let texts: Vec<String> = d.params.iter().map(Param::display).collect();
+        let Values { choice, bands_on, .. } = d.values();
+        (texts, choice, bands_on)
     };
     let factory = factory_presets(values.kind, rate).into_iter().filter(|p| p.name == name).map(|p| p.settings);
     let user = data_dir.and_then(|d| load(&presets::path(&folder(d, values.kind), name, EXTENSION), values.kind).ok());

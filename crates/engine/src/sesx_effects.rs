@@ -22,10 +22,10 @@ const GENTLE_DB: f32 = 6.0;
 const DYNAMICS_SECTIONS: [usize; 4] = [4, 5, 2, 2];
 const LIMITER_SCALES: [(f32, f32); 4] = [(-100.0, 0.0), (-100.0, 50.0), (5.0, 20.0), (40.0, 200.0)];
 const LIMITER_CONTROLS: [Control; 4] = [
-    Control { name: "maximum amplitude", unit: " dB", min: -30.0, max: 0.0 },
+    Control { name: "maximum amplitude", unit: " dB", min: -100.0, max: 0.0 },
     Control { name: "input boost", unit: " dB", min: -100.0, max: 50.0 },
-    Control { name: "look-ahead", unit: " ms", min: 0.0, max: 20.0 },
-    Control { name: "release", unit: " ms", min: 1.0, max: 1000.0 },
+    Control { name: "look-ahead", unit: " ms", min: 5.0, max: 20.0 },
+    Control { name: "release", unit: " ms", min: 40.0, max: 200.0 },
 ];
 const DYNAMICS_CONTROLS: [Control; 13] = [
     Control { name: "AutoGate threshold", unit: " dB", min: -60.0, max: 0.0 },
