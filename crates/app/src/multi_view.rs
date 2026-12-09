@@ -503,16 +503,17 @@ fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, press: 
         .w(TOGGLE_W)
         .h(theme::COMPACT_H)
         .center()
-        .radius(theme::RADIUS_SM)
+        .radius(TOGGLE_RADIUS)
         .focusable(true)
         .keyboard_focus_only()
         .on_press_tx(press);
-    let square = el().w(theme::COMPACT_H).h(theme::COMPACT_H).center().radius(TOGGLE_RADIUS);
     if on {
-        b.child(square.fill(color).child(text(glyph).font(theme::LABEL).color(theme::GROUND)))
+        b.fill(color).child(text(glyph).font(theme::LABEL).color(theme::GROUND))
     } else {
-        let square = square.fill(theme::CONTROL).hover_fill(theme::CONTROL_HOVER);
-        b.press_color(theme::INK).child(square.child(text(glyph).font(theme::LABEL).color(theme::INK_DIM)))
+        b.fill(theme::CONTROL)
+            .hover_fill(theme::CONTROL_HOVER)
+            .press_fill(theme::CONTROL_PRESS)
+            .child(text(glyph).font(theme::LABEL).color(theme::INK_DIM))
     }
 }
 
