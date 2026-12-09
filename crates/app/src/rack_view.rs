@@ -94,7 +94,7 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face,
     let id = slot.id;
     let on = !slot.bypass;
     let check = el()
-        .key(format!("rack-on-{i}"))
+        .key(format!("rack-on-{id}"))
         .role("checkbox")
         .label(format!("{} on", face.name))
         .help("Turn the effect on or off")
@@ -108,7 +108,7 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face,
         .child(el().w(CHECK).h(CHECK).radius(3.0).border(1.0, theme::INK_DIM).fill(if on { theme::WAVE } else { theme::LANE }));
     let ink = if on && face.runs { theme::INK } else { theme::INK_DIM };
     let name = el()
-        .key(format!("rack-slot-{i}"))
+        .key(format!("rack-slot-{id}"))
         .label(face.name.clone())
         .help(face.help)
         .grow(1.0)
@@ -124,7 +124,7 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face,
         .on_press(move |s: &mut State| multi::edit_effect(s, target, id))
         .child(text(face.name).font(theme::LABEL).color(ink).truncate());
     let row = row()
-        .key(format!("rack-row-{i}"))
+        .key(format!("rack-row-{id}"))
         .w_full()
         .h(ROW_H)
         .gap(2.0)
@@ -141,27 +141,37 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face,
             });
         });
     let row = if lifted { row.fill(theme::CONTROL) } else { row };
+    let (up, down) = (format!("rack-up-{id}"), format!("rack-down-{id}"));
+    let up_to = (i > 0).then(|| i - 1);
+    let down_to = (i + 1 < count).then_some(i + 1);
     row.child(check)
         .child(name)
-        .child(step(format!("rack-up-{i}"), "↑", "Move up", (i > 0).then(|| i - 1), target, id))
-        .child(step(format!("rack-down-{i}"), "↓", "Move down", (i + 1 < count).then_some(i + 1), target, id))
-        .child(remove(i, target, id))
+        .child(step(up.clone(), "↑", "Move up", up_to, None, target, id))
+        .child(step(down, "↓", "Move down", down_to, (i + 2 == count).then_some(up), target, id))
+        .child(remove(target, id))
 }
 
-fn step(key: String, glyph: &str, label: &str, to: Option<usize>, target: RackTarget, id: u64) -> El {
-    let b = el().key(key).role("button").label(label).help(label).w(STEP_W).h(ROW_H).center().radius(4.0);
+fn step(key: String, glyph: &str, label: &str, to: Option<usize>, back: Option<String>, target: RackTarget, id: u64) -> El {
+    let b = el().key(key.clone()).role("button").label(label).help(label).w(STEP_W).h(ROW_H).center().radius(4.0);
     let Some(to) = to else {
         return b.disabled(true).child(text(glyph).font(theme::LABEL).color(theme::INK_DIM.alpha(0.35)));
     };
+    let moved = change(move |m| m.move_effect(target, id, to));
     b.focusable(true)
         .keyboard_focus_only()
         .hover_fill(theme::CONTROL_HOVER)
-        .on_press_tx(change(move |m| m.move_effect(target, id, to)))
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            let held = tx.focused() == Some(key.as_str()) && multi::editable(s);
+            moved(s, tx);
+            if let Some(back) = back.clone().filter(|_| held) {
+                tx.focus(back, true);
+            }
+        })
         .child(text(glyph).font(theme::LABEL).color(theme::INK_DIM))
 }
 
-fn remove(i: usize, target: RackTarget, id: u64) -> El {
-    el().key(format!("rack-remove-{i}"))
+fn remove(target: RackTarget, id: u64) -> El {
+    el().key(format!("rack-remove-{id}"))
         .role("button")
         .label("Remove")
         .help("Remove")
