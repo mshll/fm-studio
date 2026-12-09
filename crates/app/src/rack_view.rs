@@ -54,7 +54,7 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
         .h_full()
         .padding(12.0)
         .gap(12.0)
-        .fill(theme::GROUND)
+        .fill(theme::PANEL)
         .child(head)
         .child(list)
         .child(row().child(add))

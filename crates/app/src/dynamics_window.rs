@@ -1,6 +1,7 @@
 use crate::app::State;
 use crate::dialog::{Dialog, Param};
 use crate::dialog_view::changed;
+use crate::effect_window::light;
 use crate::param_control::{Access, DIALOG, slider, value_control};
 use crate::theme;
 use rune::{El, col, el, row, text};
@@ -51,6 +52,7 @@ fn toggle(k: usize, name: &'static str, on: bool) -> El {
         .w_full()
         .h(theme::CONTROL_H)
         .px(theme::BUTTON_PX)
+        .gap(theme::SPACE_M)
         .items_center()
         .radius(theme::RADIUS)
         .focusable(true)
@@ -61,7 +63,8 @@ fn toggle(k: usize, name: &'static str, on: bool) -> El {
             }
             changed(s);
         })
-        .child(text(name).font(theme::LABEL).color(if on { theme::WAVE } else { theme::INK_DIM }));
+        .child(light(on))
+        .child(text(name).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }));
     if on { b.fill(theme::CONTROL_PRESS) } else { b.fill(theme::CONTROL) }
 }
 

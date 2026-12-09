@@ -1,6 +1,7 @@
 use crate::app::State;
 use crate::dialog::{Dialog, Param};
 use crate::dialog_view::changed;
+use crate::effect_window::light;
 use crate::param_control::{Access, DIALOG, slider, value_control};
 use crate::theme;
 use rune::{El, col, el, row, text};
@@ -48,14 +49,14 @@ fn crossovers(d: &Dialog) -> El {
 fn band(d: &Dialog, b: usize) -> El {
     let header = row()
         .gap(6.0)
-        .child(toggle(d, format!("band-{b}"), format!("Band {}", b + 1), b).grow(1.0).min_w(0.0))
-        .child(toggle(d, format!("solo-{b}"), "Solo".to_string(), SOLO_FLAG + b).w(SOLO_W));
+        .child(toggle(d, format!("band-{b}"), format!("Band {}", b + 1), b, true).grow(1.0).min_w(0.0))
+        .child(toggle(d, format!("solo-{b}"), "Solo".to_string(), SOLO_FLAG + b, false).w(SOLO_W));
     let base = FIRST_BAND + BAND_PARAMS * b;
     controls(d, COLUMN, BAND_ORDER.map(|k| base + k), col().w(COLUMN_W).gap(10.0).child(header))
 }
 
 fn master(d: &Dialog) -> El {
-    let limiter = col().gap(10.0).child(toggle(d, "limiter".to_string(), "Limiter".to_string(), LIMITER_FLAG).w_full());
+    let limiter = col().gap(10.0).child(toggle(d, "limiter".to_string(), "Limiter".to_string(), LIMITER_FLAG, true).w_full());
     controls(d, MASTER, [OUTPUT], col().w(MASTER_W).gap(20.0)).child(controls(d, MASTER, LIMITER, limiter))
 }
 
@@ -81,7 +82,7 @@ fn control(a: Access, i: usize, p: &Param, typing: bool) -> El {
         .child(slider(a, i, p))
 }
 
-fn toggle(d: &Dialog, key: String, name: String, flag: usize) -> El {
+fn toggle(d: &Dialog, key: String, name: String, flag: usize, lit: bool) -> El {
     let on = d.bands_on[flag];
     let b = el()
         .key(key)
@@ -90,6 +91,7 @@ fn toggle(d: &Dialog, key: String, name: String, flag: usize) -> El {
         .checked(on)
         .h(theme::CONTROL_H)
         .px(theme::BUTTON_PX)
+        .gap(theme::SPACE_M)
         .items_center()
         .radius(theme::RADIUS)
         .focusable(true)
@@ -100,7 +102,8 @@ fn toggle(d: &Dialog, key: String, name: String, flag: usize) -> El {
             }
             changed(s);
         })
-        .child(text(name).font(theme::LABEL).color(if on { theme::WAVE } else { theme::INK_DIM }));
+        .children(lit.then(|| light(on)))
+        .child(text(name).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }));
     if on { b.fill(theme::CONTROL_PRESS) } else { b.fill(theme::CONTROL) }
 }
 

@@ -9,6 +9,7 @@ use rune::{El, Tx, canvas, col, el, row, text};
 
 const WIDTH: f32 = 560.0;
 const PREFIX: &str = "effect-";
+const LIGHT: f32 = 6.0;
 
 pub fn view(s: &State, d: &Dialog) -> El {
     let (width, body) = match d.kind {
@@ -28,16 +29,24 @@ pub fn view(s: &State, d: &Dialog) -> El {
         .role("dialog")
         .label(d.kind.name())
         .w(width)
-        .padding(theme::SPACE_XL)
-        .gap(theme::SPACE_XL)
         .radius(theme::PANEL_RADIUS)
         .fill(theme::PANEL)
         .border(1.0, theme::OUTLINE)
         .modal(false, |s: &mut State| s.close_dialog())
-        .child(header(s, d))
-        .child(body)
-        .child(footer(s, d));
+        .child(header(s, d).px(theme::SPACE_XL).h(theme::BAR_H))
+        .child(hairline())
+        .child(col().w_full().padding(theme::SPACE_XL).child(body))
+        .child(hairline())
+        .child(footer(s, d).px(theme::SPACE_XL).h(theme::BAR_H));
     el().key("effect-scrim").absolute(0.0, 0.0).w_full().h_full().fill(theme::SCRIM).center().child(panel)
+}
+
+fn hairline() -> El {
+    el().w_full().h(1.0).fill(theme::HAIRLINE)
+}
+
+pub(crate) fn light(on: bool) -> El {
+    el().w(LIGHT).h(LIGHT).radius(LIGHT / 2.0).fill(if on { theme::WAVE } else { theme::INK_DISABLED })
 }
 
 fn params(d: &Dialog) -> El {

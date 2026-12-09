@@ -114,7 +114,7 @@ fn graph(m: &Mastering, rate: u32, d: &Dialog) -> El {
         .label("Response")
         .w(axes.w)
         .h(axes.h)
-        .fill(theme::METER_TRACK)
+        .fill(theme::LANE)
         .child(canvas(shape.view_box(axes.w, axes.h)).absolute(0.0, 0.0).w(axes.w).h(axes.h));
     for h in handles(m, &axes) {
         area = handle(area, h, grabbed == Some(h.band), axes);
