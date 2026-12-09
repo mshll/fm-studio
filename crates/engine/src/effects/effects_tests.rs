@@ -71,6 +71,7 @@ fn reverse_plays_the_selection_backwards() {
 
 struct Delay {
     latency: usize,
+    preroll: u64,
     lines: Vec<Vec<f32>>,
     at: usize,
 }
@@ -87,6 +88,10 @@ impl Effect for Delay {
 
     fn latency(&self) -> u64 {
         self.latency as u64
+    }
+
+    fn preroll(&self, _rate: u32) -> u64 {
+        self.preroll
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
@@ -107,10 +112,24 @@ fn an_effect_with_latency_comes_out_time_aligned() {
     let session = stereo(12_000);
 
     for latency in [1, 100, 5_000] {
-        let mut delay = Delay { latency, lines: Vec::new(), at: 0 };
+        let mut delay = Delay { latency, preroll: 0, lines: Vec::new(), at: 0 };
         let (delayed, _) = apply(&session, Span::between(500, 11_000), &mut delay).unwrap();
 
         assert_eq!(bits(&rendered(&delayed)), bits(&rendered(&session)), "latency {latency}");
+    }
+}
+
+#[test]
+fn an_effect_with_latency_and_a_pre_roll_comes_out_time_aligned() {
+    let session = stereo(12_000);
+
+    for (start, preroll) in [(6_000, 3_000), (2_000, 3_000)] {
+        for latency in [100, 5_000] {
+            let mut delay = Delay { latency, preroll, lines: Vec::new(), at: 0 };
+            let (delayed, _) = apply(&session, Span::between(start, 11_000), &mut delay).unwrap();
+
+            assert_eq!(bits(&rendered(&delayed)), bits(&rendered(&session)), "span from {start}, pre-roll {preroll}, latency {latency}");
+        }
     }
 }
 
