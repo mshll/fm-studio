@@ -268,7 +268,7 @@ fn range_control(range: u8) -> El {
         .px(4.0)
         .gap(4.0)
         .items_center()
-        .radius(4.0)
+        .radius(theme::RADIUS_SM)
         .hover_fill(theme::CONTROL_HOVER)
         .focusable(true)
         .keyboard_focus_only()

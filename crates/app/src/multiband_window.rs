@@ -10,7 +10,6 @@ pub const WIDTH: f32 = 1000.0;
 const COLUMN_W: f32 = 168.0;
 const MASTER_W: f32 = 192.0;
 const COLUMN_GAP: f32 = 24.0;
-const HEADER_H: f32 = 28.0;
 const SOLO_W: f32 = 52.0;
 const UNIT_W: f32 = 28.0;
 const COLUMN: Access = Access { slider_w: COLUMN_W, ..DIALOG };
@@ -89,8 +88,8 @@ fn toggle(d: &Dialog, key: String, name: String, flag: usize) -> El {
         .role("checkbox")
         .label(name.clone())
         .checked(on)
-        .h(HEADER_H)
-        .px(10.0)
+        .h(theme::CONTROL_H)
+        .px(theme::BUTTON_PX)
         .items_center()
         .radius(theme::RADIUS)
         .focusable(true)

@@ -2,7 +2,7 @@ use crate::app::State;
 use crate::icons::{self, Glyph};
 use crate::multi;
 use crate::plugins::{self, Status};
-use crate::preset_bar::{self, Actions, Bar, CONTROL_H};
+use crate::preset_bar::{self, Actions, Bar};
 use crate::presets;
 use crate::theme;
 use fm_studio_engine::{EditorParent, PluginControl, PluginInfo, RackTarget};
@@ -350,8 +350,8 @@ fn power(name: &str, on: bool, slot: u64) -> El {
         .role("checkbox")
         .label(format!("{name} on"))
         .checked(on)
-        .w(CONTROL_H)
-        .h(CONTROL_H)
+        .w(theme::CONTROL_H)
+        .h(theme::CONTROL_H)
         .center()
         .radius(theme::RADIUS)
         .focusable(true)

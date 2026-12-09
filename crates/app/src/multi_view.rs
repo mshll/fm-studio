@@ -21,7 +21,6 @@ const ROUTING_MIN_H: f32 = 74.0;
 const METER_SCALE_MIN_H: f32 = 48.0;
 const PAD: f32 = 2.0;
 const NAME_H: f32 = 16.0;
-const RADIUS: f32 = 4.0;
 pub const HANDLE: f32 = 8.0;
 const HANDLE_SLOP: f32 = 3.0;
 pub const EDGE: f32 = 5.0;
@@ -33,7 +32,6 @@ const PAN_W: f32 = 56.0;
 const FX_W: f32 = 44.0;
 const POINT: f32 = 6.0;
 const POINT_HOVER: f32 = 8.0;
-const CONTROL_H: f32 = 20.0;
 const METER_TICKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
 const TICK_STEPS: [f64; 22] = [
     0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,
@@ -369,10 +367,10 @@ fn collapse(key: String, row: Row, collapsed: bool) -> El {
         .role("button")
         .label(label)
         .help(label)
-        .w(CONTROL_H)
-        .h(CONTROL_H)
+        .w(theme::COMPACT_H)
+        .h(theme::COMPACT_H)
         .center()
-        .radius(RADIUS)
+        .radius(theme::RADIUS_SM)
         .focusable(true)
         .keyboard_focus_only()
         .hover_fill(theme::CONTROL_HOVER)
@@ -480,9 +478,9 @@ fn fx_button(s: &State, target: RackTarget, count: usize) -> El {
         .help("Effects rack")
         .checked(open)
         .w(FX_W)
-        .h(CONTROL_H)
+        .h(theme::COMPACT_H)
         .center()
-        .radius(RADIUS)
+        .radius(theme::RADIUS_SM)
         .focusable(true)
         .keyboard_focus_only()
         .fill(if open { theme::CONTROL_PRESS } else { theme::CONTROL })
@@ -498,9 +496,9 @@ fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, press: 
         .label(label)
         .help(label)
         .w(TOGGLE_W)
-        .h(CONTROL_H)
+        .h(theme::COMPACT_H)
         .center()
-        .radius(RADIUS)
+        .radius(theme::RADIUS_SM)
         .focusable(true)
         .keyboard_focus_only()
         .on_press_tx(press);
@@ -526,7 +524,7 @@ fn param_key(param: Param) -> String {
 
 fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
     let key = param_key(param);
-    let shell = el().key(key).w(w).h(CONTROL_H).radius(RADIUS).fill(theme::CONTROL).clip_rounded(RADIUS);
+    let shell = el().key(key).w(w).h(theme::COMPACT_H).radius(theme::RADIUS_SM).fill(theme::CONTROL).clip_rounded(theme::RADIUS_SM);
     if s.multi.editing == Some(param) {
         return shell.px(6.0).items_center().child(
             text_input(&s.multi.edit, theme::NUM)
@@ -561,7 +559,7 @@ fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
                 s.sync_title(tx);
             }
         })
-        .child(el().absolute(span[0] * w, 0.0).w(((span[1] - span[0]) * w).max(0.0)).h(CONTROL_H).fill(theme::CONTROL_PRESS))
+        .child(el().absolute(span[0] * w, 0.0).w(((span[1] - span[0]) * w).max(0.0)).h(theme::COMPACT_H).fill(theme::CONTROL_PRESS))
         .child(text(label).font(theme::NUM).color(theme::INK))
 }
 
@@ -717,8 +715,8 @@ fn clip_el(clip: &Clip, (t, c): (usize, usize), track: &Track, v: &Viewport, sel
     if x1 < 0.0 || x0 > v.width {
         return None;
     }
-    let left = x0.max(-RADIUS);
-    let right = x1.min(v.width + RADIUS);
+    let left = x0.max(-theme::RADIUS_SM);
+    let right = x1.min(v.width + theme::RADIUS_SM);
     let w = (right - left).max(1.0);
     let h = lane.h - PAD * 2.0;
     let strip = lane.collapsed || track_height::is_strip(lane.h);
@@ -783,7 +781,7 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
     let x0 = v.x_of(c.at as f64) - c.left;
     let x1 = v.x_of((c.at + c.len) as f64) - c.left;
     let step = 1.0 / scale;
-    let mut s = Shape::new().rounded_rect([x0, 0.0, x1 - x0, h], RADIUS, if c.selected { theme::CLIP_SELECTED } else { theme::CLIP });
+    let mut s = Shape::new().rounded_rect([x0, 0.0, x1 - x0, h], theme::RADIUS_SM, if c.selected { theme::CLIP_SELECTED } else { theme::CLIP });
     if c.lane.collapsed {
         return s;
     }
@@ -882,7 +880,7 @@ fn master(s: &State, session: &Session) -> El {
         .w(HEADER_W)
         .h_full()
         .px(10.0)
-        .pt(((h.min(Row::Master.default_h()) - CONTROL_H) / 2.0).max(0.0))
+        .pt(((h.min(Row::Master.default_h()) - theme::COMPACT_H) / 2.0).max(0.0))
         .gap(8.0)
         .items_start()
         .fill(theme::GROUND)

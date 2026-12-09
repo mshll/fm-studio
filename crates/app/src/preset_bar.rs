@@ -3,7 +3,6 @@ use crate::icons::{self, Glyph};
 use crate::theme;
 use rune::{El, Key, KeyEvent, MessageButton, MessageDialog, MessageResult, TextEdit, Tx, canvas, el, row, text, text_input};
 
-pub const CONTROL_H: f32 = 28.0;
 const DROPDOWN_W: f32 = 200.0;
 
 #[derive(Clone, Copy)]
@@ -55,7 +54,7 @@ pub fn view(bar: Bar, a: Actions) -> El {
         .label("Presets")
         .help("Presets")
         .w(DROPDOWN_W)
-        .h(CONTROL_H)
+        .h(theme::CONTROL_H)
         .pl(10.0)
         .pr(6.0)
         .gap(6.0)
@@ -79,9 +78,9 @@ pub fn view(bar: Bar, a: Actions) -> El {
 }
 
 fn icon(key: String, glyph: Glyph, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let b = el().key(key).role("button").label(label).help(label).w(CONTROL_H).h(CONTROL_H).center().radius(theme::RADIUS);
+    let b = el().key(key).role("button").label(label).help(label).w(theme::CONTROL_H).h(theme::CONTROL_H).center().radius(theme::RADIUS);
     if !enabled {
-        return b.disabled(true).child(canvas(icons::glyph(glyph, theme::INK_DIM.alpha(0.35))).w(icons::SIZE).h(icons::SIZE));
+        return b.disabled(true).child(canvas(icons::glyph(glyph, theme::INK_DISABLED)).w(icons::SIZE).h(icons::SIZE));
     }
     b.focusable(true)
         .keyboard_focus_only()
@@ -92,9 +91,9 @@ fn icon(key: String, glyph: Glyph, label: &str, enabled: bool, on: impl Fn(&mut 
 }
 
 fn button(key: String, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let b = el().key(key).role("button").label(label).h(CONTROL_H).px(10.0).items_center().radius(theme::RADIUS).fill(theme::CONTROL);
+    let b = el().key(key).role("button").label(label).h(theme::CONTROL_H).px(theme::BUTTON_PX).items_center().radius(theme::RADIUS).fill(theme::CONTROL);
     if !enabled {
-        return b.disabled(true).child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DIM));
+        return b.disabled(true).child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DISABLED));
     }
     b.focusable(true)
         .keyboard_focus_only()
@@ -120,7 +119,7 @@ fn name_field(edit: &TextEdit, prefix: &str, a: Actions) -> El {
             }
             escape
         });
-    el().grow(1.0).min_w(0.0).h(CONTROL_H).px(8.0).items_center().radius(theme::RADIUS).fill(theme::CONTROL).clip_rounded(theme::RADIUS).child(field)
+    el().grow(1.0).min_w(0.0).h(theme::CONTROL_H).px(theme::SPACE_M).items_center().radius(theme::RADIUS).fill(theme::LANE).clip_rounded(theme::RADIUS).child(field)
 }
 
 pub fn confirm(question: String, action: &str) -> bool {

@@ -12,9 +12,11 @@ pub fn button(key: &str, label: &str, on: impl Fn(&mut State, &mut Tx) + 'static
     el().key(key)
         .role("button")
         .label(label)
-        .h(28.0)
-        .px(12.0)
+        .h(theme::CONTROL_H)
+        .min_w(theme::DIALOG_BUTTON_MIN_W)
+        .px(theme::DIALOG_BUTTON_PX)
         .items_center()
+        .justify_center()
         .radius(theme::RADIUS)
         .fill(theme::CONTROL)
         .focusable(true)
@@ -22,6 +24,25 @@ pub fn button(key: &str, label: &str, on: impl Fn(&mut State, &mut Tx) + 'static
         .press_fill(theme::CONTROL_PRESS)
         .on_press_tx(on)
         .child(text(label.to_string()).font(theme::LABEL).color(theme::INK))
+}
+
+pub fn primary_button(key: &str, label: &str, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .h(theme::CONTROL_H)
+        .min_w(theme::DIALOG_BUTTON_MIN_W)
+        .px(theme::DIALOG_BUTTON_PX)
+        .items_center()
+        .justify_center()
+        .radius(theme::RADIUS)
+        .fill(theme::PRIMARY)
+        .focusable(true)
+        .hover_fill(theme::PRIMARY_HOVER)
+        .press_fill(theme::PRIMARY_PRESS)
+        .on_press_tx(on)
+        .default_button()
+        .child(text(label.to_string()).font(theme::LABEL).color(theme::PRIMARY_INK))
 }
 
 pub fn changed(s: &mut State) {
@@ -62,5 +83,5 @@ pub fn field(a: Access, i: usize, p: &Param, w: f32) -> El {
                 (a.changed)(s);
             }
         });
-    el().w(w).h(24.0).px(6.0).items_center().radius(4.0).fill(theme::LANE).border(1.0, theme::HAIRLINE).child(input)
+    el().w(w).h(theme::FIELD_H).px(6.0).items_center().radius(theme::RADIUS_SM).fill(theme::LANE).child(input)
 }

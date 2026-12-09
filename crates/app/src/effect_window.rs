@@ -1,6 +1,6 @@
 use crate::app::State;
 use crate::dialog::{Choice, Configure, Dialog, Kind};
-use crate::dialog_view::{button, changed};
+use crate::dialog_view::{button, changed, primary_button};
 use crate::param_control::{DIALOG, control};
 use crate::icons::{self, Glyph};
 use crate::preset_bar::{self, Actions, Bar};
@@ -28,11 +28,11 @@ pub fn view(s: &State, d: &Dialog) -> El {
         .role("dialog")
         .label(d.kind.name())
         .w(width)
-        .padding(20.0)
-        .gap(20.0)
+        .padding(theme::SPACE_XL)
+        .gap(theme::SPACE_XL)
         .radius(theme::PANEL_RADIUS)
         .fill(theme::PANEL)
-        .border(1.0, theme::HAIRLINE)
+        .border(1.0, theme::OUTLINE)
         .modal(false, |s: &mut State| s.close_dialog())
         .child(header(s, d))
         .child(body)
@@ -109,22 +109,21 @@ fn footer(s: &State, d: &Dialog) -> El {
                 .child(text(place).font(theme::LABEL).color(theme::INK_DIM).truncate())
                 .child(el().grow(1.0))
                 .child(button("dialog-cancel", "Cancel", |s, _| s.close_dialog()))
-                .child(button("dialog-ok", "OK", |s, _| sheet::confirm_configure(s)).default_button())
+                .child(primary_button("dialog-ok", "OK", |s, _| sheet::confirm_configure(s)))
         }
         Some(Configure::Add | Configure::Step(_)) => bar
             .child(el().grow(1.0))
             .child(button("dialog-cancel", "Cancel", |s, _| s.close_dialog()))
-            .child(button("dialog-ok", "OK", |s, _| sheet::confirm_configure(s)).default_button()),
+            .child(primary_button("dialog-ok", "OK", |s, _| sheet::confirm_configure(s))),
         None => {
             let previewing = s.fx.previewing || s.fx.rendering_preview;
             bar.child(button("dialog-preview", if previewing { "Stop" } else { "Preview" }, |s, _| s.toggle_preview()))
                 .child(el().grow(1.0))
                 .child(button("dialog-cancel", "Cancel", |s, _| s.close_dialog()))
-                .child(button("dialog-apply", "Apply", |s, tx| {
+                .child(primary_button("dialog-apply", "Apply", |s, tx| {
                     s.apply_dialog();
                     s.sync_title(tx);
-                })
-                .default_button())
+                }))
         }
     }
 }
@@ -144,8 +143,8 @@ fn power(d: &Dialog) -> El {
         .role("checkbox")
         .label(format!("{} on", d.kind.name()))
         .checked(d.on)
-        .w(preset_bar::CONTROL_H)
-        .h(preset_bar::CONTROL_H)
+        .w(theme::CONTROL_H)
+        .h(theme::CONTROL_H)
         .center()
         .radius(theme::RADIUS)
         .focusable(true)
@@ -163,7 +162,7 @@ fn power(d: &Dialog) -> El {
 
 pub(crate) fn segmented(options: &'static [&'static str], index: usize) -> El {
     options.iter().enumerate().fold(
-        row().role("radiogroup").h(28.0).padding(2.0).gap(2.0).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
+        row().role("radiogroup").h(theme::CONTROL_H).padding(theme::SEGMENT_PAD).gap(theme::SEGMENT_PAD).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
         |r, (i, label)| {
             let on = i == index;
             let b = el()
@@ -171,10 +170,10 @@ pub(crate) fn segmented(options: &'static [&'static str], index: usize) -> El {
                 .role("radio")
                 .label(*label)
                 .checked(on)
-                .h(24.0)
-                .px(10.0)
+                .h(theme::SEGMENT_H)
+                .px(theme::BUTTON_PX)
                 .items_center()
-                .radius(theme::RADIUS - 2.0)
+                .radius(theme::RADIUS_SEGMENT)
                 .focusable(true)
                 .child(text(label.to_string()).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }));
             let b = if on { b.fill(theme::CONTROL_PRESS) } else { b.hover_fill(theme::CONTROL_HOVER) };

@@ -19,7 +19,6 @@ const TICK_STEPS: [f64; 22] = [
     600.0, 900.0, 1800.0, 3600.0,
 ];
 const MIN_TICK_GAP: f64 = 90.0;
-const ICON_BUTTON: f32 = 28.0;
 const EDGE_HIT: f32 = 8.0;
 const SCALE_H: f32 = 12.0;
 const SCALE_LABEL_W: f32 = 24.0;
@@ -117,12 +116,12 @@ fn icon_button(key: &str, label: &str, glyph: Glyph, color: Color, enabled: bool
         .key(key)
         .role("button")
         .label(label)
-        .w(ICON_BUTTON)
-        .h(ICON_BUTTON)
+        .w(theme::CONTROL_H)
+        .h(theme::CONTROL_H)
         .center()
         .radius(theme::RADIUS)
         .fill(theme::CONTROL)
-        .child(canvas(icons::glyph(glyph, if enabled { color } else { theme::INK_DIM })).w(icons::SIZE).h(icons::SIZE));
+        .child(canvas(icons::glyph(glyph, if enabled { color } else { theme::INK_DISABLED })).w(icons::SIZE).h(icons::SIZE));
     if !enabled {
         return b.disabled(true);
     }
@@ -146,13 +145,13 @@ pub(crate) fn button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut Sta
         .key(key)
         .role("button")
         .label(label)
-        .h(28.0)
-        .px(10.0)
+        .h(theme::CONTROL_H)
+        .px(theme::BUTTON_PX)
         .items_center()
         .radius(theme::RADIUS)
         .fill(theme::CONTROL);
     if !enabled {
-        return b.disabled(true).child(text(label).font(theme::LABEL).color(theme::INK_DIM));
+        return b.disabled(true).child(text(label).font(theme::LABEL).color(theme::INK_DISABLED));
     }
     b.focusable(true)
         .keyboard_focus_only()
@@ -411,11 +410,11 @@ fn views(s: &State) -> El {
             .role("radio")
             .label(label)
             .checked(on)
-            .h(24.0)
-            .px(10.0)
+            .h(theme::SEGMENT_H)
+            .px(theme::BUTTON_PX)
             .items_center()
-            .radius(theme::RADIUS - 2.0)
-            .child(text(label.to_string()).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }));
+            .radius(theme::RADIUS_SEGMENT)
+            .child(text(label.to_string()).font(theme::LABEL).color(if on { theme::INK } else if recording { theme::INK_DISABLED } else { theme::INK_DIM }));
         let b = shortcut_tip(b, keys);
         match (on, recording) {
             (true, _) => b.fill(theme::CONTROL_PRESS),
@@ -434,9 +433,9 @@ fn views(s: &State) -> El {
         .key("views")
         .role("radiogroup")
         .label("View")
-        .h(28.0)
-        .padding(2.0)
-        .gap(2.0)
+        .h(theme::CONTROL_H)
+        .padding(theme::SEGMENT_PAD)
+        .gap(theme::SEGMENT_PAD)
         .items_center()
         .radius(theme::RADIUS)
         .fill(theme::CONTROL)
@@ -500,7 +499,7 @@ fn input_meter(s: &State) -> El {
         .h(16.0)
         .gap(4.0)
         .items_center()
-        .radius(4.0)
+        .radius(theme::RADIUS_SM)
         .hover_fill(theme::CONTROL_HOVER)
         .focusable(true)
         .keyboard_focus_only()
@@ -941,7 +940,7 @@ fn status(s: &State) -> El {
             .child(text(format!("{} Hz", rate)).font(theme::NUM).color(theme::INK_DIM))
             .child(text(channels).font(theme::NUM).color(theme::INK_DIM));
         if let Some(format) = s.doc.as_ref().and_then(|d| d.format).filter(|_| s.mode == Mode::Waveform) {
-            bar = bar.child(text(bit_depth(format)).font(theme::BODY_SMALL).color(theme::INK_DIM));
+            bar = bar.child(text(bit_depth(format)).font(theme::NUM).color(theme::INK_DIM));
         }
         bar = bar.child(text(timecode(session.frames(), rate)).font(theme::NUM).color(theme::INK_DIM));
         if let Some(p) = &s.player {
@@ -994,7 +993,7 @@ fn status_button(key: &str, label: &str, on: fn(&mut State, &mut Tx)) -> El {
         .label(label)
         .focusable(true)
         .keyboard_focus_only()
-        .h(20.0)
+        .h(theme::COMPACT_H)
         .px(6.0)
         .items_center()
         .radius(theme::RADIUS)
