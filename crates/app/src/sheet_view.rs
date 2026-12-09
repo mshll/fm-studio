@@ -16,7 +16,6 @@ const NAME_W: f32 = 280.0;
 const LABEL_W: f32 = 128.0;
 const LIST_MAX_H: f32 = 120.0;
 const ROW_H: f32 = 26.0;
-const SMALL_BUTTON_H: f32 = 22.0;
 const LOCKED_OPACITY: f32 = 0.5;
 
 pub fn view(s: &State) -> Option<El> {
@@ -42,11 +41,11 @@ pub fn view(s: &State) -> Option<El> {
                     .shrink()
                     .min_h(0.0)
                     .scroll(ScrollSpec::default())
-                    .padding(20.0)
+                    .padding(theme::SPACE_XL)
                     .gap(14.0)
                     .radius(theme::PANEL_RADIUS)
                     .fill(theme::PANEL)
-                    .border(1.0, theme::HAIRLINE)
+                    .border(1.0, theme::OUTLINE)
                     .modal(false, sheet::cancel),
             ),
     )
@@ -62,7 +61,7 @@ fn labeled(label: &str, child: El) -> El {
 
 fn segmented(key: &str, options: &[&str], index: usize, on: fn(&mut State, usize)) -> El {
     options.iter().enumerate().fold(
-        row().key(key.to_string()).role("radiogroup").h(28.0).padding(2.0).gap(2.0).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
+        row().key(key.to_string()).role("radiogroup").h(theme::CONTROL_H).padding(theme::SEGMENT_PAD).gap(theme::SEGMENT_PAD).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
         |r, (i, label)| {
             let selected = i == index;
             let b = el()
@@ -70,10 +69,10 @@ fn segmented(key: &str, options: &[&str], index: usize, on: fn(&mut State, usize
                 .role("radio")
                 .label(*label)
                 .checked(selected)
-                .h(24.0)
+                .h(theme::SEGMENT_H)
                 .px(8.0)
                 .items_center()
-                .radius(theme::RADIUS - 2.0)
+                .radius(theme::RADIUS_SEGMENT)
                 .focusable(true)
                 .child(text(label.to_string()).font(theme::LABEL).color(if selected { theme::INK } else { theme::INK_DIM }));
             let b = if selected { b.fill(theme::CONTROL_PRESS) } else { b.hover_fill(theme::CONTROL_HOVER) };
@@ -86,7 +85,7 @@ fn small_button(key: String, label: &str, a11y: &str, on: impl Fn(&mut State, &m
     el().key(key)
         .role("button")
         .label(a11y)
-        .h(SMALL_BUTTON_H)
+        .h(theme::SMALL_CONTROL_H)
         .px(8.0)
         .items_center()
         .radius(theme::RADIUS)
@@ -102,12 +101,14 @@ fn disabled_button(key: &str, label: &str) -> El {
         .role("button")
         .label(label)
         .disabled(true)
-        .h(28.0)
-        .px(12.0)
+        .h(theme::CONTROL_H)
+        .min_w(theme::DIALOG_BUTTON_MIN_W)
+        .px(theme::DIALOG_BUTTON_PX)
         .items_center()
+        .justify_center()
         .radius(theme::RADIUS)
         .fill(theme::CONTROL)
-        .child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DIM))
+        .child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DISABLED))
 }
 
 fn sheet_param(s: &mut State, i: usize) -> Option<&mut crate::dialog::Param> {
@@ -180,7 +181,7 @@ fn export(s: &State) -> El {
         .items_center()
         .child(el().grow(1.0))
         .child(dialog_view::button("export-cancel", "Cancel", |s, _| sheet::cancel(s)))
-        .child(dialog_view::button("export-confirm", "Export…", sheet::choose_export).default_button());
+        .child(dialog_view::primary_button("export-confirm", "Export…", sheet::choose_export));
     panel.child(output(&s.sheets.export, s.sheets.typing)).child(footer)
 }
 
@@ -192,11 +193,11 @@ fn section(label: &str, actions: impl IntoIterator<Item = El>) -> El {
 }
 
 fn list(key: &str, rows: Vec<El>, empty: &str) -> El {
-    let shell = col().key(key.to_string()).w_full().radius(4.0).fill(theme::LANE).border(1.0, theme::HAIRLINE);
+    let shell = col().key(key.to_string()).w_full().radius(theme::RADIUS_SM).fill(theme::LANE);
     if rows.is_empty() {
         return shell.h(ROW_H + 8.0).px(10.0).justify_center().child(text(empty.to_string()).font(theme::NUM).color(theme::INK_DIM));
     }
-    rows.into_iter().fold(shell.max_h(LIST_MAX_H).py(4.0).scroll(ScrollSpec::default()), El::child)
+    rows.into_iter().fold(shell.max_h(LIST_MAX_H).py(theme::SPACE_S).scroll(ScrollSpec::default()), El::child)
 }
 
 fn list_row(key: String) -> El {
@@ -362,7 +363,7 @@ fn batch_footer(s: &State) -> El {
         return footer.child(text(line).font(theme::NUM).color(theme::INK)).child(bar).child(el().grow(1.0)).child(cancel);
     }
     let run = if b.can_run() {
-        dialog_view::button("batch-run", "Run", |s, _| sheet::run_batch_sheet(s)).default_button()
+        dialog_view::primary_button("batch-run", "Run", |s, _| sheet::run_batch_sheet(s))
     } else {
         disabled_button("batch-run", "Run")
     };
@@ -370,14 +371,14 @@ fn batch_footer(s: &State) -> El {
 }
 
 pub fn checkbox(key: &str, label: &str, on: bool, toggle: impl Fn(&mut State) + 'static) -> El {
-    let check = el().w(12.0).h(12.0).radius(3.0).border(1.0, theme::INK_DIM).fill(if on { theme::WAVE } else { theme::LANE });
+    let check = el().w(theme::CHECK).h(theme::CHECK).radius(3.0).border(1.0, theme::INK_DIM).fill(if on { theme::WAVE } else { theme::LANE });
     row()
         .key(key.to_string())
         .role("checkbox")
         .label(label)
         .checked(on)
         .focusable(true)
-        .gap(8.0)
+        .gap(theme::SPACE_M)
         .items_center()
         .child(check)
         .child(text(label.to_string()).font(theme::LABEL).color(theme::INK))
@@ -418,7 +419,7 @@ fn favorites_sheet(s: &State) -> El {
         .single_line()
         .w_full()
         .on_edit(|s: &mut State| &mut s.sheets.favorite.name);
-    let field = el().w(NAME_W).h(24.0).px(6.0).items_center().radius(4.0).fill(theme::LANE).border(1.0, theme::HAIRLINE).child(name);
+    let field = el().w(NAME_W).h(theme::FIELD_H).px(6.0).items_center().radius(theme::RADIUS_SM).fill(theme::LANE).child(name);
     panel = panel.child(labeled("Name", field)).child(steps_editor(s, "favorite", &d.steps, false, Vec::new()));
     if let Some(e) = &d.error {
         panel = panel.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).wrap());
@@ -428,7 +429,7 @@ fn favorites_sheet(s: &State) -> El {
         footer = footer.child(dialog_view::button("favorite-delete", "Delete", |s, _| favorites::delete(s)));
     }
     let save = if d.can_save() {
-        dialog_view::button("favorite-save", "Save", |s, _| favorites::save(s)).default_button()
+        dialog_view::primary_button("favorite-save", "Save", |s, _| favorites::save(s))
     } else {
         disabled_button("favorite-save", "Save")
     };
@@ -468,7 +469,7 @@ fn preferences(s: &State) -> El {
         .child(text(sheet::version()).font(theme::NUM).color(theme::INK_DIM))
         .child(el().grow(1.0))
         .child(dialog_view::button("preferences-cancel", "Cancel", |s, _| sheet::cancel(s)))
-        .child(dialog_view::button("preferences-ok", "OK", |s, _| sheet::confirm_preferences(s)).default_button());
+        .child(dialog_view::primary_button("preferences-ok", "OK", |s, _| sheet::confirm_preferences(s)));
     col()
         .key("preferences-sheet")
         .label("Preferences")
@@ -498,10 +499,10 @@ fn plugin_folders(s: &State) -> El {
             .role("button")
             .label("Scanning")
             .disabled(true)
-            .h(SMALL_BUTTON_H)
+            .h(theme::SMALL_CONTROL_H)
             .px(8.0)
             .items_center()
-            .child(text("Scanning…").font(theme::LABEL).color(theme::INK_DIM))
+            .child(text("Scanning…").font(theme::LABEL).color(theme::INK_DISABLED))
     } else {
         small_button("plugin-scan".into(), "Scan again", "Scan again", |s, _| plugins::scan(s, true))
     };

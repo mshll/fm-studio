@@ -10,7 +10,6 @@ const INSET: f32 = 8.0;
 const TRACK_Y: f32 = 24.0;
 const THUMB: f32 = 12.0;
 const VALUE_W: f32 = 64.0;
-const VALUE_H: f32 = 24.0;
 const TICK_LABEL_W: f32 = 40.0;
 const MAJOR_TICKS: usize = 5;
 const CLICK_SLOP: f32 = 3.0;
@@ -47,10 +46,10 @@ pub fn control(a: Access, i: usize, p: &Param, typing: bool) -> El {
         .key(format!("{}row-{i}", a.prefix))
         .gap(12.0)
         .items_end()
-        .child(el().w(a.label_w).h(VALUE_H).items_center().child(text(p.label).font(theme::LABEL).color(theme::INK_DIM).truncate()))
+        .child(el().w(a.label_w).h(theme::FIELD_H).items_center().child(text(p.label).font(theme::LABEL).color(theme::INK_DIM).truncate()))
         .child(slider(a, i, p))
         .child(value_control(a, i, p, typing))
-        .child(el().h(VALUE_H).items_center().child(text(p.unit).font(theme::NUM).color(theme::INK_DIM)))
+        .child(el().h(theme::FIELD_H).items_center().child(text(p.unit).font(theme::NUM).color(theme::INK_DIM)))
 }
 
 fn major_ticks(a: Access) -> usize {
@@ -91,7 +90,7 @@ pub fn slider(a: Access, i: usize, p: &Param) -> El {
                 .child(text(format_number(*v, decimals)).font(theme::SMALL).color(theme::INK_DIM)),
         );
     }
-    s.child(el().absolute(INSET, TRACK_Y - 1.0).w(track_w(a)).h(2.0).radius(1.0).fill(theme::HAIRLINE))
+    s.child(el().absolute(INSET, TRACK_Y - 1.0).w(track_w(a)).h(2.0).radius(1.0).fill(theme::CONTROL_PRESS))
         .child(el().absolute(at - THUMB / 2.0, TRACK_Y - THUMB / 2.0).w(THUMB).h(THUMB).radius(THUMB / 2.0).fill(theme::INK))
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| slide(a, s, i, d, tx))
         .on_step(move |s: &mut State, steps, _| nudge(a, s, i, steps, false))
@@ -156,11 +155,11 @@ fn value(a: Access, i: usize, p: &Param) -> El {
         .range_value(f64::from(p.value), f64::from(p.min), f64::from(p.max))
         .range_step(f64::from(p.step))
         .w(VALUE_W)
-        .h(VALUE_H)
+        .h(theme::FIELD_H)
         .px(6.0)
         .items_center()
         .justify_end()
-        .radius(4.0)
+        .radius(theme::RADIUS_SM)
         .fill(theme::CONTROL)
         .hover_fill(theme::CONTROL_HOVER)
         .cursor(Cursor::ResizeEw)
@@ -239,5 +238,5 @@ fn value_input(a: Access, i: usize, p: &Param) -> El {
                 stop_typing(a, s, true);
             }
         });
-    el().w(VALUE_W).h(VALUE_H).px(6.0).items_center().radius(4.0).fill(theme::LANE).border(1.0, theme::HAIRLINE).child(input)
+    el().w(VALUE_W).h(theme::FIELD_H).px(6.0).items_center().radius(theme::RADIUS_SM).fill(theme::LANE).child(input)
 }

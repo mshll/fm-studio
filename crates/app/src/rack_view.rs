@@ -9,7 +9,6 @@ use rune::{Drag, El, Phase, PopupItem, PopupMenu, Tx, col, el, row, text};
 pub const RACK_W: f32 = 264.0;
 const ROW_H: f32 = 28.0;
 const STEP_W: f32 = 22.0;
-const CHECK: f32 = 12.0;
 const LIST_GAP: f32 = 2.0;
 const PITCH: f32 = ROW_H + LIST_GAP;
 const LINE: f32 = 2.0;
@@ -105,7 +104,7 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face,
         .focusable(true)
         .keyboard_focus_only()
         .on_press_tx(change(move |m| m.toggle_bypass(target, id)))
-        .child(el().w(CHECK).h(CHECK).radius(3.0).border(1.0, theme::INK_DIM).fill(if on { theme::WAVE } else { theme::LANE }));
+        .child(el().w(theme::CHECK).h(theme::CHECK).radius(3.0).border(1.0, theme::INK_DIM).fill(if on { theme::WAVE } else { theme::LANE }));
     let ink = if on && face.runs { theme::INK } else { theme::INK_DIM };
     let name = el()
         .key(format!("rack-slot-{id}"))
@@ -116,7 +115,7 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face,
         .h(ROW_H)
         .px(6.0)
         .items_center()
-        .radius(4.0)
+        .radius(theme::RADIUS_SM)
         .role("button")
         .focusable(true)
         .keyboard_focus_only()
@@ -129,7 +128,7 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face,
         .h(ROW_H)
         .gap(2.0)
         .items_center()
-        .radius(4.0)
+        .radius(theme::RADIUS_SM)
         .claims_drag_axis(false)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag_slot(s, d, tx, RackDrag { target, id, from: i, gap: i }, count))
         .on_secondary_press(move |_: &mut State, at, tx: &mut Tx| {
@@ -152,9 +151,9 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face,
 }
 
 fn step(key: String, glyph: &str, label: &str, to: Option<usize>, back: Option<String>, target: RackTarget, id: u64) -> El {
-    let b = el().key(key.clone()).role("button").label(label).help(label).w(STEP_W).h(ROW_H).center().radius(4.0);
+    let b = el().key(key.clone()).role("button").label(label).help(label).w(STEP_W).h(ROW_H).center().radius(theme::RADIUS_SM);
     let Some(to) = to else {
-        return b.disabled(true).child(text(glyph).font(theme::LABEL).color(theme::INK_DIM.alpha(0.35)));
+        return b.disabled(true).child(text(glyph).font(theme::LABEL).color(theme::INK_DISABLED));
     };
     let moved = change(move |m| m.move_effect(target, id, to));
     b.focusable(true)
@@ -178,7 +177,7 @@ fn remove(target: RackTarget, id: u64) -> El {
         .w(STEP_W)
         .h(ROW_H)
         .center()
-        .radius(4.0)
+        .radius(theme::RADIUS_SM)
         .focusable(true)
         .keyboard_focus_only()
         .hover_fill(theme::CONTROL_HOVER)

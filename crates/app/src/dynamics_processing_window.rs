@@ -78,7 +78,7 @@ fn control(i: usize, p: &Param, typing: bool) -> El {
 
 fn detection(rms: bool) -> El {
     DETECTION.iter().enumerate().fold(
-        row().role("radiogroup").label("Peak/RMS").h(28.0).padding(2.0).gap(2.0).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
+        row().role("radiogroup").label("Peak/RMS").h(theme::CONTROL_H).padding(theme::SEGMENT_PAD).gap(theme::SEGMENT_PAD).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
         |r, (i, label)| {
             let picked = usize::from(rms) == i;
             let b = el()
@@ -86,10 +86,10 @@ fn detection(rms: bool) -> El {
                 .role("radio")
                 .label(*label)
                 .checked(picked)
-                .h(24.0)
-                .px(10.0)
+                .h(theme::SEGMENT_H)
+                .px(theme::BUTTON_PX)
                 .items_center()
-                .radius(theme::RADIUS - 2.0)
+                .radius(theme::RADIUS_SEGMENT)
                 .focusable(true)
                 .child(text(label.to_string()).font(theme::LABEL).color(if picked { theme::INK } else { theme::INK_DIM }));
             let b = if picked { b.fill(theme::CONTROL_PRESS) } else { b.hover_fill(theme::CONTROL_HOVER) };

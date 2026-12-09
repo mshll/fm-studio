@@ -62,8 +62,8 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
         .role("button")
         .label("Duck under")
         .help("Track to duck under")
-        .h(28.0)
-        .px(10.0)
+        .h(theme::CONTROL_H)
+        .px(theme::BUTTON_PX)
         .items_center()
         .radius(theme::RADIUS)
         .fill(theme::CONTROL)
@@ -82,11 +82,11 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
         .role("dialog")
         .label("Auto-Duck")
         .w(WIDTH)
-        .padding(20.0)
+        .padding(theme::SPACE_XL)
         .gap(16.0)
         .radius(theme::PANEL_RADIUS)
         .fill(theme::PANEL)
-        .border(1.0, theme::HAIRLINE)
+        .border(1.0, theme::OUTLINE)
         .modal(false, |s: &mut State| s.multi.duck = None)
         .key_layer(keys)
         .child(text(format!("Auto-Duck {music}")).font(theme::TITLE).color(theme::INK))
@@ -100,16 +100,15 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
         panel = panel.child(param_control::control(DUCK, i, p, form.typing == Some(i)));
     }
     let run = if form.running {
-        el().h(28.0).px(12.0).items_center().child(text("Ducking…").font(theme::LABEL).color(theme::INK_DIM))
+        el().h(theme::CONTROL_H).px(theme::DIALOG_BUTTON_PX).items_center().child(text("Ducking…").font(theme::LABEL).color(theme::INK_DIM))
     } else {
         shortcut_tip(
-            dialog_view::button("duck-run", "Duck", |s, tx| {
+            dialog_view::primary_button("duck-run", "Duck", |s, tx| {
                 multi::run_duck(s);
                 s.sync_title(tx);
             }),
             "enter",
         )
-        .default_button()
     };
     let footer = row()
         .gap(8.0)

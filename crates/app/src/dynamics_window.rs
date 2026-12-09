@@ -9,7 +9,6 @@ use std::ops::Range;
 pub const WIDTH: f32 = 760.0;
 const COLUMN_W: f32 = 224.0;
 const COLUMN_GAP: f32 = 24.0;
-const HEADER_H: f32 = 28.0;
 const SECTION: Access = Access { slider_w: COLUMN_W, ..DIALOG };
 const SECTIONS: [(&str, Range<usize>); 4] = [("AutoGate", 0..4), ("Compressor", 4..9), ("Expander", 9..11), ("Limiter", 11..13)];
 const COLUMNS: [Range<usize>; 3] = [0..1, 1..2, 2..4];
@@ -50,8 +49,8 @@ fn toggle(k: usize, name: &'static str, on: bool) -> El {
         .label(name)
         .checked(on)
         .w_full()
-        .h(HEADER_H)
-        .px(10.0)
+        .h(theme::CONTROL_H)
+        .px(theme::BUTTON_PX)
         .items_center()
         .radius(theme::RADIUS)
         .focusable(true)

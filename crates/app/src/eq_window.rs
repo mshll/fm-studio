@@ -113,7 +113,7 @@ fn master_slider(p: &Param) -> El {
         );
     }
     let at = y_of(p.value);
-    s.child(el().absolute(MASTER_W, MASTER_INSET).w(2.0).h(track).radius(1.0).fill(theme::HAIRLINE))
+    s.child(el().absolute(MASTER_W, MASTER_INSET).w(2.0).h(track).radius(1.0).fill(theme::CONTROL_PRESS))
         .child(el().absolute(MASTER_W + 1.0 - MASTER_THUMB / 2.0, at - MASTER_THUMB / 2.0).w(MASTER_THUMB).h(MASTER_THUMB).radius(MASTER_THUMB / 2.0).fill(theme::INK))
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| master_drag(s, d, tx, track))
         .on_step(move |s: &mut State, steps, _| nudge(DIALOG, s, i, steps, false))
@@ -323,10 +323,10 @@ fn slope(b: usize, p: &Param) -> El {
         .role("button")
         .label(format!("{} slope", band_names(b).1))
         .range_value(f64::from(p.value), f64::from(p.min), f64::from(p.max))
-        .h(24.0)
+        .h(theme::FIELD_H)
         .px(8.0)
         .items_center()
-        .radius(4.0)
+        .radius(theme::RADIUS_SM)
         .fill(theme::CONTROL)
         .hover_fill(theme::CONTROL_HOVER)
         .press_fill(theme::CONTROL_PRESS)
@@ -355,9 +355,9 @@ fn band_toggle(b: usize, on: bool) -> El {
         .label(long)
         .checked(on)
         .w(36.0)
-        .h(24.0)
+        .h(theme::FIELD_H)
         .center()
-        .radius(4.0)
+        .radius(theme::RADIUS_SM)
         .focusable(true)
         .hover_fill(theme::CONTROL_HOVER)
         .on_press(move |s: &mut State| {
@@ -372,7 +372,7 @@ fn band_toggle(b: usize, on: bool) -> El {
 
 fn range(d: &Dialog) -> El {
     let options = RANGES.iter().enumerate().fold(
-        row().role("radiogroup").label("Range").h(28.0).padding(2.0).gap(2.0).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
+        row().role("radiogroup").label("Range").h(theme::CONTROL_H).padding(theme::SEGMENT_PAD).gap(theme::SEGMENT_PAD).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
         |r, (i, db)| {
             let on = d.graph.range == i;
             let b = el()
@@ -380,10 +380,10 @@ fn range(d: &Dialog) -> El {
                 .role("radio")
                 .label(format!("{db} dB"))
                 .checked(on)
-                .h(24.0)
-                .px(10.0)
+                .h(theme::SEGMENT_H)
+                .px(theme::BUTTON_PX)
                 .items_center()
-                .radius(theme::RADIUS - 2.0)
+                .radius(theme::RADIUS_SEGMENT)
                 .focusable(true)
                 .child(text(format!("{db} dB")).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }));
             let b = if on { b.fill(theme::CONTROL_PRESS) } else { b.hover_fill(theme::CONTROL_HOVER) };
