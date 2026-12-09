@@ -2,7 +2,7 @@ use crate::app::State;
 use crate::multi;
 use crate::plugins;
 use crate::presets::{self, Preset};
-use fm_studio_engine::{Rack, RackTarget, read_rack_preset, write_rack_preset};
+use fm_studio_engine::{FactoryRack, Rack, RackTarget, factory_rack_presets, read_rack_preset, write_rack_preset};
 use rune::{PopupItem, PopupMenu, TextEdit};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ const EXTENSION: &str = "fmrack";
 const SAVE: &str = "rack-preset-save";
 const APPLY: &str = "rack-preset-apply:";
 const DELETE: &str = "rack-preset-delete:";
+const FACTORY: &str = "rack-preset-factory:";
 
 pub fn folder(data_dir: &Path) -> PathBuf {
     data_dir.join(FOLDER)
@@ -37,9 +38,14 @@ fn items(presets: &[Preset], prefix: &str) -> Vec<PopupItem> {
     presets.iter().map(|p| PopupItem::new(format!("{prefix}{}", p.path.display()), p.name.clone())).collect()
 }
 
+fn factory(s: &State) -> Vec<FactoryRack> {
+    s.multi.session().map(|x| factory_rack_presets(x.rate)).unwrap_or_default()
+}
+
 pub fn menu(s: &State) -> PopupMenu {
     let user = user(s);
-    let menu = PopupMenu::new().items(items(&user, APPLY));
+    let factory = factory(s).into_iter().enumerate().map(|(i, p)| PopupItem::new(format!("{FACTORY}{i}"), p.name));
+    let menu = PopupMenu::new().items(factory).separator().items(items(&user, APPLY));
     let menu = if user.is_empty() { menu } else { menu.separator() };
     let menu = menu.item(PopupItem::new(SAVE, "Save Rack as Preset…").enabled(s.data_dir.is_some()));
     if user.is_empty() {
@@ -59,7 +65,15 @@ pub fn pick(s: &mut State, target: RackTarget, id: &str, confirm: impl FnOnce(St
         apply(s, target, Path::new(path));
     } else if let Some(path) = id.strip_prefix(DELETE) {
         delete(s, Path::new(path), confirm);
+    } else if let Some(preset) = id.strip_prefix(FACTORY).and_then(|i| i.parse::<usize>().ok()).and_then(|i| factory(s).into_iter().nth(i))
+        && multi::apply_rack(s, target, preset.rack)
+    {
+        s.multi.name_rack(target, preset.name);
     }
+}
+
+pub fn current(s: &State, target: RackTarget) -> String {
+    s.multi.rack_preset_name(target)
 }
 
 fn name_of(path: &Path) -> String {
@@ -71,7 +85,11 @@ pub fn apply(s: &mut State, target: RackTarget, path: &Path) {
         return;
     }
     match load(path) {
-        Ok(rack) => multi::apply_rack(s, target, rack),
+        Ok(rack) => {
+            if multi::apply_rack(s, target, rack) {
+                s.multi.name_rack(target, name_of(path));
+            }
+        }
         Err(e) => s.error = Some(format!("{}: {e}", name_of(path))),
     }
 }
@@ -102,7 +120,10 @@ pub fn save_as(s: &mut State, confirm: impl FnOnce(String, &str) -> bool) {
         return;
     }
     match save(&folder, &name, &rack) {
-        Ok(_) => s.multi.rack_naming = None,
+        Ok(path) => {
+            s.multi.rack_naming = None;
+            s.multi.name_rack(target, name_of(&path));
+        }
         Err(e) => s.error = Some(format!("{name}: {e}")),
     }
 }

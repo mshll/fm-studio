@@ -255,3 +255,78 @@ fn switching_racks_drops_an_unsaved_name_and_typing_holds_the_delete_key() {
     assert!(s.multi.rack_naming.is_none());
     assert!(!crate::keys::typing(&s));
 }
+
+fn titles(menu: &PopupMenu) -> Vec<String> {
+    menu.entries()
+        .iter()
+        .map(|e| match e {
+            rune::PopupEntry::Item(item) => item.title().to_string(),
+            _ => "-".to_string(),
+        })
+        .collect()
+}
+
+fn factory_id(s: &State, name: &str) -> String {
+    let item = menu(s).entries().iter().find_map(|e| match e {
+        rune::PopupEntry::Item(item) if item.title() == name => Some(item.id().to_string()),
+        _ => None,
+    });
+    item.unwrap_or_else(|| panic!("{name} in the menu"))
+}
+
+#[test]
+fn audition_rack_presets_come_first_then_the_users() {
+    let mut s = studio("factory-menu");
+    save_rack(&mut s, VOICE, "Voice Over", |_, _| true);
+
+    let titles = titles(&menu(&s));
+
+    let factory = ["(Default)", "Compressor-EQ (flat)", "EQ-Compressor (flat)", "Radio Announcer Voice"];
+    assert_eq!(titles[..5], [&factory[..], &["-"]].concat());
+    assert_eq!(titles[5], "Voice Over");
+}
+
+#[test]
+fn an_audition_rack_preset_replaces_the_rack_in_one_undo_step() {
+    let mut s = studio("factory-apply");
+    five_effects(&mut s);
+
+    let radio = factory_id(&s, "Radio Announcer Voice");
+    pick(&mut s, VOICE, &radio, |_, _| panic!("nothing to confirm"));
+
+    let kinds: Vec<Kind> = rack(&s, VOICE).into_iter().map(|(v, _)| v.kind).collect();
+    assert_eq!(kinds, [Kind::Multiband, Kind::Eq, Kind::Limiter]);
+    s.multi.undo();
+    assert_eq!(rack(&s, VOICE).len(), 5);
+}
+
+#[test]
+fn the_rack_shows_its_preset_name_until_it_changes() {
+    let mut s = studio("header");
+    assert_eq!(current(&s, VOICE), "(Default)");
+    five_effects(&mut s);
+    assert_eq!(current(&s, VOICE), "(Custom)");
+
+    let radio = factory_id(&s, "Radio Announcer Voice");
+    pick(&mut s, VOICE, &radio, |_, _| panic!("nothing to confirm"));
+    assert_eq!(current(&s, VOICE), "Radio Announcer Voice");
+    assert_eq!(current(&s, MUSIC), "(Default)");
+
+    let id = s.multi.session().and_then(|x| x.rack(VOICE)).map(|r| r.slots[0].id).expect("slot");
+    s.multi.toggle_bypass(VOICE, id);
+    assert_eq!(current(&s, VOICE), "(Custom)");
+    s.multi.undo();
+    assert_eq!(current(&s, VOICE), "Radio Announcer Voice");
+}
+
+#[test]
+fn a_saved_or_applied_user_rack_shows_its_name() {
+    let mut s = studio("header-user");
+    five_effects(&mut s);
+    save_rack(&mut s, VOICE, "Voice Over", |_, _| true);
+    assert_eq!(current(&s, VOICE), "Voice Over");
+
+    let voice_over = apply_id(&s, "Voice Over");
+    pick(&mut s, MUSIC, &voice_over, |_, _| panic!("nothing to confirm"));
+    assert_eq!(current(&s, MUSIC), "Voice Over");
+}

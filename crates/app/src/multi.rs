@@ -1,5 +1,5 @@
 use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name};
-use crate::dialog::{Configure, Dialog, GROUPS, Kind, Named, Param as Field, Values};
+use crate::dialog::{CUSTOM_PRESET, Configure, DEFAULT_PRESET, Dialog, GROUPS, Kind, Named, Param as Field, Values};
 use crate::effect_presets;
 use crate::editor::{Selection, Viewport};
 use crate::keys::{Command, VerticalZoom};
@@ -154,6 +154,7 @@ pub struct Multi {
     pub rack: Option<RackTarget>,
     pub rack_drag: Option<RackDrag>,
     pub rack_naming: Option<(RackTarget, TextEdit)>,
+    named_racks: Vec<(RackTarget, String, Rack)>,
     pub point: Option<PointRef>,
     pub hover_line: Option<(usize, Hit)>,
     pub duck: Option<DuckForm>,
@@ -188,6 +189,7 @@ impl Multi {
             rack: None,
             rack_drag: None,
             rack_naming: None,
+            named_racks: Vec::new(),
             point: None,
             hover_line: None,
             duck: None,
@@ -295,6 +297,7 @@ impl Multi {
         self.rack = None;
         self.rack_drag = None;
         self.rack_naming = None;
+        self.named_racks.clear();
         self.point = None;
         self.hover_line = None;
         self.duck = None;
@@ -890,6 +893,22 @@ impl Multi {
         self.rack_edit(|s| s.replace_rack(target, rack))
     }
 
+    pub fn name_rack(&mut self, target: RackTarget, name: String) {
+        let Some(rack) = self.session().and_then(|x| x.rack(target)).cloned() else { return };
+        self.named_racks.retain(|(t, _, _)| *t != target);
+        self.named_racks.push((target, name, rack));
+    }
+
+    pub fn rack_preset_name(&self, target: RackTarget) -> String {
+        let Some(rack) = self.shown().and_then(|x| x.rack(target)) else { return CUSTOM_PRESET.to_string() };
+        let named = self.named_racks.iter().find(|(t, _, held)| *t == target && same_effects(held, rack));
+        match named {
+            Some((_, name, _)) => name.clone(),
+            None if rack.slots.is_empty() => DEFAULT_PRESET.to_string(),
+            None => CUSTOM_PRESET.to_string(),
+        }
+    }
+
     pub fn add_chain(&mut self, target: RackTarget, chain: &Chain, print: Option<Arc<NoisePrint>>) -> Vec<Kind> {
         let (live, left): (Vec<&Values>, Vec<&Values>) = chain.steps.iter().partition(|v| runs_live(v.kind, print.is_some()));
         if !live.is_empty() {
@@ -1135,13 +1154,20 @@ pub fn insert_favorite(s: &mut State, target: RackTarget, i: usize) {
     sync_player(s);
 }
 
-pub fn apply_rack(s: &mut State, target: RackTarget, mut rack: Rack) {
-    let Some(rate) = s.multi.session().map(|x| x.rate).filter(|_| editable(s)) else { return };
+pub fn apply_rack(s: &mut State, target: RackTarget, mut rack: Rack) -> bool {
+    let Some(rate) = s.multi.session().map(|x| x.rate).filter(|_| editable(s)) else { return false };
     effect_presets::drop_stale_rack_names(&mut rack, rate, s.data_dir.as_deref());
     close_rack_dialog(s);
-    if s.multi.apply_rack(target, rack) {
+    let applied = s.multi.apply_rack(target, rack);
+    if applied {
         sync_player(s);
     }
+    applied
+}
+
+fn same_effects(a: &Rack, b: &Rack) -> bool {
+    let same = |x: &Slot, y: &Slot| x.settings == y.settings && x.bypass == y.bypass && x.plugin == y.plugin && x.imported == y.imported;
+    a.slots.len() == b.slots.len() && a.slots.iter().zip(&b.slots).all(|(x, y)| same(x, y))
 }
 
 pub fn rack_edit(s: &mut State, edit: impl FnOnce(&mut Multi) -> bool) {

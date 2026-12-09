@@ -99,7 +99,7 @@ fn presets(s: &State, target: RackTarget) -> El {
                 s.sync_title(tx);
             });
         })
-        .child(el().grow(1.0).min_w(0.0).child(text("Presets").font(theme::BODY).color(theme::INK_DIM).truncate()))
+        .child(el().grow(1.0).min_w(0.0).child(text(rack_presets::current(s, target)).font(theme::BODY).color(theme::INK).truncate()))
         .child(canvas(icons::glyph(Glyph::Chevron, theme::INK_DIM)).w(icons::SIZE).h(icons::SIZE))
 }
 
