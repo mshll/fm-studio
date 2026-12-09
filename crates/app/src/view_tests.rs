@@ -478,3 +478,14 @@ fn the_multitrack_view_menu_offers_vertical_zoom_with_shortcuts_that_parse() {
     let view = items.iter().find(|(k, _, _)| k == "view").map(|(_, r, _)| r[0]);
     assert!(file < view, "{file:?} {view:?}");
 }
+
+#[test]
+fn a_disabled_loop_button_shows_no_fill_while_looping_is_on() {
+    let mut s = State::new();
+    s.looping = true;
+    let mut rt = rune::Runtime::new(s, view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("loop")).expect("loop");
+
+    assert_eq!(button.fill.a, 0.0, "{:?}", button.fill);
+}
