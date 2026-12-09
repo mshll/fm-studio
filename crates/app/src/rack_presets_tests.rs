@@ -330,3 +330,36 @@ fn a_saved_or_applied_user_rack_shows_its_name() {
     pick(&mut s, MUSIC, &voice_over, |_, _| panic!("nothing to confirm"));
     assert_eq!(current(&s, MUSIC), "Voice Over");
 }
+
+#[test]
+fn undoing_back_to_an_earlier_applied_preset_shows_its_name_again() {
+    let mut s = studio("header-undo");
+    let radio = factory_id(&s, "Radio Announcer Voice");
+    let flat = factory_id(&s, "Compressor-EQ (flat)");
+    pick(&mut s, VOICE, &radio, |_, _| panic!("nothing to confirm"));
+    pick(&mut s, VOICE, &flat, |_, _| panic!("nothing to confirm"));
+    assert_eq!(current(&s, VOICE), "Compressor-EQ (flat)");
+
+    s.multi.undo();
+
+    assert_eq!(current(&s, VOICE), "Radio Announcer Voice");
+}
+
+#[test]
+fn a_deleted_or_replaced_user_preset_no_longer_names_other_racks() {
+    let mut s = studio("header-stale");
+    five_effects(&mut s);
+    save_rack(&mut s, VOICE, "Voice Over", |_, _| true);
+    let voice_over = apply_id(&s, "Voice Over");
+    pick(&mut s, MUSIC, &voice_over, |_, _| panic!("nothing to confirm"));
+    let radio = factory_id(&s, "Radio Announcer Voice");
+    pick(&mut s, VOICE, &radio, |_, _| panic!("nothing to confirm"));
+
+    save_rack(&mut s, VOICE, "Voice Over", |_, _| true);
+    assert_eq!(current(&s, VOICE), "Voice Over");
+    assert_eq!(current(&s, MUSIC), "(Custom)");
+
+    let path = s.data_dir.as_deref().map(|d| presets::path(&folder(d), "Voice Over", EXTENSION)).expect("data");
+    delete(&mut s, &path, |_, _| true);
+    assert_eq!(current(&s, VOICE), "Radio Announcer Voice");
+}

@@ -895,13 +895,16 @@ impl Multi {
 
     pub fn name_rack(&mut self, target: RackTarget, name: String) {
         let Some(rack) = self.session().and_then(|x| x.rack(target)).cloned() else { return };
-        self.named_racks.retain(|(t, _, _)| *t != target);
         self.named_racks.push((target, name, rack));
+    }
+
+    pub fn forget_rack_name(&mut self, name: &str) {
+        self.named_racks.retain(|(_, held, _)| held != name);
     }
 
     pub fn rack_preset_name(&self, target: RackTarget) -> String {
         let Some(rack) = self.shown().and_then(|x| x.rack(target)) else { return CUSTOM_PRESET.to_string() };
-        let named = self.named_racks.iter().find(|(t, _, held)| *t == target && same_effects(held, rack));
+        let named = self.named_racks.iter().rev().find(|(t, _, held)| *t == target && same_effects(held, rack));
         match named {
             Some((_, name, _)) => name.clone(),
             None if rack.slots.is_empty() => DEFAULT_PRESET.to_string(),
