@@ -19,6 +19,7 @@ const PROGRAM: ParamID = 2;
 const DEFAULT_AMOUNT: f64 = 0.25;
 const PROGRAMS: [(&str, f64); 3] = [("Default", DEFAULT_AMOUNT), ("Smooth", 0.1), ("Open", 0.75)];
 const PROGRAM_LIST: ProgramListID = 1;
+const PROGRAM_UNIT: UnitID = 1;
 const PROGRAM_STEPS: i32 = 4;
 const MIN_VIEW: (i32, i32) = (200, 150);
 
@@ -99,13 +100,14 @@ enum Kind {
     Windowed,
     Sidechain,
     Settling,
+    Units,
 }
 
 const fn class(tag: u32) -> TUID {
     uid(0x464D5374, 0x7564696F, 0x54657374, tag)
 }
 
-const COMPONENTS: [(TUID, Kind); 11] = [
+const COMPONENTS: [(TUID, Kind); 12] = [
     (class(0x46696C74), Kind::Filter),
     (class(0x4C696665), Kind::Lifecycle),
     (class(0x46697832), Kind::FixedStereo),
@@ -117,13 +119,14 @@ const COMPONENTS: [(TUID, Kind); 11] = [
     (class(0x57696E64), Kind::Windowed),
     (class(0x53696465), Kind::Sidechain),
     (class(0x5374746C), Kind::Settling),
+    (class(0x556E6974), Kind::Units),
 ];
 const SIDECHAIN: SpeakerArrangement = SpeakerArr::kMono;
 const AUX: SpeakerArrangement = SpeakerArr::kStereo;
 
 impl Kind {
     fn flexible(self) -> bool {
-        matches!(self, Kind::Filter | Kind::Lifecycle | Kind::Timed | Kind::Double | Kind::Windowed | Kind::Sidechain | Kind::Settling)
+        matches!(self, Kind::Filter | Kind::Lifecycle | Kind::Timed | Kind::Double | Kind::Windowed | Kind::Sidechain | Kind::Settling | Kind::Units)
     }
 
     fn layout(self) -> (Option<SpeakerArrangement>, SpeakerArrangement) {
@@ -283,7 +286,12 @@ impl IPluginBaseTrait for Filter {
 
 impl IComponentTrait for Filter {
     unsafe fn getControllerClassId(&self, class_id: *mut TUID) -> tresult {
-        unsafe { *class_id = if self.kind == Kind::Windowed { Controller::WINDOWED } else { Controller::CID } };
+        let controller = match self.kind {
+            Kind::Windowed => Controller::WINDOWED,
+            Kind::Units => Controller::UNITS,
+            _ => Controller::CID,
+        };
+        unsafe { *class_id = controller };
         kResultOk
     }
 
@@ -463,6 +471,7 @@ struct Controller {
     bypass: Cell<f64>,
     program: Cell<f64>,
     windowed: bool,
+    program_unit: UnitID,
 }
 
 impl Class for Controller {
@@ -472,6 +481,7 @@ impl Class for Controller {
 impl Controller {
     const CID: TUID = class(0x4374726C);
     const WINDOWED: TUID = class(0x5643746C);
+    const UNITS: TUID = class(0x55437472);
 }
 
 impl Drop for Controller {
@@ -535,7 +545,7 @@ impl IEditControllerTrait for Controller {
         copy_wstring("", &mut info.units);
         info.stepCount = steps;
         info.defaultNormalizedValue = default;
-        info.unitId = kRootUnitId;
+        info.unitId = if id == PROGRAM { self.program_unit } else { kRootUnitId };
         info.flags = flags as int32;
         kResultOk
     }
@@ -613,18 +623,20 @@ impl IConnectionPointTrait for Controller {
 
 impl IUnitInfoTrait for Controller {
     unsafe fn getUnitCount(&self) -> i32 {
-        1
+        if self.program_unit == kRootUnitId { 1 } else { 2 }
     }
 
     unsafe fn getUnitInfo(&self, unit_index: i32, info: *mut UnitInfo) -> tresult {
-        if unit_index != 0 {
-            return kInvalidArgument;
-        }
+        let (id, parent, name) = match unit_index {
+            0 => (kRootUnitId, kNoParentUnitId, "Root"),
+            1 if self.program_unit != kRootUnitId => (self.program_unit, kRootUnitId, "Sound"),
+            _ => return kInvalidArgument,
+        };
         let info = unsafe { &mut *info };
-        info.id = kRootUnitId;
-        info.parentUnitId = kNoParentUnitId;
-        copy_wstring("Root", &mut info.name);
-        info.programListId = PROGRAM_LIST;
+        info.id = id;
+        info.parentUnitId = parent;
+        copy_wstring(name, &mut info.name);
+        info.programListId = if id == self.program_unit { PROGRAM_LIST } else { kNoProgramListId };
         kResultOk
     }
 
@@ -782,7 +794,7 @@ fn class_info(index: i32) -> Option<Listed> {
         let sub = if *kind == Kind::Filter { "Fx" } else { "Test" };
         return Some(Listed { cid: *cid, category: "Audio Module Class", sub });
     }
-    let controller = [Controller::CID, Controller::WINDOWED].get(index - COMPONENTS.len())?;
+    let controller = [Controller::CID, Controller::WINDOWED, Controller::UNITS].get(index - COMPONENTS.len())?;
     Some(Listed { cid: *controller, category: "Component Controller Class", sub: "" })
 }
 
@@ -797,7 +809,7 @@ impl IPluginFactoryTrait for Factory {
     }
 
     unsafe fn countClasses(&self) -> i32 {
-        COMPONENTS.len() as i32 + 2
+        COMPONENTS.len() as i32 + 3
     }
 
     unsafe fn getClassInfo(&self, index: i32, info: *mut PClassInfo) -> tresult {
@@ -814,13 +826,13 @@ impl IPluginFactoryTrait for Factory {
         let cid = unsafe { *cid.cast::<TUID>() };
         let instance = if let Some((_, kind)) = COMPONENTS.iter().find(|(c, _)| *c == cid) {
             ComWrapper::new(Filter::new(*kind)).to_com_ptr::<FUnknown>()
-        } else if cid == Controller::CID || cid == Controller::WINDOWED {
-            let windowed = cid == Controller::WINDOWED;
+        } else if [Controller::CID, Controller::WINDOWED, Controller::UNITS].contains(&cid) {
             let controller = Controller {
                 amount: Cell::new(DEFAULT_AMOUNT),
                 bypass: Cell::new(0.0),
                 program: Cell::new(0.0),
-                windowed,
+                windowed: cid == Controller::WINDOWED,
+                program_unit: if cid == Controller::UNITS { PROGRAM_UNIT } else { kRootUnitId },
             };
             ComWrapper::new(controller).to_com_ptr::<FUnknown>()
         } else {
