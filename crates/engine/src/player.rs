@@ -725,12 +725,13 @@ impl Player {
         let rebuild = self.reloaded || !old.is_some_and(|old| rack::same_structure(old, &session));
         let same = !rebuild
             && old.is_some_and(|old| same_clips(old, &session) && old.rack_latencies() == session.rack_latencies());
-        let refill = !same && self.is_playing();
+        let playing = self.is_playing();
+        let refill = !same && playing;
         let generation = self.generation + u64::from(refill);
         let slots = session.slot_states(&self.states, &mut self.version);
         let (rate, channels) = (self.rate, self.channels);
         let empty = || Racks::new(&Session::empty(rate, channels), channels.min(2), channels, 0, &mut |_| None);
-        let racks = (rebuild && !self.is_playing()).then(empty);
+        let racks = (rebuild && !playing).then(empty);
         let params = Params { slots: slots.clone(), racks, ..Params::of(&session, generation) };
         if self.params.push(Box::new(params)).is_err() {
             log::warn!("player: the parameter ring is full");
