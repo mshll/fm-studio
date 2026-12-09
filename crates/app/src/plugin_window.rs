@@ -1,4 +1,5 @@
 use crate::app::State;
+use crate::dialog::CUSTOM_PRESET;
 use crate::icons::{self, Glyph};
 use crate::multi;
 use crate::plugins::{self, Status};
@@ -53,6 +54,7 @@ struct Window {
     resizable: bool,
     naming: Option<TextEdit>,
     preset: Option<(String, Option<PathBuf>)>,
+    sound: Option<Vec<u8>>,
     factory: Vec<String>,
 }
 
@@ -109,6 +111,7 @@ pub fn open(s: &mut State, slot: u64, title: String, report: bool) {
         resizable: false,
         naming: None,
         preset: None,
+        sound: None,
         factory: Vec::new(),
     });
 }
@@ -418,8 +421,20 @@ pub fn menu(s: &mut State, slot: u64) -> Option<PopupMenu> {
 }
 
 fn shown(s: &mut State, slot: u64, preset: Option<(String, Option<PathBuf>)>) {
+    let sound = preset.as_ref().and(control(s, slot)).and_then(|c| c.state().ok()).map(|state| state.component);
     if let Some(w) = s.plugin_windows.get_mut(slot) {
-        w.preset = preset;
+        (w.preset, w.sound) = (preset, sound);
+    }
+}
+
+pub fn follow_sound(s: &mut State) {
+    let Some(session) = s.multi.session().cloned() else { return };
+    for w in &mut s.plugin_windows.open {
+        let Some(sound) = &w.sound else { continue };
+        let committed = session.slots().find(|(_, x)| x.id == w.slot).and_then(|(_, x)| x.plugin.as_ref()).map(|p| &p.state.component);
+        if committed.is_some_and(|c| c != sound) {
+            (w.preset, w.sound) = (Some((CUSTOM_PRESET.to_string(), None)), None);
+        }
     }
 }
 

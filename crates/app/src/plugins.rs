@@ -614,6 +614,7 @@ pub fn commit_edits(s: &mut State, edited: impl Fn(&PluginControl) -> bool) -> b
     }
     let Some(next) = read_live(s, edited) else { return false };
     s.multi.commit(next);
+    plugin_window::follow_sound(s);
     show(s);
     true
 }
@@ -635,6 +636,7 @@ pub fn flush(s: &mut State) {
     take_edits(s);
     if let Some(next) = read_live(s, |_| true) {
         s.multi.amend(next);
+        plugin_window::follow_sound(s);
         show(s);
     }
 }
