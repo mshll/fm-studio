@@ -72,9 +72,9 @@ fn the_four_groups_show_their_controls_in_audition_order() {
     let rows: Vec<_> = elements.iter().filter_map(|e| e.key.as_deref()?.strip_prefix("row-")).collect();
     let toggles: Vec<_> = elements.iter().filter_map(|e| e.key.as_deref()).filter(|k| k.starts_with("dp-detect-") || k.starts_with("dp-flag-")).collect();
 
-    assert_eq!(groups, ["Level Detector", "Gain Processor", "General", "Frequency Range"]);
-    assert_eq!(rows, ["5", "0", "1", "6", "2", "3", "4", "13", "7", "8"]);
-    assert_eq!(toggles, ["dp-detect-0", "dp-detect-1", "dp-flag-9", "dp-flag-12"]);
+    assert_eq!(groups, ["General", "Level Detector", "Gain Processor", "Frequency Range"]);
+    assert_eq!(rows, ["13", "4", "5", "0", "1", "6", "2", "3", "7", "8"]);
+    assert_eq!(toggles, ["dp-flag-12", "dp-detect-0", "dp-detect-1", "dp-flag-9"]);
     assert!(rt.find("dp-spline").is_some());
     assert_eq!((0..4).filter(|k| rt.find(&format!("dp-point-{k}")).is_some()).count(), 3);
 }

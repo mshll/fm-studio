@@ -19,7 +19,7 @@ const TOP_DB: f32 = 15.0;
 const BOTTOM_DB: f32 = -30.0;
 const MID_DB: f32 = (TOP_DB + BOTTOM_DB) / 2.0;
 const GRID_DB: usize = 5;
-const LABEL_DB: i32 = 15;
+const LABEL_DB: i32 = 5;
 const DB_LABEL_W: f32 = 28.0;
 const FREQ_LABEL_H: f32 = 16.0;
 const CURVE_POINTS: usize = 200;
@@ -66,8 +66,12 @@ fn axes(w: f32) -> Axes {
     Axes { w, h: GRAPH_H, nyquist: TOP_HZ, range_db: TOP_DB - BOTTOM_DB }
 }
 
+pub fn content_w(window_w: f32) -> f32 {
+    effect_window::fit(WIDTH, window_w).max(MIN_GRAPH_W + DB_LABEL_W + 2.0 * theme::SPACE_XL)
+}
+
 fn graph_w(window_w: f32) -> f32 {
-    (effect_window::fit(WIDTH, window_w) - 2.0 * theme::SPACE_XL - DB_LABEL_W).clamp(MIN_GRAPH_W, GRAPH_W)
+    (content_w(window_w) - 2.0 * theme::SPACE_XL - DB_LABEL_W).clamp(MIN_GRAPH_W, GRAPH_W)
 }
 
 fn y_of(axes: &Axes, db: f32) -> f32 {
@@ -94,12 +98,16 @@ fn curve(m: &Mastering, rate: u32, axes: &Axes) -> Vec<[f32; 2]> {
 
 pub fn body(s: &State, d: &Dialog) -> El {
     let m = d.values().mastering();
-    let strip = row()
-        .gap(STRIP_GAP)
-        .items_start()
-        .child(titled("Equalizer").child(table(d)))
-        .child(column(d, &LEFT, LEFT_W))
-        .child(column(d, &RIGHT, RIGHT_W));
+    let inner = content_w(s.window_w) - 2.0 * theme::SPACE_XL;
+    let equalizer = titled("Equalizer").child(table(d));
+    let strip = match inner >= INNER_W {
+        true => row().gap(STRIP_GAP).items_start().child(equalizer).child(column(d, &LEFT, LEFT_W)).child(column(d, &RIGHT, RIGHT_W)),
+        false => {
+            let w = ((inner - STRIP_GAP) / 2.0).floor();
+            let sections = row().gap(STRIP_GAP).items_start().child(column(d, &LEFT, w)).child(column(d, &RIGHT, w));
+            col().gap(SECTION_GAP).child(equalizer).child(sections)
+        }
+    };
     col().gap(SECTION_GAP).child(graph(&m, rate(s, d), d, graph_w(s.window_w))).child(strip)
 }
 
@@ -141,7 +149,8 @@ fn graph(m: &Mastering, rate: u32, d: &Dialog, w: f32) -> El {
     }
     let mut db_labels = el().w(DB_LABEL_W).h(axes.h);
     for db in dbs.iter().filter(|db| *db % LABEL_DB == 0) {
-        db_labels = db_labels.child(label_at(6.0, y_of(&axes, *db as f32) - 6.5, DB_LABEL_W - 6.0, format_number(*db as f32, 0)));
+        let label = if *db == TOP_DB as i32 { "dB".to_string() } else { format_number(*db as f32, 0) };
+        db_labels = db_labels.child(label_at(6.0, y_of(&axes, *db as f32) - 6.5, DB_LABEL_W - 6.0, label));
     }
     row().child(col().child(area).child(freqs)).child(db_labels)
 }
@@ -231,8 +240,6 @@ fn graph_wheel(s: &mut State, e: &WheelEvent, axes: Axes, (ox, oy): (f32, f32)) 
 }
 
 fn table(d: &Dialog) -> El {
-    let head = |label: &'static str| el().w(FIELD_W).child(text(label).font(theme::LABEL).color(theme::INK_DIM));
-    let header = row().child(el().w(ENABLE_W)).child(head("Frequency")).child(head("Gain")).child(head("Q"));
     let field = |i: usize| {
         let cell = row().w(FIELD_W).gap(4.0).items_center();
         match d.params.get(i) {
@@ -240,7 +247,7 @@ fn table(d: &Dialog) -> El {
             None => cell,
         }
     };
-    BANDS.iter().enumerate().fold(col().gap(4.0).child(header), |c, (b, (name, _, _))| {
+    BANDS.iter().enumerate().fold(col().gap(4.0), |c, (b, (name, _, _))| {
         let enable = el().w(ENABLE_W).child(checkbox(&format!("mastering-band-{b}"), name, d.bands_on[b], move |s| toggle(s, b)));
         c.child(row().h(ROW_H).items_center().child(enable).child(field(freq(b))).child(field(gain(b))).child(field(q(b))))
     })
@@ -269,10 +276,8 @@ fn cell(d: &Dialog, title: &'static str, i: usize, w: f32) -> El {
         .child(el().grow(1.0).min_w(0.0).child(text(title).font(theme::LABEL).color(theme::INK).truncate()))
         .child(value_control(field, i, p, d.typing == Some(i)))
         .child(text(p.unit).font(theme::NUM).color(theme::INK_DIM));
-    let mode = d.choice.as_ref().filter(|_| i == EXCITER).map(|c| {
-        row().mt(theme::SPACE_S).gap(theme::SPACE_M).items_center().child(text(c.label).font(theme::LABEL).color(theme::INK_DIM)).child(segmented(c.options, c.index))
-    });
-    group.child(head).child(slider(a, i, p)).children(mode)
+    let mode = d.choice.as_ref().filter(|_| i == EXCITER).map(|c| row().my(theme::SPACE_S).child(segmented(c.options, c.index).label(c.label)));
+    group.child(head).children(mode).child(slider(a, i, p))
 }
 
 #[cfg(test)]

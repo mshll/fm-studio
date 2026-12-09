@@ -399,6 +399,15 @@ fn batch_footer(s: &State) -> El {
 }
 
 pub fn checkbox(key: &str, label: &str, on: bool, toggle: impl Fn(&mut State) + 'static) -> El {
+    check_row(key, label, on, toggle, text(label.to_string()).font(theme::LABEL).color(theme::INK)).items_center()
+}
+
+pub fn wrapped_checkbox(key: &str, label: &str, on: bool, w: f32, toggle: impl Fn(&mut State) + 'static) -> El {
+    let label_w = w - theme::CHECK - theme::SPACE_M;
+    check_row(key, label, on, toggle, text(label.to_string()).font(theme::LABEL).color(theme::INK).wrap().w(label_w)).w(w).items_start()
+}
+
+fn check_row(key: &str, label: &str, on: bool, toggle: impl Fn(&mut State) + 'static, caption: El) -> El {
     let check = el().w(theme::CHECK).h(theme::CHECK).radius(theme::RADIUS_SM);
     let check = if on {
         check.fill(theme::INK).child(canvas(Shape::new().stroke_svg("M3 6.2 L5.2 8.4 L9 3.8", 1.5, LineCap::Round, theme::GROUND)).w(theme::CHECK).h(theme::CHECK))
@@ -412,9 +421,8 @@ pub fn checkbox(key: &str, label: &str, on: bool, toggle: impl Fn(&mut State) + 
         .checked(on)
         .focusable(true)
         .gap(theme::SPACE_M)
-        .items_center()
         .child(check)
-        .child(text(label.to_string()).font(theme::LABEL).color(theme::INK))
+        .child(caption)
         .on_press(toggle)
 }
 
