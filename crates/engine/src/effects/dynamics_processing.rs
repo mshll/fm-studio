@@ -16,6 +16,7 @@ const SPLIT_MS: f32 = 1.5;
 const LOWEST_CUT_HZ: f32 = 20.0;
 const FLOOR_DB: f32 = -200.0;
 const RMS_MS: f32 = 0.22883;
+const RMS_RATE: u32 = 48_000;
 const RMS_CALIBRATION_DB: f32 = 1.28657;
 const LEVEL_ATTACK_SCALE: f32 = 4.8751;
 const LEVEL_RELEASE_SCALE: f32 = 4.1273;
@@ -284,7 +285,7 @@ impl DynamicsProcessing {
         self.curve = Curve::new(p.curve_points(), p.spline);
         self.input = db_to_gain(p.input_gain_db);
         self.output = self.input * self.input * db_to_gain(p.output_gain_db + p.makeup_db);
-        self.smoothing = coefficient(RMS_MS, rate);
+        self.smoothing = coefficient(RMS_MS, RMS_RATE);
         self.level_attack = coefficient(p.gain_attack_ms / LEVEL_ATTACK_SCALE, rate);
         self.level_release = coefficient(p.gain_release_ms / LEVEL_RELEASE_SCALE, rate);
         self.gain_attack = coefficient(p.detector_attack_ms / GAIN_ATTACK_SCALE, rate);
