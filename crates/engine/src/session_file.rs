@@ -139,7 +139,7 @@ struct PointJson {
 }
 
 #[derive(Serialize, Deserialize)]
-struct SlotJson {
+pub(crate) struct SlotJson {
     id: u64,
     effect: EffectSettings,
     bypass: bool,
@@ -273,7 +273,7 @@ fn finite_settings(settings: &EffectSettings) -> EffectSettings {
     EffectSettings { values: settings.values.iter().enumerate().map(value).collect(), ..settings.clone() }
 }
 
-fn rack_json(rack: &Rack) -> Vec<SlotJson> {
+pub(crate) fn rack_json(rack: &Rack) -> Vec<SlotJson> {
     rack.slots
         .iter()
         .map(|s| SlotJson {
@@ -299,7 +299,7 @@ fn envelope(points: Vec<PointJson>, track: &str) -> Result<Envelope, SessionErro
     Ok(Envelope { points: points.into_iter().map(|p| Point { pos: p.pos, value: p.value }).collect() })
 }
 
-fn rack(slots: Vec<SlotJson>, owner: &str) -> Result<Rack, SessionError> {
+pub(crate) fn rack(slots: Vec<SlotJson>, owner: &str) -> Result<Rack, SessionError> {
     let slots = slots
         .into_iter()
         .map(|s| {

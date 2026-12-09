@@ -647,6 +647,12 @@ impl Session {
         self.insert(target, index, Slot { id: 0, settings, bypass: false, print: None, plugin: None, imported: Some(Arc::new(effect)) })
     }
 
+    pub fn replace_rack(&mut self, target: RackTarget, rack: Rack) -> bool {
+        let Some(old) = self.rack_mut(target) else { return false };
+        old.slots.clear();
+        rack.slots.into_iter().all(|slot| self.insert(target, usize::MAX, slot).is_some())
+    }
+
     fn insert(&mut self, target: RackTarget, index: usize, slot: Slot) -> Option<u64> {
         let last = self.racks().flat_map(|r| r.slots.iter().map(|s| s.id)).fold(self.last_slot_id, u64::max);
         let id = last.checked_add(1).filter(|&id| id <= MAX_ID)?;

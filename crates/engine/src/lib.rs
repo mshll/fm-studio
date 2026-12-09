@@ -17,6 +17,7 @@ mod peaks;
 mod player;
 mod plugin;
 mod rack;
+mod rack_preset;
 mod record;
 mod resample;
 mod session;
@@ -58,6 +59,7 @@ pub use plugin::{
     default_plugin_dirs, find_bundles, precheck, scan_bundle,
 };
 pub use rack::{ImportedEffect, PluginSlot, Rack, RackEffect, RackTarget, Slot, build};
+pub use rack_preset::{read_rack_preset, write_rack_preset};
 pub use record::{Input, InputInfo, Push, RecordError, Recorder, input_devices};
 pub use resample::{Resampler, resample};
 pub use session::{Bus, BusSend, Clip, Fade, Height, Marker, PanLaw, Route, Session, Track};
