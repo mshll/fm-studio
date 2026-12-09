@@ -15,6 +15,7 @@ const FAVORITES_W: f32 = 520.0;
 const NAME_W: f32 = 280.0;
 const LABEL_W: f32 = 128.0;
 const VALUE_GAP: f32 = 12.0;
+const RULE_GAP: f32 = 12.0;
 const LIST_MAX_H: f32 = 120.0;
 const ROW_H: f32 = 26.0;
 const LOCKED_OPACITY: f32 = 0.5;
@@ -67,11 +68,12 @@ fn group() -> El {
 pub fn footer() -> El {
     row()
         .mx(-theme::SPACE_XL)
+        .mt(RULE_GAP - theme::SPACE_XL)
         .px(theme::SPACE_XL)
-        .pt(theme::SPACE_XL)
+        .pt(RULE_GAP)
         .gap(theme::SPACE_M)
         .items_center()
-        .border_sides([1.0, 0.0, 0.0, 0.0], theme::HAIRLINE)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme::OUTLINE)
 }
 
 fn segmented(key: &str, options: &[&str], index: usize, on: fn(&mut State, usize)) -> El {
