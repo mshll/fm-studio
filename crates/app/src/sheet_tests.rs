@@ -511,6 +511,36 @@ fn the_favorites_sheet_edits_its_own_steps_with_the_batch_step_editor() {
 }
 
 #[test]
+fn with_no_file_every_step_with_settings_is_added_edited_and_saved_as_a_favorite() {
+    let kinds: Vec<Kind> = crate::dialog::GROUPS
+        .iter()
+        .flat_map(|(_, kinds)| kinds.iter().copied())
+        .filter(|k| is_batch_step(*k) && k.has_settings() && *k != Kind::NoiseReduction)
+        .collect();
+    let mut s = State::new();
+    crate::favorites::open_new(&mut s, Vec::new());
+    let mut rt = runtime(s);
+
+    for kind in &kinds {
+        add_step(&mut rt.state, *kind);
+        rt.frame(1.0);
+        press(&mut rt, "dialog-ok");
+        assert!(rt.state.dialog.is_none(), "adding {kind:?}");
+    }
+    for (i, kind) in kinds.iter().enumerate() {
+        edit_step(&mut rt.state, i);
+        rt.frame(1.0);
+        press(&mut rt, "dialog-ok");
+        assert!(rt.state.dialog.is_none(), "editing {kind:?}");
+    }
+    press(&mut rt, "favorite-save");
+
+    let saved: Vec<Kind> = rt.state.settings.favorites.iter().flat_map(|f| f.chain.steps.iter().map(|v| v.kind)).collect();
+    assert_eq!(saved, kinds);
+    assert_eq!(rt.state.sheets.open, None);
+}
+
+#[test]
 fn cancel_shows_the_batch_is_stopping_at_once() {
     let mut s = State::new();
     open_batch(&mut s);
