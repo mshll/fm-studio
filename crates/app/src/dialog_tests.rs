@@ -449,7 +449,7 @@ fn lost_in_the_dialog(kind: Kind, rate: u32) -> Vec<String> {
     for preset in fm_studio_engine::factory_presets(kind, rate) {
         let mut d = Dialog::new(kind);
         d.load(&preset.settings);
-        d.hold_preset(Named::Factory(preset.name.clone()));
+        d.hold_preset(Named::ReadOnly(preset.name.clone()));
         assert_eq!(d.preset_name(), preset.name);
         let shown = d.values();
         assert_eq!((shown.choice, shown.bands_on), (preset.settings.choice, preset.settings.bands_on), "{}", preset.name);
@@ -465,7 +465,7 @@ fn lost_in_the_dialog(kind: Kind, rate: u32) -> Vec<String> {
 
 #[test]
 fn every_factory_preset_loads_into_its_dialog_by_name_and_only_a_zero_attack_is_lost() {
-    for rate in [44_100, 48_000] {
+    for rate in [44_100, 48_000, 96_000] {
         let lost: Vec<String> = Kind::ALL.into_iter().flat_map(|kind| lost_in_the_dialog(kind, rate)).collect();
         let zero_attack = ["Vocal Attacker", "Voice Leveler", "Voice Thickener"]
             .map(|name| format!("Single-band Compressor {name} at {rate} Hz: Attack #2 0 shows as 0.1"));

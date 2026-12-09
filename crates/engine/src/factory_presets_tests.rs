@@ -1,6 +1,6 @@
 use super::*;
 
-const RATES: [u32; 2] = [44_100, 48_000];
+const RATES: [u32; 3] = [44_100, 48_000, 96_000];
 const COUNTS: [(EffectKind, usize); 12] = [
     (EffectKind::Reverb, 14),
     (EffectKind::Limiter, 9),

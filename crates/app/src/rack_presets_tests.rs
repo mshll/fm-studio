@@ -55,7 +55,7 @@ fn five_effects(s: &mut State) {
         tuned(Kind::Limiter, &[(0, -9.0)]),
     ];
     for (i, values) in chain.into_iter().enumerate() {
-        s.multi.place_effect(VOICE, i, values, None, i == 1);
+        s.multi.place_effect(VOICE, i, values, None, i == 1, None);
     }
 }
 
