@@ -1546,6 +1546,31 @@ fn a_seek_less_than_3_s_into_a_dereverb_session_plays_on_as_if_played_from_its_s
     assert_eq!(played, continued_bits(&dereverbed(0), at));
 }
 
+#[test]
+fn un_bypassing_a_dereverb_after_a_seek_plays_on_as_if_played_from_3_s_earlier() {
+    let at = 5 * 48_000;
+    let blocks = 3 * 48_000 / STEP;
+    let powered = dereverbed(0);
+    let mut bypassed = powered.clone();
+    bypassed.tracks[0].rack.slots[0].bypass = true;
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(bypassed));
+    player.play(at);
+    pulled(&mut pull);
+
+    player.set_session(Arc::new(powered));
+    let played: Vec<Vec<f32>> = (1..blocks).map(|_| pulled(&mut pull)).collect();
+
+    let warm = continued(&dereverbed(at - PREROLL), PREROLL, blocks);
+    let after_fade = |blocks: &[Vec<f32>]| blocks[2..].concat();
+    let (played, warm) = (after_fade(&played), after_fade(&warm[1..]));
+    let power = |v: &[f32]| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>();
+    let error: Vec<f32> = played.iter().zip(&warm).map(|(p, w)| p - w).collect();
+    println!("un-bypass after a seek: error {:.1} dB below the warm output over 3 s", 10.0 * (power(&warm) / power(&error)).log10());
+    assert_eq!(bits(&played), bits(&warm));
+    assert_eq!((player.generation, player.underruns()), (1, 0));
+}
+
 fn two_dereverbed(offset: u64) -> Session {
     let frames = 8 * 48_000;
     let mut session = dereverbed(offset);

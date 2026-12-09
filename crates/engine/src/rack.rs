@@ -267,7 +267,7 @@ fn latency(slot: &Slot, rate: u32) -> u64 {
 
 fn preroll(slot: &Slot, rate: u32) -> u64 {
     match slot.settings.kind {
-        EffectKind::DeReverb if !slot.bypass => dereverb_preroll(rate),
+        EffectKind::DeReverb => dereverb_preroll(rate),
         _ => 0,
     }
 }
