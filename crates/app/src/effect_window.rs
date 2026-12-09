@@ -10,6 +10,7 @@ use rune::{El, Tx, canvas, col, el, row, text};
 const WIDTH: f32 = 560.0;
 const PREFIX: &str = "effect-";
 const LIGHT: f32 = 6.0;
+const EDGE: f32 = 16.0;
 
 pub fn view(s: &State, d: &Dialog) -> El {
     let (width, body) = match d.kind {
@@ -28,17 +29,32 @@ pub fn view(s: &State, d: &Dialog) -> El {
         .key("effect-dialog")
         .role("dialog")
         .label(d.kind.name())
-        .w(width)
+        .w(fit(width, s.window_w))
+        .shrink()
+        .min_h(0.0)
         .radius(theme::PANEL_RADIUS)
         .fill(theme::PANEL)
         .border(1.0, theme::OUTLINE)
         .modal(false, |s: &mut State| s.close_dialog())
         .child(header(s, d).px(theme::SPACE_XL).pt(theme::SPACE_XL).pb(theme::SPACE_L))
         .child(separator())
-        .child(col().w_full().px(theme::SPACE_XL).py(theme::SPACE_L).child(body))
+        .child(col().key("effect-body").w_full().shrink().min_h(0.0).scroll_xy().child(col().w(width).px(theme::SPACE_XL).py(theme::SPACE_L).child(body)))
         .child(separator())
         .child(footer(s, d).px(theme::SPACE_XL).pt(theme::SPACE_L).pb(theme::SPACE_XL));
-    el().key("effect-scrim").absolute(0.0, 0.0).w_full().h_full().fill(theme::SCRIM).center().child(panel)
+    col()
+        .key("effect-scrim")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .padding(EDGE)
+        .fill(theme::SCRIM)
+        .items_center()
+        .justify_center()
+        .child(panel)
+}
+
+pub(crate) fn fit(width: f32, window_w: f32) -> f32 {
+    if window_w > 0.0 { width.min(window_w - 2.0 * EDGE) } else { width }
 }
 
 fn separator() -> El {
