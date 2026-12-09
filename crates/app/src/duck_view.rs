@@ -3,10 +3,11 @@ use crate::dialog::Param;
 use crate::dialog_view;
 use crate::param_control::{self, Access};
 use crate::multi::{self, DuckForm};
+use crate::sheet_view::{footer, labeled};
 use crate::theme;
 use crate::view::shortcut_tip;
 use fm_studio_engine::Session;
-use rune::{El, Key, KeyEvent, PopupMenu, TextEdit, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, PopupMenu, TextEdit, Tx, col, el, text};
 
 const WIDTH: f32 = 560.0;
 const LABEL_W: f32 = 128.0;
@@ -77,28 +78,11 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
             });
         })
         .child(text(voice).font(theme::LABEL).color(theme::INK));
-    let mut panel = col()
-        .key("duck-form")
-        .role("dialog")
-        .label("Auto-Duck")
-        .w(WIDTH)
-        .padding(theme::SPACE_XL)
-        .gap(16.0)
-        .radius(theme::PANEL_RADIUS)
-        .fill(theme::PANEL)
-        .border(1.0, theme::OUTLINE)
-        .modal(false, |s: &mut State| s.multi.duck = None)
-        .key_layer(keys)
-        .child(text(format!("Auto-Duck {music}")).font(theme::TITLE).color(theme::INK))
-        .child(
-            row()
-                .items_center()
-                .child(text("Duck under").font(theme::LABEL).color(theme::INK_DIM).w(LABEL_W))
-                .child(picker),
-        );
-    for (i, p) in form.fields.iter().enumerate() {
-        panel = panel.child(param_control::control(DUCK, i, p, form.typing == Some(i)));
-    }
+    let rows = form
+        .fields
+        .iter()
+        .enumerate()
+        .fold(col().gap(theme::SPACE_S).child(labeled("Duck under", picker)), |c, (i, p)| c.child(param_control::control(DUCK, i, p, form.typing == Some(i))));
     let run = if form.running {
         el().h(theme::CONTROL_H).px(theme::DIALOG_BUTTON_PX).items_center().child(text("Ducking…").font(theme::LABEL).color(theme::INK_DIM))
     } else {
@@ -110,17 +94,30 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
             "enter",
         )
     };
-    let footer = row()
-        .gap(8.0)
-        .items_center()
+    let footer = footer()
         .child(el().grow(1.0))
         .child(shortcut_tip(dialog_view::button("duck-cancel", "Cancel", |s, _| s.multi.duck = None), "escape"))
         .child(run);
+    let panel = col()
+        .key("duck-form")
+        .role("dialog")
+        .label("Auto-Duck")
+        .w(WIDTH)
+        .padding(theme::SPACE_XL)
+        .gap(theme::SPACE_XL)
+        .radius(theme::PANEL_RADIUS)
+        .fill(theme::PANEL)
+        .border(1.0, theme::OUTLINE)
+        .modal(false, |s: &mut State| s.multi.duck = None)
+        .key_layer(keys)
+        .child(text(format!("Auto-Duck {music}")).font(theme::TITLE).color(theme::INK))
+        .child(rows)
+        .child(footer);
     el().key("duck-scrim")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .fill(theme::SCRIM)
         .center()
-        .child(panel.child(footer))
+        .child(panel)
 }

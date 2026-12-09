@@ -5,7 +5,7 @@ use crate::param_control::{self, Access};
 use crate::editor::timecode;
 use crate::sheet::{self, Field, FORMATS, Open, Output};
 use crate::{favorites, plugins, theme};
-use rune::{El, PopupItem, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{El, LineCap, PopupItem, PopupMenu, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el, row, text, text_input};
 
 const EXPORT_W: f32 = 580.0;
 const BATCH_W: f32 = 600.0;
@@ -14,6 +14,7 @@ const PLUGIN_NAME_W: f32 = 160.0;
 const FAVORITES_W: f32 = 520.0;
 const NAME_W: f32 = 280.0;
 const LABEL_W: f32 = 128.0;
+const VALUE_GAP: f32 = 12.0;
 const LIST_MAX_H: f32 = 120.0;
 const ROW_H: f32 = 26.0;
 const LOCKED_OPACITY: f32 = 0.5;
@@ -42,7 +43,7 @@ pub fn view(s: &State) -> Option<El> {
                     .min_h(0.0)
                     .scroll(ScrollSpec::default())
                     .padding(theme::SPACE_XL)
-                    .gap(14.0)
+                    .gap(theme::SPACE_XL)
                     .radius(theme::PANEL_RADIUS)
                     .fill(theme::PANEL)
                     .border(1.0, theme::OUTLINE)
@@ -55,8 +56,22 @@ fn title(label: &str) -> El {
     text(label.to_string()).font(theme::TITLE).color(theme::INK)
 }
 
-fn labeled(label: &str, child: El) -> El {
-    row().min_h(ROW_H).items_center().child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DIM).w(LABEL_W)).child(child)
+pub fn labeled(label: &str, child: El) -> El {
+    row().min_h(ROW_H).gap(VALUE_GAP).items_center().child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DIM).w(LABEL_W)).child(child)
+}
+
+fn group() -> El {
+    col().gap(theme::SPACE_S)
+}
+
+pub fn footer() -> El {
+    row()
+        .mx(-theme::SPACE_XL)
+        .px(theme::SPACE_XL)
+        .pt(theme::SPACE_XL)
+        .gap(theme::SPACE_M)
+        .items_center()
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme::HAIRLINE)
 }
 
 fn segmented(key: &str, options: &[&str], index: usize, on: fn(&mut State, usize)) -> El {
@@ -81,19 +96,29 @@ fn segmented(key: &str, options: &[&str], index: usize, on: fn(&mut State, usize
     )
 }
 
-fn small_button(key: String, label: &str, a11y: &str, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    el().key(key)
-        .role("button")
-        .label(a11y)
-        .h(theme::SMALL_CONTROL_H)
-        .px(8.0)
-        .items_center()
-        .radius(theme::RADIUS)
+fn small_button(key: String, a11y: &str) -> El {
+    el().key(key).role("button").label(a11y).h(theme::SMALL_CONTROL_H).px(theme::SPACE_M).items_center().radius(theme::RADIUS_SM)
+}
+
+fn action_button(key: String, label: &str, a11y: &str, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    small_button(key, a11y)
+        .fill(theme::CONTROL)
         .focusable(true)
         .hover_fill(theme::CONTROL_HOVER)
         .press_fill(theme::CONTROL_PRESS)
         .on_press_tx(on)
         .child(text(label.to_string()).font(theme::LABEL).color(theme::INK))
+}
+
+fn glyph_button(key: String, label: &str, a11y: &str, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    small_button(key, a11y)
+        .min_w(theme::SMALL_CONTROL_H)
+        .justify_center()
+        .focusable(true)
+        .hover_fill(theme::CONTROL_HOVER)
+        .press_fill(theme::CONTROL_PRESS)
+        .on_press_tx(on)
+        .child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DIM))
 }
 
 fn disabled_button(key: &str, label: &str) -> El {
@@ -141,9 +166,7 @@ fn param(f: Field, p: &crate::dialog::Param, typing: Option<usize>) -> El {
 }
 
 fn output(o: &Output, typing: Option<usize>) -> El {
-    let mut c = col()
-        .gap(10.0)
-        .child(labeled("Format", segmented("format", &FORMATS, o.format, |s, i| s.sheets.output_mut().format = i)));
+    let mut c = group().child(labeled("Format", segmented("format", &FORMATS, o.format, |s, i| s.sheets.output_mut().format = i)));
     c = match o.option() {
         Some((label, options, index)) => {
             c.child(labeled(label, segmented("format-option", &options, index, |s, i| s.sheets.output_mut().set_option(i))))
@@ -161,7 +184,7 @@ fn output(o: &Output, typing: Option<usize>) -> El {
 }
 
 fn export(s: &State) -> El {
-    let mut panel = col().key("export-sheet").label("Export").w(EXPORT_W).child(title("Export"));
+    let mut heading = group().child(title("Export"));
     let rate = match s.mode {
         Mode::Waveform => s.doc.as_ref().map(|d| d.rate()),
         Mode::Multitrack => s.multi.session().map(|x| x.rate),
@@ -174,20 +197,18 @@ fn export(s: &State) -> El {
         (None, Mode::Waveform) => None,
     };
     if let Some(scope) = scope {
-        panel = panel.child(text(scope).font(theme::NUM).color(theme::INK_DIM));
+        heading = heading.child(text(scope).font(theme::NUM).color(theme::INK_DIM));
     }
-    let footer = row()
-        .gap(8.0)
-        .items_center()
+    let footer = footer()
         .child(el().grow(1.0))
         .child(dialog_view::button("export-cancel", "Cancel", |s, _| sheet::cancel(s)))
         .child(dialog_view::primary_button("export-confirm", "Export…", sheet::choose_export));
-    panel.child(output(&s.sheets.export, s.sheets.typing)).child(footer)
+    col().key("export-sheet").label("Export").w(EXPORT_W).child(heading).child(output(&s.sheets.export, s.sheets.typing)).child(footer)
 }
 
 fn section(label: &str, actions: impl IntoIterator<Item = El>) -> El {
     actions.into_iter().fold(
-        row().w_full().gap(4.0).items_center().child(text(label.to_string()).font(theme::LABEL).color(theme::INK)).child(el().grow(1.0)),
+        row().w_full().min_h(theme::SMALL_CONTROL_H).gap(theme::SPACE_S).items_center().child(text(label.to_string()).font(theme::LABEL).color(theme::INK)).child(el().grow(1.0)),
         El::child,
     )
 }
@@ -201,7 +222,7 @@ fn list(key: &str, rows: Vec<El>, empty: &str) -> El {
 }
 
 fn list_row(key: String) -> El {
-    row().key(key).w_full().h(ROW_H).px(10.0).gap(4.0).items_center()
+    row().key(key).w_full().h(ROW_H).px(10.0).gap(theme::SPACE_S).items_center()
 }
 
 fn locked(e: El, running: bool) -> El {
@@ -231,19 +252,19 @@ fn steps_editor(s: &State, key: &str, steps: &[Values], running: bool, actions: 
                 return r;
             }
             if v.kind.has_settings() {
-                r = r.child(small_button(format!("{key}-step-edit-{i}"), "Edit", "Edit", move |s, _| sheet::edit_step(s, i)));
+                r = r.child(glyph_button(format!("{key}-step-edit-{i}"), "Edit", "Edit", move |s, _| sheet::edit_step(s, i)));
             }
             if i > 0 {
-                r = r.child(small_button(format!("{key}-step-up-{i}"), "↑", "Move up", move |s, _| {
+                r = r.child(glyph_button(format!("{key}-step-up-{i}"), "↑", "Move up", move |s, _| {
                     sheet::move_step(s.sheets.steps_mut(), i, true);
                 }));
             }
             if i + 1 < count {
-                r = r.child(small_button(format!("{key}-step-down-{i}"), "↓", "Move down", move |s, _| {
+                r = r.child(glyph_button(format!("{key}-step-down-{i}"), "↓", "Move down", move |s, _| {
                     sheet::move_step(s.sheets.steps_mut(), i, false);
                 }));
             }
-            r.child(small_button(format!("{key}-step-remove-{i}"), "×", "Remove", move |s, _| {
+            r.child(glyph_button(format!("{key}-step-remove-{i}"), "×", "Remove", move |s, _| {
                 let steps = s.sheets.steps_mut();
                 if i < steps.len() {
                     steps.remove(i);
@@ -254,7 +275,7 @@ fn steps_editor(s: &State, key: &str, steps: &[Values], running: bool, actions: 
     let has_print = s.noise_print.is_some();
     let add_key = format!("{key}-add-effect");
     let anchor = add_key.clone();
-    let add_effect = small_button(add_key, "Add effect ▾", "Add effect", move |_, tx| {
+    let add_effect = action_button(add_key, "Add effect ▾", "Add effect", move |_, tx| {
         tx.popup_menu(effect_menu(has_print), anchor.clone(), |s: &mut State, picked, _| {
             if let Some(kind) = picked.and_then(Kind::from_id) {
                 sheet::add_step(s, kind);
@@ -262,7 +283,7 @@ fn steps_editor(s: &State, key: &str, steps: &[Values], running: bool, actions: 
         });
     });
     let actions = actions.into_iter().chain([add_effect]).map(|a| locked(a, running));
-    col().gap(6.0).child(section("Effects", actions)).child(list(&format!("{key}-steps"), rows, "No effects"))
+    col().gap(theme::SPACE_M).child(section("Effects", actions)).child(list(&format!("{key}-steps"), rows, "No effects"))
 }
 
 fn batch(s: &State) -> El {
@@ -278,7 +299,7 @@ fn batch(s: &State) -> El {
             if running {
                 return r;
             }
-            r.child(small_button(format!("batch-file-remove-{i}"), "×", "Remove", move |s, _| {
+            r.child(glyph_button(format!("batch-file-remove-{i}"), "×", "Remove", move |s, _| {
                 if i < s.sheets.batch.inputs.len() {
                     s.sheets.batch.inputs.remove(i);
                 }
@@ -287,7 +308,7 @@ fn batch(s: &State) -> El {
         .collect();
     let mut actions = Vec::new();
     if !b.steps.is_empty() {
-        actions.push(small_button("batch-save-favorite".into(), "Save as Favorite…", "Save as Favorite", |s, _| {
+        actions.push(action_button("batch-save-favorite".into(), "Save as Favorite…", "Save as Favorite", |s, _| {
             let steps = s.sheets.batch.steps.clone();
             favorites::open_new(s, steps);
         }));
@@ -298,11 +319,11 @@ fn batch(s: &State) -> El {
     });
     let folder = row()
         .grow(1.0)
-        .gap(8.0)
+        .gap(theme::SPACE_M)
         .items_center()
         .child(folder)
         .child(locked(
-            small_button("batch-folder".into(), "Choose…", "Choose output folder", |_, tx| sheet::choose_folder(tx)),
+            action_button("batch-folder".into(), "Choose…", "Choose output folder", |_, tx| sheet::choose_folder(tx)),
             running,
         ));
     let mut panel = col()
@@ -312,26 +333,26 @@ fn batch(s: &State) -> El {
         .child(title("Batch Process"))
         .child(
             col()
-                .gap(6.0)
+                .gap(theme::SPACE_M)
                 .child(section(
                     "Files",
                     [
-                        small_button("batch-add-files".into(), "Add files…", "Add files", |_, tx| sheet::add_files(tx)),
-                        small_button("batch-add-folder".into(), "Add folder…", "Add folder", |_, tx| sheet::add_folder(tx)),
+                        action_button("batch-add-files".into(), "Add files…", "Add files", |_, tx| sheet::add_files(tx)),
+                        action_button("batch-add-folder".into(), "Add folder…", "Add folder", |_, tx| sheet::add_folder(tx)),
                     ]
                     .map(|b| locked(b, running)),
                 ))
                 .child(list("batch-files", files, "No files yet")),
         )
         .child(steps)
-        .child(locked(output(&b.output, s.sheets.typing), running))
-        .child(labeled("Folder", folder))
-        .child(locked(
-            checkbox("batch-overwrite", "Overwrite existing files, originals included", b.overwrite, |s| {
-                s.sheets.batch.overwrite = !s.sheets.batch.overwrite;
-            }),
-            running,
-        ));
+        .child(
+            group().child(locked(output(&b.output, s.sheets.typing), running)).child(labeled("Folder", folder)).child(row().min_h(ROW_H).items_center().child(locked(
+                checkbox("batch-overwrite", "Overwrite existing files, originals included", b.overwrite, |s| {
+                    s.sheets.batch.overwrite = !s.sheets.batch.overwrite;
+                }),
+                running,
+            ))),
+        );
     if let Some(e) = &b.error {
         panel = panel.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).wrap());
     }
@@ -346,14 +367,14 @@ fn batch(s: &State) -> El {
 
 fn batch_footer(s: &State) -> El {
     let b = &s.sheets.batch;
-    let footer = row().gap(8.0).items_center();
+    let footer = footer();
     if let Some(run) = &b.run {
         let line = run.at.map(sheet::progress_line).unwrap_or_default();
         let bar = el()
             .w(160.0)
             .h(4.0)
             .radius(2.0)
-            .fill(theme::CONTROL)
+            .fill(theme::LANE)
             .child(el().w(160.0 * run.percent as f32 / 100.0).h(4.0).radius(2.0).fill(theme::WAVE));
         let cancel = if run.stopping() {
             disabled_button("batch-cancel", "Stopping…")
@@ -371,7 +392,12 @@ fn batch_footer(s: &State) -> El {
 }
 
 pub fn checkbox(key: &str, label: &str, on: bool, toggle: impl Fn(&mut State) + 'static) -> El {
-    let check = el().w(theme::CHECK).h(theme::CHECK).radius(3.0).border(1.0, theme::INK_DIM).fill(if on { theme::WAVE } else { theme::LANE });
+    let check = el().w(theme::CHECK).h(theme::CHECK).radius(theme::RADIUS_SM);
+    let check = if on {
+        check.fill(theme::INK).child(canvas(Shape::new().stroke_svg("M3 6.2 L5.2 8.4 L9 3.8", 1.5, LineCap::Round, theme::GROUND)).w(theme::CHECK).h(theme::CHECK))
+    } else {
+        check.fill(theme::LANE).border(1.0, theme::INK_DIM)
+    };
     row()
         .key(key.to_string())
         .role("checkbox")
@@ -403,7 +429,7 @@ fn favorites_sheet(s: &State) -> El {
         })
         .collect::<Vec<_>>();
     let mut panel = col().key("favorites-sheet").label("Favorites").w(FAVORITES_W).child(
-        row().w_full().items_center().child(title("Favorites")).child(el().grow(1.0)).child(small_button(
+        row().w_full().items_center().child(title("Favorites")).child(el().grow(1.0)).child(action_button(
             "favorite-new".into(),
             "New",
             "New favorite",
@@ -424,7 +450,7 @@ fn favorites_sheet(s: &State) -> El {
     if let Some(e) = &d.error {
         panel = panel.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).wrap());
     }
-    let mut footer = row().gap(8.0).items_center();
+    let mut footer = footer();
     if d.editing.is_some() {
         footer = footer.child(dialog_view::button("favorite-delete", "Delete", |s, _| favorites::delete(s)));
     }
@@ -444,14 +470,12 @@ fn fact(label: &str, value: String) -> El {
 fn preferences(s: &State) -> El {
     let report = s.latency_report();
     let extra = &s.sheets.extra;
-    let mut latency = col()
-        .gap(6.0)
-        .child(text("Recording latency").font(theme::LABEL).color(theme::INK))
+    let mut latency = group()
         .child(fact("Output", sheet::latency(report.output_ms)))
         .child(fact("Input", sheet::latency(report.input_ms)))
         .child(labeled(
             extra.label,
-            row().gap(8.0).items_center().child(dialog_view::field(SHEET, index(Field::Extra), extra, 72.0)).child(text(extra.unit).font(theme::NUM).color(theme::INK_DIM)),
+            row().gap(theme::SPACE_M).items_center().child(dialog_view::field(SHEET, index(Field::Extra), extra, 72.0)).child(text(extra.unit).font(theme::NUM).color(theme::INK_DIM)),
         ))
         .child(fact("Total", format!("{:.1} ms", sheet::total_ms(&report, extra.current()))));
     if let Some(ms) = report.last_take_ms {
@@ -463,9 +487,7 @@ fn preferences(s: &State) -> El {
         let index = hosts.iter().position(|h| *h == s.sheets.host).unwrap_or(0);
         labeled("Audio system", segmented("audio-host", &names, index, |s, i| s.sheets.host = s.sheets.hosts[i]))
     });
-    let footer = row()
-        .gap(8.0)
-        .items_center()
+    let footer = footer()
         .child(text(sheet::version()).font(theme::NUM).color(theme::INK_DIM))
         .child(el().grow(1.0))
         .child(dialog_view::button("preferences-cancel", "Cancel", |s, _| sheet::cancel(s)))
@@ -476,7 +498,7 @@ fn preferences(s: &State) -> El {
         .w(PREFERENCES_W)
         .child(title("Preferences"))
         .children(host)
-        .child(latency)
+        .child(col().gap(theme::SPACE_M).child(section("Recording latency", Vec::new())).child(latency))
         .child(plugin_folders(s))
         .children(plugin_failures(s))
         .child(footer)
@@ -491,27 +513,20 @@ fn plugin_folders(s: &State) -> El {
         .map(|(i, folder)| {
             list_row(format!("plugin-folder-{i}"))
                 .child(text(folder.display().to_string()).font(theme::NUM).color(theme::INK).truncate().grow(1.0))
-                .child(small_button(format!("plugin-folder-remove-{i}"), "×", "Remove", move |s, _| s.sheets.remove_plugin_folder(i)))
+                .child(glyph_button(format!("plugin-folder-remove-{i}"), "×", "Remove", move |s, _| s.sheets.remove_plugin_folder(i)))
         })
         .collect();
     let scan = if s.plugins.scanning() {
-        el().key("plugin-scan")
-            .role("button")
-            .label("Scanning")
-            .disabled(true)
-            .h(theme::SMALL_CONTROL_H)
-            .px(8.0)
-            .items_center()
-            .child(text("Scanning…").font(theme::LABEL).color(theme::INK_DISABLED))
+        small_button("plugin-scan".into(), "Scanning").disabled(true).fill(theme::CONTROL).child(text("Scanning…").font(theme::LABEL).color(theme::INK_DISABLED))
     } else {
-        small_button("plugin-scan".into(), "Scan again", "Scan again", |s, _| plugins::scan(s, true))
+        action_button("plugin-scan".into(), "Scan again", "Scan again", |s, _| plugins::scan(s, true))
     };
     let actions = [
-        small_button("plugin-folder-add".into(), "Add folder…", "Add folder", |_, tx| sheet::add_plugin_folder(tx)),
-        small_button("plugin-folder-defaults".into(), "Restore defaults", "Restore defaults", |s, _| s.sheets.default_plugin_folders()),
+        action_button("plugin-folder-add".into(), "Add folder…", "Add folder", |_, tx| sheet::add_plugin_folder(tx)),
+        action_button("plugin-folder-defaults".into(), "Restore defaults", "Restore defaults", |s, _| s.sheets.default_plugin_folders()),
         scan,
     ];
-    col().gap(6.0).child(section("Plugin folders", actions)).child(list("plugin-folders", rows, "No folders"))
+    col().gap(theme::SPACE_M).child(section("Plugin folders", actions)).child(list("plugin-folders", rows, "No folders"))
 }
 
 fn plugin_failures(s: &State) -> Option<El> {
@@ -519,16 +534,16 @@ fn plugin_failures(s: &State) -> Option<El> {
     if failures.is_empty() {
         return None;
     }
-    let rows = failures.into_iter().enumerate().fold(col().gap(4.0), |c, (i, (name, why))| {
+    let rows = failures.into_iter().enumerate().fold(group(), |c, (i, (name, why))| {
         c.child(
             row()
                 .key(format!("plugin-failed-{i}"))
                 .w_full()
-                .gap(12.0)
+                .gap(VALUE_GAP)
                 .items_start()
                 .child(text(name).font(theme::LABEL).color(theme::INK).truncate().w(PLUGIN_NAME_W))
                 .child(text(why).font(theme::NUM).color(theme::INK_DIM).wrap().grow(1.0)),
         )
     });
-    Some(col().key("plugin-failures").gap(6.0).child(text("Could not be used").font(theme::LABEL).color(theme::INK)).child(rows))
+    Some(col().key("plugin-failures").gap(theme::SPACE_S).child(section("Could not be used", Vec::new())).child(rows))
 }
