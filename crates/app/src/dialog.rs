@@ -203,7 +203,7 @@ pub struct Dialog {
 const MAX_HZ: f32 = 96_000.0;
 
 pub const DEFAULT_PRESET: &str = "(Default)";
-const CUSTOM_PRESET: &str = "(Custom)";
+pub const CUSTOM_PRESET: &str = "(Custom)";
 
 impl Dialog {
     pub fn new(kind: Kind) -> Dialog {
