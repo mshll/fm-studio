@@ -229,6 +229,7 @@ impl Mixer {
         tracks: usize,
         pull: &mut impl FnMut(usize, &mut [f32]) -> bool,
         routing: &Routing,
+        preroll: usize,
     ) {
         self.racks.reset();
         let block = self.layer.len();
@@ -242,7 +243,7 @@ impl Mixer {
             }
         }
         let mut sum = std::mem::take(&mut self.sum);
-        let mut owed = (self.racks.bus_latency + self.racks.master.latency()) as usize * self.channels;
+        let mut owed = (preroll + (self.racks.bus_latency + self.racks.master.latency()) as usize) * self.channels;
         while owed > 0 {
             let n = owed.min(block);
             self.sum_tracks(tracks, pull, routing, &mut sum[..n]);
@@ -322,15 +323,17 @@ impl Renderer {
     pub fn new(session: &Session, start: u64, channels: usize) -> Result<Renderer, ExportError> {
         let channels = channels.max(1);
         let racks = offline_racks(session, channels)?;
+        let preroll = session.preroll_frames().min(start);
         let mut renderer = Renderer {
             session: session.clone(),
             routing: routing(session),
-            positions: vec![start; session.tracks.len()],
+            positions: vec![start - preroll; session.tracks.len()],
             mixer: Mixer::new(racks, channels, channels, RENDER_BLOCK),
             channels,
         };
         let Renderer { session, routing, positions, mixer, .. } = &mut renderer;
-        mixer.warm_up(session.tracks.len(), &mut puller(session, positions, channels), routing);
+        let preroll = usize::try_from(preroll).unwrap_or(usize::MAX);
+        mixer.warm_up(session.tracks.len(), &mut puller(session, positions, channels), routing, preroll);
         Ok(renderer)
     }
 

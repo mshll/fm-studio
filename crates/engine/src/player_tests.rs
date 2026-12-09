@@ -410,13 +410,14 @@ fn streamer(channels: usize) -> (Streamer, rtrb::Consumer<Box<Feed>>) {
     (Streamer { jobs, feeds, used_params, used_feeds, shared, channels }, feeds_rx)
 }
 
-fn primed_frames(streamer: &mut Streamer, feeds: &mut rtrb::Consumer<Box<Feed>>) -> usize {
+fn primed_frames(streamer: &mut Streamer, feeds: &mut rtrb::Consumer<Box<Feed>>, session: Session, from: u64, preroll: u64) -> usize {
     let job = Job {
         generation: 1,
-        session: Arc::new(session()),
-        from: 0,
+        session: Arc::new(session),
+        from,
         bounds: Bounds::WHOLE,
         latency: 0,
+        preroll,
         plugins: Vec::new(),
         slots: Vec::new(),
     };
@@ -430,7 +431,7 @@ fn primed_frames(streamer: &mut Streamer, feeds: &mut rtrb::Consumer<Box<Feed>>)
 fn a_new_feed_holds_at_least_8192_frames_per_track() {
     let (mut streamer, mut feeds) = streamer(CHANNELS);
 
-    assert_eq!(primed_frames(&mut streamer, &mut feeds), 8_192);
+    assert_eq!(primed_frames(&mut streamer, &mut feeds, session(), 0, 0), 8_192);
 }
 
 #[test]
@@ -438,7 +439,7 @@ fn a_device_asking_for_more_than_8192_frames_gets_them_primed() {
     let (mut streamer, mut feeds) = streamer(CHANNELS);
     streamer.shared.demand.store(20_000, Ordering::Relaxed);
 
-    assert!(primed_frames(&mut streamer, &mut feeds) >= 20_000);
+    assert!(primed_frames(&mut streamer, &mut feeds, session(), 0, 0) >= 20_000);
 }
 
 #[test]
@@ -622,6 +623,7 @@ fn a_feed_is_primed_with_the_rack_warm_up_on_top() {
         from: 0,
         bounds: Bounds::WHOLE,
         latency: 3_000,
+        preroll: 0,
         plugins: Vec::new(),
         slots: Vec::new(),
     };
@@ -1366,6 +1368,7 @@ fn a_feed_from_the_streamer_arrives_with_its_racks_warmed_up() {
         from: 1_234,
         bounds: Bounds::WHOLE,
         latency: session.warm_up_frames(),
+        preroll: 0,
         plugins: Vec::new(),
         slots: session.slot_states(&[], &mut 0),
     };
@@ -1394,6 +1397,7 @@ fn a_feed_is_primed_for_the_latency_its_racks_report_even_when_the_job_declares_
         from: 0,
         bounds: Bounds::WHOLE,
         latency: 0,
+        preroll: 0,
         plugins: Vec::new(),
         slots: session.slot_states(&[], &mut 0),
     };
@@ -1441,4 +1445,73 @@ fn a_plugin_removed_while_stopped_is_released_once_the_callback_takes_the_update
         std::thread::yield_now();
         player.take_plugin_events();
     }
+}
+
+const PREROLL: u64 = 3 * 48_000;
+
+fn dereverbed(offset: u64) -> Session {
+    let frames = 8 * 48_000;
+    let mut clip = Clip::whole(source(vec![noise(7, frames), noise(11, frames)]), 0);
+    (clip.offset, clip.len) = (offset, clip.len - offset);
+    let mut track = Track::new("a");
+    track.clips.push(clip);
+    let mut session = Session { tracks: vec![track], ..Session::empty(48_000, 2) };
+    let mut dereverb = crate::EffectSettings::of(crate::EffectKind::DeReverb);
+    (dereverb.values, dereverb.choice) = (vec![15.41, 0.0, 0.0], 1);
+    session.insert_slot(crate::RackTarget::Track(0), 0, dereverb, None).expect("slot");
+    session
+}
+
+fn continued(session: &Session, skip: u64, blocks: usize) -> Vec<Vec<f32>> {
+    let mut renderer = crate::Renderer::new(session, 0, CHANNELS).expect("renders");
+    renderer.render(&mut vec![0.0; skip as usize * CHANNELS]);
+    let mut block = || {
+        let mut out = vec![0.0; STEP * CHANNELS];
+        renderer.render(&mut out);
+        out
+    };
+    (0..blocks).map(|_| block()).collect()
+}
+
+#[test]
+fn a_seek_into_a_dereverb_session_plays_on_as_if_played_from_3_s_earlier() {
+    let at = 5 * 48_000;
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(dereverbed(0)));
+
+    player.play(at);
+
+    for (i, want) in continued(&dereverbed(at - PREROLL), PREROLL, 4).iter().enumerate() {
+        assert_eq!(bits(&pulled(&mut pull)), bits(want), "block {i}");
+    }
+    assert_eq!(player.underruns(), 0);
+}
+
+#[test]
+fn a_rack_change_while_playing_a_dereverb_session_refills_as_if_played_from_3_s_earlier() {
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(dereverbed(0)));
+    player.play(4 * 48_000);
+    pulled(&mut pull);
+
+    player.set_session(Arc::new(limited(&dereverbed(0), false)));
+    let at = player.position();
+
+    for (i, want) in continued(&limited(&dereverbed(at - PREROLL), false), PREROLL, 4).iter().enumerate() {
+        assert_eq!(bits(&pulled(&mut pull)), bits(want), "block {i}");
+    }
+    assert_eq!(player.generation, 2);
+    assert_eq!(player.underruns(), 0);
+}
+
+#[test]
+fn a_dereverb_pre_roll_primes_rings_of_the_same_size() {
+    let session = dereverbed(0);
+    let (mut streamer, mut feeds) = streamer(CHANNELS);
+
+    let plain = primed_frames(&mut streamer, &mut feeds, session.clone(), 5 * 48_000, 0);
+    let rolled = primed_frames(&mut streamer, &mut feeds, session.clone(), 5 * 48_000, session.preroll_frames());
+
+    assert_eq!(session.preroll_frames(), PREROLL);
+    assert_eq!(rolled, plain);
 }

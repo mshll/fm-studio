@@ -66,6 +66,7 @@ const STILL_SECONDS: f32 = 0.05;
 const SETTLED_RATIO: f32 = 20.0;
 const ROOM_MARGIN: f32 = 4.0;
 const GLIDE_SECONDS: f32 = 0.03;
+const PREROLL_SECONDS: u64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeReverbFocus {
@@ -135,6 +136,10 @@ impl Default for DeReverb {
 
 pub(crate) fn dereverb_latency(rate: u32) -> u64 {
     frame_size(rate) as u64
+}
+
+pub(crate) fn dereverb_preroll(rate: u32) -> u64 {
+    PREROLL_SECONDS * u64::from(rate)
 }
 
 fn frame_size(rate: u32) -> usize {

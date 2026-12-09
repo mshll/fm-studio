@@ -184,6 +184,7 @@ struct Job {
     from: u64,
     bounds: Bounds,
     latency: u64,
+    preroll: u64,
     plugins: Vec<(u64, Box<dyn RackEffect>)>,
     slots: Vec<SlotState>,
 }
@@ -530,7 +531,8 @@ impl Streamer {
     }
 
     fn start(&mut self, job: Job, buf: &mut [f32]) -> Source {
-        let Job { generation, session, from, bounds, latency, mut plugins, slots } = job;
+        let Job { generation, session, from, bounds, latency, preroll, mut plugins, slots } = job;
+        let preroll = preroll.min(from);
         let (channels, used) = (self.channels, self.channels.min(2));
         let mut claim = |slot: &Slot| {
             let at = plugins.iter().position(|(id, _)| *id == slot.id)?;
@@ -549,13 +551,23 @@ impl Streamer {
         for _ in 0..prime {
             source.render_block(buf, channels);
         }
-        let mut owed = vec![0; consumers.len()];
+        let tracks = consumers.len();
+        let mut owed = vec![0; tracks];
+        let mut lead = vec![preroll; tracks];
+        let pan = source.session.channels >= 2;
+        let mut pull = |i: usize, layer: &mut [f32]| {
+            let ahead = layer.len().min(usize::try_from(lead[i]).unwrap_or(usize::MAX).saturating_mul(channels));
+            let (head, tail) = layer.split_at_mut(ahead);
+            layer_within(&source.session.tracks[i], from - lead[i], head, channels, Bounds::WHOLE, pan);
+            lead[i] -= (ahead / channels) as u64;
+            tail.is_empty() || pop(&mut consumers[i], &mut owed[i], tail)
+        };
         let mut mixer = Mixer::new(racks, channels, used, MAX_BLOCK);
         // WARNING: SeqCst pairs this wait with `Callback::fill`; warming shared plugins during an old render skips them.
         while self.shared.rendering.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
-        mixer.warm_up(consumers.len(), &mut |i, layer| pop(&mut consumers[i], &mut owed[i], layer), &routing);
+        mixer.warm_up(tracks, &mut pull, &routing, usize::try_from(preroll).unwrap_or(usize::MAX));
         let feed = Box::new(Feed { generation, rings: consumers, owed, bounds, racks: Some(mixer.racks) });
         if self.feeds.push(feed).is_ok() {
             self.shared.primed.store(generation, Ordering::Release);
@@ -890,6 +902,7 @@ impl Player {
             from,
             bounds,
             latency: session.warm_up_frames(),
+            preroll: session.preroll_frames(),
             plugins: self.plugins.iter().map(|p| (p.slot, p.shared.claim())).collect(),
             slots: self.states.clone(),
         };

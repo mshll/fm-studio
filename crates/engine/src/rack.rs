@@ -1,6 +1,6 @@
 use crate::effects::{
-    Live, MAX_LOOKAHEAD_MS, NOISE_LATENCY, compressor_latency, dereverb_latency, dynamics_latency, dynamics_processing_latency, lookahead_frames, mastering_latency,
-    multiband_latency,
+    Live, MAX_LOOKAHEAD_MS, MAX_PREROLL_SECONDS, NOISE_LATENCY, compressor_latency, dereverb_latency, dereverb_preroll, dynamics_latency, dynamics_processing_latency,
+    lookahead_frames, mastering_latency, multiband_latency,
 };
 use crate::session_file::MAX_ID;
 use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, PluginInfo, PluginProcessor, PluginState, Session};
@@ -260,9 +260,20 @@ fn latency(slot: &Slot, rate: u32) -> u64 {
     }
 }
 
+fn preroll(slot: &Slot, rate: u32) -> u64 {
+    match slot.settings.kind {
+        EffectKind::DeReverb => dereverb_preroll(rate),
+        _ => 0,
+    }
+}
+
 impl Rack {
     fn latency(&self, rate: u32) -> u64 {
         self.slots.iter().map(|s| latency(s, rate)).sum()
+    }
+
+    fn preroll(&self, rate: u32) -> u64 {
+        self.slots.iter().map(|s| preroll(s, rate)).sum()
     }
 
     fn same_structure(&self, other: &Rack, rate: u32) -> bool {
@@ -587,6 +598,12 @@ impl Session {
         let track = self.tracks.iter().map(|t| t.rack.latency(self.rate)).max().unwrap_or(0);
         let bus = self.buses.iter().map(|b| b.rack.latency(self.rate)).max().unwrap_or(0);
         track + bus + self.master_rack.latency(self.rate)
+    }
+
+    pub(crate) fn preroll_frames(&self) -> u64 {
+        let track = self.tracks.iter().map(|t| t.rack.preroll(self.rate)).max().unwrap_or(0);
+        let bus = self.buses.iter().map(|b| b.rack.preroll(self.rate)).max().unwrap_or(0);
+        (track + bus + self.master_rack.preroll(self.rate)).min(MAX_PREROLL_SECONDS * u64::from(self.rate))
     }
 
     pub(crate) fn rack_latencies(&self) -> Vec<u64> {
