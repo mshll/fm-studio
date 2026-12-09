@@ -59,7 +59,7 @@ fn per_block_us(rate: u32, input: &[Vec<f32>]) -> f64 {
 }
 
 fn main() {
-    for rate in [48_000, 96_000] {
+    for rate in [44_100, 48_000, 96_000] {
         let frames = SECONDS * rate as usize;
         let loud: Vec<Vec<f32>> = (0..2).map(|c| channel(c + 1, frames, 0.5)).collect();
         let silent: Vec<Vec<f32>> = loud.iter().map(|c| c.iter().take(rate as usize / 2).copied().chain(std::iter::repeat(0.0)).take(frames).collect()).collect();
