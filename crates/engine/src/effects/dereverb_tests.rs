@@ -1,5 +1,5 @@
 use super::*;
-use crate::EffectKind;
+use crate::{AudioData, EffectKind, Peaks, Session, Span, apply, render_all};
 use std::f64::consts::{PI, TAU as TAU64};
 
 const RATE: u32 = 48_000;
@@ -654,7 +654,7 @@ fn seek_points(syllables: &[Syllable], from: usize, rt60: f32) -> Vec<usize> {
         .collect()
 }
 
-fn seeks(rt60: f32, dbfs: f64) -> Vec<(Seek, Seek)> {
+fn seeks<R: FnMut(Range<usize>) -> Vec<Vec<f32>>>(rt60: f32, dbfs: f64, runner: impl FnOnce(Vec<Vec<f32>>) -> R) -> Vec<(Seek, Seek)> {
     let (_, once) = speech();
     let first = reverberant(rt60);
     let len = first.len();
@@ -673,26 +673,24 @@ fn seeks(rt60: f32, dbfs: f64) -> Vec<(Seek, Seek)> {
         let (noise_out, wet_out) = (shadow(&out[..2]), shadow(&out[2..]));
         Seek { tone_db: change(&noise_out[from..], &noise[at..], window), cut_db: -change(&wet_out[from..], &wet[at..], window) }
     };
-    let (whole, _) = processed(dereverb(DAD, DeReverbFocus::Low), &inputs, BLOCK);
-    let preroll = dereverb_preroll(RATE) as usize;
+    let mut run = runner(inputs);
+    let whole = run(0..wet.len());
     seek_points(&syllables, len + RATE as usize, rt60)
         .into_iter()
         .map(|at| {
             let (a, b) = tails(&syllables, wet.len()).into_iter().find(|(a, b)| *b > (*a).max(at) + ANALYSIS).expect("a gap after the seek");
             let window = (a.max(at) - at, b - at);
-            let from = at.saturating_sub(preroll);
-            let fed: Vec<Vec<f32>> = inputs.iter().map(|v| v[from..(at + SEEK_FEED).min(v.len())].to_vec()).collect();
-            let (out, _) = processed(dereverb(DAD, DeReverbFocus::Low), &fed, BLOCK);
-            (measured(&whole, at, at, window), measured(&out, at - from, at, window))
+            let out = run(at..(at + SEEK_FEED).min(wet.len()));
+            (measured(&whole, at, at, window), measured(&out, 0, at, window))
         })
         .collect()
 }
 
-#[test]
-fn room_tone_and_reverb_cut_after_a_seek_with_its_pre_roll_match_unseeked_playback_in_the_first_gap() {
+fn seek_mismatches<R: FnMut(Range<usize>) -> Vec<Vec<f32>>>(runner: impl Fn(Vec<Vec<f32>>) -> R) -> Vec<String> {
+    let mut mismatches = Vec::new();
     for rt60 in [0.6, 1.0] {
         for dbfs in ROOM_DBFS {
-            let seeks = seeks(rt60, dbfs);
+            let seeks = seeks(rt60, dbfs, &runner);
             let count = seeks.len() as f64;
             let tone: Vec<f64> = seeks.iter().map(|(whole, seeked)| seeked.tone_db - whole.tone_db).collect();
             let deficit: Vec<f64> = seeks.iter().map(|(whole, seeked)| (whole.cut_db - seeked.cut_db).max(0.0)).collect();
@@ -704,10 +702,68 @@ fn room_tone_and_reverb_cut_after_a_seek_with_its_pre_roll_match_unseeked_playba
                 "RT60 {rt60} s, room tone {dbfs} dBFS, {count} seeks: room tone mean |change| {mean_tone:.2} dB, worst loss {worst_loss:.2} dB; reverb cut mean deficit {mean_deficit:.2} dB, worst {worst_deficit:.2} dB"
             );
 
-            assert!(mean_tone < MAX_SEEK_ROOM_CHANGE_DB, "RT60 {rt60} s, {dbfs} dBFS: the room tone changed {mean_tone} dB on average");
-            assert!(worst_loss < MAX_SEEK_ROOM_LOSS_DB, "RT60 {rt60} s, {dbfs} dBFS: the room tone lost {worst_loss} dB");
-            assert!(mean_deficit < MAX_SEEK_CUT_LOSS_DB, "RT60 {rt60} s, {dbfs} dBFS: the reverb cut fell {mean_deficit} dB short on average");
+            if mean_tone >= MAX_SEEK_ROOM_CHANGE_DB {
+                mismatches.push(format!("RT60 {rt60} s, {dbfs} dBFS: the room tone changed {mean_tone} dB on average"));
+            }
+            if worst_loss >= MAX_SEEK_ROOM_LOSS_DB {
+                mismatches.push(format!("RT60 {rt60} s, {dbfs} dBFS: the room tone lost {worst_loss} dB"));
+            }
+            if mean_deficit >= MAX_SEEK_CUT_LOSS_DB {
+                mismatches.push(format!("RT60 {rt60} s, {dbfs} dBFS: the reverb cut fell {mean_deficit} dB short on average"));
+            }
         }
+    }
+    mismatches
+}
+
+#[test]
+fn room_tone_and_reverb_cut_after_a_seek_with_its_pre_roll_match_unseeked_playback_in_the_first_gap() {
+    let mismatches = seek_mismatches(|inputs| {
+        move |range| {
+            let from = range.start.saturating_sub(dereverb_preroll(RATE) as usize);
+            let fed: Vec<Vec<f32>> = inputs.iter().map(|v| v[from..range.end].to_vec()).collect();
+            let (out, _) = processed(dereverb(DAD, DeReverbFocus::Low), &fed, BLOCK);
+            out.into_iter().map(|o| o[range.start - from..].to_vec()).collect()
+        }
+    });
+
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+fn session_of(channels: Vec<Vec<f32>>) -> Session {
+    Session::single(Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(RATE, channels)))), "a")
+}
+
+fn applied(session: &Session, range: Range<usize>) -> Vec<Vec<f32>> {
+    let span = Span::between(range.start as u64, range.end as u64);
+    let (out, _) = apply(session, span, &mut dereverb(DAD, DeReverbFocus::Low)).expect("the apply");
+    let channels = out.channels;
+    let mut interleaved = vec![0.0; range.len() * channels];
+    render_all(&out, span.start, &mut interleaved, channels);
+    (0..channels).map(|c| interleaved.iter().skip(c).step_by(channels).copied().collect()).collect()
+}
+
+#[test]
+fn room_tone_and_reverb_cut_in_a_selection_applied_with_its_pre_roll_match_the_whole_file_in_the_first_gap() {
+    let mismatches = seek_mismatches(|inputs| {
+        let session = session_of(inputs);
+        move |range| applied(&session, range)
+    });
+
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn a_selection_up_to_3_s_into_the_file_pre_rolls_from_the_start_and_matches_the_whole_file_bit_for_bit() {
+    let mut wet = reverberant(0.6);
+    wet.truncate(4 * RATE as usize);
+    let session = session_of(vec![wet]);
+    let len = session.frames() as usize;
+    let whole = applied(&session, 0..len).remove(0);
+    for start in [RATE as usize / 2, 5 * RATE as usize / 2, dereverb_preroll(RATE) as usize] {
+        let part = applied(&session, start..len).remove(0);
+
+        assert!(part.iter().zip(&whole[start..]).all(|(a, b)| a.to_bits() == b.to_bits()), "selection from {start}");
     }
 }
 

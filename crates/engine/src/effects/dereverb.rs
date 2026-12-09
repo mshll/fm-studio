@@ -179,6 +179,10 @@ impl Effect for DeReverb {
         self.engine.as_ref().map_or(0, |e| e.size as u64)
     }
 
+    fn preroll(&self, rate: u32) -> u64 {
+        dereverb_preroll(rate)
+    }
+
     fn process(&mut self, _pos: u64, block: &mut Planar) {
         let out = self.output();
         if let Some(engine) = &mut self.engine {
