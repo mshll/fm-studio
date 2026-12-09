@@ -1,0 +1,12 @@
+# Audition factory presets
+
+`extract.py` writes `crates/engine/src/factory_presets.xml` from an Adobe Audition 13.0 install:
+
+```
+uv run --with unicorn --with capstone python extract.py "C:/Program Files/Adobe/Adobe Audition 2020" ../../crates/engine/src/factory_presets.xml
+```
+
+- Studio Reverb, Hard Limiter, Amplify, Parametric Equalizer, Dynamics Processing (dvaaudiofilters.dll) and Delay (AuAudioComponents.dll) keep their presets in `.data` tables: an 8-byte pointer to the preset's name string, then the plugin's parameter values. The EQ applies its row with `setParameter(i, row[i])` for 45 parameters; slopes stored as counts (>= 1) are written as count / 10, the form a session stores.
+- Single-band Compressor, Dynamics, DeEsser, Multiband Compressor and Mastering build their presets in a static initialiser. `emu.py` runs it in unicorn and logs its writes; the struct fields map to parameters as each effect's `SetFactoryPreset` does (read from its disassembly).
+- DeReverb's two presets are 4-float vectors in `.rdata`.
+- Each preset is written as a `.sesx` `<component>`, so FM Studio converts it with the session import code. `source` names the DLL and the address of the row or struct.

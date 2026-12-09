@@ -1,8 +1,3 @@
-"""Run the static initialiser that contains `xref` and print every write it makes to .data as JSON.
-
-Calls are skipped; a call whose second argument points at a "$$$/" string is logged as a preset name.
-usage: python emu.py <dll> <code address inside the initialiser>
-"""
 import json
 import os
 import struct
