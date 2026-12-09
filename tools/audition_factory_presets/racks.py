@@ -4,6 +4,19 @@ from xml.sax.saxutils import quoteattr
 
 PRESETS = sys.argv[1]; OUT = sys.argv[2]
 EQ = '8edcd326-33de-4a4d-985b-f1bf48ed1427'
+IMPORTED = {
+    EQ,
+    '1eee85a7-3087-439e-906d-dc6204330e25',  # Dynamics
+    '57c2006b-d675-40bc-a1aa-f7764ef79959',  # Hard Limiter
+    'e0b23f05-f1a7-4ef7-9b50-7ec3e3002058',  # Hard Limiter (Audition 13)
+    '5e85f068-b39d-4c63-9912-2030f6f0041e',  # Delay
+    '3981e750-c8ae-40a2-889f-41a01c7efa03',  # Multiband Compressor
+    'ffbe710f-cd69-4139-ad26-65603616d9d4',  # DeEsser
+    '7ea99d31-ca8f-454f-acd7-81a258efb336',  # Studio Reverb
+    '094e8ed0-1fcc-4bec-ac4a-b358c4ce1f27',  # Mastering
+    'f76dad9c-77da-477a-9939-eefefc5c23bd',  # Dynamics Processing
+    'aeb0b5ea-5024-4f02-8097-81f8fd7aba92',  # DeReverb
+}
 f32 = lambda v: '%.9g' % v
 
 
@@ -46,10 +59,13 @@ for name, preset in racks.items():
     data = pairs(pairs(preset)['CustomData'])
     effects = pairs(data['EffectsList'])
     slots = [pairs(effects[k]) for k in sorted(effects, key=lambda k: int(k.split('_')[1]))]
+    slots = [s for s in slots if s['EffectID'].text]
+    if any(s['EffectID'].text not in IMPORTED for s in slots):
+        continue
     gains = f'inputGain="{data["RackInputGain"].text}" outputGain="{data["RackOutputGain"].text}" eqRate="{eq_rate(slots)}"'
-    body = ''.join(slot(s) for s in slots if s['EffectID'].text)
+    body = ''.join(slot(s) for s in slots)
     out.append(f'  <rack name={quoteattr(name)} {gains}>\n{body}  </rack>\n')
 
 with open(OUT, 'w', encoding='utf8', newline='\n') as f:
     f.write('<factoryRackPresets source="Adobe Audition 13.0.0.519 EffectPresets.xml">\n' + ''.join(out) + '</factoryRackPresets>\n')
-print(len(out), 'rack presets')
+print(len(out), 'of', len(racks), 'rack presets')

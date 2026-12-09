@@ -165,3 +165,34 @@ fn rack_preset_eq_bands_sit_where_the_preset_was_saved_at_every_session_rate() {
 fn a_rack_preset_with_a_rack_output_gain_we_lack_is_left_out() {
     assert!(factory_rack_presets(48_000).iter().all(|p| p.name != "Smashed Dynamics"));
 }
+
+#[test]
+fn the_flat_racks_leave_a_signal_as_it_was() {
+    let frames = 48_000;
+    let mut seed = 1u32;
+    let noise: Vec<f32> = (0..frames)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            0.1 * ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5)
+        })
+        .collect();
+    let data = crate::AudioData::from_vecs(48_000, vec![noise.clone(), noise]);
+    let input = crate::Session::single(std::sync::Arc::new(crate::Peaks::build(std::sync::Arc::new(data))), "noise");
+    let rendered = |s: &crate::Session| {
+        let mut out = vec![0.0; frames * 2];
+        crate::render_all(s, 0, &mut out, 2);
+        out
+    };
+    let before = rendered(&input);
+    for name in ["Compressor-EQ (flat)", "EQ-Compressor (flat)"] {
+        let mut session = input.clone();
+        for settings in rack(name, 48_000) {
+            let mut effect = settings.effect(None).expect("effect");
+            session = crate::apply(&session, crate::Span::at(0), effect.as_mut()).expect("applied").0;
+        }
+        let after = rendered(&session);
+        let worst = before.iter().zip(&after).skip(4_800).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        println!("{name}: worst sample difference {worst:e}");
+        assert!(worst < 1e-3, "{name}: {worst}");
+    }
+}
