@@ -56,8 +56,11 @@ fn per_instance(print: &Arc<NoisePrint>) {
     let input = [channel(1, BLOCK), channel(2, BLOCK)];
     println!("One instance, {BLOCK}-frame stereo blocks at {RATE} Hz (budget {:.2} ms)", budget.as_secs_f64() * 1e3);
     println!("{:<24} {:>12} {:>10}", "effect", "ns/block", "% budget");
-    for kind in EffectKind::ALL.into_iter().filter(|k| k.is_live() && *k != EffectKind::Plugin) {
-        let slot = Slot { id: 1, settings: settings(kind), bypass: false, print: Some(print.clone()), plugin: None, imported: None, preset: None };
+    let mut true_peak = settings(EffectKind::Limiter);
+    true_peak.choice = 1;
+    let live = EffectKind::ALL.into_iter().filter(|k| k.is_live() && *k != EffectKind::Plugin).map(|k| (k.name().to_string(), settings(k)));
+    for (name, settings) in live.chain([("Hard Limiter, True Peak".to_string(), true_peak)]) {
+        let slot = Slot { id: 1, settings, bypass: false, print: Some(print.clone()), plugin: None, imported: None, preset: None };
         let mut effect = build(&slot, RATE, 2, 2, BLOCK).expect("live effect");
         let mut block = Planar::new(2, BLOCK);
         let started = Instant::now();
@@ -69,7 +72,7 @@ fn per_instance(print: &Arc<NoisePrint>) {
         }
         let per_block = started.elapsed() / ROUNDS as u32;
         let percent = 100.0 * per_block.as_secs_f64() / budget.as_secs_f64();
-        println!("{:<24} {:>12} {:>9.2}%", kind.name(), per_block.as_nanos(), percent);
+        println!("{name:<24} {:>12} {:>9.2}%", per_block.as_nanos(), percent);
     }
 }
 

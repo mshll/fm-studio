@@ -110,3 +110,17 @@ fn presets_come_in_the_order_audition_lists_them() {
         assert!(names.is_sorted(), "{}: {names:?}", kind.name());
     }
 }
+
+#[test]
+fn only_the_true_peak_hard_limiter_detects_true_peaks() {
+    let true_peak = |name| preset(EffectKind::Limiter, name).choice == 1;
+    assert!(true_peak("True Peak"));
+    assert!(!true_peak("Heavy"));
+    assert_values(&preset(EffectKind::Limiter, "True Peak"), &[-1.0, 0.0, 12.0, 200.0], 1e-3);
+}
+
+#[test]
+fn dereverb_presets_turn_auto_gain_on_as_audition_shows_them() {
+    assert_values(&preset(EffectKind::DeReverb, "Heavy Reverb Reduction"), &[80.0, 0.0, 1.0], 1e-4);
+    assert_values(&preset(EffectKind::DeReverb, "Light Reverb Reduction"), &[20.0, 0.0, 1.0], 1e-4);
+}

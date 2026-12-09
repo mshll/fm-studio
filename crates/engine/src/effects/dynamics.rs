@@ -1,4 +1,5 @@
 use super::dynamics_sections::{Compression, CompressorSection};
+use super::true_peak::{INTER_SAMPLE_DELAY, InterSample};
 use super::{Effect, Live, Planar};
 use crate::{EffectSettings, db_to_gain};
 
@@ -33,7 +34,9 @@ pub struct Limiter {
     pub input_gain_db: f32,
     pub lookahead_ms: f32,
     pub release_ms: f32,
+    pub true_peak: bool,
     lookahead: Lookahead,
+    inter: InterSample,
 }
 
 impl Default for Limiter {
@@ -43,7 +46,9 @@ impl Default for Limiter {
             input_gain_db: 0.0,
             lookahead_ms: 5.0,
             release_ms: 50.0,
+            true_peak: false,
             lookahead: Lookahead::default(),
+            inter: InterSample::default(),
         }
     }
 }
@@ -241,18 +246,21 @@ impl Effect for Limiter {
 
     fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
         self.lookahead = Lookahead::new(self, rate, channels);
+        self.inter = InterSample::new(channels);
     }
 
     fn latency(&self) -> u64 {
-        self.lookahead.len() as u64
+        (self.lookahead.len() + if self.true_peak { INTER_SAMPLE_DELAY } else { 0 }) as u64
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
         let state = &mut self.lookahead;
         for i in 0..block.frames() {
-            let peak = (0..block.channels())
-                .map(|c| (block.channel(c)[i] * state.input).abs())
-                .fold(0.0, f32::max);
+            let peak = if self.true_peak {
+                self.inter.peak(block, i, state.input)
+            } else {
+                (0..block.channels()).map(|c| (block.channel(c)[i] * state.input).abs()).fold(0.0, f32::max)
+            };
             let need = if peak > state.ceiling {
                 state.ceiling / peak
             } else {
@@ -267,6 +275,7 @@ impl Live for Limiter {
     fn prepare_live(&mut self, rate: u32, channels: usize, _max_block: usize) {
         let capacity = lookahead_frames(MAX_LOOKAHEAD_MS, rate);
         self.lookahead = Lookahead::with_capacity(self, rate, channels, capacity);
+        self.inter = InterSample::new(channels);
     }
 
     fn retune(&mut self, settings: &EffectSettings, rate: u32) {
@@ -274,10 +283,15 @@ impl Live for Limiter {
         (self.ceiling_db, self.input_gain_db, self.lookahead_ms, self.release_ms) =
             (from.ceiling_db, from.input_gain_db, from.lookahead_ms, from.release_ms);
         self.lookahead.retune(&from, rate);
+        if from.true_peak != self.true_peak {
+            self.true_peak = from.true_peak;
+            self.inter.clear();
+        }
     }
 
     fn clear(&mut self) {
         self.lookahead.clear();
+        self.inter.clear();
     }
 }
 

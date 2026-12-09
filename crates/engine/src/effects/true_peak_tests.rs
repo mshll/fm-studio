@@ -94,3 +94,34 @@ fn the_limiter_reports_detection_delay_plus_lookahead_as_latency() {
 
     assert_eq!(limiter.latency(), (HALF + 240) as u64);
 }
+
+fn hard_limiter(true_peak: bool) -> super::super::dynamics::Limiter {
+    let mut settings = crate::EffectSettings::of(crate::EffectKind::Limiter);
+    settings.values[0] = -1.0;
+    settings.choice = usize::from(true_peak);
+    settings.limiter()
+}
+
+#[test]
+fn the_hard_limiter_holds_inter_sample_peaks_under_its_ceiling_only_in_true_peak_mode() {
+    let s = session(vec![hot(96_000), hot(96_000).into_iter().map(|v| -v * 0.8).collect()]);
+
+    let (peak, _) = apply(&s, Span::at(0), &mut hard_limiter(false)).unwrap();
+    let (truth, _) = apply(&s, Span::at(0), &mut hard_limiter(true)).unwrap();
+
+    let (peak, truth) = (true_peak_db(&peak, Span::at(0)), true_peak_db(&truth, Span::at(0)));
+    println!("Peak mode {peak:.3} dBTP, True Peak mode {truth:.5} dBTP");
+    assert!(peak > 0.0, "{peak}");
+    assert!(truth <= -1.0 + 0.01, "{truth}");
+}
+
+#[test]
+fn the_hard_limiter_in_true_peak_mode_passes_a_quiet_signal_time_aligned() {
+    let quiet = sine(997.0, 0.25, 0.3, 48_000);
+    let s = session(vec![quiet.clone(), quiet]);
+
+    let (out, _) = apply(&s, Span::at(0), &mut hard_limiter(true)).unwrap();
+
+    let (a, b) = (rendered(&s), rendered(&out));
+    assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-6));
+}

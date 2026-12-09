@@ -323,6 +323,7 @@ impl EffectSettings {
         l.input_gain_db = self.value(1);
         l.lookahead_ms = self.value(2);
         l.release_ms = self.value(3);
+        l.true_peak = self.choice == 1;
         l
     }
 

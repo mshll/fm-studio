@@ -244,6 +244,7 @@ impl Dialog {
                 d.params.push(Param::new("Input boost", "dB", (-100.0, 50.0, 0.5), 1, 0.0));
                 d.params.push(Param::new("Look-ahead", "ms", (0.0, 20.0, 0.5), 1, 0.0));
                 d.params.push(Param::new("Release", "ms", (1.0, 1000.0, 5.0), 0, 0.0));
+                d.choice = Some(Choice { label: "Mode", options: &["Peak", "True Peak"], index: 0 });
             }
             Kind::Dynamics => {
                 let threshold = || Param::new("Threshold", "dB", (-60.0, 0.0, 0.1), 1, 0.0);
