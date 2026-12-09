@@ -403,6 +403,54 @@ fn edit_favorites_is_off_in_the_effects_menu_with_no_favorites() {
 }
 
 #[test]
+fn with_no_file_the_toolbar_offers_an_enabled_effects_button() {
+    let mut rt = rune::Runtime::new(State::new(), view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let effects = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("effects"));
+
+    assert!(effects.is_some_and(|e| e.focusable));
+}
+
+#[test]
+fn with_no_file_the_effects_menu_turns_off_every_effect_and_favorite_but_not_their_management() {
+    let s = with_favorites(State::new(), &["Voice"]);
+    let menu = effects_menu(&s);
+
+    for kind in dialog::GROUPS.iter().flat_map(|(_, kinds)| kinds.iter()) {
+        assert!(menu.find(kind.id()).is_some_and(|i| !i.is_enabled()), "{}", kind.id());
+    }
+    assert!(menu.find("favorite-0").is_some_and(|i| !i.is_enabled()));
+    for id in ["new-favorite", "edit-favorites"] {
+        assert!(menu.find(id).is_some_and(PopupItem::is_enabled), "{id}");
+    }
+}
+
+#[test]
+fn an_empty_new_file_still_offers_favorites_but_no_effects() {
+    let s = with_favorites(loaded(0), &["Voice"]);
+    let mut rt = rune::Runtime::new(s, view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let effects = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("effects"));
+    assert!(effects.is_some_and(|e| e.focusable));
+    let menu = effects_menu(&rt.state);
+    assert!(menu.find("amplify").is_some_and(|i| !i.is_enabled()));
+    assert!(menu.find("favorite-0").is_some_and(|i| !i.is_enabled()));
+    assert!(menu.find("new-favorite").is_some_and(PopupItem::is_enabled));
+    rt.state.stop();
+}
+
+#[test]
+fn with_no_file_new_favorite_opens_the_favorites_sheet() {
+    let mut s = State::new();
+
+    effects_command(&mut s, "new-favorite");
+
+    assert_eq!(s.sheets.open, Some(sheet::Open::Favorites));
+}
+
+#[test]
 fn an_effects_command_routes_favorites_and_effects() {
     let mut s = with_favorites(loaded(1), &["Voice"]);
     effects_command(&mut s, "edit-favorites");

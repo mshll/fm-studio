@@ -212,7 +212,7 @@ fn toolbar(s: &State) -> El {
     }
     bar = match s.mode {
         Mode::Waveform if s.doc.is_some() => bar.child(edit_groups(s, shown)),
-        Mode::Waveform => bar,
+        Mode::Waveform => bar.child(effects_button(s)),
         Mode::Multitrack => {
             if shown.undo {
                 bar = bar.child(
@@ -597,7 +597,7 @@ fn edit_groups(s: &State, shown: Shown) -> El {
 }
 
 fn effects_button(s: &State) -> El {
-    button("effects", "Effects", s.can_apply_effect(), |s, tx| {
+    button("effects", "Effects", !s.rec.is_recording(), |s, tx| {
         tx.popup_menu(effects_menu(s), "effects", |s: &mut State, picked, tx| {
             if let Some(id) = picked {
                 effects_command(s, id);
@@ -608,7 +608,7 @@ fn effects_button(s: &State) -> El {
 }
 
 pub fn effects_menu(s: &State) -> PopupMenu {
-    dialog::menu(s.noise_print.is_some()).submenu("Favorites", favorites::menu(s))
+    dialog::menu(s.noise_print.is_some(), s.can_apply_effect()).submenu("Favorites", favorites::menu(s))
 }
 
 fn effects_command(s: &mut State, id: &str) {

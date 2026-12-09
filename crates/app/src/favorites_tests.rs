@@ -36,6 +36,16 @@ fn a_new_favorite_is_saved_in_memory_without_a_data_dir() {
 }
 
 #[test]
+fn a_favorite_applied_with_no_file_does_nothing() {
+    let mut s = State::new();
+    s.settings.favorites = vec![favorite("Voice", vec![louder(3.0)])];
+
+    apply(&mut s, 0);
+
+    assert_eq!((s.doc.is_none(), s.fx.busy(), s.error.as_deref()), (true, false, None));
+}
+
+#[test]
 fn saving_renames_and_replaces_the_chain_of_the_edited_favorite() {
     let mut s = State::new();
     s.settings.favorites = vec![favorite("Voice", vec![louder(3.0)]), favorite("Music", vec![louder(-3.0)])];
