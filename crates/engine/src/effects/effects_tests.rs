@@ -187,3 +187,44 @@ fn preroll_is_capped_at_five_seconds() {
         assert_eq!(greedy.frames, preroll + 12_000 - start, "span from {start}");
     }
 }
+
+struct Tripwire {
+    cancel: Arc<AtomicBool>,
+    trip_at: usize,
+    calls: usize,
+    preroll: u64,
+}
+
+impl Effect for Tripwire {
+    fn name(&self) -> &str {
+        "Tripwire"
+    }
+
+    fn prepare(&mut self, _rate: u32, _channels: usize, _len: u64, _max_block: usize) {}
+
+    fn preroll(&self, _rate: u32) -> u64 {
+        self.preroll
+    }
+
+    fn process(&mut self, _pos: u64, _block: &mut Planar) {
+        self.calls += 1;
+        if self.calls == self.trip_at {
+            self.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+#[test]
+fn a_cancel_raised_inside_a_step_stops_it_before_the_next_block() {
+    let session = stereo(10 * 48_000);
+    let span = Span::between(5 * 48_000, 10 * 48_000);
+    for (preroll, trip_at) in [(0, 40), (5 * 48_000, 20), (5 * 48_000, 80)] {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut effect = Tripwire { cancel: cancel.clone(), trip_at, calls: 0, preroll };
+
+        let e = apply_cancellable(&session, span, &mut effect, &cancel).err().expect("stopped");
+
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(effect.calls, trip_at, "preroll {preroll}");
+    }
+}
