@@ -33,6 +33,7 @@ pub const SCENES: &[Scene] = &[
     ("deesser-rack", deesser_rack),
     ("dereverb-rack", dereverb_rack),
     ("mastering-rack", mastering_rack),
+    ("limiter-rack", limiter_rack),
     ("multitrack", multitrack),
     ("multitrack-tall", multitrack_tall),
     ("multitrack-collapsed", multitrack_collapsed),
@@ -228,6 +229,12 @@ fn open_slot_on(s: &mut State, target: RackTarget, values: Values) {
     s.multi.set_session(session, None);
     s.set_mode(Mode::Multitrack);
     crate::multi::edit_effect(s, target, id);
+}
+
+fn limiter_rack(s: &mut State) {
+    let mut values = tuned(Kind::Limiter, &[(0, -1.0), (2, 12.0), (3, 200.0)]);
+    values.choice = 1;
+    open_slot(s, values);
 }
 
 fn eq_rack(s: &mut State) {
