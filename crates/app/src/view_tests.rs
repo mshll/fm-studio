@@ -335,11 +335,14 @@ fn helps(s: State, width: f32) -> std::collections::HashMap<String, String> {
 
 #[test]
 fn multitrack_and_rack_buttons_have_tooltips_naming_their_shortcuts() {
-    let helps = helps(scene("mixing-rack"), 1400.0);
-    let keys = [
-        "split", "mixdown", "save-session", "mute-0", "solo-0", "arm-0", "fx-0", "fx-master", "rack-on-0", "rack-slot-0", "rack-up-1", "rack-down-0", "rack-remove-0",
-    ];
-    for key in keys {
+    let s = scene("mixing-rack");
+    let target = s.multi.rack.expect("an open rack");
+    let ids: Vec<u64> = s.multi.session().and_then(|x| x.rack(target)).expect("rack").slots.iter().map(|x| x.id).collect();
+    let helps = helps(s, 1400.0);
+    let slot = |part: &str, i: usize| format!("rack-{part}-{}", ids[i]);
+    let rack = [slot("on", 0), slot("slot", 0), slot("up", 1), slot("down", 0), slot("remove", 0)];
+    let keys = ["split", "mixdown", "save-session", "mute-0", "solo-0", "arm-0", "fx-0", "fx-master"].map(String::from);
+    for key in keys.iter().chain(&rack) {
         assert!(helps.get(key).is_some_and(|h| !h.is_empty()), "{key} has no tooltip");
     }
     for (key, spec) in [("split", "mod+k"), ("save-session", "mod+s")] {

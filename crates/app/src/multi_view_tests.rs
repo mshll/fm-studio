@@ -204,7 +204,8 @@ fn a_noise_reduction_slot_with_a_print_at_another_rate_names_the_fix() {
     rt.invalidate();
     rt.frame(2.0);
 
-    let slot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rack-slot-0"));
+    let key = slot_key(&rt, RackTarget::Track(0), "slot", 0);
+    let slot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str()));
     assert_eq!(slot.and_then(|e| e.help).as_deref(), Some(multi::STALE_PRINT));
 }
 
@@ -467,7 +468,8 @@ fn dragging_a_rack_slot_past_the_next_moves_it_in_one_undo_step() {
     let original = Session::clone(rt.state.multi.session().unwrap());
     assert!(!rt.state.multi.can_undo());
 
-    let (x, y) = hold_and_drag(&mut rt, "rack-slot-0", 45.0, 2.0);
+    let key = slot_key(&rt, target, "slot", 0);
+    let (x, y) = hold_and_drag(&mut rt, &key, 45.0, 2.0);
     assert!(has(&rt, "rack-insert"));
     rt.pointer_up(x, y);
     rt.frame(3.0);
@@ -491,10 +493,12 @@ fn a_rack_slot_drags_to_the_top_and_to_the_end() {
     let mut rt = rack_runtime(target);
     let before = order(&rt, target);
 
-    drag_row(&mut rt, "rack-slot-2", -200.0, 2.0);
+    let key = slot_key(&rt, target, "slot", 2);
+    drag_row(&mut rt, &key, -200.0, 2.0);
     assert_eq!(order(&rt, target), [before[2], before[0], before[1]]);
 
-    drag_row(&mut rt, "rack-slot-0", 200.0, 4.0);
+    let key = slot_key(&rt, target, "slot", 0);
+    drag_row(&mut rt, &key, 200.0, 4.0);
     assert_eq!(order(&rt, target), before);
 }
 
@@ -504,7 +508,8 @@ fn escape_during_a_rack_drag_moves_nothing() {
     let mut rt = rack_runtime(target);
     let before = order(&rt, target);
 
-    let (x, y) = hold_and_drag(&mut rt, "rack-slot-0", 45.0, 2.0);
+    let key = slot_key(&rt, target, "slot", 0);
+    let (x, y) = hold_and_drag(&mut rt, &key, 45.0, 2.0);
     assert!(has(&rt, "rack-insert"));
     rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
     rt.frame(3.0);
@@ -523,7 +528,8 @@ fn a_click_on_a_rack_slot_still_opens_its_editor() {
     let mut rt = rack_runtime(target);
     let before = order(&rt, target);
 
-    press(&mut rt, "rack-slot-0", 2.0);
+    let key = slot_key(&rt, target, "slot", 0);
+    press(&mut rt, &key, 2.0);
 
     assert!(rt.state.dialog.is_some());
     assert_eq!(order(&rt, target), before);
@@ -549,9 +555,10 @@ fn a_slot_menu_moves_only_where_there_is_room() {
     let mut rt = rack_runtime(target);
     let before = order(&rt, target);
 
-    assert_eq!(enabled(&right_click(&mut rt, "rack-slot-0", 2.0)), [false, true]);
+    let (first, last) = (slot_key(&rt, target, "slot", 0), slot_key(&rt, target, "slot", 2));
+    assert_eq!(enabled(&right_click(&mut rt, &first, 2.0)), [false, true]);
     rt.resolve_popup(None).unwrap();
-    assert_eq!(enabled(&right_click(&mut rt, "rack-slot-2", 3.0)), [true, false]);
+    assert_eq!(enabled(&right_click(&mut rt, &last, 3.0)), [true, false]);
     rt.resolve_popup(None).unwrap();
 
     rack_view::slot_pick(&mut rt.state, target, before[0], 0, "up");
@@ -566,7 +573,8 @@ fn move_down_in_a_slot_menu_moves_it_one_place_in_one_undo_step() {
     let mut rt = rack_runtime(target);
     let before = order(&rt, target);
 
-    right_click(&mut rt, "rack-slot-0", 2.0);
+    let key = slot_key(&rt, target, "slot", 0);
+    right_click(&mut rt, &key, 2.0);
     rt.resolve_popup(Some("down")).unwrap();
     rt.frame(3.0);
 
@@ -579,13 +587,14 @@ fn move_down_in_a_slot_menu_moves_it_one_place_in_one_undo_step() {
 #[test]
 fn the_menu_key_and_shift_f10_open_a_focused_slots_menu() {
     let mut rt = rack_runtime(RackTarget::Track(0));
+    let first = slot_key(&rt, RackTarget::Track(0), "slot", 0);
     let keys = [
         rune::KeyEvent { key: rune::Key::ContextMenu, mods: rune::Mods::default() },
         rune::KeyEvent { key: rune::Key::Function(10), mods: rune::Mods { shift: true, ..rune::Mods::default() } },
     ];
 
     for (n, key) in keys.into_iter().enumerate() {
-        rt.update(|_, tx| tx.focus("rack-slot-0", true));
+        rt.update(|_, tx| tx.focus(first.as_str(), true));
         rt.frame(2.0 + n as f64);
         rt.key(key);
         rt.frame(2.5 + n as f64);
@@ -602,7 +611,8 @@ fn bus_and_master_racks_reorder_by_drag() {
         let mut rt = rack_runtime(target);
         let before = order(&rt, target);
 
-        drag_row(&mut rt, "rack-slot-0", 45.0, 2.0);
+        let key = slot_key(&rt, target, "slot", 0);
+        drag_row(&mut rt, &key, 45.0, 2.0);
 
         assert_eq!(order(&rt, target), [before[1], before[0], before[2]], "{target:?}");
         rt.state.multi.undo();
@@ -626,7 +636,8 @@ fn a_dropped_rack_slot_plays_in_its_new_order_at_once() {
     }
     pull.fill(&mut out);
 
-    drag_row(&mut rt, "rack-slot-0", 45.0, 2.0);
+    let key = slot_key(&rt, target, "slot", 0);
+    drag_row(&mut rt, &key, 45.0, 2.0);
     let at = rt.state.player.as_ref().expect("player").position();
     while !pull.ready() {
         std::thread::yield_now();
@@ -649,7 +660,8 @@ fn a_drag_that_stays_on_its_own_row_moves_nothing() {
     let mut rt = rack_runtime(target);
     let before = order(&rt, target);
 
-    let (x, y) = hold_and_drag(&mut rt, "rack-slot-1", 10.0, 2.0);
+    let key = slot_key(&rt, target, "slot", 1);
+    let (x, y) = hold_and_drag(&mut rt, &key, 10.0, 2.0);
     assert!(!has(&rt, "rack-insert"));
     rt.pointer_up(x, y);
     rt.frame(3.0);
@@ -664,7 +676,8 @@ fn move_up_in_a_slot_menu_moves_it_one_place_in_one_undo_step() {
     let mut rt = rack_runtime(target);
     let before = order(&rt, target);
 
-    right_click(&mut rt, "rack-slot-2", 2.0);
+    let key = slot_key(&rt, target, "slot", 2);
+    right_click(&mut rt, &key, 2.0);
     rt.resolve_popup(Some("up")).unwrap();
     rt.frame(3.0);
 
@@ -706,3 +719,104 @@ fn a_wheel_over_a_header_scrolls_the_tracks_and_over_a_lane_zooms_time() {
     rt.frame(3.0);
     assert!(rect(&rt, "track-0")[1] < top);
 }
+
+fn slot_key(rt: &rune::Runtime<State>, target: RackTarget, part: &str, i: usize) -> String {
+    format!("rack-{part}-{}", order(rt, target)[i])
+}
+
+fn focused_slot(rt: &rune::Runtime<State>, target: RackTarget) -> Option<(u64, String)> {
+    let elements = rt.elements();
+    let rack = format!("{}/", elements.iter().find(|e| e.key.as_deref() == Some("rack"))?.path);
+    let rows: Vec<String> = elements
+        .iter()
+        .filter(|e| e.role == "checkbox" && e.path.starts_with(&rack))
+        .filter_map(|e| e.path.rsplit_once('/').map(|(row, _)| format!("{row}/")))
+        .collect();
+    let focused = elements.iter().find(|e| e.focused)?;
+    let row = rows.iter().position(|r| focused.path.starts_with(r))?;
+    Some((order(rt, target)[row], focused.label.clone()?))
+}
+
+fn press_focused(rt: &mut rune::Runtime<State>, key: &str, at: f64) {
+    let key = key.to_string();
+    rt.update(|_, tx| tx.focus(key, true));
+    rt.frame(at);
+    rt.key(rune::KeyEvent { key: rune::Key::Text(" ".into()), mods: rune::Mods::default() });
+    rt.frame(at + 0.5);
+}
+
+#[test]
+fn move_down_keeps_focus_on_the_moved_effect() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+
+    let key = slot_key(&rt, target, "down", 0);
+    press_focused(&mut rt, &key, 2.0);
+
+    assert_eq!(order(&rt, target), [before[1], before[0], before[2]]);
+    assert_eq!(focused_slot(&rt, target), Some((before[0], "Move down".to_string())));
+}
+
+#[test]
+fn move_down_into_last_place_hands_focus_to_move_up() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+
+    let key = slot_key(&rt, target, "down", 1);
+    press_focused(&mut rt, &key, 2.0);
+
+    assert_eq!(order(&rt, target), [before[0], before[2], before[1]]);
+    assert_eq!(focused_slot(&rt, target), Some((before[1], "Move up".to_string())));
+}
+
+#[test]
+fn move_up_into_first_place_hands_focus_to_move_down() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+
+    let key = slot_key(&rt, target, "up", 1);
+    press_focused(&mut rt, &key, 2.0);
+
+    assert_eq!(order(&rt, target), [before[1], before[0], before[2]]);
+    assert_eq!(focused_slot(&rt, target), Some((before[1], "Move down".to_string())));
+}
+
+#[test]
+fn move_up_in_a_slot_menu_keeps_focus_on_the_moved_effect() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+    let key = slot_key(&rt, target, "slot", 2);
+    rt.update(|_, tx| tx.focus(key, true));
+    rt.frame(2.0);
+
+    rt.key(rune::KeyEvent { key: rune::Key::ContextMenu, mods: rune::Mods::default() });
+    rt.frame(2.5);
+    rt.resolve_popup(Some("up")).unwrap();
+    rt.frame(3.0);
+
+    assert_eq!(order(&rt, target), [before[0], before[2], before[1]]);
+    assert_eq!(focused_slot(&rt, target), Some((before[2], "Amplify".to_string())));
+}
+
+fn labelled_key(rt: &rune::Runtime<State>, label: &str) -> Option<String> {
+    rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label)).and_then(|e| e.key)
+}
+
+#[test]
+fn a_rack_drag_keeps_each_effects_controls_keyed_to_it() {
+    let target = RackTarget::Track(0);
+    let mut rt = rack_runtime(target);
+    let before = order(&rt, target);
+    let held = labelled_key(&rt, "Hard Limiter");
+
+    let key = slot_key(&rt, target, "slot", 0);
+    drag_row(&mut rt, &key, 45.0, 2.0);
+
+    assert_eq!(order(&rt, target), [before[1], before[0], before[2]]);
+    assert_eq!(labelled_key(&rt, "Hard Limiter"), held);
+}
+
