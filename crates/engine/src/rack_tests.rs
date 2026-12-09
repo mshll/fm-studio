@@ -1058,3 +1058,35 @@ fn a_render_less_than_3_s_into_a_dereverb_session_plays_on_from_its_start() {
         assert_eq!(bits(&rendered_after(&session, at, 0)), bits(&rendered_after(&session, 0, at)), "{target:?}");
     }
 }
+
+fn four_tracks(offset: u64) -> Session {
+    let frames = 8 * RATE as usize;
+    let mut session = Session { buses: vec![crate::Bus::new("Room")], ..Session::empty(RATE, 2) };
+    for (t, seed) in [0x2545_f491_4f6c_dd1d_u64, 0x9e37_79b9_7f4a_7c15, 0x3c6e_f372_fe94_f82b, 0xa54f_f53a_5f1d_36f1].into_iter().enumerate() {
+        let data = AudioData::from_vecs(RATE, vec![signal(seed, frames), signal(seed.rotate_left(17), frames)]);
+        let mut clip = crate::Clip::whole(Arc::new(Peaks::build(Arc::new(data))), 0);
+        (clip.offset, clip.len) = (offset, clip.len - offset);
+        let mut track = crate::Track::new("t");
+        track.clips.push(clip);
+        session.tracks.push(track);
+        if t < 3 {
+            session.insert_slot(RackTarget::Track(t), 0, dad_dereverb(), None).expect("slot");
+        }
+    }
+    session.tracks[1].output = crate::Route::Bus(0);
+    session.tracks[2].sends.push(crate::BusSend { bus: 0, level: 0.5, pan: 0.0, pre_fader: true });
+    session.insert_slot(RackTarget::Bus(0), 0, settings(EffectKind::Limiter), None).expect("slot");
+    session.insert_slot(RackTarget::Master, 0, dad_dereverb(), None).expect("slot");
+    session
+}
+
+#[test]
+fn a_render_from_mid_session_with_dereverbs_on_several_tracks_and_the_master_plays_on_from_5_s_earlier() {
+    let (at, preroll) = (6 * RATE as u64, 5 * RATE as u64);
+    let session = four_tracks(0);
+
+    let continuous = rendered_after(&four_tracks(at - preroll), 0, preroll);
+
+    assert_eq!(session.preroll_frames(), preroll);
+    assert_eq!(bits(&rendered_after(&session, at, 0)), bits(&continuous));
+}

@@ -443,6 +443,10 @@ impl LiveRack {
         self.slots.iter().map(|s| s.effect.latency()).sum()
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
     #[cfg(test)]
     pub(crate) fn slot_ids(&self) -> Vec<u64> {
         self.slots.iter().map(|s| s.id).collect()
@@ -556,6 +560,11 @@ impl Racks {
 
     pub(crate) fn update(&mut self, states: &[SlotState]) {
         self.all().for_each(|r| r.update(states));
+    }
+
+    pub(crate) fn active(&self) -> usize {
+        let buses = self.buses.iter().map(|b| &b.rack);
+        self.tracks.iter().chain(buses).chain(std::iter::once(&self.master)).filter(|r| !r.is_empty()).count()
     }
 
     pub(crate) fn warm_up_frames(&self) -> u64 {

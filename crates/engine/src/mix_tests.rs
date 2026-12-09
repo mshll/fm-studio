@@ -667,3 +667,52 @@ fn impulses_through_tracks_sends_buses_and_master_with_different_latencies_arriv
 
     assert_eq!(hot, vec![100, 300], "copies at frames {hot:?}");
 }
+
+struct Witness(Arc<std::sync::Mutex<std::collections::HashSet<std::thread::ThreadId>>>);
+
+impl RackEffect for Witness {
+    fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
+
+    fn latency(&self) -> u64 {
+        0
+    }
+
+    fn set(&mut self, _settings: &EffectSettings) {}
+
+    fn reset(&mut self) {}
+
+    fn process(&mut self, _block: &mut Planar) {
+        self.0.lock().expect("witness").insert(std::thread::current().id());
+    }
+}
+
+fn warming_threads(preroll: usize) -> std::collections::HashSet<std::thread::ThreadId> {
+    let threads = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let mut session = stereo_session((0..4).map(|_| flat(0.5)).collect());
+    let info = crate::PluginInfo {
+        path: "Witness.vst3".into(),
+        class_id: "00".into(),
+        name: "Witness".into(),
+        vendor: String::new(),
+        version: String::new(),
+    };
+    for t in 0..4 {
+        let plugin = crate::PluginSlot { info: info.clone(), state: crate::PluginState::default(), latency: 0 };
+        session.insert_plugin(crate::RackTarget::Track(t), 0, plugin).expect("slot");
+    }
+    session.insert_slot(crate::RackTarget::Master, 0, crate::EffectSettings::of(crate::EffectKind::DeReverb), None).expect("slot");
+    let racks = Racks::new(&session, 2, 2, 512, &mut |_| Some(Box::new(Witness(threads.clone()))));
+    let mut mixer = Mixer::new(racks, 2, 2, 512);
+
+    let mut pulls: Vec<_> = (0..4).map(|_| |layer: &mut [f32]| { layer.fill(0.5); true }).collect();
+    mixer.warm_up(&mut pulls, &routing(&session), preroll);
+
+    let seen = threads.lock().expect("witness");
+    seen.clone()
+}
+
+#[test]
+fn a_pre_roll_warms_the_track_racks_of_a_multi_track_session_on_several_threads() {
+    assert!(warming_threads(4_800).len() >= 2);
+    assert_eq!(warming_threads(0), std::collections::HashSet::from([std::thread::current().id()]));
+}
