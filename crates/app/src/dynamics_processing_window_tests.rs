@@ -246,3 +246,36 @@ fn peak_and_rms_write_the_detection_param() {
 
     assert_eq!(values(&rt)[RMS], 1.0);
 }
+
+fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+#[test]
+fn the_graph_scale_labels_stay_apart_at_the_corner() {
+    let rt = runtime();
+    let elements = rt.elements();
+    let graph = elements.iter().find(|e| e.key.as_deref() == Some("dp-graph")).expect("graph").rect;
+    let labels: Vec<(&str, [f32; 4])> = elements
+        .iter()
+        .filter(|e| e.rect[0] < graph[0] + graph[2] && e.rect[1] < graph[1] + graph[3] + IN_LABEL_H)
+        .filter_map(|e| Some((e.text.as_deref().filter(|t| t.replace('\u{2212}', "").parse::<i32>().is_ok())?, e.rect)))
+        .collect();
+
+    assert_eq!(labels.iter().filter(|(t, _)| *t == "\u{2212}100").count(), 2);
+    for (i, (a, ra)) in labels.iter().enumerate() {
+        for (b, rb) in &labels[i + 1..] {
+            assert!(!overlap(*ra, *rb), "{a} {ra:?} overlaps {b} {rb:?}");
+        }
+    }
+}
+
+#[test]
+fn the_peak_rms_switch_is_only_as_wide_as_its_options() {
+    let rt = runtime();
+    let elements = rt.elements();
+    let switch = elements.iter().find(|e| e.label.as_deref() == Some("Peak/RMS")).expect("switch").rect;
+    let rms = elements.iter().find(|e| e.key.as_deref() == Some("dp-detect-1")).expect("RMS").rect;
+
+    assert!((switch[0] + switch[2] - (rms[0] + rms[2] + theme::SEGMENT_PAD)).abs() < 0.5, "{switch:?} vs {rms:?}");
+}

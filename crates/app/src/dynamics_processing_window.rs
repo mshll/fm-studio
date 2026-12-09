@@ -12,6 +12,7 @@ pub const WIDTH: f32 = 896.0;
 const GRAPH: f32 = 320.0;
 const AXES: Axes = Axes { w: GRAPH, h: GRAPH };
 const DB_LABEL_W: f32 = 32.0;
+const DB_LABEL_H: f32 = 13.0;
 const IN_LABEL_H: f32 = 16.0;
 const GRAPH_GAP: f32 = 32.0;
 const COLUMN_W: f32 = 224.0;
@@ -78,7 +79,7 @@ fn control(i: usize, p: &Param, typing: bool) -> El {
 
 fn detection(rms: bool) -> El {
     DETECTION.iter().enumerate().fold(
-        row().role("radiogroup").label("Peak/RMS").h(theme::CONTROL_H).padding(theme::SEGMENT_PAD).gap(theme::SEGMENT_PAD).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
+        row().role("radiogroup").label("Peak/RMS").self_start().h(theme::CONTROL_H).padding(theme::SEGMENT_PAD).gap(theme::SEGMENT_PAD).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
         |r, (i, label)| {
             let picked = usize::from(rms) == i;
             let b = el()
@@ -223,9 +224,9 @@ fn handle(k: usize, (input, output): Point, lit: bool) -> El {
 fn out_labels() -> El {
     curve_graph::grid().fold(el().w(DB_LABEL_W).h(AXES.h), |c, db| {
         c.child(
-            el().absolute(0.0, AXES.y(db) - 6.5)
+            el().absolute(0.0, (AXES.y(db) - DB_LABEL_H / 2.0).min(AXES.h - DB_LABEL_H))
                 .w(DB_LABEL_W - 6.0)
-                .h(13.0)
+                .h(DB_LABEL_H)
                 .items_center()
                 .justify_end()
                 .child(text(format_number(db, 0)).font(theme::SMALL).color(theme::INK_DIM)),
@@ -235,7 +236,7 @@ fn out_labels() -> El {
 
 fn in_labels() -> El {
     curve_graph::grid().fold(el().w(AXES.w).h(IN_LABEL_H), |c, db| {
-        c.child(el().absolute(AXES.x(db) - 20.0, 2.0).w(40.0).h(13.0).center().child(text(format_number(db, 0)).font(theme::SMALL).color(theme::INK_DIM)))
+        c.child(el().absolute(AXES.x(db) - 20.0, 2.0).w(40.0).h(DB_LABEL_H).center().child(text(format_number(db, 0)).font(theme::SMALL).color(theme::INK_DIM)))
     })
 }
 
