@@ -124,3 +124,44 @@ fn dereverb_presets_turn_auto_gain_on_as_audition_shows_them() {
     assert_values(&preset(EffectKind::DeReverb, "Heavy Reverb Reduction"), &[80.0, 0.0, 1.0], 1e-4);
     assert_values(&preset(EffectKind::DeReverb, "Light Reverb Reduction"), &[20.0, 0.0, 1.0], 1e-4);
 }
+
+fn rack(name: &str, rate: u32) -> Vec<EffectSettings> {
+    let found = factory_rack_presets(rate).into_iter().find(|p| p.name == name);
+    found.unwrap_or_else(|| panic!("no rack preset named {name}")).rack.slots.into_iter().map(|s| s.settings).collect()
+}
+
+#[test]
+fn rack_presets_whose_effects_we_have_ship_in_audition_order() {
+    let names: Vec<String> = factory_rack_presets(48_000).into_iter().map(|p| p.name).collect();
+
+    assert_eq!(names, ["(Default)", "Compressor-EQ (flat)", "EQ-Compressor (flat)", "Radio Announcer Voice"]);
+}
+
+#[test]
+fn rack_presets_hold_audition_slots_in_order_with_power_on() {
+    let kinds = |name| rack(name, 48_000).into_iter().map(|s| s.kind).collect::<Vec<_>>();
+
+    assert!(kinds("(Default)").is_empty());
+    assert_eq!(kinds("Compressor-EQ (flat)"), [EffectKind::DynamicsProcessing, EffectKind::Eq]);
+    assert_eq!(kinds("EQ-Compressor (flat)"), [EffectKind::Eq, EffectKind::DynamicsProcessing]);
+    assert_eq!(kinds("Radio Announcer Voice"), [EffectKind::Multiband, EffectKind::Eq, EffectKind::Limiter]);
+    let presets = factory_rack_presets(48_000);
+    assert!(presets.iter().flat_map(|p| &p.rack.slots).all(|s| !s.bypass));
+}
+
+#[test]
+fn rack_preset_eq_bands_sit_where_the_preset_was_saved_at_every_session_rate() {
+    for rate in [44_100, 48_000, 96_000] {
+        let flat = rack("Compressor-EQ (flat)", rate)[1].eq();
+        let radio = rack("Radio Announcer Voice", rate)[1].eq();
+        let freqs = |eq: crate::Eq| eq.bands.iter().skip(2).take(5).map(|b| b.freq.round()).collect::<Vec<_>>();
+
+        assert_eq!(freqs(flat), [50.0, 200.0, 800.0, 3_200.0, 12_800.0], "{rate}");
+        assert_eq!(freqs(radio), [50.0, 200.0, 800.0, 3_200.0, 12_800.0], "{rate}");
+    }
+}
+
+#[test]
+fn a_rack_preset_with_a_rack_output_gain_we_lack_is_left_out() {
+    assert!(factory_rack_presets(48_000).iter().all(|p| p.name != "Smashed Dynamics"));
+}

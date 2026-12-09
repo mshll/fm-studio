@@ -49,7 +49,7 @@ pub use export::{
     DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings, LoudnessPreset, LoudnessTarget, Mp3Mode, export,
 };
 pub use envelope::{Envelope, MAX_ENVELOPE_DB, Point, max_envelope_gain};
-pub use factory_presets::{FactoryPreset, factory_presets};
+pub use factory_presets::{FactoryPreset, FactoryRack, factory_presets, factory_rack_presets};
 pub use host::AudioHost;
 pub use fade::{FadeShape, db_to_gain, fade_in_gain, fade_out_gain, gain_to_db};
 pub use markers::{markers_path, read_markers, write_markers};
