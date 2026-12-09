@@ -102,3 +102,11 @@ fn dynamics_processing_cutoffs_follow_the_session_rate_as_in_audition() {
     let [low, high] = cutoffs(44_100);
     assert!((low - 4000.0).abs() < 1.0 && (high - 12_000.0).abs() < 1.0, "{low} {high}");
 }
+
+#[test]
+fn presets_come_in_the_order_audition_lists_them() {
+    for (kind, _) in COUNTS {
+        let names: Vec<String> = factory_presets(kind, 48_000).into_iter().map(|p| p.name).collect();
+        assert!(names.is_sorted(), "{}: {names:?}", kind.name());
+    }
+}
