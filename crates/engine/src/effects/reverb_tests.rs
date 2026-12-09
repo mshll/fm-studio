@@ -85,6 +85,10 @@ fn energy_db(h: &[f32]) -> f32 {
     db(sum_sq(h) / f64::from(IMPULSE * IMPULSE))
 }
 
+fn stereo_energy_db(h: &[Vec<f32>]) -> f32 {
+    db((sum_sq(&h[0]) + sum_sq(&h[1])) / 2.0 / f64::from(IMPULSE * IMPULSE))
+}
+
 fn early_share(h: &[f32], rate: u32) -> f32 {
     (sum_sq(&h[..frames(80.0, rate)]) / sum_sq(h)) as f32
 }
@@ -115,10 +119,6 @@ fn t30(h: &[f32], rate: u32) -> f32 {
     (schroeder_index(h, -35.0) - schroeder_index(h, -5.0)) as f32 / rate as f32 * 2.0
 }
 
-fn t20(h: &[f32], rate: u32) -> f32 {
-    (schroeder_index(h, -25.0) - schroeder_index(h, -5.0)) as f32 / rate as f32 * 3.0
-}
-
 #[derive(Clone, Copy)]
 struct Complex(f64, f64);
 
@@ -146,45 +146,67 @@ impl Complex {
     }
 }
 
-fn band(signal: &[f32], rate: u32, centre: f32) -> Vec<f32> {
+fn band(signal: Vec<f64>, rate: u32, centre: f32, order: usize, top_hz: f64) -> Vec<f64> {
     let fs = f64::from(rate);
     let warp = |f: f64| 2.0 * fs * (std::f64::consts::PI * f / fs).tan();
-    let (low, high) = (warp(f64::from(centre / SQRT_2)), warp(f64::from((centre * SQRT_2).min(23_500.0)).min(0.49 * fs)));
+    let (low, high) = (warp(f64::from(centre / SQRT_2)), warp(f64::from(centre * SQRT_2).min(top_hz)));
     let (w0, width) = ((low * high).sqrt(), high - low);
     let k = Complex(2.0 * fs, 0.0);
-    let poles: Vec<Complex> = (1..=4)
+    let poles: Vec<Complex> = (1..=order)
         .flat_map(|i| {
-            let angle = std::f64::consts::PI * (0.5 + (2 * i - 1) as f64 / 8.0);
+            let angle = std::f64::consts::PI * (0.5 + (2 * i - 1) as f64 / (2 * order) as f64);
             let pb = Complex(angle.cos() * width, angle.sin() * width);
             let root = pb.mul(pb).sub(Complex(4.0 * w0 * w0, 0.0)).sqrt();
             [pb.add(root), pb.sub(root)].map(|s| Complex(s.0 / 2.0, s.1 / 2.0)).map(|s| k.add(s).div(k.sub(s)))
         })
-        .filter(|z| z.1 > 0.0)
+        .collect();
+    let mut real: Vec<f64> = poles.iter().filter(|z| z.1.abs() < 1e-9).map(|z| z.0).collect();
+    real.sort_by(f64::total_cmp);
+    let denominators: Vec<[f64; 2]> = poles
+        .iter()
+        .filter(|z| z.1 >= 1e-9)
+        .map(|p| [-2.0 * p.0, p.0 * p.0 + p.1 * p.1])
+        .chain(real.chunks(2).map(|r| [-(r[0] + r[1]), r[0] * r[1]]))
         .collect();
     let at = 2.0 * (w0 / (2.0 * fs)).atan();
     let z1 = Complex(at.cos(), -at.sin());
-    let gain = poles.iter().fold(1.0, |g, p| {
+    let gain = denominators.iter().fold(1.0, |g, a| {
         let num = Complex(1.0, 0.0).sub(z1.mul(z1));
-        let den = Complex(1.0, 0.0).sub(Complex(2.0 * p.0, 0.0).mul(z1)).add(Complex(p.0 * p.0 + p.1 * p.1, 0.0).mul(z1.mul(z1)));
+        let den = Complex(1.0, 0.0).add(Complex(a[0], 0.0).mul(z1)).add(Complex(a[1], 0.0).mul(z1.mul(z1)));
         g * num.abs() / den.abs()
     });
-    let mut sections: Vec<([f64; 2], [f64; 2])> = poles.iter().map(|p| ([-2.0 * p.0, p.0 * p.0 + p.1 * p.1], [0.0, 0.0])).collect();
-    let mut out = Vec::with_capacity(signal.len());
-    for &v in signal {
-        let mut x = f64::from(v) / gain;
-        for (a, z) in &mut sections {
-            let y = x + z[0];
-            z[0] = z[1] - a[0] * y;
-            z[1] = -x - a[1] * y;
-            x = y;
-        }
-        out.push(x as f32);
-    }
-    out
+    let mut sections: Vec<([f64; 2], [f64; 2])> = denominators.iter().map(|&a| (a, [0.0, 0.0])).collect();
+    signal
+        .into_iter()
+        .map(|v| {
+            let mut x = v / gain;
+            for (a, z) in &mut sections {
+                let y = x + z[0];
+                z[0] = z[1] - a[0] * y;
+                z[1] = -x - a[1] * y;
+                x = y;
+            }
+            x
+        })
+        .collect()
 }
 
 fn band_rt(h: &[f32], centre: f32) -> f32 {
-    t20(&band(h, RATE, centre), RATE)
+    let filtered = band(h.iter().map(|&v| f64::from(v)).collect(), RATE, centre, 4, 23_500f64.min(0.49 * f64::from(RATE)));
+    let filtered: Vec<f32> = filtered.into_iter().map(|v| v as f32).collect();
+    (schroeder_index(&filtered, -25.0) - schroeder_index(&filtered, -5.0)) as f32 / RATE as f32 * 3.0
+}
+
+fn octave_t30(h: &[f32], rate: u32, centre: f32) -> f32 {
+    let top = 0.475 * f64::from(rate);
+    let pass = |signal: Vec<f64>| {
+        let mut out = band(signal, rate, centre, 3, top);
+        out.reverse();
+        out
+    };
+    let filtered: Vec<f32> = pass(pass(h.iter().map(|&v| f64::from(v)).collect())).into_iter().map(|v| v as f32).collect();
+    let (from, at_35, at_25) = (schroeder_index(&filtered, -5.0), schroeder_index(&filtered, -35.0), schroeder_index(&filtered, -25.0));
+    if at_35 < filtered.len() { (at_35 - from) as f32 / rate as f32 * 2.0 } else { (at_25 - from) as f32 / rate as f32 * 3.0 }
 }
 
 fn timing(h: &[f32], rate: u32) -> (f32, f32) {
@@ -217,8 +239,12 @@ fn compare(row: &str, ours: f32, audition: f32) -> f32 {
 }
 
 fn assert_rt(row: &str, ours: f32, audition: f32) {
+    assert_within(row, ours, audition, 0.1);
+}
+
+fn assert_within(row: &str, ours: f32, audition: f32, fraction: f32) {
     compare(row, ours, audition);
-    assert!((ours / audition - 1.0).abs() <= 0.1, "{row}: {ours} s against {audition} s");
+    assert!((ours / audition - 1.0).abs() <= fraction, "{row}: {ours} s against {audition} s");
 }
 
 fn assert_near(row: &str, ours: f32, audition: f32, tolerance: f32) {
@@ -446,13 +472,68 @@ fn at_44_1_khz_the_decay_and_timing_hold() {
 }
 
 #[test]
-fn diffusion_leaves_the_decay_and_energy_alone() {
-    let base = response(wet(dad())).swap_remove(0);
+fn diffusion_lowers_the_wet_and_leaves_the_decay() {
+    for (diffusion, energy, onset_ms) in [(0.0, -8.47, 32.9), (25.0, -9.68, 27.9), (50.0, -11.06, 27.9), (75.0, -12.64, 27.9), (100.0, -14.44, 27.9)] {
+        let h = response(ReverbParams { diffusion, ..clean(2_000.0) });
+        assert_near(&format!("clean decay 2000 diffusion {diffusion} wet energy dB"), stereo_energy_db(&h), energy, 0.5);
+        assert_rt(&format!("clean decay 2000 diffusion {diffusion} T30"), t30(&h[0], RATE), 0.85);
+        assert_near(&format!("clean decay 2000 diffusion {diffusion} onset ms"), timing(&h[0], RATE).0, onset_ms, 2.0);
+    }
+    for (diffusion, energy) in [(0.0, -10.88), (100.0, -16.83)] {
+        let h = response(ReverbParams { diffusion, ..clean(500.0) });
+        assert_near(&format!("clean decay 500 diffusion {diffusion} wet energy dB"), stereo_energy_db(&h), energy, 0.5);
+        assert_rt(&format!("clean decay 500 diffusion {diffusion} T30"), t30(&h[0], RATE), 0.34);
+    }
+    let base = t30(&response(wet(dad()))[0], RATE);
     for diffusion in [0.0, 100.0] {
-        let moved = response(dads(|p| p.diffusion = diffusion)).swap_remove(0);
-        let (rt_change, energy_change) = (t30(&moved, RATE) / t30(&base, RATE) - 1.0, energy_db(&moved) - energy_db(&base));
-        println!("diffusion {diffusion}: T30 change {rt_change:.4}, energy change {energy_change:.3} dB");
-        assert!(rt_change.abs() <= 0.1 && energy_change.abs() <= 1.0);
+        let moved = t30(&response(dads(|p| p.diffusion = diffusion))[0], RATE) / base - 1.0;
+        println!("dad's preset diffusion {diffusion}: T30 change {moved:.4}");
+        assert!(moved.abs() <= 0.1, "dad's preset diffusion {diffusion}: T30 moved {moved}");
+    }
+}
+
+#[test]
+fn short_decays_keep_auditions_longer_125_hz_band() {
+    for (row, p, want, fraction) in [
+        ("clean decay 500", clean(500.0), 0.42, 0.1),
+        ("clean decay 1000", clean(1_000.0), 0.54, 0.1),
+        ("dad's preset decay 500", dads(|p| p.decay_ms = 500.0), 0.43, 0.15),
+    ] {
+        assert_within(&format!("{row} octave 125 T30"), octave_t30(&response(p)[0], RATE, 125.0), want, fraction);
+    }
+}
+
+#[test]
+fn room_size_lengthens_a_clean_room_and_shortens_dads_large_rooms() {
+    let rows = [
+        (1.0, 0.72, -11.19, 16.8),
+        (10.0, 0.72, -11.39, 17.9),
+        (25.0, 0.75, -11.64, 20.0),
+        (40.0, 0.78, -11.93, 22.7),
+        (60.0, 0.85, -12.28, 27.8),
+        (75.0, 0.93, -12.60, 33.3),
+        (90.0, 1.06, -12.94, 41.7),
+        (100.0, 1.18, -13.14, 50.0),
+    ];
+    for (room_size, rt, energy, onset_ms) in rows {
+        let h = response(ReverbParams { room_size, ..clean(2_000.0) });
+        assert_rt(&format!("clean decay 2000 size {room_size} T30"), t30(&h[0], RATE), rt);
+        assert_near(&format!("clean decay 2000 size {room_size} wet energy dB"), stereo_energy_db(&h), energy, 1.0);
+        assert_near(&format!("clean decay 2000 size {room_size} onset ms"), timing(&h[0], RATE).0, onset_ms, 2.0);
+    }
+    for (room_size, rt, band_125) in [(25.0, 6.98, 8.95), (75.0, 5.23, 6.30)] {
+        let h = response(dads(|p| p.room_size = room_size)).swap_remove(0);
+        assert_rt(&format!("dad's preset size {room_size} T30"), t30(&h, RATE), rt);
+        assert_rt(&format!("dad's preset size {room_size} octave 125 T30"), octave_t30(&h, RATE, 125.0), band_125);
+    }
+}
+
+#[test]
+fn at_44_1_khz_damping_shortens_the_highs_like_auditions() {
+    let rate = 44_100;
+    let h = impulse_at(wet(dad()), rate, 14.0).swap_remove(0);
+    for (centre, want) in [(125.0, 9.51), (1_000.0, 6.76), (2_000.0, 4.16), (4_000.0, 1.88), (8_000.0, 0.78)] {
+        assert_within(&format!("44.1 kHz dad's preset octave {centre} T30"), octave_t30(&h, rate, centre), want, 0.05);
     }
 }
 

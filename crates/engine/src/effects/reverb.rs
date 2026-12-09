@@ -13,16 +13,19 @@ const DIFFUSERS: usize = 4;
 const DIFFUSER_MS: [f32; DIFFUSERS] = [4.3, 3.1, 7.7, 5.9];
 const MAX_DIFFUSION: f32 = 0.75;
 const DECAY_RT: [(f32, f32); 6] = [(500.0, 0.304), (1_000.0, 0.485), (2_000.0, 0.85), (4_000.0, 1.84), (6_993.0, 9.2), (10_000.0, 12.28)];
-const SIZE_RT: [(f32, f32); 3] = [(10.0, 0.847), (60.0, 1.0), (90.0, 0.523)];
+const SIZE_RT: [(f32, f32); 7] = [(10.0, 0.847), (25.0, 0.882), (40.0, 0.918), (60.0, 1.0), (75.0, 1.094), (90.0, 1.247), (100.0, 1.388)];
+const SIZE_DAMPED_LOSS_DB: [(f32, f32); 4] = [(60.0, 0.0), (75.0, 3.8), (90.0, 7.4), (100.0, 9.8)];
 const SIZE_DAMPING: [(f32, f32); 3] = [(10.0, 1.55), (60.0, 1.0), (90.0, 0.7)];
 const LATE_DECAY_DB: [(f32, f32); 3] = [(500.0, -1.85), (2_000.0, -0.75), (10_000.0, -0.4)];
 const SIZE_LEVEL_DB: [(f32, f32); 3] = [(10.0, -1.0), (60.0, 0.0), (90.0, -0.4)];
+const SIZE_RAMP_DB: [(f32, f32); 4] = [(60.0, 0.0), (75.0, -0.9), (90.0, -1.3), (100.0, -1.85)];
 const DAMPING_RATE: f32 = 25.0;
 const DAMPING_DECAY_SLOPE: f32 = -0.2;
 const DAMPING_CORNER_HZ: f32 = 6_000.0;
 const SHELF_HZ: [f64; 2] = [5_000.0, 19_000.0];
+const DAMPING_REFERENCE_RATE: f64 = 48_000.0;
 const MAX_SHELF: f32 = 1.0;
-const ONSET_MS: [(f32, f32); 3] = [(10.0, 17.9), (60.0, 27.9), (90.0, 41.7)];
+const ONSET_MS_SIZE: [f32; 2] = [2_500.0, 150.0];
 const GAP_MS: [(f32, f32); 3] = [(10.0, 17.4), (60.0, 22.4), (90.0, 22.4)];
 const GAP_SCALE: [(f32, f32); 3] = [(0.0, 0.665), (0.5, 1.0), (1.0, 1.996)];
 const RAMP_TAPS: usize = 96;
@@ -34,7 +37,7 @@ const RAMP_RISE_MS: f32 = 10.0;
 const RAMP_HOLD_MS: f32 = 15.0;
 const RAMP_FALL_MS: f32 = 30.0;
 const RAMP_END_DB: f32 = -12.0;
-const RAMP_LOW_CUT_HZ: f32 = 400.0;
+const RAMP_LOW_CUT_HZ: f32 = 120.0;
 const FEED_TILT: f32 = 0.7;
 const LATE_CROSS: f32 = 0.04;
 const RAMP_LEVEL: f32 = 0.212;
@@ -42,6 +45,12 @@ const LATE_LEVEL: f32 = 0.81;
 const EARLY_RAMP: f32 = 8.4;
 const EARLY_LATE: f32 = 17.5;
 const EARLY_CURVE: f32 = 2.2;
+const REFERENCE_DIFFUSION: f32 = 70.0;
+const DIFFUSION_LOSS: f32 = 0.5;
+const PLATEAU_FLOOR_DB: [f32; 2] = [-40.0, -21.0];
+const LOW_KNEE_DB_S: f32 = 75.0;
+const LOW_SLOPE: f32 = 0.35;
+const LOW_SHELF_HZ: f32 = 150.0;
 const FLOOR: f32 = 1e-20;
 const MAX_INPUT: f32 = 1e6;
 
@@ -119,12 +128,27 @@ impl ReverbParams {
         self.decay_ms.clamp(200.0, 10_000.0)
     }
 
+    fn diffusion(self) -> f32 {
+        self.diffusion.clamp(0.0, 100.0) / 100.0
+    }
+
     fn rt(self) -> f32 {
-        log_log(&DECAY_RT, self.decay()) * clamped(&SIZE_RT, self.size())
+        let undamped = log_log(&DECAY_RT, self.decay()) * clamped(&SIZE_RT, self.size());
+        let damped_loss = clamped(&SIZE_DAMPED_LOSS_DB, self.size()) * self.damping.clamp(0.0, 100.0) / 100.0;
+        60.0 / (60.0 / undamped + damped_loss)
+    }
+
+    fn diffusion_gain(self) -> f32 {
+        (1.0 - DIFFUSION_LOSS * self.diffusion()) / (1.0 - DIFFUSION_LOSS * REFERENCE_DIFFUSION / 100.0)
+    }
+
+    fn plateau_db(self) -> f32 {
+        let spread = |d: f32| d / (1.0 - DIFFUSION_LOSS * d);
+        20.0 * (spread(self.diffusion()) / spread(REFERENCE_DIFFUSION / 100.0)).log10()
     }
 
     fn onset_ms(self) -> f32 {
-        line(&ONSET_MS, self.size())
+        ONSET_MS_SIZE[0] / (ONSET_MS_SIZE[1] - self.size())
     }
 
     fn strong_ms(self) -> f32 {
@@ -133,10 +157,10 @@ impl ReverbParams {
 
     fn ramp_db(self) -> [(f32, f32); 7] {
         let (onset, strong) = (self.onset_ms(), self.strong_ms());
-        let peak = strong + RAMP_RISE_MS;
+        let (peak, plateau) = (strong + RAMP_RISE_MS, self.plateau_db());
         [
-            (onset, RAMP_START_DB[0]),
-            (onset + RAMP_ATTACK_MS, RAMP_START_DB[1]),
+            (onset, RAMP_START_DB[0] + plateau.max(PLATEAU_FLOOR_DB[0])),
+            (onset + RAMP_ATTACK_MS, RAMP_START_DB[1] + plateau.max(PLATEAU_FLOOR_DB[1])),
             (strong - RAMP_STEP_MS, RAMP_KNEE_DB[0]),
             (strong, RAMP_KNEE_DB[1]),
             (peak, 0.0),
@@ -230,12 +254,12 @@ fn unit_root(rho: f64) -> f64 {
     rho - rho.signum() * (rho * rho - 1.0).max(0.0).sqrt()
 }
 
-fn shelf(alpha: f32, rate: u32) -> Shelf {
+fn shelf(alpha: f32) -> Shelf {
     if alpha <= 1e-6 {
         return Shelf { b0: 1.0, b1: 0.0, a1: 0.0 };
     }
-    let fs = f64::from(rate);
-    let at = [0.0, SHELF_HZ[0].min(0.15 * fs), SHELF_HZ[1].min(0.45 * fs)];
+    let fs = DAMPING_REFERENCE_RATE;
+    let at = [0.0, SHELF_HZ[0], SHELF_HZ[1]];
     let rows = at.map(|f| {
         let r = 10f64.powf(f64::from(alpha) * damping_shape(f) / 10.0);
         let c = (std::f64::consts::TAU * f / fs).cos();
@@ -304,6 +328,7 @@ pub struct Reverb {
     input: Vec<f32>,
     diffusers: Vec<[f32; DIFFUSERS]>,
     lines: Vec<[f32; LINES]>,
+    lows: [Biquad; LINES],
     absorbed: [[f32; 3]; LINES],
     cuts: [[Biquad; 2]; 2],
     ramp_cuts: [Biquad; 2],
@@ -327,6 +352,7 @@ impl Reverb {
             input: Vec::new(),
             diffusers: Vec::new(),
             lines: Vec::new(),
+            lows: [Biquad::identity(); LINES],
             absorbed: [[0.0; 3]; LINES],
             cuts: [[Biquad::identity(); 2]; 2],
             ramp_cuts: [Biquad::identity(); 2],
@@ -352,12 +378,17 @@ impl Reverb {
         let t = &mut self.tuning;
         t.lens = LINE_MS.map(|ms| frames(ms * room, rate).max(1));
         t.gains = t.lens.map(|len| 10f32.powf(-3.0 * len as f32 / fs / rt));
-        t.shelves = t.lens.map(|len| shelf((0.5 * damping * len as f32 / fs).min(MAX_SHELF), rate));
+        let low_lift = (1.0 - LOW_SLOPE) * (60.0 / rt - LOW_KNEE_DB_S).max(0.0);
+        for (low, len) in self.lows.iter_mut().zip(t.lens) {
+            low.retune(&Biquad::low_shelf(rate, LOW_SHELF_HZ, FRAC_1_SQRT_2, low_lift * len as f32 / fs));
+        }
+        t.shelves = t.lens.map(|len| shelf((0.5 * damping * len as f32 / fs).min(MAX_SHELF)));
         t.diffuser_lens = DIFFUSER_MS.map(|ms| frames(ms, rate).max(1));
-        t.diffusion = MAX_DIFFUSION * p.diffusion.clamp(0.0, 100.0) / 100.0;
+        t.diffusion = MAX_DIFFUSION * p.diffusion();
         let envelope = p.ramp_db();
         let (start, end) = (envelope[0].0, envelope[6].0);
         let fixed = ReverbParams { early_delay: 0.5, ..p };
+        let reference = ReverbParams { diffusion: REFERENCE_DIFFUSION, ..p }.ramp_db();
         let (shift, span) = (p.strong_ms() - fixed.strong_ms(), fixed.ramp_db()[6].0 - start);
         let (mut total, mut fed) = (0.0, 0.0);
         for (k, (jitter, a, b)) in scatter().into_iter().enumerate() {
@@ -367,7 +398,7 @@ impl Reverb {
             t.taps[k] = [frames(ms, rate), frames(start + shift + span * at, rate)];
             let feed = 1.0 - FEED_TILT * k as f32 / RAMP_TAPS as f32;
             t.tap_gains[k] = [a * gain, b * gain, a * b * feed];
-            total += gain * gain;
+            total += 10f32.powf(line(&reference, ms) / 10.0);
             fed += feed * feed;
         }
         let (norm, feed) = (total.sqrt().recip(), fed.sqrt().recip());
@@ -379,9 +410,9 @@ impl Reverb {
         for [a, b, _] in &mut t.tap_gains {
             *b = (*b - shared * *a) * apart;
         }
-        t.ramp = RAMP_LEVEL * (1.0 + EARLY_RAMP * early).sqrt();
+        t.ramp = RAMP_LEVEL * 10f32.powf(clamped(&SIZE_RAMP_DB, p.size()) / 20.0) * (1.0 + EARLY_RAMP * early).sqrt() * p.diffusion_gain();
         let late_db = clamped(&SIZE_LEVEL_DB, p.size()) + clamped(&LATE_DECAY_DB.map(|(d, v)| (d.ln(), v)), p.decay().ln());
-        t.late = LATE_LEVEL * 10f32.powf(late_db / 20.0) * (1.0 + EARLY_LATE * early).sqrt();
+        t.late = LATE_LEVEL * 10f32.powf(late_db / 20.0) * (1.0 + EARLY_LATE * early).sqrt() * p.diffusion_gain();
         t.width = if self.mono || self.channels < 2 { 0.0 } else { p.width.clamp(0.0, 100.0) / 100.0 };
         t.dry = p.dry / 100.0;
         t.wet = p.wet / 100.0;
@@ -423,10 +454,11 @@ impl Reverb {
         for (i, v) in s.iter_mut().enumerate() {
             let y = self.lines[at.wrapping_sub(t.lens[i]) & line_mask][i] * t.gains[i];
             let f = t.shelves[i];
-            let [y1, m1, o1] = self.absorbed[i];
-            let m = flushed(f.b0 * y + f.b1 * y1 - f.a1 * m1);
+            let [u1, m1, o1] = self.absorbed[i];
+            let u = flushed(self.lows[i].process(y));
+            let m = flushed(f.b0 * u + f.b1 * u1 - f.a1 * m1);
             *v = flushed(f.b0 * m + f.b1 * m1 - f.a1 * o1);
-            self.absorbed[i] = [y, m, *v];
+            self.absorbed[i] = [u, m, *v];
             late_a += sign(OUT_A, i) * *v;
             late_b += sign(OUT_B, i) * *v;
         }
@@ -498,7 +530,7 @@ impl Live for Reverb {
         self.diffusers.fill([0.0; DIFFUSERS]);
         self.lines.fill([0.0; LINES]);
         self.absorbed = [[0.0; 3]; LINES];
-        self.cuts.iter_mut().flatten().chain(&mut self.ramp_cuts).for_each(Biquad::reset);
+        self.cuts.iter_mut().flatten().chain(&mut self.ramp_cuts).chain(&mut self.lows).for_each(Biquad::reset);
         self.at = 0;
     }
 }
