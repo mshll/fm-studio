@@ -304,6 +304,64 @@ fn the_gate_reads_each_signal_at_its_threshold_edge_as_audition_does() {
     assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 
+const CLOSED_DB: f64 = -140.0;
+const LINKS: [(Probe, f32, f32, [f32; 2]); 9] = [
+    (Probe::Sine(1_000.0), 3.0, 0.0, [-70.44, FLOOR]),
+    (Probe::Square(1_000.0), 3.0, 0.0, [-1.02, FLOOR]),
+    (Probe::Sine(1_000.0), 2.0, 0.5, [-73.50, -73.50]),
+    (Probe::Sine(1_000.0), -0.3, 1.0, [-99.11, -99.05]),
+    (Probe::Sine(1_000.0), -0.3, -1.0, [-99.11, -99.05]),
+    (Probe::Sine(1_000.0), 2.0, 0.0, [FLOOR, FLOOR]),
+    (Probe::Square(1_000.0), 0.2, 0.0, [FLOOR, FLOOR]),
+    (Probe::Sine(1_000.0), 4.0, 0.0, [0.0, FLOOR]),
+    (Probe::Square(1_000.0), 5.8, 0.0, [0.0, FLOOR]),
+];
+
+#[test]
+fn the_gate_reads_the_power_mean_of_both_channels_as_audition_does() {
+    let mut effect = gate(-30.0);
+    effect.gate.release_ms = 50.0;
+    let mut misses = Vec::new();
+    for (probe, left_db, ratio, want) in LINKS {
+        let left: Vec<f32> = (0..RATE as usize).map(|n| db_to_gain(-30.0 + left_db) * probe.sample(n, RATE)).collect();
+        let right: Vec<f32> = left.iter().map(|v| v * ratio).collect();
+        let out = rendered(effect.clone(), RATE, &left, &right);
+        let span = RATE as usize / 2..RATE as usize * 19 / 20;
+        let got: Vec<f64> = [&left, &right].iter().zip(&out).map(|(x, y)| gain_db_over(x, y, span.clone())).collect();
+        println!("{probe:?} L at T{left_db:+}, R x{ratio}: {got:.2?} (Audition {want:?})");
+        for (channel, (&g, &w)) in got.iter().zip(&want).enumerate() {
+            let silent = ratio == 0.0 && channel == 1;
+            let hit = silent || if w == FLOOR { g <= CLOSED_DB } else { (g - f64::from(w)).abs() <= EDGE_TOLERANCE_DB };
+            if !hit {
+                misses.push(format!("{probe:?} L at T{left_db:+}, R x{ratio}, channel {channel}: got {g:.2}, want {w:.2}"));
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+#[test]
+fn the_gate_reads_identical_channels_bit_for_bit_as_one() {
+    let mut wave = edge_probe(Probe::Sine(1_000.0), RATE, -30.0);
+    for (k, v) in wave.iter_mut().take(RATE as usize).enumerate() {
+        let level = if k < 2_000 { 2e19 } else { 0.001 };
+        *v = level * (std::f32::consts::TAU * 1_000.0 * k as f32 / RATE as f32).sin();
+    }
+    let mut alone = gate(-30.0);
+    alone.prepare(RATE, 1, 0, 512);
+    let mut mono = Planar::new(1, 512);
+    let mut single = Vec::new();
+    for chunk in wave.chunks(512) {
+        mono.set_frames(chunk.len());
+        mono.channel_mut(0).copy_from_slice(chunk);
+        alone.process(0, &mut mono);
+        single.extend_from_slice(mono.channel(0));
+    }
+    let [left, right] = rendered(gate(-30.0), RATE, &wave, &wave);
+    let latency = alone.latency() as usize;
+    assert!(left == right && left[..wave.len() - latency] == single[latency..], "identical channels differ from one channel");
+}
+
 const SPEECH: [(f32, f32); 13] = [
     (1.0, -55.0),
     (0.30, -20.0),
