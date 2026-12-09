@@ -155,3 +155,28 @@ fn a_handle_drag_in_a_small_window_moves_by_the_narrowed_graph_scale() {
     let want_db = 20.0 * (TOP_DB - BOTTOM_DB) / GRAPH_H;
     assert!((value(&rt, gain(PEAK)) - want_db).abs() < 0.11, "gain {}", value(&rt, gain(PEAK)));
 }
+
+#[test]
+fn every_control_fits_a_window_narrower_than_the_full_strip_without_scrolling_sideways() {
+    for width in [640.0, 720.0, 900.0] {
+        let mut s = State::new();
+        s.dialog = Some(Dialog::new(Kind::Mastering));
+        let mut rt = Runtime::new(s, crate::view::view, (width, 560.0), Env::new(true, 1.0));
+        for t in [0.0, 1.0, 2.0] {
+            rt.frame(t);
+        }
+        let elements = rt.elements();
+        let body = elements.iter().find(|e| e.key.as_deref() == Some("effect-body")).expect("body").rect;
+        for key in ["value-8", "row-9", "row-10", "row-11", "row-12", "row-13", "slider-13", "choice-2"] {
+            let r = elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} at {width}")).rect;
+            assert!(r[0] >= body[0] && r[0] + r[2] <= body[0] + body[2] + 0.5, "{key} {r:?} outside {body:?} at {width}");
+        }
+    }
+}
+
+#[test]
+fn the_exciter_mode_sits_above_its_amount_slider() {
+    let rt = runtime();
+    let y = |key: &str| rt.find(key).unwrap_or_else(|| panic!("{key}")).1;
+    assert!(y("choice-0") < y("slider-10"));
+}

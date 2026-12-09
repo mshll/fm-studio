@@ -53,6 +53,30 @@ pub fn control(a: Access, i: usize, p: &Param, typing: bool) -> El {
         .child(el().h(theme::FIELD_H).items_center().child(text(p.unit).font(theme::NUM).color(theme::INK_DIM)))
 }
 
+pub fn control_off(a: Access, i: usize, p: &Param) -> El {
+    let value = el()
+        .key(format!("{}value-{i}", a.prefix))
+        .role("spinbutton")
+        .label(p.label)
+        .disabled(true)
+        .w(VALUE_W)
+        .h(theme::FIELD_H)
+        .px(6.0)
+        .items_center()
+        .justify_end()
+        .radius(theme::RADIUS_SM)
+        .fill(theme::CONTROL)
+        .child(text(p.display()).font(theme::NUM).color(theme::INK_DISABLED));
+    row()
+        .key(format!("{}row-{i}", a.prefix))
+        .gap(12.0)
+        .items_end()
+        .child(el().w(a.label_w).h(theme::FIELD_H).items_center().child(text(p.label).font(theme::LABEL).color(theme::INK_DISABLED).truncate()))
+        .child(track(a, i, p).disabled(true).opacity(0.4))
+        .child(value)
+        .child(el().h(theme::FIELD_H).items_center().child(text(p.unit).font(theme::NUM).color(theme::INK_DISABLED)))
+}
+
 fn track_w(a: Access) -> f32 {
     a.slider_w - 2.0 * INSET
 }
@@ -62,6 +86,14 @@ fn x_of(a: Access, p: &Param, v: f32) -> f32 {
 }
 
 pub fn slider(a: Access, i: usize, p: &Param) -> El {
+    track(a, i, p)
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| slide(a, s, i, d, tx))
+        .on_step(move |s: &mut State, steps, _| nudge(a, s, i, steps, false))
+        .on_step_limit(move |s: &mut State, max, _| to_limit(a, s, i, max))
+        .on_key(move |s: &mut State, e: &KeyEvent, _| fine_key(a, s, i, e))
+}
+
+fn track(a: Access, i: usize, p: &Param) -> El {
     let t = match p.log {
         true => log_ticks_spaced(p.min, p.max, track_w(a), TICK_CHAR_W),
         false => ticks_spaced(p.min, p.max, (p.max - p.min) * LABEL_GAP / track_w(a), p.step),
@@ -92,10 +124,6 @@ pub fn slider(a: Access, i: usize, p: &Param) -> El {
     }
     s.child(el().absolute(INSET, TRACK_Y - 1.0).w(track_w(a)).h(2.0).radius(1.0).fill(theme::CONTROL_PRESS))
         .child(el().absolute(at - THUMB / 2.0, TRACK_Y - THUMB / 2.0).w(THUMB).h(THUMB).radius(THUMB / 2.0).fill(theme::INK))
-        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| slide(a, s, i, d, tx))
-        .on_step(move |s: &mut State, steps, _| nudge(a, s, i, steps, false))
-        .on_step_limit(move |s: &mut State, max, _| to_limit(a, s, i, max))
-        .on_key(move |s: &mut State, e: &KeyEvent, _| fine_key(a, s, i, e))
 }
 
 fn slide(a: Access, s: &mut State, i: usize, d: &Drag, tx: &Tx) {

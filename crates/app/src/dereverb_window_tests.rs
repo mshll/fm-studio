@@ -22,10 +22,10 @@ fn click(rt: &mut Runtime<State>, key: &str) {
 }
 
 #[test]
-fn amount_focus_gain_and_auto_gain_show_in_audition_order() {
+fn focus_amount_auto_gain_and_gain_show_in_audition_order() {
     let rt = runtime();
     let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
-    let wanted = ["row-0", "choice-0", "choice-4", "row-1", "dereverb-auto-gain"];
+    let wanted = ["choice-0", "choice-4", "row-0", "dereverb-auto-gain", "row-1"];
 
     let order: Vec<&str> = keys.iter().map(String::as_str).filter(|k| wanted.contains(k)).collect();
 
@@ -64,5 +64,19 @@ fn the_checkbox_flips_only_auto_gain() {
     click(&mut rt, "dereverb-auto-gain");
 
     want.values[AUTO_GAIN] = 1.0;
+    assert_eq!(values(&rt), want);
+}
+
+#[test]
+fn gain_is_dimmed_and_ignores_keys_while_auto_gain_is_on() {
+    let mut rt = runtime();
+    click(&mut rt, "dereverb-auto-gain");
+    let want = values(&rt);
+    assert!(rt.find("slider-1").is_some());
+
+    rt.update(|_, tx| tx.focus("slider-1", true));
+    rt.key(KeyEvent { key: Key::Right, mods: Mods::default() });
+    rt.frame(0.0);
+
     assert_eq!(values(&rt), want);
 }

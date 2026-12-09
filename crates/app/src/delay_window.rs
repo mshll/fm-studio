@@ -26,8 +26,8 @@ fn channel(d: &Dialog, title: &'static str, base: usize) -> El {
         .gap(12.0)
         .child(text(title).font(theme::LABEL).color(theme::INK))
         .children(slider(base))
-        .child(toggle)
         .children(slider(base + 2))
+        .child(toggle)
 }
 
 fn flip(s: &mut State, i: usize) {

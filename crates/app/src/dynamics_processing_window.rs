@@ -3,7 +3,7 @@ use crate::curve_graph::{self, Axes, Grab, Point, SLOTS};
 use crate::dialog::{Dialog, Param, format_number};
 use crate::dialog_view::changed;
 use crate::param_control::{Access, DIALOG, slider, value_control};
-use crate::sheet_view::checkbox;
+use crate::sheet_view::{checkbox, wrapped_checkbox};
 use crate::theme;
 use fm_studio_engine::{DynamicsProcessingParams, FIRST_POINT, POINT_COUNT};
 use rune::{Drag, El, Key, KeyEvent, LineCap, Phase, PointerEvent, Shape, Tx, canvas, col, el, row, text};
@@ -25,6 +25,7 @@ const KEY_STEP_DB: f32 = 1.0;
 const FINE_STEP_DB: f32 = 0.1;
 const RMS: usize = 10;
 const SPLINE: usize = 11;
+const MAKE_UP: usize = 13;
 const DETECTION: [&str; 2] = ["Peak", "RMS"];
 
 struct Group {
@@ -34,11 +35,8 @@ struct Group {
 }
 
 const ROWS: [[Group; 2]; 2] = [
-    [
-        Group { title: "Level Detector", sliders: &[5, 0, 1], toggle: Some(RMS) },
-        Group { title: "Gain Processor", sliders: &[6, 2, 3], toggle: Some(9) },
-    ],
-    [Group { title: "General", sliders: &[4, 13], toggle: Some(12) }, Group { title: "Frequency Range", sliders: &[7, 8], toggle: None }],
+    [Group { title: "General", sliders: &[4], toggle: Some(12) }, Group { title: "Level Detector", sliders: &[5, 0, 1], toggle: Some(RMS) }],
+    [Group { title: "Gain Processor", sliders: &[6, 2, 3], toggle: Some(9) }, Group { title: "Frequency Range", sliders: &[7, 8], toggle: None }],
 ];
 
 pub fn body(d: &Dialog) -> El {
@@ -57,7 +55,7 @@ fn group(d: &Dialog, g: &Group) -> El {
     });
     match g.toggle {
         Some(RMS) => c.child(detection(on(d, RMS))),
-        Some(i) => c.child(checkbox(&format!("dp-flag-{i}"), d.params.get(i).map_or("", |p| p.label), on(d, i), move |s: &mut State| flip(s, i))),
+        Some(i) => c.child(wrapped_checkbox(&format!("dp-flag-{i}"), d.params.get(i).map_or("", |p| p.label), on(d, i), COLUMN_W, move |s: &mut State| flip(s, i))),
         None => c,
     }
 }
@@ -162,6 +160,15 @@ fn graph_column(d: &Dialog) -> El {
     let readout = d.curve.shown().and_then(|k| points.get(k)).map(|(input, output)| {
         text(format!("Input {} dB   Output {} dB", format_number(*input, 1), format_number(*output, 1))).font(theme::NUM).color(theme::INK)
     });
+    let make_up = d.params.get(MAKE_UP).map(|p| {
+        row()
+            .key(format!("row-{MAKE_UP}"))
+            .gap(6.0)
+            .items_center()
+            .child(text(p.label).font(theme::LABEL).color(theme::INK_DIM))
+            .child(value_control(SECTION, MAKE_UP, p, d.typing == Some(MAKE_UP)))
+            .child(text(p.unit).font(theme::NUM).color(theme::INK_DIM))
+    });
     let options = row()
         .w(DB_LABEL_W + GRAPH)
         .h(24.0)
@@ -169,8 +176,9 @@ fn graph_column(d: &Dialog) -> El {
         .child(el().w(DB_LABEL_W))
         .child(checkbox("dp-spline", "Spline Curves", on(d, SPLINE), |s: &mut State| flip(s, SPLINE)))
         .child(el().grow(1.0))
-        .children(readout);
-    col().gap(12.0).child(row().child(out_labels()).child(col().child(graph(d, &points)).child(in_labels()))).child(options)
+        .children(make_up);
+    let readout = row().h(16.0).items_center().child(el().w(DB_LABEL_W)).children(readout);
+    col().gap(12.0).child(row().child(out_labels()).child(col().child(graph(d, &points)).child(in_labels()))).child(options).child(readout)
 }
 
 fn graph(d: &Dialog, points: &[Point]) -> El {
