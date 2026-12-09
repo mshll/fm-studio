@@ -179,6 +179,7 @@ pub(crate) enum SlotImport {
 pub(crate) struct RackEntry {
     pub effect: SlotImport,
     pub on: bool,
+    pub preset: Option<String>,
 }
 
 pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
@@ -192,7 +193,15 @@ pub(crate) fn entry(slot: Node, component: Node, rate: u32) -> RackEntry {
         },
         decoded: None,
     });
-    RackEntry { effect, on }
+    let preset = match &effect {
+        SlotImport::Mapped { .. } => named_preset(component.attribute("presetName").unwrap_or_default()),
+        SlotImport::Kept { .. } => None,
+    };
+    RackEntry { effect, on, preset }
+}
+
+pub(crate) fn named_preset(name: &str) -> Option<String> {
+    (!matches!(name, "" | "(Default)" | "(Custom)")).then(|| name.to_string())
 }
 
 pub(crate) fn mapped_effect(component: Node, rate: u32) -> Option<SlotImport> {

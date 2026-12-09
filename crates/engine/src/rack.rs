@@ -24,6 +24,7 @@ pub struct Slot {
     pub print: Option<Arc<NoisePrint>>,
     pub plugin: Option<Arc<PluginSlot>>,
     pub imported: Option<Arc<ImportedEffect>>,
+    pub preset: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -643,17 +644,17 @@ impl Session {
         if settings.kind == EffectKind::Plugin {
             return None;
         }
-        self.insert(target, index, Slot { id: 0, settings, bypass: false, print, plugin: None, imported: None })
+        self.insert(target, index, Slot { id: 0, settings, bypass: false, print, plugin: None, imported: None, preset: None })
     }
 
     pub fn insert_plugin(&mut self, target: RackTarget, index: usize, plugin: PluginSlot) -> Option<u64> {
         let settings = EffectSettings::of(EffectKind::Plugin);
-        self.insert(target, index, Slot { id: 0, settings, bypass: false, print: None, plugin: Some(Arc::new(plugin)), imported: None })
+        self.insert(target, index, Slot { id: 0, settings, bypass: false, print: None, plugin: Some(Arc::new(plugin)), imported: None, preset: None })
     }
 
     pub fn insert_imported(&mut self, target: RackTarget, index: usize, effect: ImportedEffect) -> Option<u64> {
         let settings = EffectSettings::of(EffectKind::Imported);
-        self.insert(target, index, Slot { id: 0, settings, bypass: false, print: None, plugin: None, imported: Some(Arc::new(effect)) })
+        self.insert(target, index, Slot { id: 0, settings, bypass: false, print: None, plugin: None, imported: Some(Arc::new(effect)), preset: None })
     }
 
     pub fn replace_rack(&mut self, target: RackTarget, rack: Rack) -> bool {

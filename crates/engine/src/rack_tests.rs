@@ -222,7 +222,7 @@ fn a_seek_resets_rack_state_and_realigns_latency() {
 #[test]
 fn only_live_kinds_with_what_they_need_build() {
     let session = stereo();
-    let slot = |kind, print| Slot { id: 1, settings: EffectSettings::of(kind), bypass: false, print, plugin: None, imported: None };
+    let slot = |kind, print| Slot { id: 1, settings: EffectSettings::of(kind), bypass: false, print, plugin: None, imported: None, preset: None };
     let built = |s: &Slot, rate| build(s, rate, 2, 2, 512).map(|e| e.latency());
 
     assert_eq!(built(&slot(EffectKind::Reverse, None), RATE), None);
@@ -247,7 +247,7 @@ fn every_live_kind_reports_the_latency_it_builds_with() {
     };
     let kinds = EffectKind::ALL.into_iter().filter(|k| k.is_live() && *k != EffectKind::Plugin);
     for s in kinds.map(settings).chain([early, attack(0.0), attack(20.0)]) {
-        let slot = Slot { id: 1, settings: s, bypass: false, print: Some(print.clone()), plugin: None, imported: None };
+        let slot = Slot { id: 1, settings: s, bypass: false, print: Some(print.clone()), plugin: None, imported: None, preset: None };
         let effect = build(&slot, RATE, 2, 2, 512).expect("builds");
         assert_eq!(effect.latency(), latency(&slot, RATE), "{:?}", slot.settings.values);
     }
@@ -255,7 +255,7 @@ fn every_live_kind_reports_the_latency_it_builds_with() {
 
 #[test]
 fn a_dynamics_processing_slot_reports_its_look_ahead_plus_its_band_split() {
-    let slot = Slot { id: 1, settings: settings(EffectKind::DynamicsProcessing), bypass: false, print: None, plugin: None, imported: None };
+    let slot = Slot { id: 1, settings: settings(EffectKind::DynamicsProcessing), bypass: false, print: None, plugin: None, imported: None, preset: None };
 
     let effect = build(&slot, RATE, 2, 2, 512).expect("dynamics processing");
 
@@ -314,7 +314,7 @@ fn a_racked_delay_renders_its_taps_at_their_times_with_the_latency_hidden() {
 #[test]
 fn a_limiter_look_ahead_change_moves_its_latency_without_a_rebuild() {
     let mut s = settings(EffectKind::Limiter);
-    let mut effect = build(&Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None, imported: None }, RATE, 2, 2, 512)
+    let mut effect = build(&Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None, imported: None, preset: None }, RATE, 2, 2, 512)
         .expect("limiter");
 
     s.values[2] = 20.0;
@@ -325,7 +325,7 @@ fn a_limiter_look_ahead_change_moves_its_latency_without_a_rebuild() {
 
 #[test]
 fn a_multiband_limiter_attack_change_keeps_the_latency_the_rack_reports() {
-    let slot = |settings| Slot { id: 1, settings, bypass: false, print: None, plugin: None, imported: None };
+    let slot = |settings| Slot { id: 1, settings, bypass: false, print: None, plugin: None, imported: None, preset: None };
     let mut s = settings(EffectKind::Multiband);
     let mut effect = build(&slot(s.clone()), RATE, 2, 2, 512).expect("multiband");
 
@@ -358,6 +358,7 @@ fn a_slot_with_the_largest_id_does_not_overflow_the_next_id() {
         print: None,
         plugin: None,
         imported: None,
+        preset: None,
     });
 
     assert_eq!(s.insert_slot(RackTarget::Track(0), 0, settings(EffectKind::Amplify), None), None);
@@ -460,7 +461,7 @@ fn insert_slot_refuses_a_plugin_kind_without_plugin_data() {
 }
 
 fn one_slot(settings: EffectSettings, bypass: bool) -> Rack {
-    Rack { slots: vec![Slot { id: 1, settings, bypass, print: None, plugin: None, imported: None }] }
+    Rack { slots: vec![Slot { id: 1, settings, bypass, print: None, plugin: None, imported: None, preset: None }] }
 }
 
 fn live(rack: &Rack) -> LiveRack {
@@ -681,11 +682,11 @@ fn a_state_saved_with_the_plugin_bypassed_plays_wet_once_restored_with_power_on(
 #[test]
 fn processing_toggling_retuning_and_resetting_a_rack_does_not_allocate() {
     let mut rack = one_slot(settings(EffectKind::Limiter), false);
-    rack.slots.push(Slot { id: 2, settings: settings(EffectKind::Amplify), bypass: true, print: None, plugin: None, imported: None });
-    rack.slots.push(Slot { id: 3, settings: settings(EffectKind::Multiband), bypass: false, print: None, plugin: None, imported: None });
-    rack.slots.push(Slot { id: 4, settings: settings(EffectKind::Mastering), bypass: false, print: None, plugin: None, imported: None });
-    rack.slots.push(Slot { id: 5, settings: settings(EffectKind::DynamicsProcessing), bypass: false, print: None, plugin: None, imported: None });
-    rack.slots.push(Slot { id: 6, settings: dad_dereverb(), bypass: false, print: None, plugin: None, imported: None });
+    rack.slots.push(Slot { id: 2, settings: settings(EffectKind::Amplify), bypass: true, print: None, plugin: None, imported: None, preset: None });
+    rack.slots.push(Slot { id: 3, settings: settings(EffectKind::Multiband), bypass: false, print: None, plugin: None, imported: None, preset: None });
+    rack.slots.push(Slot { id: 4, settings: settings(EffectKind::Mastering), bypass: false, print: None, plugin: None, imported: None, preset: None });
+    rack.slots.push(Slot { id: 5, settings: settings(EffectKind::DynamicsProcessing), bypass: false, print: None, plugin: None, imported: None, preset: None });
+    rack.slots.push(Slot { id: 6, settings: dad_dereverb(), bypass: false, print: None, plugin: None, imported: None, preset: None });
     let mut live = live(&rack);
     let (mut off, mut on) = (bypassed(&rack, true), bypassed(&rack, false));
     on[2].settings.values[1] = 300.0;
