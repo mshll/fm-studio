@@ -1,14 +1,43 @@
 use crate::sesx_effects::{SlotImport, Unmapped, component_kind, mapped_effect, param};
-use crate::{EffectKind, EffectSettings};
+use crate::{EffectKind, EffectSettings, Rack, Slot};
 use roxmltree::{Document, Node};
 
 const PRESETS: &str = include_str!("factory_presets.xml");
+const RACKS: &str = include_str!("factory_rack_presets.xml");
 const EQ_TABLE_RATE: u32 = 44_100;
+const UNITY: &str = "1";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FactoryPreset {
     pub name: String,
     pub settings: EffectSettings,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FactoryRack {
+    pub name: String,
+    pub rack: Rack,
+}
+
+pub fn factory_rack_presets(rate: u32) -> Vec<FactoryRack> {
+    let doc = Document::parse(RACKS).expect("factory_rack_presets.xml parses");
+    doc.root_element().children().filter(|r| r.has_tag_name("rack")).filter_map(|r| factory_rack(r, rate)).collect()
+}
+
+fn factory_rack(node: Node, rate: u32) -> Option<FactoryRack> {
+    (node.attribute("inputGain") == Some(UNITY) && node.attribute("outputGain") == Some(UNITY)).then_some(())?;
+    let eq_rate: u32 = node.attribute("eqRate")?.parse().ok()?;
+    let slots = node
+        .children()
+        .filter(|c| c.has_tag_name("component"))
+        .map(|c| {
+            let rate = if component_kind(c)? == EffectKind::Eq { eq_rate } else { rate };
+            let SlotImport::Mapped { settings, .. } = mapped_effect(c, rate)? else { return None };
+            let bypass = c.attribute("powered") == Some("false");
+            Some(Slot { id: 0, settings, bypass, print: None, plugin: None, imported: None, preset: None })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(FactoryRack { name: node.attribute("name")?.to_string(), rack: Rack { slots } })
 }
 
 pub fn factory_presets(kind: EffectKind, rate: u32) -> Vec<FactoryPreset> {
