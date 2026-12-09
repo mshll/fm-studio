@@ -231,7 +231,7 @@ fn only_live_kinds_with_what_they_need_build() {
     assert_eq!(built(&slot(EffectKind::NoiseReduction, Some(print(&session))), RATE), Some(2_048));
     assert_eq!(built(&slot(EffectKind::Limiter, None), RATE), Some(240));
     assert_eq!(built(&slot(EffectKind::Delay, None), RATE), Some(0));
-    assert_eq!(built(&slot(EffectKind::Multiband, None), RATE), Some(604));
+    assert_eq!(built(&slot(EffectKind::Multiband, None), RATE), Some(194));
 }
 
 #[test]
@@ -324,7 +324,7 @@ fn a_limiter_look_ahead_change_moves_its_latency_without_a_rebuild() {
 }
 
 #[test]
-fn a_multiband_limiter_attack_change_moves_its_latency_to_what_the_rack_reports() {
+fn a_multiband_limiter_attack_change_keeps_the_latency_the_rack_reports() {
     let slot = |settings| Slot { id: 1, settings, bypass: false, print: None, plugin: None, imported: None };
     let mut s = settings(EffectKind::Multiband);
     let mut effect = build(&slot(s.clone()), RATE, 2, 2, 512).expect("multiband");
@@ -333,7 +333,7 @@ fn a_multiband_limiter_attack_change_moves_its_latency_to_what_the_rack_reports(
     effect.set(&s);
 
     assert_eq!(effect.latency(), latency(&slot(s), RATE));
-    assert_eq!(effect.latency(), 220 + 1_152);
+    assert_eq!(effect.latency(), 194);
 }
 
 #[test]

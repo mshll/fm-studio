@@ -250,7 +250,7 @@ fn latency(slot: &Slot, rate: u32) -> u64 {
         EffectKind::Compressor => compressor_latency(rate),
         EffectKind::Dynamics => dynamics_latency(rate),
         EffectKind::DynamicsProcessing => dynamics_processing_latency(&slot.settings, rate),
-        EffectKind::Multiband => multiband_latency(slot.settings.multiband().limiter.attack_ms, rate),
+        EffectKind::Multiband => multiband_latency(rate),
         EffectKind::NoiseReduction if slot.print.as_ref().is_some_and(|p| live_print(p, rate)) => NOISE_LATENCY,
         EffectKind::DeReverb => dereverb_latency(rate),
         EffectKind::Delay => slot.settings.delay().latency_at(rate),
