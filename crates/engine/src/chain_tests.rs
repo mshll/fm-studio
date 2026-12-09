@@ -102,13 +102,24 @@ fn only_effects_that_keep_no_whole_file_state_run_live() {
 }
 
 #[test]
-fn measuring_steps_stop_on_cancel_before_their_first_block() {
+fn every_step_a_chain_can_run_stops_on_cancel_before_its_first_block() {
+    let print = Arc::new(NoisePrint::capture(&tone(48_000, 48_000), Span::between(0, 48_000)).expect("print"));
     let mut loudness = EffectSettings::of(EffectKind::Normalize);
     loudness.choice = 1;
-    for step in [EffectSettings::of(EffectKind::Normalize), loudness, EffectSettings::of(EffectKind::Dc)] {
-        let session = tone(48_000, 48_000);
-        let e = step.apply(&session, whole(&session), None, &AtomicBool::new(true)).err().expect("stopped");
+    let steps = EffectKind::ALL.into_iter().map(EffectSettings::of).chain([loudness]);
+    let session = tone(48_000, 48_000);
+    let mut runnable = Vec::new();
+    for step in steps {
+        let apply = |cancel| step.apply(&session, whole(&session), Some(print.clone()), &AtomicBool::new(cancel));
+        if apply(false).is_err() {
+            continue;
+        }
+        let e = apply(true).err().expect("stopped");
         assert_eq!(e.kind(), io::ErrorKind::Interrupted, "{:?}", step.kind);
+        runnable.push(step.kind);
+    }
+    for kind in [EffectKind::Normalize, EffectKind::Dc, EffectKind::Reverse, EffectKind::NoiseReduction, EffectKind::Hum] {
+        assert!(runnable.contains(&kind), "{kind:?} ran");
     }
 }
 
