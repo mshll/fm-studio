@@ -138,7 +138,7 @@ fn icon_button(key: &str, label: &str, glyph: Glyph, color: Color, enabled: bool
     pressable(b, enabled, on)
 }
 
-fn segment_button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+pub(crate) fn segment_button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let b = el()
         .key(key)
         .role("button")
@@ -151,7 +151,7 @@ fn segment_button(key: &str, label: &str, enabled: bool, on: impl Fn(&mut State,
     pressable(b, enabled, on)
 }
 
-fn strip(children: impl IntoIterator<Item = El>) -> El {
+pub(crate) fn strip(children: impl IntoIterator<Item = El>) -> El {
     let strip = row().h(theme::CONTROL_H).gap(theme::SPACE_S).items_center().radius(theme::RADIUS).fill(theme::CONTROL);
     children.into_iter().fold(strip, El::child)
 }
