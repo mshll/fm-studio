@@ -828,6 +828,70 @@ fn programs_on_a_unit_below_the_root_are_listed_and_load() {
 }
 
 #[test]
+fn preset_files_shipped_for_the_plugin_follow_its_programs_and_load_like_saved_presets() {
+    let dir = Dir::new("factory-files");
+    let bundle = install(&dir.0);
+    let plugin = load(&bundle, 2);
+    let (mut fx, mut control) = plugin.split();
+    let input = signal(2, 300);
+    control.set_parameter(0, 0.6);
+    let shelf = bundle.join("Contents").join("Resources").join("Presets");
+    fs::create_dir_all(shelf.join("Pads")).expect("preset folder");
+    fs::write(shelf.join("Pads").join("Warm.vstpreset"), control.save_preset().expect("the preset saves")).expect("preset written");
+    let foreign = vstpreset::encode("00000000000000000000000000000000", &amount_state(0.9));
+    fs::write(shelf.join("Theirs.vstpreset"), foreign).expect("preset written");
+    control.set_parameter(0, 0.1);
+    let woken = counted(&mut control);
+
+    assert_eq!(control.factory_presets(), ["Default", "Smooth", "Open", "Pads / Warm", "Theirs"]);
+    assert_eq!(control.load_factory_preset(3), Ok(()));
+    assert!(control.take_edited());
+    assert_eq!(woken.load(Ordering::Relaxed), 1);
+    assert_eq!(control.state(), Ok(amount_state(0.6)));
+    fx.reset();
+    assert_eq!(run(&mut fx, &input, 100)[0], filtered(&input[0], 0.6));
+    assert_eq!(control.load_factory_preset(4), Err(presets::foreign()));
+    assert_eq!(control.state(), Ok(amount_state(0.6)));
+    assert!(matches!(control.load_factory_preset(5), Err(PluginError::State(_))));
+}
+
+#[test]
+fn each_listing_reads_the_folders_again_and_loading_follows_the_last_listing() {
+    let dir = Dir::new("factory-relist");
+    let bundle = install(&dir.0);
+    let plugin = load(&bundle, 2);
+    let (_fx, mut control) = plugin.split();
+    let shelf = bundle.join("Contents").join("Resources").join("Presets");
+    fs::create_dir_all(&shelf).expect("preset folder");
+    control.set_parameter(0, 0.6);
+    fs::write(shelf.join("Warm.vstpreset"), control.save_preset().expect("the preset saves")).expect("preset written");
+    assert_eq!(control.factory_presets(), ["Default", "Smooth", "Open", "Warm"]);
+
+    fs::write(shelf.join("Bright.vstpreset"), control.save_preset().expect("the preset saves")).expect("preset written");
+    control.set_parameter(0, 0.1);
+
+    assert_eq!(control.load_factory_preset(3), Ok(()));
+    assert_eq!(control.state(), Ok(amount_state(0.6)));
+    assert_eq!(control.factory_presets(), ["Default", "Smooth", "Open", "Bright", "Warm"]);
+}
+
+#[test]
+fn a_shipped_preset_file_removed_after_listing_is_reported() {
+    let dir = Dir::new("factory-gone");
+    let bundle = install(&dir.0);
+    let plugin = load(&bundle, 2);
+    let (_fx, mut control) = plugin.split();
+    let file = bundle.join("Contents").join("Resources").join("Presets").join("Warm.vstpreset");
+    fs::create_dir_all(file.parent().expect("a folder")).expect("preset folder");
+    fs::write(&file, control.save_preset().expect("the preset saves")).expect("preset written");
+    assert_eq!(control.factory_presets().len(), 4);
+
+    fs::remove_file(&file).expect("preset removed");
+
+    assert!(matches!(control.load_factory_preset(3), Err(PluginError::State(_))));
+}
+
+#[test]
 fn a_saved_preset_brings_back_the_settings() {
     let dir = Dir::new("preset");
     let plugin = load(&install(&dir.0), 2);
