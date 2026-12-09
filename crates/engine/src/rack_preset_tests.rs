@@ -126,6 +126,33 @@ fn applied_slots_get_fresh_ids_in_the_stored_order() {
 }
 
 #[test]
+fn replaced_ids_are_never_given_again_even_when_the_counter_lags() {
+    let mut session = two_tracks();
+    five_effects(&mut session);
+    let source = session.rack(RackTarget::Track(0)).cloned().unwrap_or_default();
+    let old: Vec<u64> = source.slots.iter().map(|s| s.id).collect();
+    session.last_slot_id = 0;
+
+    assert!(session.replace_rack(RackTarget::Track(0), source));
+
+    let new: Vec<u64> = session.tracks[0].rack.slots.iter().map(|s| s.id).collect();
+    assert_eq!(new.len(), old.len());
+    assert!(new.iter().all(|id| !old.contains(id)));
+}
+
+#[test]
+fn a_rack_with_no_ids_left_is_refused_whole() {
+    let mut session = two_tracks();
+    five_effects(&mut session);
+    let source = session.rack(RackTarget::Track(0)).cloned().unwrap_or_default();
+    session.last_slot_id = crate::session_file::MAX_ID - 2;
+    let before = session.tracks[0].rack.clone();
+
+    assert!(!session.replace_rack(RackTarget::Track(0), source));
+    assert_eq!(session.tracks[0].rack, before);
+}
+
+#[test]
 fn a_missing_plugin_comes_back_as_its_plugin_slot() {
     let mut session = two_tracks();
     session.insert_plugin(RackTarget::Track(0), 0, plugin());

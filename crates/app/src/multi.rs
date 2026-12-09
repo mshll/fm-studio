@@ -1056,6 +1056,7 @@ pub fn left_out(kinds: &[Kind]) -> Option<String> {
 
 pub fn toggle_rack(s: &mut State, target: RackTarget) {
     s.multi.rack = (s.multi.rack != Some(target)).then_some(target);
+    s.multi.rack_naming = None;
 }
 
 pub fn rack_pick(s: &mut State, target: RackTarget, id: &str) {
