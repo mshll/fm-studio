@@ -237,20 +237,20 @@ fn the_dialog_rate_follows_what_the_effect_runs_on() {
 }
 
 #[test]
-fn eq_factory_presets_load_at_the_session_rate() {
-    let mut s = with_dialog(Kind::Eq, None);
+fn dynamics_processing_factory_presets_load_at_the_session_rate() {
+    let mut s = with_dialog(Kind::DynamicsProcessing, None);
     s.multi.set_session(fm_studio_engine::Session::empty(44_100, 2), None);
     if let Some(d) = &mut s.dialog {
         d.configure = Some(Configure::Insert { target: fm_studio_engine::RackTarget::Master, index: 0 });
     }
-    let first = fm_studio_engine::factory_presets(Kind::Eq, 44_100).remove(0);
+    let first = fm_studio_engine::factory_presets(Kind::DynamicsProcessing, 44_100).remove(0);
     let id = id_of(&menu(&s), &first.name);
 
     pick(&mut s, &id);
 
     let loaded = |rate| {
-        let mut d = Dialog::new(Kind::Eq);
-        d.load(&fm_studio_engine::factory_presets(Kind::Eq, rate).remove(0).settings);
+        let mut d = Dialog::new(Kind::DynamicsProcessing);
+        d.load(&fm_studio_engine::factory_presets(Kind::DynamicsProcessing, rate).remove(0).settings);
         d.values()
     };
     assert_eq!(name(&s), first.name);

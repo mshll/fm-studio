@@ -3,6 +3,7 @@ use crate::{EffectKind, EffectSettings};
 use roxmltree::{Document, Node};
 
 const PRESETS: &str = include_str!("factory_presets.xml");
+const EQ_TABLE_RATE: u32 = 44_100;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FactoryPreset {
@@ -41,6 +42,9 @@ fn settings(component: Node, kind: EffectKind, rate: u32) -> Option<(EffectSetti
         }
         return Some((settings, Vec::new()));
     }
+    // Audition stores EQ factory frequencies normalized at 44.1 kHz and converts them to the session rate when a preset is
+    // chosen. Dynamics Processing presets go in unconverted, so their cutoffs move with the rate as they do in Audition.
+    let rate = if kind == EffectKind::Eq { EQ_TABLE_RATE } else { rate };
     match mapped_effect(component, rate)? {
         SlotImport::Mapped { settings, unmapped } => Some((settings, unmapped)),
         SlotImport::Kept { .. } => None,
