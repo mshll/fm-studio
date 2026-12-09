@@ -62,6 +62,8 @@ const FADED_HOPS: usize = 2;
 const PRESENCE_SECONDS: f32 = 0.01;
 const PRESENCE_RATIO: f32 = 5.0;
 const ONSET_RATIO: f32 = 10.0;
+const STILL_SECONDS: f32 = 0.05;
+const SETTLED_RATIO: f32 = 20.0;
 const ROOM_MARGIN: f32 = 4.0;
 const GLIDE_SECONDS: f32 = 0.03;
 
@@ -756,10 +758,13 @@ struct Noise {
     weight: Vec<f32>,
     level: Vec<f32>,
     clean: Vec<f32>,
+    still: Vec<usize>,
     frames: usize,
     faded: usize,
     warm: usize,
     trusted: bool,
+    loudest: f32,
+    still_hops: usize,
     window: usize,
     keep_smooth: f32,
     keep_presence: f32,
@@ -780,10 +785,13 @@ impl Noise {
             weight: vec![0.0; bins],
             level: vec![0.0; bins],
             clean: vec![0.0; bins],
+            still: vec![0; bins],
             frames: 0,
             faded: 0,
             warm: size / hop - 1,
             trusted: false,
+            loudest: 0.0,
+            still_hops: ((STILL_SECONDS / hop_seconds).round() as usize).max(1),
             window: ((NOISE_WINDOW_SECONDS / hop_seconds).round() as usize).max(1),
             keep_smooth: keep(NOISE_SMOOTH_SECONDS),
             keep_presence: keep(PRESENCE_SECONDS),
@@ -796,7 +804,8 @@ impl Noise {
         for v in all {
             v.fill(0.0);
         }
-        (self.frames, self.faded, self.trusted) = (0, 0, false);
+        self.still.fill(0);
+        (self.frames, self.faded, self.trusted, self.loudest) = (0, 0, false, 0.0);
     }
 
     fn update(&mut self, power: &[f32]) {
@@ -809,6 +818,7 @@ impl Noise {
                 self.faded = if heard < FADED * least { self.faded + 1 } else { 0 };
                 let loud = heard > ONSET_RATIO * least;
                 self.trusted |= loud;
+                self.loudest = self.loudest.max(heard);
                 self.track(power, loud);
             }
             self.frames += 1;
@@ -846,7 +856,9 @@ impl Noise {
         if mean > PRESENCE_RATIO * least {
             (self.sum[k], self.weight[k]) = (0.0, 0.0);
         }
-        self.level[k] = if self.trusted { mean.min(PRESENCE_RATIO * least) } else { 0.0 };
+        let quiet = self.loudest > ONSET_RATIO * least * self.least.len() as f32;
+        let sure = self.trusted || (quiet && self.still[k] >= self.still_hops);
+        self.level[k] = if sure { mean.min(PRESENCE_RATIO * least) } else { 0.0 };
     }
 
     fn follow_minimum(&mut self, k: usize, p: f32, restart: bool, faded: bool) -> f32 {
@@ -854,7 +866,10 @@ impl Noise {
         self.smooth[k] = s;
         let low = if faded { s.min(p) } else { s };
         self.pending[k] = self.pending[k].min(low);
-        self.least[k] = if restart { self.pending[k] } else { self.least[k].min(low) };
+        let least = if restart { self.pending[k] } else { self.least[k].min(low) };
+        let settled = self.still[k] >= self.still_hops;
+        self.still[k] = if s > SETTLED_RATIO * least || (!settled && least < self.least[k]) { 0 } else { self.still[k].saturating_add(1) };
+        self.least[k] = least;
         if restart {
             self.pending[k] = s;
         }
