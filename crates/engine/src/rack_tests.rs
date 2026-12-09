@@ -1002,12 +1002,17 @@ fn a_session_without_a_dereverb_does_not_pre_roll_even_with_latent_effects() {
 }
 
 #[test]
-fn a_track_dereverb_pre_rolls_3_s_on_or_bypassed() {
+fn a_track_dereverb_pre_rolls_3_s_only_while_powered() {
     let mut session = with_rack(&stereo(), RackTarget::Track(0), dad_dereverb(), None);
     assert_eq!(session.preroll_frames(), PREROLL);
 
     session.tracks[0].rack.slots[0].bypass = true;
-    assert_eq!(session.preroll_frames(), PREROLL);
+    assert_eq!(session.preroll_frames(), 0);
+
+    let tracked = with_rack(&stereo(), RackTarget::Track(0), dad_dereverb(), None);
+    let mut mastered = with_rack(&tracked, RackTarget::Master, dad_dereverb(), None);
+    mastered.master_rack.slots[0].bypass = true;
+    assert_eq!(mastered.preroll_frames(), PREROLL);
 }
 
 #[test]
