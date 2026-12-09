@@ -1257,3 +1257,49 @@ fn an_edit_while_stopped_reaches_the_state_read_for_saving() {
 
     assert_eq!(read_state(&mut player, id), amount(0.9));
 }
+
+fn latent_routing() -> Session {
+    use crate::RackTarget::{Bus, Master, Track as On};
+    let mut session = session();
+    session.buses = vec![crate::Bus::new("Reverb"), crate::Bus::new("Dry")];
+    session.tracks[0].sends.push(crate::BusSend { bus: 0, level: 0.5, pan: 0.0, pre_fader: true });
+    session.tracks[1].sends.push(crate::BusSend { bus: 1, level: 0.7, pan: 0.2, pre_fader: false });
+    let lookahead = |ms: f32| {
+        let mut l = limiter(-1.0, 0.0);
+        l.values[2] = ms;
+        l
+    };
+    let mut echo = crate::EffectSettings::of(crate::EffectKind::Delay);
+    echo.values[0] = -40.0;
+    session.insert_slot(On(0), 0, lookahead(1.0), None).expect("slot");
+    session.insert_slot(On(1), 0, lookahead(8.0), None).expect("slot");
+    session.insert_slot(Bus(0), 0, lookahead(3.0), None).expect("slot");
+    session.insert_slot(Bus(0), 1, echo, None).expect("slot");
+    session.insert_slot(Master, 0, lookahead(4.0), None).expect("slot");
+    session
+}
+
+#[test]
+fn tracks_sends_and_buses_with_different_latencies_play_like_their_export_through_seeks_and_edits() {
+    let session = latent_routing();
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(Arc::new(session.clone()));
+    player.play(1_234);
+    let mut shorter = session.clone();
+    shorter.buses[0].rack.slots[0].settings.values[2] = 1.0;
+
+    for (step, next) in [(0, None), (1, None), (2, Some(shorter))] {
+        if step == 1 {
+            player.play(3_000);
+        }
+        if let Some(next) = next {
+            player.set_session(Arc::new(next));
+        }
+        let live = player.session.clone().expect("session");
+        for block in 0..4 {
+            let at = player.position();
+            assert_eq!(bits(&pulled(&mut pull)), bits(&rendered_at(&live, at)), "step {step}, block {block} at {at}");
+        }
+    }
+    assert_eq!(player.underruns(), 0);
+}
