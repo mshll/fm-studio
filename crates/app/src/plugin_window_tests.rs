@@ -2,7 +2,7 @@ use super::*;
 use crate::app::AudioMode;
 use crate::test_plugin;
 use fm_studio_engine::scan_bundle;
-use rune::{Key, Mods};
+use rune::{Key, Mods, PopupEntry};
 
 const NAME: &str = "FM Studio Test Filter";
 
@@ -123,6 +123,62 @@ fn the_menu_lists_user_presets_of_this_format_to_load_and_delete() {
 
     assert_eq!(menu.find(&format!("user:{}", warm.display())).map(PopupItem::title), Some("Warm"));
     assert!(menu.find(&format!("user:{}", other.display())).is_none());
+}
+
+#[test]
+fn the_menu_lists_programs_then_shipped_presets_then_a_separator_then_user_presets() {
+    let (mut s, slot) = loaded("order");
+    let data = temp("order-data");
+    s.data_dir = Some(data.clone());
+    let ext = extension(&mut s, slot);
+    let bytes = control(&mut s, slot).expect("live").save_preset().expect("preset bytes");
+    let shelf = control(&mut s, slot).expect("live").info().path.join("Contents").join("Resources").join("Presets");
+    std::fs::create_dir_all(&shelf).expect("folder");
+    std::fs::write(shelf.join("Warm Pad.vstpreset"), &bytes).expect("write");
+    let mine = presets::save(&presets::folder(&data, NAME), "Mine", ext, &bytes).expect("saved");
+
+    let menu = menu(&mut s, slot).expect("a menu");
+
+    let entries: Vec<Option<(&str, &str)>> = menu
+        .entries()
+        .iter()
+        .map(|e| match e {
+            PopupEntry::Item(item) => Some((item.id(), item.title())),
+            _ => None,
+        })
+        .collect();
+    let user = format!("{USER}{}", mine.display());
+    assert_eq!(
+        entries,
+        [
+            Some(("factory:0", "Default")),
+            Some(("factory:1", "Smooth")),
+            Some(("factory:2", "Open")),
+            Some(("factory:3", "Warm Pad")),
+            None,
+            Some((user.as_str(), "Mine")),
+        ]
+    );
+}
+
+#[test]
+fn a_shipped_preset_loads_as_the_menu_listed_it_and_cannot_be_deleted() {
+    let (mut s, slot) = loaded("shipped");
+    s.data_dir = Some(temp("shipped-data"));
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    let bytes = control(&mut s, slot).expect("live").save_preset().expect("preset bytes");
+    let file = control(&mut s, slot).expect("live").info().path.join("Contents").join("Resources").join("Presets").join("Warm Pad.vstpreset");
+    std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+    std::fs::write(&file, &bytes).expect("write");
+    assert!(menu(&mut s, slot).expect("a menu").find("factory:3").is_some());
+    std::fs::write(file.with_file_name("Airy.vstpreset"), &bytes).expect("write");
+
+    pick(&mut s, slot, "factory:3");
+    delete_current(&mut s, slot, |_, _| panic!("a shipped preset is not deleted"));
+
+    assert_eq!(s.plugins.notice, None);
+    assert_eq!(s.plugin_windows.get(slot).and_then(|w| w.preset.clone()), Some(("Warm Pad".into(), None)));
+    assert!(file.exists());
 }
 
 #[test]

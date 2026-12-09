@@ -53,6 +53,7 @@ struct Window {
     resizable: bool,
     naming: Option<TextEdit>,
     preset: Option<(String, Option<PathBuf>)>,
+    factory: Vec<String>,
 }
 
 impl Windows {
@@ -108,6 +109,7 @@ pub fn open(s: &mut State, slot: u64, title: String, report: bool) {
         resizable: false,
         naming: None,
         preset: None,
+        factory: Vec::new(),
     });
 }
 
@@ -406,6 +408,9 @@ pub fn menu(s: &mut State, slot: u64) -> Option<PopupMenu> {
     let info = control(s, slot)?.info().clone();
     let factory = control(s, slot)?.factory_presets();
     let user = user_folder(s, &info).map(|f| presets::list(&f, info.format().preset_extension())).unwrap_or_default();
+    if let Some(w) = s.plugin_windows.get_mut(slot) {
+        w.factory = factory.clone();
+    }
     let separated = factory.is_empty() || user.is_empty();
     let menu = PopupMenu::new().items(factory.into_iter().enumerate().map(|(i, name)| PopupItem::new(format!("{FACTORY}{i}"), name)));
     let menu = if separated { menu } else { menu.separator() };
@@ -420,8 +425,8 @@ fn shown(s: &mut State, slot: u64, preset: Option<(String, Option<PathBuf>)>) {
 
 pub fn pick(s: &mut State, slot: u64, id: &str) {
     if let Some(index) = id.strip_prefix(FACTORY).and_then(|i| i.parse::<usize>().ok()) {
+        let preset = s.plugin_windows.get(slot).and_then(|w| w.factory.get(index).cloned());
         let Some(control) = control(s, slot) else { return };
-        let preset = control.factory_presets().get(index).cloned();
         let (name, loaded) = (control.info().name.clone(), control.load_factory_preset(index));
         if report(s, &name, loaded) {
             shown(s, slot, preset.map(|p| (p, None)));

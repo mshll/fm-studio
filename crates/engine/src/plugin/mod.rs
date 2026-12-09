@@ -2,6 +2,7 @@ mod channels;
 mod editor;
 mod host;
 mod module;
+mod preset_folders;
 mod presets;
 mod processor;
 #[cfg(test)]
@@ -679,7 +680,7 @@ fn load_vst3(
     }
     let instance = Arc::new(instance);
     let processor = Vst3Processor::new(instance.clone(), &layout, special.bypass, rate, channels, max_block);
-    Ok((processor, Vst3Control { editor: None, special, bypassed: None, instance }))
+    Ok((processor, Vst3Control { editor: None, special, shelved: Vec::new(), bypassed: None, instance }))
 }
 
 enum ProcessorKind {
@@ -873,6 +874,7 @@ struct Vst3Control {
     // WARNING: `editor` must drop before `instance` so the view is removed before the controller terminates.
     editor: Option<editor::Editor>,
     special: presets::Special,
+    shelved: Vec<preset_folders::Shelved>,
     bypassed: Option<bool>,
     instance: Arc<Instance>,
 }

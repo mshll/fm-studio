@@ -1,4 +1,4 @@
-use super::{ControlKind, PluginControl, PluginError, PluginFormat, Vst3Control, logged, vstpreset};
+use super::{ControlKind, PluginControl, PluginError, PluginFormat, Vst3Control, logged, preset_folders, vstpreset};
 use vst3::ComPtr;
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::{int32, kResultOk};
@@ -96,7 +96,21 @@ impl Vst3Control {
         }
     }
 
+    fn programs(&self) -> &[String] {
+        self.special.programs.as_ref().map_or(&[], |p| p.names.as_slice())
+    }
+
+    fn factory_presets(&mut self) -> Vec<String> {
+        self.shelved = preset_folders::find(&preset_folders::folders(&self.instance.info));
+        self.programs().iter().cloned().chain(self.shelved.iter().map(|p| p.name.clone())).collect()
+    }
+
     fn load_factory_preset(&mut self, index: usize) -> Result<(), PluginError> {
+        if let Some(shelved) = index.checked_sub(self.programs().len()) {
+            let path = self.shelved.get(shelved).ok_or_else(missing)?.path.clone();
+            let bytes = std::fs::read(&path).map_err(|e| PluginError::State(format!("the preset could not be read ({e})")))?;
+            return self.load_preset(&bytes);
+        }
         let programs = self.special.programs.as_ref().filter(|p| index < p.names.len()).ok_or_else(missing)?;
         let steps = if programs.steps > 0 { f64::from(programs.steps) } else { (programs.names.len() - 1) as f64 };
         let (id, value) = (programs.parameter, (index as f64 / steps).min(1.0));
@@ -137,9 +151,9 @@ impl PluginControl {
         }
     }
 
-    pub fn factory_presets(&self) -> Vec<String> {
-        match &*self.kind {
-            ControlKind::Vst3(c) => c.special.programs.as_ref().map(|p| p.names.clone()).unwrap_or_default(),
+    pub fn factory_presets(&mut self) -> Vec<String> {
+        match &mut *self.kind {
+            ControlKind::Vst3(c) => c.factory_presets(),
             ControlKind::Vst2(c) => c.factory_presets(),
         }
     }
