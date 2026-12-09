@@ -5,12 +5,15 @@ use std::f32::consts::FRAC_1_SQRT_2;
 
 const SLOPE: f32 = 0.875;
 const HOLD_MS: f32 = 1.0;
-const RELEASE_MS: f32 = 42.8;
-const LOW_SPREAD: f32 = 0.9155;
-const HIGH_SPREAD: f32 = 1.0139;
-const LOW_BAND_SCALE: f32 = 0.9272;
-const HIGH_BAND_SCALE: f32 = 1.015;
-const DEPTH_DB: f32 = -0.1017;
+const DECAY_CYCLES: f32 = 8.0;
+const ATTACK_MS: f32 = 50.0;
+const RELEASE_MS: f32 = 50.0;
+const LOW_SPREAD: f32 = 1.0823;
+const HIGH_SPREAD: f32 = 0.9725;
+const LOW_BAND_SCALE: f32 = 1.1242;
+const HIGH_BAND_SCALE: f32 = 1.0848;
+const HIGH_NOTCH_Q: f32 = 1.174;
+const DEPTH_DB: f32 = -0.1476;
 const SIBILANCE_DB: f32 = 0.2485;
 const MIN_EDGE_HZ: f32 = 20.0;
 const MAX_EDGE: f32 = 0.49;
@@ -35,9 +38,12 @@ pub struct DeEsser {
     lanes: Vec<Lane>,
     norm: f32,
     hold: u32,
+    decay: f32,
+    attack: f32,
     release: f32,
     held: u32,
     level: f32,
+    smooth: f32,
 }
 
 impl Default for DeEsser {
@@ -51,9 +57,12 @@ impl Default for DeEsser {
             lanes: Vec::new(),
             norm: 1.0,
             hold: 0,
+            decay: 0.0,
+            attack: 0.0,
             release: 0.0,
             held: 0,
             level: 0.0,
+            smooth: 1.0,
         }
     }
 }
@@ -119,11 +128,29 @@ struct Lane {
     phase: Cascade,
     band: Cascade,
     sibilance: f32,
+    recent: [f32; 2],
 }
 
 impl Lane {
     fn parts(&mut self) -> [&mut Cascade; 2] {
         [&mut self.phase, &mut self.band]
+    }
+
+    fn crest(&mut self) -> f32 {
+        let ([y0, y1], y2) = (self.recent, self.sibilance);
+        self.recent = [y1, y2];
+        let vertex = if (y1 - y0) * (y1 - y2) > 0.0 {
+            let offset = 0.5 * (y0 - y2) / (y0 - 2.0 * y1 + y2);
+            (y1 - 0.25 * (y0 - y2) * offset).abs()
+        } else {
+            0.0
+        };
+        y2.abs().max(vertex)
+    }
+
+    fn reset(&mut self) {
+        self.parts().into_iter().for_each(Cascade::reset);
+        self.recent = [0.0; 2];
     }
 }
 
@@ -141,8 +168,12 @@ impl DeEsser {
         (self.center_hz - half * LOW_SPREAD, self.center_hz + half * HIGH_SPREAD)
     }
 
+    fn decay_ms(&self) -> f32 {
+        1000.0 * DECAY_CYCLES / self.center_hz.max(MIN_EDGE_HZ)
+    }
+
     fn reachable(&self, rate: u32) -> bool {
-        self.edges().0 < MAX_EDGE * rate as f32
+        self.edges().0 * LOW_BAND_SCALE < MAX_EDGE * rate as f32
     }
 
     fn design(&self, rate: u32) -> Lane {
@@ -158,7 +189,7 @@ impl DeEsser {
             }
         }
         if high * HIGH_BAND_SCALE < MAX_EDGE * rate as f32 {
-            lane.phase.set(1, Biquad::notch(rate, high, FRAC_1_SQRT_2));
+            lane.phase.set(1, Biquad::notch(rate, high, HIGH_NOTCH_Q));
             for k in 2..4 {
                 lane.band.set(k, Biquad::low_pass(rate, high * HIGH_BAND_SCALE, FRAC_1_SQRT_2));
             }
@@ -176,7 +207,8 @@ impl DeEsser {
             }
         }
         self.hold = (HOLD_MS * 0.001 * rate as f32).round() as u32;
-        self.release = coefficient(RELEASE_MS, rate);
+        self.decay = coefficient(self.decay_ms(), rate);
+        (self.attack, self.release) = (coefficient(ATTACK_MS, rate), coefficient(RELEASE_MS, rate));
     }
 
     fn follow(&mut self, peak: f32) {
@@ -186,12 +218,15 @@ impl DeEsser {
         } else if self.held > 0 {
             self.held -= 1;
         } else {
-            self.level = flush(peak.max(self.level * self.release));
+            self.level = flush(peak.max(self.level * self.decay));
         }
     }
 
-    fn gain(&self) -> f32 {
-        db_to_gain(-SLOPE * (gain_to_db(self.level.max(QUIET)) - self.threshold_db).max(0.0))
+    fn gain(&mut self) -> f32 {
+        let target = db_to_gain(-SLOPE * (gain_to_db(self.level.max(QUIET)) - self.threshold_db).max(0.0));
+        let toward = if target < self.smooth { self.attack } else { self.release };
+        self.smooth = target + (self.smooth - target) * toward;
+        self.smooth
     }
 }
 
@@ -209,7 +244,8 @@ impl Effect for DeEsser {
     fn preroll(&self, rate: u32) -> u64 {
         let mut design = self.design(rate);
         let filters = design.parts().iter().map(|c| c.settle()).max().unwrap_or(0);
-        filters + (HOLD_MS * 0.001 * rate as f32).round() as u64 + settle(f64::from(coefficient(RELEASE_MS, rate)))
+        let detector = settle(f64::from(coefficient(self.decay_ms(), rate))) + settle(f64::from(coefficient(ATTACK_MS.max(RELEASE_MS), rate)));
+        filters + (HOLD_MS * 0.001 * rate as f32).round() as u64 + detector
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
@@ -219,7 +255,7 @@ impl Effect for DeEsser {
             let mut peak = 0.0f32;
             for (c, lane) in self.lanes.iter_mut().enumerate().take(channels) {
                 lane.sibilance = lane.band.process(finite(block.channel(c)[i])) * self.norm;
-                peak = peak.max(lane.sibilance.abs());
+                peak = peak.max(lane.crest());
             }
             self.follow(peak);
             let gain = self.gain();
@@ -247,8 +283,8 @@ impl Live for DeEsser {
     }
 
     fn clear(&mut self) {
-        self.lanes.iter_mut().flat_map(|l| l.parts()).for_each(Cascade::reset);
-        (self.held, self.level) = (0, 0.0);
+        self.lanes.iter_mut().for_each(Lane::reset);
+        (self.held, self.level, self.smooth) = (0, 0.0, 1.0);
     }
 }
 
