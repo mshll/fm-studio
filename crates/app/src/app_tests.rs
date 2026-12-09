@@ -645,6 +645,37 @@ fn a_file_given_at_launch_waits_while_recovered_work_is_unsaved() {
     std::fs::remove_dir_all(&data).expect("clean up");
 }
 
+fn slot(s: &State) -> Option<crate::dialog::Values> {
+    s.multi.shown().and_then(|x| x.tracks.first()).and_then(|t| t.rack.slots.first()).map(|x| x.settings.clone())
+}
+
+#[test]
+fn recovering_a_session_closes_the_rack_dialog_and_keeps_the_recovered_slot() {
+    use crate::dialog::Values;
+    use fm_studio_engine::RackTarget;
+    let data = temp_data("rack-dialog");
+    let t = RackTarget::Track(0);
+    let mut recovered = armed_session(48_000);
+    recovered.insert_slot(t, 0, Values::of(Kind::Compressor), None).expect("recovered slot");
+    let old = crashed(&data, Want { wave: None, multi: Some((Arc::new(recovered), MultiMeta { path: None })) });
+    let mut s = simulated();
+    s.set_mode(Mode::Multitrack);
+    let mut open = armed_session(48_000);
+    let id = open.insert_slot(t, 0, Values::of(Kind::Amplify), None).expect("open slot");
+    s.multi.set_session(open, None);
+    multi::edit_effect(&mut s, t, id);
+    if let Some(d) = s.dialog.as_mut() {
+        d.params[0].set(6.0);
+    }
+    multi::rack_dialog_changed(&mut s);
+
+    s.recover(&old);
+
+    assert!(s.dialog.is_none());
+    assert_eq!(slot(&s), Some(Values::of(Kind::Compressor)));
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
 #[test]
 fn a_file_given_at_launch_opens_at_once_with_nothing_unsaved() {
     let mut s = simulated();

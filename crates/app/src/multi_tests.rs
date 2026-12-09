@@ -1370,22 +1370,54 @@ fn an_insert_with_power_off_adds_a_bypassed_slot() {
     assert_eq!(kinds(&s.multi, t), vec![(Kind::Compressor, true)]);
 }
 
-#[test]
-fn an_opened_session_closes_an_open_rack_dialog() {
+fn editing_a_slot(path: &Path) -> State {
     let mut s = rack_shell();
     let t = RackTarget::Track(0);
     s.multi.insert_effect(t, 0, Values::of(Kind::Amplify), None);
     let id = ids(&s.multi, t)[0];
     edit_effect(&mut s, t, id);
-    let path = PathBuf::from("other.fmsession");
-    s.multi.opening = Some(path.clone());
+    if let Some(d) = s.dialog.as_mut() {
+        d.params[0].set(6.0);
+    }
+    rack_dialog_changed(&mut s);
+    s.multi.opening = Some(path.to_path_buf());
+    s
+}
 
-    let opened = Opened { session: session(1), notes: Vec::new(), resolved: 0 };
+fn compressor_session() -> Session {
+    let mut next = session(1);
+    next.insert_slot(RackTarget::Track(0), 0, Values::of(Kind::Compressor), None);
+    next
+}
+
+fn first_slot(s: &State) -> Option<Values> {
+    s.multi.shown().and_then(|x| x.tracks[0].rack.slots.first()).map(|x| x.settings.clone())
+}
+
+#[test]
+fn an_opened_session_closes_an_open_rack_dialog() {
+    let path = PathBuf::from("other.fmsession");
+    let mut s = editing_a_slot(&path);
+
+    let opened = Opened { session: compressor_session(), notes: Vec::new(), resolved: 0 };
     deliver(&s, Done::Opened { generation: s.multi.generation, path, result: Ok(opened) });
     poll(&mut s);
 
     assert!(s.dialog.is_none());
-    assert!(s.multi.shown().is_some_and(|x| x.tracks[0].rack.slots.is_empty()));
+    assert_eq!(first_slot(&s), Some(Values::of(Kind::Compressor)));
+}
+
+#[test]
+fn an_imported_session_closes_an_open_rack_dialog() {
+    let path = PathBuf::from("other.sesx");
+    let mut s = editing_a_slot(&path);
+
+    let imported = Imported { session: compressor_session(), notes: Vec::new() };
+    deliver(&s, Done::Imported { generation: s.multi.generation, path, result: Ok(imported) });
+    poll(&mut s);
+
+    assert!(s.dialog.is_none());
+    assert_eq!(first_slot(&s), Some(Values::of(Kind::Compressor)));
 }
 
 #[test]

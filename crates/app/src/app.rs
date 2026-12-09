@@ -374,7 +374,8 @@ impl State {
             self.fit_view();
         }
         if let Some((session, meta)) = multi {
-            self.multi.restore(session, meta.path);
+            multi::replace_session(self, session, meta.path);
+            self.multi.mark_unsaved();
             if !has_wave {
                 self.set_mode(Mode::Multitrack);
             }

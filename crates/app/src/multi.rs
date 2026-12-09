@@ -272,12 +272,7 @@ impl Multi {
         self.install(session, path);
     }
 
-    pub fn restore(&mut self, session: Session, path: Option<PathBuf>) {
-        self.set_session(session, path);
-        self.mark_unsaved();
-    }
-
-    fn mark_unsaved(&mut self) {
+    pub fn mark_unsaved(&mut self) {
         if let Some(doc) = self.document.take() {
             self.document = Some(Document::unsaved(Session::clone(doc.session())));
         }
@@ -1512,11 +1507,15 @@ fn close_rack_dialog(s: &mut State) {
     }
 }
 
+pub fn replace_session(s: &mut State, session: Session, path: Option<PathBuf>) {
+    close_rack_dialog(s);
+    s.multi.set_session(session, path);
+}
+
 pub fn new_session(s: &mut State) {
     s.stop();
     s.set_mode(Mode::Multitrack);
-    close_rack_dialog(s);
-    s.multi.set_session(Session::multitrack(NEW_RATE, NEW_CHANNELS), None);
+    replace_session(s, Session::multitrack(NEW_RATE, NEW_CHANNELS), None);
     s.error = None;
 }
 
@@ -1795,8 +1794,7 @@ pub fn poll(s: &mut State) -> bool {
                 s.multi.opening = None;
                 match result {
                     Ok(opened) => {
-                        close_rack_dialog(s);
-                        s.multi.set_session(opened.session, Some(path));
+                        replace_session(s, opened.session, Some(path));
                         if opened.resolved > 0 {
                             s.multi.mark_unsaved();
                         }
@@ -1813,8 +1811,7 @@ pub fn poll(s: &mut State) -> bool {
                 s.multi.opening = None;
                 match result {
                     Ok(imported) => {
-                        close_rack_dialog(s);
-                        s.multi.set_session(imported.session, None);
+                        replace_session(s, imported.session, None);
                         s.multi.imported = Some(path);
                         s.multi.notes = imported.notes;
                         sync_player(s);
