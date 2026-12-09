@@ -935,3 +935,46 @@ fn an_alt_trackpad_swipe_over_a_lane_zooms_the_heights_by_its_distance() {
     let ratio = rect(&rt, "track-0")[3] / LANE_H;
     assert!((ratio - 1.25).abs() < 0.03, "{ratio}");
 }
+
+#[test]
+fn the_master_volume_ends_with_the_track_toggles_inside_the_header() {
+    let rt = mixing_runtime();
+    let volume = rect(&rt, "master-volume");
+    let arm = rect(&rt, "arm-0");
+
+    assert_eq!(volume[2], VOLUME_W);
+    assert!(volume[0] + volume[2] <= HEADER_W);
+    assert_eq!(volume[0] + volume[2], arm[0] + arm[2]);
+}
+
+fn label_overlaps(labels: &[(f32, String)]) -> bool {
+    labels.windows(2).any(|w| w[0].0 + meter_label_w(&w[0].1) + METER_LABEL_GAP > w[1].0)
+}
+
+fn texts(labels: &[(f32, String)]) -> Vec<&str> {
+    labels.iter().map(|l| l.1.as_str()).collect()
+}
+
+#[test]
+fn a_wide_meter_labels_every_tick() {
+    let labels = meter_labels(1000.0);
+
+    assert_eq!(texts(&labels), ["-48", "-36", "-24", "-12", "-6", "0"]);
+    assert!(!label_overlaps(&labels));
+}
+
+#[test]
+fn a_narrow_meter_drops_the_labels_that_would_collide_and_keeps_zero() {
+    let labels = meter_labels(214.0);
+
+    assert_eq!(texts(&labels), ["-48", "-36", "-24", "-12", "0"]);
+    assert!(!label_overlaps(&labels));
+}
+
+#[test]
+fn a_tiny_meter_keeps_zero_without_overlap() {
+    let labels = meter_labels(40.0);
+
+    assert_eq!(texts(&labels), ["-48", "0"]);
+    assert!(!label_overlaps(&labels));
+}

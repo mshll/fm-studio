@@ -27,12 +27,16 @@ pub const EDGE: f32 = 5.0;
 const FADE_STEPS: u64 = 32;
 const PRECISE_NOTCH: f32 = 40.0;
 const TOGGLE_W: f32 = 22.0;
+const TOGGLE_RADIUS: f32 = 3.0;
+const VALUE_BAR_H: f32 = 2.0;
 const VOLUME_W: f32 = 84.0;
 const PAN_W: f32 = 56.0;
 const FX_W: f32 = 44.0;
 const POINT: f32 = 6.0;
 const POINT_HOVER: f32 = 8.0;
 const METER_TICKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
+const METER_CHAR_W: f32 = 7.0;
+const METER_LABEL_GAP: f32 = 6.0;
 const TICK_STEPS: [f64; 22] = [
     0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,
     600.0, 900.0, 1800.0, 3600.0,
@@ -301,7 +305,8 @@ fn tracks(s: &State, session: &Arc<Session>) -> El {
         .h_full()
         .clip_soft(0.0)
         .child(marker_view::lane_marks(s, Mode::Multitrack));
-    el().w_full().grow(1.0).min_h(0.0).child(list.h_full()).child(marks)
+    let ground = row().absolute(0.0, 0.0).h_full().child(el().w(HEADER_W).h_full().fill(theme::GROUND)).child(vline());
+    el().w_full().grow(1.0).min_h(0.0).child(ground).child(list.h_full()).child(marks)
 }
 
 fn header(s: &State, session: &Session, t: usize, track: &Track, lane: Lane) -> El {
@@ -310,14 +315,14 @@ fn header(s: &State, session: &Session, t: usize, track: &Track, lane: Lane) -> 
         .ml(4.0)
         .gap(2.0)
         .child(toggle(format!("mute-{t}"), "M", "Mute", track.mute, theme::INK, track_toggle(t, Toggle::Mute)))
-        .child(toggle(format!("solo-{t}"), "S", "Solo", track.solo, theme::INK, track_toggle(t, Toggle::Solo)))
+        .child(toggle(format!("solo-{t}"), "S", "Solo", track.solo, theme::METER_WARN, track_toggle(t, Toggle::Solo)))
         .child(toggle(format!("arm-{t}"), "R", "Arm for recording", track.armed, theme::RECORD, track_toggle(t, Toggle::Arm)));
     let db = multi::gain_db(track.gain);
     let pan = (track.pan * 100.0).round();
     let head = col()
         .w(HEADER_W)
         .h_full()
-        .px(10.0)
+        .px(theme::SPACE_M)
         .py(5.0)
         .gap(4.0)
         .fill(theme::GROUND)
@@ -341,7 +346,7 @@ fn header(s: &State, session: &Session, t: usize, track: &Track, lane: Lane) -> 
     let head = if lane.h >= CONTROLS_MIN_H {
         head.child(
             row()
-                .gap(6.0)
+                .gap(theme::SPACE_M)
                 .items_center()
                 .child(value(s, Param::Volume(t), VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]))
                 .child(value(s, Param::Pan(t), PAN_W, multi::pan_label(pan), pan_span(pan)))
@@ -428,7 +433,7 @@ fn bus_row(s: &State, session: &Session, b: usize, bus: &Bus) -> El {
     let head = col()
         .w(HEADER_W)
         .h_full()
-        .px(10.0)
+        .px(theme::SPACE_M)
         .py(5.0)
         .gap(4.0)
         .fill(theme::GROUND)
@@ -444,7 +449,7 @@ fn bus_row(s: &State, session: &Session, b: usize, bus: &Bus) -> El {
     let head = if row_h >= CONTROLS_MIN_H {
         head.child(
             row()
-                .gap(6.0)
+                .gap(theme::SPACE_M)
                 .items_center()
                 .child(value(s, Param::BusVolume(b), VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]))
                 .child(value(s, Param::BusPan(b), PAN_W, multi::pan_label(pan), pan_span(pan)))
@@ -502,13 +507,12 @@ fn toggle(key: String, glyph: &str, label: &str, on: bool, color: Color, press: 
         .focusable(true)
         .keyboard_focus_only()
         .on_press_tx(press);
+    let square = el().w(theme::COMPACT_H).h(theme::COMPACT_H).center().radius(TOGGLE_RADIUS);
     if on {
-        b.fill(color).child(text(glyph).font(theme::LABEL).color(theme::GROUND))
+        b.child(square.fill(color).child(text(glyph).font(theme::LABEL).color(theme::GROUND)))
     } else {
-        b.fill(theme::CONTROL)
-            .hover_fill(theme::CONTROL_HOVER)
-            .press_fill(theme::CONTROL_PRESS)
-            .child(text(glyph).font(theme::LABEL).color(theme::INK_DIM))
+        let square = square.fill(theme::CONTROL).hover_fill(theme::CONTROL_HOVER);
+        b.press_color(theme::INK).child(square.child(text(glyph).font(theme::LABEL).color(theme::INK_DIM)))
     }
 }
 
@@ -559,7 +563,12 @@ fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
                 s.sync_title(tx);
             }
         })
-        .child(el().absolute(span[0] * w, 0.0).w(((span[1] - span[0]) * w).max(0.0)).h(theme::COMPACT_H).fill(theme::CONTROL_PRESS))
+        .child(
+            el().absolute(span[0] * w, theme::COMPACT_H - VALUE_BAR_H)
+                .w(((span[1] - span[0]) * w).max(0.0))
+                .h(VALUE_BAR_H)
+                .fill(theme::INK_DIM),
+        )
         .child(text(label).font(theme::NUM).color(theme::INK))
 }
 
@@ -879,9 +888,9 @@ fn master(s: &State, session: &Session) -> El {
     let head = row()
         .w(HEADER_W)
         .h_full()
-        .px(10.0)
+        .px(theme::SPACE_M)
         .pt(((h.min(Row::Master.default_h()) - theme::COMPACT_H) / 2.0).max(0.0))
-        .gap(8.0)
+        .gap(theme::SPACE_S)
         .items_start()
         .fill(theme::GROUND)
         .child(name)
@@ -903,15 +912,33 @@ fn meter(s: &State, h: f32) -> El {
             el().w_full().h_full().radius(1.0).fill(theme::WAVE).origin(0.0, 0.5).live_w_frac(&s.multi.meter[c]),
         )
     };
-    let width = s.multi.viewport.width - 24.0;
-    let scale = METER_TICKS.iter().fold(el().w_full().h(12.0), |row, &db| {
-        let x = (db - multi::MIN_DB) / -multi::MIN_DB * width;
-        let label = if db == 0.0 { "0".to_string() } else { format!("{db}") };
-        let x = if db == 0.0 { x - 8.0 } else { x - 6.0 };
-        row.child(text(label).font(theme::SMALL).color(theme::INK_DIM).absolute(x.max(0.0), 0.0))
-    });
+    let scale = meter_labels(s.multi.viewport.width - 24.0)
+        .into_iter()
+        .fold(el().w_full().h(12.0), |row, (x, label)| row.child(text(label).font(theme::SMALL).color(theme::INK_DIM).absolute(x, 0.0)));
     let meter = col().key("meter").grow(1.0).h_full().px(12.0).py(8.0).gap(3.0).child(bar(0)).child(bar(1));
     if h >= METER_SCALE_MIN_H { meter.child(scale) } else { meter }
+}
+
+fn meter_label_w(label: &str) -> f32 {
+    label.len() as f32 * METER_CHAR_W
+}
+
+fn meter_labels(width: f32) -> Vec<(f32, String)> {
+    let collides = |kept: &[(f32, String)], x: f32| kept.last().is_some_and(|(at, l)| at + meter_label_w(l) + METER_LABEL_GAP > x);
+    METER_TICKS.iter().fold(Vec::new(), |mut kept, &db| {
+        let at = (db - multi::MIN_DB) / -multi::MIN_DB * width;
+        let label = if db == 0.0 { "0".to_string() } else { format!("{db}") };
+        let x = (if db == 0.0 { at - 8.0 } else { at - 6.0 }).max(0.0);
+        if db == 0.0 {
+            while collides(&kept, x) {
+                kept.pop();
+            }
+        } else if collides(&kept, x) {
+            return kept;
+        }
+        kept.push((x, label));
+        kept
+    })
 }
 
 #[path = "duck_view.rs"]
