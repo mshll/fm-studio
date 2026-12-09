@@ -149,6 +149,16 @@ fn state(info: &PluginInfo, rate: u32, channels: usize) -> String {
     }
 }
 
+fn presets(info: &PluginInfo) -> String {
+    match fm_studio_engine::Plugin::load(&info.path, &info.class_id, ProcessMode::Offline, 48_000, 2, 1024) {
+        Ok(plugin) => {
+            let names = plugin.split().1.factory_presets();
+            format!("{} {names:?}", names.len())
+        }
+        Err(e) => format!("FAIL({e})"),
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn pump() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
@@ -370,6 +380,7 @@ fn main() {
     println!("{bundle}: scan ok, {} effect(s)", classes.len());
     for info in classes.iter().filter(|c| c.name.contains(&filter)).take(3) {
         println!("  {} [{}] {} {}", info.name, info.class_id, info.vendor, info.version);
+        println!("    factory presets: {}", presets(info));
         for rate in [44_100, 48_000] {
             for channels in [1, 2] {
                 let editor = rate == 48_000 && channels == 2;
