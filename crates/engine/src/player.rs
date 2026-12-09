@@ -551,23 +551,30 @@ impl Streamer {
         for _ in 0..prime {
             source.render_block(buf, channels);
         }
-        let tracks = consumers.len();
-        let mut owed = vec![0; tracks];
-        let mut lead = vec![preroll; tracks];
+        let mut owed = vec![0; consumers.len()];
         let pan = source.session.channels >= 2;
-        let mut pull = |i: usize, layer: &mut [f32]| {
-            let ahead = layer.len().min(usize::try_from(lead[i]).unwrap_or(usize::MAX).saturating_mul(channels));
-            let (head, tail) = layer.split_at_mut(ahead);
-            layer_within(&source.session.tracks[i], from - lead[i], head, channels, Bounds::WHOLE, pan);
-            lead[i] -= (ahead / channels) as u64;
-            tail.is_empty() || pop(&mut consumers[i], &mut owed[i], tail)
-        };
+        let mut pulls: Vec<_> = source
+            .session
+            .tracks
+            .iter()
+            .zip(consumers.iter_mut().zip(owed.iter_mut()))
+            .map(|(track, (ring, owed))| {
+                let mut lead = preroll;
+                move |layer: &mut [f32]| {
+                    let ahead = layer.len().min(usize::try_from(lead).unwrap_or(usize::MAX).saturating_mul(channels));
+                    let (head, tail) = layer.split_at_mut(ahead);
+                    layer_within(track, from - lead, head, channels, Bounds::WHOLE, pan);
+                    lead -= (ahead / channels) as u64;
+                    tail.is_empty() || pop(ring, owed, tail)
+                }
+            })
+            .collect();
         let mut mixer = Mixer::new(racks, channels, used, MAX_BLOCK);
         // WARNING: SeqCst pairs this wait with `Callback::fill`; warming shared plugins during an old render skips them.
         while self.shared.rendering.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
-        mixer.warm_up(tracks, &mut pull, &routing, usize::try_from(preroll).unwrap_or(usize::MAX));
+        mixer.warm_up(&mut pulls, &routing, usize::try_from(preroll).unwrap_or(usize::MAX));
         let feed = Box::new(Feed { generation, rings: consumers, owed, bounds, racks: Some(mixer.racks) });
         if self.feeds.push(feed).is_ok() {
             self.shared.primed.store(generation, Ordering::Release);
