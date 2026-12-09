@@ -9,7 +9,7 @@ use crate::sheet;
 use crate::recovery;
 use crate::settings::Favorite;
 use fm_studio_engine::{
-    Chain, Clip, Duck, Envelope, Fade, FadeShape, Height, PeakBuilder, Peaks, PluginError, PluginInfo, PluginSlot, RackTarget, SampleWriter,
+    BatchProgress, Chain, Clip, Duck, Envelope, Fade, FadeShape, Height, PeakBuilder, Peaks, PluginError, PluginInfo, PluginSlot, RackTarget, SampleWriter,
     Session, Span, Track, auto_duck,
 };
 use std::path::PathBuf;
@@ -46,6 +46,10 @@ pub const SCENES: &[Scene] = &[
     ("markers-wave", markers_wave),
     ("favorites", favorites_sheet),
     ("preferences-plugins", preferences_plugins),
+    ("preferences-scanning", preferences_scanning),
+    ("export", export_sheet),
+    ("batch", batch_sheet),
+    ("batch-running", batch_running),
     ("crash-edit", crash_edit),
     ("crash-record", crash_record),
     ("crash-landed", crash_landed),
@@ -497,6 +501,30 @@ fn preferences_plugins(s: &mut State) {
     for (path, why) in failed {
         s.plugins.remember(Entry { path: PathBuf::from(path), modified: 0, plugins: Vec::new(), failed: Some(why.into()) });
     }
+}
+
+fn preferences_scanning(s: &mut State) {
+    preferences_plugins(s);
+    s.plugins.show_scanning();
+}
+
+fn export_sheet(s: &mut State) {
+    markers_wave(s);
+    sheet::open_export(s);
+}
+
+fn batch_sheet(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    sheet::open_batch(s);
+    let b = &mut s.sheets.batch;
+    b.inputs = ["Interview 01.wav", "Interview 02.wav", "Interview 03.wav", "Promo read.wav"].map(PathBuf::from).to_vec();
+    b.steps = vec![tuned(Kind::Eq, &[]), tuned(Kind::Compressor, &[(0, -24.0)]), tuned(Kind::Normalize, &[])];
+    b.folder = Some(PathBuf::from(r"D:\Radio\Processed"));
+}
+
+fn batch_running(s: &mut State) {
+    batch_sheet(s);
+    s.sheets.batch.run = Some(sheet::Running::shown(BatchProgress { file: 1, files: 4, fraction: 0.4 }, 35));
 }
 
 fn mixing_envelope(s: &mut State) {

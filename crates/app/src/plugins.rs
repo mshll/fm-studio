@@ -211,6 +211,10 @@ impl Plugins {
         self.scanning
     }
 
+    pub fn show_scanning(&mut self) {
+        self.scanning = true;
+    }
+
     pub fn failures(&self) -> Vec<(String, String)> {
         let mut list: Vec<(String, String)> =
             self.entries.iter().filter_map(|e| e.failed.as_ref().map(|why| (self.name(&e.path), why.clone()))).collect();

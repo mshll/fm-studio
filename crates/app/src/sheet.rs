@@ -167,6 +167,15 @@ pub struct Running {
 }
 
 impl Running {
+    pub fn shown(at: BatchProgress, percent: u32) -> Self {
+        let progress = Progress::new();
+        progress.fraction.store(percent, Ordering::Relaxed);
+        if let Ok(mut file) = progress.file.lock() {
+            *file = Some(at);
+        }
+        Running { progress, cancel: Arc::new(AtomicBool::new(false)), at: Some(at), percent, worker: None }
+    }
+
     pub fn stopping(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
