@@ -177,3 +177,129 @@ fn an_unlinked_limiter_leaves_a_quiet_channel_untouched() {
     assert!((linked_l + 10.0).abs() < 0.01 && (linked_r + 30.0).abs() < 0.01, "linked: {linked_l} / {linked_r}");
     assert!((unlinked_l + 10.0).abs() < 0.01 && (unlinked_r + 20.0).abs() < 0.01, "unlinked: {unlinked_l} / {unlinked_r}");
 }
+
+const BLOCK: usize = 512;
+
+fn sine(frames: usize, peak_db: f32) -> Vec<f32> {
+    (0..frames).map(|i| db_to_gain(peak_db) * (std::f32::consts::TAU * FREQ * i as f32 / RATE as f32).sin()).collect()
+}
+
+fn limiter_settings(ceiling_db: f32, link: bool, true_peak: bool) -> EffectSettings {
+    let mut s = EffectSettings::of(crate::EffectKind::Limiter);
+    s.values[0] = ceiling_db;
+    s.values[4] = f32::from(u8::from(link));
+    s.choice = usize::from(true_peak);
+    s
+}
+
+fn live(settings: &EffectSettings) -> Limiter {
+    let mut limiter = settings.limiter();
+    limiter.prepare_live(RATE, 2, BLOCK);
+    limiter
+}
+
+fn run_live(limiter: &mut Limiter, input: &[Vec<f32>], changes: &[(usize, EffectSettings)]) -> Vec<Vec<f32>> {
+    let mut out = vec![Vec::new(); input.len()];
+    let mut block = Planar::new(input.len(), BLOCK);
+    for (n, at) in (0..input[0].len()).step_by(BLOCK).enumerate() {
+        if let Some((_, settings)) = changes.iter().find(|(b, _)| *b == n) {
+            limiter.retune(settings, RATE);
+        }
+        let len = (input[0].len() - at).min(BLOCK);
+        block.set_frames(len);
+        for (c, ch) in input.iter().enumerate() {
+            block.channel_mut(c).copy_from_slice(&ch[at..at + len]);
+        }
+        limiter.process(0, &mut block);
+        for (c, ch) in out.iter_mut().enumerate() {
+            ch.extend_from_slice(block.channel(c));
+        }
+    }
+    out
+}
+
+fn max_step(v: &[Vec<f32>], frames: std::ops::Range<usize>) -> f32 {
+    v.iter().flat_map(|ch| frames.clone().map(|i| (ch[i] - ch[i - 1]).abs())).fold(0.0, f32::max)
+}
+
+fn quietest_ms(v: &[Vec<f32>], frames: std::ops::Range<usize>) -> f32 {
+    let ms = RATE as usize / 1_000;
+    frames
+        .step_by(ms)
+        .map(|at| v.iter().map(|ch| ch[at..at + ms].iter().fold(0.0, |m: f32, s| m.max(s.abs()))).fold(0.0, f32::max))
+        .fold(1.0, f32::min)
+}
+
+#[test]
+fn a_live_link_toggle_keeps_the_audio_and_steps_no_more_than_steady_limiting() {
+    let input = vec![sine(RATE as usize, 0.0), sine(RATE as usize, -4.0)];
+    let (unlink, relink) = (40, 80);
+    let changes = [(unlink, limiter_settings(-6.0, false, false)), (relink, limiter_settings(-6.0, true, false))];
+    for true_peak in [false, true] {
+        let changes = changes.clone().map(|(b, mut s)| {
+            s.choice = usize::from(true_peak);
+            (b, s)
+        });
+        let start = limiter_settings(-6.0, true, true_peak);
+        let steady = |link| run_live(&mut live(&limiter_settings(-6.0, link, true_peak)), &input, &[]);
+        let (linked, unlinked) = (steady(true), steady(false));
+
+        let got = run_live(&mut live(&start), &input, &changes);
+
+        let after = 2 * RATE as usize / 100;
+        for at in [unlink * BLOCK, relink * BLOCK] {
+            let window = at..at + after;
+            let bound = max_step(&linked, window.clone()).max(max_step(&unlinked, window.clone()));
+            let (step, quietest) = (max_step(&got, window.clone()), quietest_ms(&got, window));
+            println!("true peak {true_peak}, toggle at {at}: max step {step:e} (steady {bound:e}), quietest ms peak {quietest}");
+            assert!(step <= bound * 1.05, "toggle at {at}: step {step} > {bound}");
+            assert!(quietest > 0.25, "toggle at {at}: a millisecond peaks at {quietest}");
+        }
+        let peak = got.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak <= db_to_gain(-6.0) * 1.0001, "{peak}");
+    }
+}
+
+#[test]
+fn a_live_ceiling_decrease_keeps_every_later_sample_under_the_new_ceiling() {
+    let input = vec![sine(RATE as usize / 2, 0.0), sine(RATE as usize / 2, -2.0)];
+    let at = 20;
+    for (link, true_peak) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut limiter = live(&limiter_settings(-0.1, link, true_peak));
+
+        let got = run_live(&mut limiter, &input, &[(at, limiter_settings(-6.0, link, true_peak))]);
+
+        let over = got.iter().flat_map(|ch| &ch[at * BLOCK..]).fold(0.0f32, |m, v| m.max(v.abs()));
+        println!("link {link}, true peak {true_peak}: peak after the decrease {:.2} dBFS", gain_to_db(over));
+        assert!(over <= db_to_gain(-6.0) * 1.0001, "link {link}, true peak {true_peak}: {} dBFS", gain_to_db(over));
+    }
+}
+
+#[test]
+fn a_live_ceiling_decrease_leaves_audio_under_the_new_ceiling_untouched() {
+    let input = vec![sine(RATE as usize / 2, -12.0), sine(RATE as usize / 2, -14.0)];
+    let settings = |ceiling| limiter_settings(ceiling, true, false);
+    let want = run_live(&mut live(&settings(-0.1)), &input, &[]);
+
+    let got = run_live(&mut live(&settings(-0.1)), &input, &[(20, settings(-6.0))]);
+
+    let diff = got.iter().flatten().zip(want.iter().flatten()).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+    assert!(diff < 1e-6, "{diff}");
+}
+
+#[test]
+fn live_link_and_ceiling_changes_do_not_allocate() {
+    let changes = [limiter_settings(-6.0, false, false), limiter_settings(-12.0, true, false), limiter_settings(-1.0, true, false)];
+    let mut limiter = live(&changes[2]);
+    let mut block = Planar::new(2, BLOCK);
+    block.channel_mut(0).fill(0.9);
+
+    let before = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
+    for i in 0..30 {
+        limiter.retune(&changes[i % 3], RATE);
+        limiter.process(0, &mut block);
+    }
+    let after = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
+
+    assert_eq!(after, before);
+}

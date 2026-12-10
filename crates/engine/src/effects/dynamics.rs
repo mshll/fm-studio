@@ -172,14 +172,22 @@ impl Gate {
     }
 }
 
+const LINK_FADE_MS: f32 = 10.0;
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct Lookahead {
     pub(super) ceiling: f32,
     release: f32,
+    onset: Option<Onset>,
     at: usize,
     lines: Vec<Vec<f32>>,
+    history: Vec<Vec<f32>>,
+    written: usize,
     gates: Vec<Gate>,
     gains: Vec<f32>,
+    faded_from: Vec<f32>,
+    fade: usize,
+    fade_len: usize,
     pub(super) peaks: Vec<f32>,
     linked: bool,
     len: usize,
@@ -196,10 +204,16 @@ impl Lookahead {
         Lookahead {
             ceiling: db_to_gain(limiter.ceiling_db),
             release: coefficient(limiter.release_ms, rate),
+            onset: None,
             at: 0,
             lines: vec![vec![0.0; capacity]; channels],
+            history: vec![vec![0.0; 2 * capacity]; channels],
+            written: 0,
             gates: vec![Gate::new(capacity, len); channels.max(1)],
             gains: vec![1.0; channels.max(1)],
+            faded_from: vec![1.0; channels.max(1)],
+            fade: 0,
+            fade_len: lookahead_frames(LINK_FADE_MS, rate),
             peaks: vec![0.0; channels],
             linked: limiter.link,
             len,
@@ -211,18 +225,36 @@ impl Lookahead {
     }
 
     pub(super) fn retune(&mut self, limiter: &Limiter, rate: u32) {
-        self.ceiling = db_to_gain(limiter.ceiling_db);
+        let ceiling = db_to_gain(limiter.ceiling_db);
+        let lower = ceiling < self.ceiling;
+        self.ceiling = ceiling;
         self.release = coefficient(limiter.release_ms, rate);
+        self.fade_len = lookahead_frames(LINK_FADE_MS, rate);
         let len = lookahead_frames(limiter.lookahead_ms, rate).min(self.lines.first().map_or(self.len, Vec::len));
-        if len != self.len || limiter.link != self.linked {
+        if len != self.len {
             (self.len, self.linked) = (len, limiter.link);
             self.clear();
+        } else if limiter.link != self.linked {
+            for c in 0..self.faded_from.len() {
+                self.faded_from[c] = self.shown(c);
+            }
+            self.linked = limiter.link;
+            self.fade = self.fade_len;
+            self.replay();
+        } else if lower {
+            self.replay();
+            for (gate, held) in self.gates.iter_mut().zip(&self.gains) {
+                gate.gain = gate.gain.min(*held);
+            }
         }
     }
 
     pub(super) fn clear(&mut self) {
         self.at = 0;
+        self.written = 0;
+        self.fade = 0;
         self.lines.iter_mut().for_each(|l| l.fill(0.0));
+        self.history.iter_mut().for_each(|h| h.fill(0.0));
         self.gates.iter_mut().for_each(|g| g.clear(self.len));
     }
 
@@ -230,8 +262,57 @@ impl Lookahead {
         if peak > self.ceiling { self.ceiling / peak } else { 1.0 }
     }
 
+    fn peak_at(&self, c: usize, back: usize) -> f32 {
+        let h = &self.history[c];
+        h[if self.written >= back { self.written - back } else { self.written + h.len() - back }]
+    }
+
+    fn linked_need(&self, channels: usize, back: usize) -> f32 {
+        self.need((0..channels).fold(0.0, |m: f32, c| m.max(self.peak_at(c, back))))
+    }
+
+    fn replay(&mut self) {
+        let Some(onset) = self.onset else { return };
+        let channels = self.history.len();
+        let frames = (2 * self.len).min(self.history.first().map_or(0, Vec::len));
+        let gates = if self.linked { 1 } else { channels };
+        for g in 0..gates {
+            self.gates[g].clear(self.len);
+        }
+        for k in 0..frames {
+            let back = frames - k;
+            let at = (self.at + self.len - frames % self.len + k) % self.len;
+            if self.linked {
+                let need = self.linked_need(channels, back);
+                self.gates[0].step(need, onset, self.len, at, self.release);
+            } else {
+                for c in 0..channels {
+                    let need = self.need(self.peak_at(c, back));
+                    self.gates[c].step(need, onset, self.len, at, self.release);
+                }
+            }
+        }
+    }
+
+    fn shown(&self, c: usize) -> f32 {
+        let gain = self.gains[if self.linked { 0 } else { c }];
+        if self.fade == 0 {
+            return gain;
+        }
+        let t = 1.0 - self.fade as f32 / self.fade_len as f32;
+        self.faded_from[c] + t * (gain - self.faded_from[c])
+    }
+
     pub(super) fn limit(&mut self, onset: Onset, block: &mut Planar, i: usize) {
+        self.onset = Some(onset);
         let channels = block.channels().min(self.lines.len());
+        for c in 0..channels {
+            self.history[c][self.written] = self.peaks[c];
+        }
+        self.written += 1;
+        if self.written == self.history.first().map_or(0, Vec::len) {
+            self.written = 0;
+        }
         if self.linked {
             let need = self.need(self.peaks[..channels].iter().fold(0.0, |m: f32, p| m.max(*p)));
             self.gains[0] = self.gates[0].step(need, onset, self.len, self.at, self.release);
@@ -241,11 +322,15 @@ impl Lookahead {
                 self.gains[c] = self.gates[c].step(need, onset, self.len, self.at, self.release);
             }
         }
-        for (c, line) in self.lines.iter_mut().enumerate().take(channels) {
-            let gain = self.gains[if self.linked { 0 } else { c }];
+        for c in 0..channels {
+            let mut gain = self.shown(c);
+            if self.fade > 0 && onset == Onset::Clamp {
+                gain = gain.min(self.need(self.peak_at(c, self.len + 1)));
+            }
             let v = &mut block.channel_mut(c)[i];
-            *v = std::mem::replace(&mut line[self.at], *v) * gain;
+            *v = std::mem::replace(&mut self.lines[c][self.at], *v) * gain;
         }
+        self.fade = self.fade.saturating_sub(1);
         self.at = (self.at + 1) % self.len;
     }
 }
