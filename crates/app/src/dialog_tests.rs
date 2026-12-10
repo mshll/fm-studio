@@ -393,13 +393,12 @@ fn hard_limiter_decibels_keep_their_trailing_zero_as_in_audition() {
 }
 
 #[test]
-fn typing_the_shown_text_over_a_finer_value_takes_the_typed_value() {
+fn committing_the_unchanged_shown_text_keeps_the_finer_stored_value() {
     let mut d = Dialog::new(Kind::Compressor);
     d.params[3].set(1355.93);
     d.params[3].edit.replace_text("1355.9");
-    d.params[3].mark_typed();
     d.params[3].commit_text();
-    assert_eq!(d.params[3].value, 1355.9);
+    assert_eq!(d.params[3].value, 1355.93);
 }
 
 #[test]
