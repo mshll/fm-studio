@@ -142,6 +142,21 @@ fn sweep_keeps_the_folder_this_process_claimed() {
 }
 
 #[test]
+fn claiming_a_folder_sweeps_folders_left_by_dead_processes() {
+    let cache = sweep_dir("claim");
+    let (orphan, lock) = folder(&cache, "3-3");
+    drop(lock);
+
+    let (owned, sweeping) = claim_and_sweep(cache.clone()).unwrap();
+    sweeping.join().unwrap();
+
+    assert!(!orphan.exists());
+    assert!(owned.dir.join(LOCK).exists());
+    drop(owned);
+    std::fs::remove_dir_all(&cache).unwrap();
+}
+
+#[test]
 fn cache_files_live_in_this_process_folder() {
     let writer = SampleWriter::new(48_000, 1).unwrap();
 
