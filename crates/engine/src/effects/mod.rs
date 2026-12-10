@@ -33,7 +33,7 @@ pub(crate) use dynamics_processing::dynamics_processing_latency;
 pub use dynamics_sections::{CompressorSection, Dynamics, ExpanderSection, GateSection, LimiterSection};
 pub(crate) use dynamics_sections::{compressor_latency, dynamics_latency};
 pub(crate) use dynamics::{MAX_LOOKAHEAD_MS, lookahead_frames};
-pub use eq::{BandKind, Eq, EqBand, MAX_SLOPE};
+pub use eq::{BandKind, Eq, EqBand, FIRST_ORDER, MAX_SLOPE, SECOND_ORDER};
 pub use fade::{FadeIn, FadeOut};
 pub use mastering::{ExciterMode, Mastering, MasteringBand};
 pub(crate) use mastering::mastering_latency;

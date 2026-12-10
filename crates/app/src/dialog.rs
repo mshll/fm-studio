@@ -3,7 +3,7 @@ use crate::fx::{self, Outcome, Work};
 use crate::eq_graph::Graph;
 use crate::presets::Preset;
 pub use fm_studio_engine::{EQ_BANDS, EffectKind as Kind, EffectSettings as Values};
-use fm_studio_engine::{Amplify, CURVE_MAX_DB, CURVE_MIN_DB, Eq, MAX_POINTS, MAX_SLOPE, MIN_POINTS, NoisePrint, RackTarget, NormalizeTarget, Session, Span, normalize, preview};
+use fm_studio_engine::{Amplify, BandKind, CURVE_MAX_DB, CURVE_MIN_DB, Eq, FIRST_ORDER, MAX_POINTS, MAX_SLOPE, MIN_POINTS, SECOND_ORDER, NoisePrint, RackTarget, NormalizeTarget, Session, Span, normalize, preview};
 use rune::{PopupItem, PopupMenu, TextEdit};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -309,11 +309,20 @@ impl Dialog {
             Kind::Eq => {
                 for band in Eq::default().bands {
                     d.params.push(Param::new("Frequency", "Hz", (20.0, MAX_HZ, 1.0), 0, 0.0).log());
-                    match band.kind.is_pass() {
-                        true => d.params.push(Param::new("Slope", "dB/oct", (6.0, MAX_SLOPE, 6.0), 0, 0.0)),
-                        false => d.params.push(Param::new("Gain", "dB", (-48.0, 48.0, 0.1), 1, 0.0)),
+                    match band.kind {
+                        BandKind::HighPass | BandKind::LowPass => {
+                            d.params.push(Param::new("Slope", "dB/oct", (6.0, MAX_SLOPE, 6.0), 0, 0.0));
+                            d.params.push(Param::new("Q", "", (0.1, 100.0, 0.1), 2, 0.0).log());
+                        }
+                        BandKind::LowShelf | BandKind::HighShelf => {
+                            d.params.push(Param::new("Gain", "dB", (-48.0, 48.0, 0.1), 1, 0.0));
+                            d.params.push(Param::new("Order", "", (FIRST_ORDER, SECOND_ORDER, 1.0), 0, 0.0));
+                        }
+                        BandKind::Peak => {
+                            d.params.push(Param::new("Gain", "dB", (-48.0, 48.0, 0.1), 1, 0.0));
+                            d.params.push(Param::new("Q", "", (0.1, 100.0, 0.01), 1, 0.0).log());
+                        }
                     }
-                    d.params.push(Param::new("Q", "", (0.1, 100.0, 0.1), 2, 0.0).log());
                 }
                 d.params.push(Param::new("Master Gain", "dB", (-96.0, 48.0, 0.1), 1, 0.0));
             }
