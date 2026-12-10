@@ -395,6 +395,16 @@ fn transport_tooltips_name_the_shortcut() {
 }
 
 #[test]
+fn meters_turn_yellow_at_minus_18_1_and_red_at_minus_6_dbfs_as_in_audition() {
+    let [warn, hot] = zone_edges(120.0, record::meter_frac);
+    assert!((warn - 120.0 * (60.0 - 18.1) / 60.0).abs() < 1e-3, "{warn}");
+    assert!((hot - 120.0 * 54.0 / 60.0).abs() < 1e-3, "{hot}");
+    let [warn, hot] = zone_edges(600.0, crate::multi::meter_frac);
+    assert!((warn - 600.0 * (60.0 - 18.1) / 60.0).abs() < 1e-2, "{warn}");
+    assert!((hot - 600.0 * 54.0 / 60.0).abs() < 1e-2, "{hot}");
+}
+
+#[test]
 fn the_input_meter_labels_fit_inside_the_toolbar() {
     let items = toolbar_items("record", 1280.0);
     let meter = items.iter().find(|(k, _, _)| k == "input-meter").expect("input meter inside the toolbar").1;

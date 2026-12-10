@@ -293,6 +293,7 @@ pub const FADE_SHADE: Color = rgba(0x00, 0x00, 0x00, 0.35);
 pub const RECORD: Color = rgba(0xff, 0x5d, 0x52, 1.0);
 pub const RECORD_ACTIVE: Color = rgba(0x5a, 0x26, 0x24, 1.0);
 pub const METER_WARN: Color = rgba(0xf2, 0xb8, 0x4b, 1.0);
+pub const METER_HOT: Color = RECORD;
 pub const METER_TRACK: Color = rgba(0x0f, 0x10, 0x12, 1.0);
 pub const SCRIM: Color = rgba(0x00, 0x00, 0x00, 0.45);
 pub const PANEL: Color = rgba(0x1e, 0x20, 0x24, 1.0);

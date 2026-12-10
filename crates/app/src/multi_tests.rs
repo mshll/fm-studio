@@ -221,6 +221,57 @@ fn an_unparsable_typed_value_changes_nothing() {
 }
 
 #[test]
+fn a_fader_below_its_lowest_step_is_silent() {
+    let mut s = session(1);
+    set_param(&mut s, Param::Volume(0), MIN_DB);
+    assert!((s.tracks[0].gain - db_to_gain(MIN_DB)).abs() < 1e-9);
+    set_param(&mut s, Param::Volume(0), MIN_DB - 0.1);
+    assert_eq!(s.tracks[0].gain, 0.0);
+    assert_eq!(get_param(&s, Param::Volume(0)), Some(f32::NEG_INFINITY));
+    set_param(&mut s, Param::Master, f32::NEG_INFINITY);
+    assert_eq!(s.master, 0.0);
+}
+
+#[test]
+fn the_rack_output_keeps_its_own_floor() {
+    let mut m = multi(session(1));
+    m.set_param(Param::RackOutput(RackTarget::Track(0)), f32::NEG_INFINITY);
+    let output = m.session().and_then(|s| get_param(s, Param::RackOutput(RackTarget::Track(0))));
+    assert_eq!(output, Some(RACK_OUTPUT_MIN_DB));
+}
+
+#[test]
+fn silence_reads_and_types_as_minus_infinity() {
+    assert_eq!(db_label(f32::NEG_INFINITY), "-∞ dB");
+    for typed in ["-inf", "−∞", "-∞ dB", "-INF"] {
+        assert_eq!(parse_db(typed), Some(f32::NEG_INFINITY), "{typed}");
+    }
+    assert_eq!(parse_db("-80"), Some(-80.0));
+}
+
+#[test]
+fn dragging_up_from_silence_reaches_the_lowest_step() {
+    let mut s = session(1);
+    s.tracks[0].gain = 0.0;
+    let mut m = multi(s);
+    m.press_param(Param::Volume(0));
+    m.drag_param(1.0);
+    let preview = m.preview.as_ref().map(|p| p.tracks[0].gain);
+    assert!(preview.is_some_and(|g| (g - db_to_gain(MIN_DB)).abs() < 1e-9), "{preview:?}");
+    m.drag_param(0.0);
+    assert_eq!(m.preview.as_ref().map(|p| p.tracks[0].gain), Some(0.0));
+}
+
+#[test]
+fn typing_into_a_silent_fader_starts_from_minus_infinity() {
+    let mut s = session(1);
+    s.tracks[0].gain = 0.0;
+    let mut m = multi(s);
+    m.begin_edit(Param::Volume(0));
+    assert_eq!(m.edit.text, "-∞");
+}
+
+#[test]
 fn db_labels_carry_a_sign_and_one_decimal() {
     assert_eq!(db_label(0.0), "+0 dB");
     assert_eq!(db_label(-0.01), "+0 dB");

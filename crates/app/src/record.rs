@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const FLOOR_DB: f32 = -60.0;
-pub const WARN_DB: f32 = -6.0;
+pub const WARN_DB: f32 = -18.1;
+pub const HOT_DB: f32 = -6.0;
 pub const HOLD_SECONDS: f64 = 1.5;
 pub const SIMULATED: &str = "Simulated input";
 pub const DEFAULT_INPUT: &str = "Default input";
