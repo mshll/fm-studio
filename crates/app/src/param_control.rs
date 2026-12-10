@@ -5,7 +5,7 @@ use crate::theme;
 use rune::{Color, Cursor, Drag, El, Key, KeyEvent, Phase, TextEdit, Tx, el, row, text, text_input};
 
 pub const SLIDER_W: f32 = 264.0;
-const SLIDER_H: f32 = 36.0;
+pub(crate) const SLIDER_H: f32 = 36.0;
 const INSET: f32 = 8.0;
 const TRACK_Y: f32 = 24.0;
 const THUMB: f32 = 12.0;

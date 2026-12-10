@@ -14,6 +14,7 @@ const WIDTH: f32 = 560.0;
 const PREFIX: &str = "effect-";
 const LIGHT: f32 = 6.0;
 const EDGE: f32 = 16.0;
+const CHROME_H: f32 = 2.0 * (theme::SPACE_XL + theme::CONTROL_H + theme::SPACE_L + 1.0);
 
 pub fn view(s: &State, d: &Dialog) -> El {
     let (width, body) = match d.kind {
@@ -75,6 +76,10 @@ fn content_w(kind: Kind, width: f32, window_w: f32) -> f32 {
 
 pub(crate) fn fit(width: f32, window_w: f32) -> f32 {
     if window_w > 0.0 { width.min(window_w - 2.0 * EDGE) } else { width }
+}
+
+pub(crate) fn body_room(window_h: f32) -> f32 {
+    if window_h > 0.0 { window_h - 2.0 * EDGE - CHROME_H - 2.0 * theme::SPACE_L } else { f32::INFINITY }
 }
 
 fn separator() -> El {
