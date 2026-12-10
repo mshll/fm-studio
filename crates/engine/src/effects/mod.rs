@@ -47,7 +47,7 @@ pub use noise::{NoisePrint, NoiseReduction};
 pub(crate) use repair::dc_offset_cancellable;
 pub use repair::{DcRemove, HumRemoval, Mains, dc_offset};
 pub use reverb::{Reverb, ReverbParams};
-pub use spectral_edit::{Band, MAX_HEAL_SECONDS, spectral_delete, spectral_heal, spectral_restrict};
+pub use spectral_edit::{Band, MAX_HEAL_SECONDS, band_only, spectral_delete, spectral_extract, spectral_heal, spectral_restrict};
 pub(crate) use true_peak::{INTER_SAMPLE_DELAY, TruePeakMeter};
 pub use true_peak::{TruePeakLimiter, true_peak_db};
 pub(crate) use volume::normalize_cancellable;

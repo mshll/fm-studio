@@ -2,6 +2,7 @@ use super::{Sink, replace};
 use crate::{Session, Span, render_all};
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 use std::io;
 use std::sync::Arc;
@@ -38,6 +39,23 @@ pub fn spectral_delete(session: &Session, span: Span, band: Band) -> io::Result<
     let mut silent = session.clone();
     silent.silence(span);
     spectral_restrict(session, &silent, span, band)
+}
+
+pub fn spectral_extract(session: &Session, span: Span, band: Band) -> io::Result<Session> {
+    let span = clamp(session, span);
+    let mut silent = session.clone();
+    silent.silence(Span::between(0, session.frames()));
+    let mut inside = session.clone();
+    inside.silence(Span::between(span.end, session.frames()));
+    inside.silence(Span::between(0, span.start));
+    spectral_restrict(&silent, &inside, span, band).map(|(extracted, _)| extracted)
+}
+
+pub fn band_only(session: &Session, span: Span, band: Band) -> io::Result<Cow<'_, Session>> {
+    if band.is_full(session.rate) {
+        return Ok(Cow::Borrowed(session));
+    }
+    spectral_extract(session, span, band).map(Cow::Owned)
 }
 
 pub fn spectral_restrict(base: &Session, edited: &Session, span: Span, band: Band) -> io::Result<(Session, Span)> {
