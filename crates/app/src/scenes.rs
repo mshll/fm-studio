@@ -54,6 +54,8 @@ pub const SCENES: &[Scene] = &[
     ("mixing-envelope", mixing_envelope),
     ("auto-duck", auto_duck_sheet),
     ("markers-wave", markers_wave),
+    ("meters-wave", meters_wave),
+    ("meters-multi", meters_multi),
     ("spectral-marquee", spectral_marquee),
     ("favorites", favorites_sheet),
     ("preferences-plugins", preferences_plugins),
@@ -658,6 +660,26 @@ fn markers_wave(s: &mut State) {
     session.rename_marker(intro, "Intro");
     session.add_marker(frames(9.0), 0);
     s.commit_markers(session.markers);
+}
+
+fn held_level(live: &[rune::Live<f32>; 2], frac: fn(f32) -> f32) {
+    for (live, db) in live.iter().zip([-3.0, -14.0]) {
+        live.set(1.0 - frac(10f32.powf(db / 20.0)));
+    }
+}
+
+fn meters_wave(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let Some(take) = generate(Voice::Speech { pitch: 125.0, seed: 6 }, 12.0, 2) else { return };
+    s.viewport.width = 1280.0;
+    s.load_generated("Interview.wav", take);
+    held_level(&s.play_cover, crate::record::meter_frac);
+    held_level(&s.rec.cover, crate::record::meter_frac);
+}
+
+fn meters_multi(s: &mut State) {
+    mixing(s);
+    held_level(&s.multi.meter_cover, crate::multi::meter_frac);
 }
 
 fn spectral_marquee(s: &mut State) {

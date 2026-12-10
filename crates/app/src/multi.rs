@@ -20,6 +20,8 @@ pub const NEW_RATE: u32 = 48_000;
 pub const NEW_CHANNELS: usize = 2;
 pub const MIN_DB: f32 = -60.0;
 pub const MAX_DB: f32 = 15.0;
+pub const METER_FLOOR_DB: f32 = -60.0;
+const SILENT: &str = "-∞";
 pub const TOO_SHORT: &str = "The take was too short to keep";
 const DB_PER_POINT: f32 = 0.1;
 const PAN_PER_POINT: f32 = 1.0;
@@ -147,7 +149,7 @@ pub struct Multi {
     pub hover: Option<(usize, Part)>,
     pub editing: Option<Param>,
     pub edit: TextEdit,
-    pub meter: [Live<f32>; 2],
+    pub meter_cover: [Live<f32>; 2],
     pub opening: Option<PathBuf>,
     pub adding: usize,
     pub rack: Option<RackTarget>,
@@ -182,7 +184,7 @@ impl Multi {
             hover: None,
             editing: None,
             edit: TextEdit::new(""),
-            meter: [Live::new(0.0), Live::new(0.0)],
+            meter_cover: [Live::new(1.0), Live::new(1.0)],
             opening: None,
             adding: 0,
             rack: None,
@@ -698,6 +700,7 @@ impl Multi {
         let Some(Gesture::Mixer { param, from }) = self.gesture else { return };
         let Some(base) = self.session() else { return };
         let mut next = Session::clone(base);
+        let from = if from.is_finite() { from } else { MIN_DB - step(param) };
         set_param(&mut next, param, from + dx * step(param));
         self.preview = Some(Arc::new(next));
     }
@@ -716,7 +719,8 @@ impl Multi {
         let Some(value) = self.session().and_then(|s| get_param(s, param)) else { return };
         let text = match param {
             Param::Pan(_) | Param::BusPan(_) => pan_label(value),
-            Param::Volume(_) | Param::BusVolume(_) | Param::Master | Param::RackOutput(_) => format!("{value:.1}"),
+            Param::Volume(_) | Param::BusVolume(_) | Param::Master | Param::RackOutput(_) if value.is_finite() => format!("{value:.1}"),
+            Param::Volume(_) | Param::BusVolume(_) | Param::Master | Param::RackOutput(_) => SILENT.to_string(),
         };
         let len = text.len();
         self.edit = TextEdit::new(text);
@@ -1023,8 +1027,8 @@ impl Multi {
         };
         if next != self.levels {
             self.levels = next;
-            for (live, level) in self.meter.iter().zip(next) {
-                live.set(meter_frac(level));
+            for (live, level) in self.meter_cover.iter().zip(next) {
+                live.set(1.0 - meter_frac(level));
             }
         }
     }
@@ -1492,9 +1496,14 @@ pub fn step(param: Param) -> f32 {
 fn clamp_param(param: Param, value: f32) -> f32 {
     match param {
         Param::Pan(_) | Param::BusPan(_) => value.round().clamp(-100.0, 100.0),
-        Param::Volume(_) | Param::BusVolume(_) | Param::Master => ((value * 10.0).round() / 10.0).clamp(MIN_DB, MAX_DB),
+        Param::Volume(_) | Param::BusVolume(_) | Param::Master => fader_db(value),
         Param::RackOutput(_) => ((value * 10.0).round() / 10.0).clamp(RACK_OUTPUT_MIN_DB, RACK_OUTPUT_MAX_DB),
     }
+}
+
+fn fader_db(value: f32) -> f32 {
+    let db = (value * 10.0).round() / 10.0;
+    if db < MIN_DB { f32::NEG_INFINITY } else { db.min(MAX_DB) }
 }
 
 pub fn gain_db(gain: f32) -> f32 {
@@ -1546,6 +1555,9 @@ pub fn set_param(session: &mut Session, param: Param, value: f32) {
 }
 
 pub fn db_label(db: f32) -> String {
+    if db == f32::NEG_INFINITY {
+        return format!("{SILENT} dB");
+    }
     let db = (db * 10.0).round() / 10.0;
     if db < 0.0 { format!("{db} dB") } else { format!("+{} dB", db.abs()) }
 }
@@ -1567,8 +1579,9 @@ fn number(text: &str) -> Option<f32> {
 
 pub fn parse_db(text: &str) -> Option<f32> {
     let t = text.trim();
-    let t = t.strip_suffix("dB").or_else(|| t.strip_suffix("db")).or_else(|| t.strip_suffix("DB")).unwrap_or(t);
-    number(t).map(|v| v.clamp(MIN_DB, MAX_DB))
+    let t = t.strip_suffix("dB").or_else(|| t.strip_suffix("db")).or_else(|| t.strip_suffix("DB")).unwrap_or(t).trim();
+    let silent = matches!(t.replace('\u{2212}', "-").to_ascii_lowercase().as_str(), "-inf" | "-∞");
+    if silent { Some(f32::NEG_INFINITY) } else { number(t).map(|v| v.min(MAX_DB)) }
 }
 
 pub fn parse_pan(text: &str) -> Option<f32> {
@@ -1586,7 +1599,7 @@ pub fn meter_frac(peak: f32) -> f32 {
     if peak <= 0.0 {
         return 0.0;
     }
-    ((gain_to_db(peak) - MIN_DB) / -MIN_DB).clamp(0.0, 1.0)
+    ((gain_to_db(peak) - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0)
 }
 
 pub fn rate_for(session: &Session, rate: u32) -> Result<u32, u32> {

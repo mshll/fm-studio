@@ -858,14 +858,9 @@ fn master(s: &State, session: &Session) -> El {
 }
 
 fn meter(s: &State, h: f32) -> El {
-    let bar = |c: usize| {
-        el().w_full()
-            .h(5.0)
-            .radius(1.0)
-            .fill(theme::CONTROL)
-            .child(el().w_full().h_full().radius(1.0).fill(theme::WAVE).origin(0.0, 0.5).live_w_frac(&s.multi.meter[c]))
-    };
-    let scale = meter_labels(s.multi.viewport.width - 24.0)
+    let width = (s.multi.viewport.width - 24.0).max(0.0);
+    let bar = |c: usize| crate::view::level_bar([width, 5.0], multi::meter_frac, &s.multi.meter_cover[c], theme::CONTROL);
+    let scale = meter_labels(width)
         .into_iter()
         .fold(el().w_full().h(12.0), |row, (x, label)| row.child(text(label).font(theme::SMALL).color(theme::INK_DIM).absolute(x, 0.0)));
     let meter = col().key("meter").grow(1.0).h_full().px(12.0).py(8.0).gap(3.0).child(bar(0)).child(bar(1));
@@ -879,7 +874,7 @@ fn meter_label_w(label: &str) -> f32 {
 fn meter_labels(width: f32) -> Vec<(f32, String)> {
     let collides = |kept: &[(f32, String)], x: f32| kept.last().is_some_and(|(at, l)| at + meter_label_w(l) + METER_LABEL_GAP > x);
     METER_TICKS.iter().fold(Vec::new(), |mut kept, &db| {
-        let at = (db - multi::MIN_DB) / -multi::MIN_DB * width;
+        let at = (db - multi::METER_FLOOR_DB) / -multi::METER_FLOOR_DB * width;
         let label = if db == 0.0 { "0".to_string() } else { format!("{db}") };
         let x = (if db == 0.0 { at - 8.0 } else { at - 6.0 }).max(0.0);
         if db == 0.0 {

@@ -171,7 +171,7 @@ pub struct State {
     pub live_marker: Live<[f32; 2]>,
     pub live_time: LiveText,
     pub live_overview: Live<[f32; 2]>,
-    pub play_meter: [Live<f32>; 2],
+    pub play_cover: [Live<f32>; 2],
     pub looping: bool,
     pub fit: bool,
     pub mode: Mode,
@@ -230,7 +230,7 @@ impl State {
             live_marker: Live::new([0.0, 0.0]),
             live_time: LiveText::new(timecode(0, 1)),
             live_overview: Live::new([-10.0, 0.0]),
-            play_meter: [Live::new(0.0), Live::new(0.0)],
+            play_cover: [Live::new(1.0), Live::new(1.0)],
             looping: false,
             fit: true,
             mode: Mode::Waveform,
@@ -737,8 +737,8 @@ impl State {
                 let at = player.position().min(frames);
                 if self.mode == Mode::Waveform {
                     let peaks = player.meter();
-                    for (live, peak) in self.play_meter.iter().zip(peaks) {
-                        live.set(meter_frac(peak));
+                    for (live, peak) in self.play_cover.iter().zip(peaks) {
+                        live.set(1.0 - meter_frac(peak));
                     }
                 }
                 self.playhead = Some(at);
@@ -1776,8 +1776,8 @@ impl State {
 
     fn finish_playback(&mut self) {
         self.playhead = None;
-        self.play_meter.iter().for_each(|m| {
-            m.set(0.0);
+        self.play_cover.iter().for_each(|m| {
+            m.set(1.0);
         });
         self.sync_ticking();
     }

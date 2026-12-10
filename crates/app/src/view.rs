@@ -9,7 +9,7 @@ use crate::wave::{self, WaveView};
 use crate::{dialog_view, favorites, marker_view, multi, multi_view, ruler, sheet, theme};
 use fm_studio_engine::WavFormat;
 use rune::{
-    Align, Color, Cursor, Cx, El, FileDialogOptions, KeyPlatform, Keybind, Phase, PopupItem, PopupMenu, Tx, WheelEvent, canvas,
+    Align, Color, Cursor, Cx, El, FileDialogOptions, KeyPlatform, Keybind, Live, Phase, PopupItem, PopupMenu, Tx, WheelEvent, canvas,
     canvas_with, col, el, memo, row, text,
 };
 use std::sync::Arc;
@@ -593,14 +593,23 @@ fn input_menu(s: &State) -> PopupMenu {
 }
 
 fn meter_bar(s: &State, c: usize) -> El {
-    let warn_x = METER_W * record::meter_frac(10f32.powf(record::WARN_DB / 20.0));
-    el().w(METER_W)
-        .h(3.0)
-        .clip_soft(0.0)
-        .child(el().w(warn_x).h(3.0).fill(theme::WAVE).absolute(0.0, 0.0))
-        .child(el().w(METER_W - warn_x).h(3.0).fill(theme::METER_WARN).absolute(warn_x, 0.0))
-        .child(el().w(METER_W).h(3.0).fill(theme::METER_TRACK).origin(1.0, 0.5).live_w_frac(&s.rec.cover[c]).absolute(0.0, 0.0))
+    level_bar([METER_W, 3.0], record::meter_frac, &s.rec.cover[c], theme::METER_TRACK)
         .child(el().w(1.0).h(3.0).fill(theme::INK).absolute(0.0, 0.0).live_offset(&s.rec.hold[c]))
+}
+
+pub fn zone_edges(w: f32, frac: fn(f32) -> f32) -> [f32; 2] {
+    [record::WARN_DB, record::HOT_DB].map(|db| w * frac(10f32.powf(db / 20.0)))
+}
+
+pub fn level_bar([w, h]: [f32; 2], frac: fn(f32) -> f32, cover: &Live<f32>, track: Color) -> El {
+    let [warn, hot] = zone_edges(w, frac);
+    el().w(w)
+        .h(h)
+        .clip_soft(0.0)
+        .child(el().w(warn).h(h).fill(theme::WAVE).absolute(0.0, 0.0))
+        .child(el().w(hot - warn).h(h).fill(theme::METER_WARN).absolute(warn, 0.0))
+        .child(el().w(w - hot).h(h).fill(theme::METER_HOT).absolute(hot, 0.0))
+        .child(el().w(w).h(h).fill(track).origin(1.0, 0.5).live_w_frac(cover).absolute(0.0, 0.0))
 }
 
 fn edit_groups(s: &State, shown: Shown) -> El {
@@ -858,13 +867,7 @@ fn wave_overlays(s: &State, doc: &Doc, mut area: El) -> El {
 
 fn play_meter(s: &State, doc: &Doc) -> El {
     let width = (s.viewport.width - 24.0).max(0.0);
-    let bar = |c: usize| {
-        el().w(width)
-            .h(5.0)
-            .radius(1.0)
-            .fill(theme::METER_TRACK)
-            .child(el().w_full().h_full().radius(1.0).fill(theme::WAVE).origin(0.0, 0.5).live_w_frac(&s.play_meter[c]))
-    };
+    let bar = |c: usize| level_bar([width, 5.0], record::meter_frac, &s.play_cover[c], theme::METER_TRACK);
     let bars = (0..doc.session().channels.clamp(1, 2)).fold(col().gap(3.0), |bars, c| bars.child(bar(c)));
     row()
         .key("play-meter")
