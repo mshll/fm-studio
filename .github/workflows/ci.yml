@@ -67,7 +67,7 @@ jobs:
 
       - name: Snapshot
         run: |
-          cargo run -p fm-studio -- --snap snap.png
+          cargo run -p fm-studio -- --snap snap.png --settle
           test -s snap.png
 
       - uses: actions/upload-artifact@v7.0.2
