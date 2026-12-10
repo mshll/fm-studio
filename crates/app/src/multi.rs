@@ -3,6 +3,7 @@ use crate::dialog::{CUSTOM_PRESET, Configure, DEFAULT_PRESET, Dialog, GROUPS, Ki
 use crate::editor::{Selection, Viewport};
 use crate::effect_presets;
 use crate::keys::{Command, VerticalZoom};
+use crate::message;
 use crate::plugins;
 use crate::settings::Favorite;
 use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
@@ -2132,7 +2133,7 @@ pub fn finish(s: &mut State, tx: &mut Tx) {
     }
     s.sync_title(tx);
     if let Some(notice) = s.multi.take_notice()
-        && let MessageResult::Unsupported = notice.try_show()
+        && let MessageResult::Unsupported = message::show(&notice)
     {
         log::warn!("{}: {}", notice.message_text(), notice.detail_text().unwrap_or_default());
     }
