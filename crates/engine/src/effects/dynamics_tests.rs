@@ -6,6 +6,14 @@ use std::sync::Arc;
 const RATE: u32 = 48_000;
 const FREQ: f32 = 1_000.0;
 
+fn compressor() -> Compressor {
+    Compressor { threshold_db: -20.0, ratio: 4.0, ..Compressor::default() }
+}
+
+fn limiter() -> Limiter {
+    Limiter { ceiling_db: -1.0, lookahead_ms: 5.0, release_ms: 50.0, ..Limiter::default() }
+}
+
 fn session(wave: Vec<f32>) -> Session {
     let data = AudioData::from_vecs(RATE, vec![wave.clone(), wave]);
     Session::single(Arc::new(Peaks::build(Arc::new(data))), "test")
@@ -47,23 +55,23 @@ fn settled_peak_db(effect: &mut dyn Effect, input_db: f32) -> f32 {
 
 #[test]
 fn a_compressor_reduces_a_steady_tone_above_threshold_by_the_ratio() {
-    let measured = settled_peak_db(&mut Compressor::default(), -8.0);
+    let measured = settled_peak_db(&mut compressor(), -8.0);
     assert!((measured + 17.0).abs() < 0.5, "{measured} dBFS");
 }
 
 #[test]
 fn a_compressor_passes_a_tone_below_threshold() {
-    let measured = settled_peak_db(&mut Compressor::default(), -26.0);
+    let measured = settled_peak_db(&mut compressor(), -26.0);
     assert!((measured + 26.0).abs() < 0.1, "{measured} dBFS");
 }
 
 #[test]
 fn makeup_gain_raises_the_compressed_output() {
-    let plain = settled_peak_db(&mut Compressor::default(), -8.0);
+    let plain = settled_peak_db(&mut compressor(), -8.0);
     let boosted = settled_peak_db(
         &mut Compressor {
             makeup_db: 3.0,
-            ..Compressor::default()
+            ..compressor()
         },
         -8.0,
     );
@@ -80,7 +88,7 @@ fn a_compressor_attack_settles_within_five_time_constants() {
     let attack = RATE as usize * 10 / 1_000;
     let out = processed(
         &tone(RATE as usize * 3, |i| if i < step { -40.0 } else { -8.0 }),
-        &mut Compressor::default(),
+        &mut compressor(),
     );
     let gain_at = |from: usize| peak_db(frames(&out, from, from + cycle)) + 8.0;
 
@@ -121,7 +129,7 @@ fn a_limiter_keeps_every_sample_under_the_ceiling() {
         &input,
         &mut Limiter {
             input_gain_db: 12.0,
-            ..Limiter::default()
+            ..limiter()
         },
     );
 
@@ -133,7 +141,7 @@ fn a_limiter_keeps_every_sample_under_the_ceiling() {
 fn a_limiter_passes_a_signal_under_the_ceiling_time_aligned() {
     let input = session(noise(RATE as usize, -10.0, 3));
 
-    let out = processed(&input, &mut Limiter::default());
+    let out = processed(&input, &mut limiter());
 
     let error = out
         .iter()
@@ -145,7 +153,7 @@ fn a_limiter_passes_a_signal_under_the_ceiling_time_aligned() {
 
 #[test]
 fn a_limiter_reports_its_lookahead_as_latency() {
-    let mut limiter = Limiter::default();
+    let mut limiter = limiter();
 
     limiter.prepare(RATE, 2, 0, 4_096);
 
@@ -154,7 +162,7 @@ fn a_limiter_reports_its_lookahead_as_latency() {
 
 #[test]
 fn a_compressor_reports_its_look_ahead_as_latency() {
-    let mut compressor = Compressor::default();
+    let mut compressor = compressor();
 
     compressor.prepare(RATE, 2, 0, 4_096);
 
@@ -163,7 +171,7 @@ fn a_compressor_reports_its_look_ahead_as_latency() {
 
 #[test]
 fn the_lookahead_minimum_covers_a_long_rising_run() {
-    let mut lookahead = Lookahead::new(&Limiter::default(), RATE, 1);
+    let mut lookahead = Lookahead::new(&limiter(), RATE, 1);
     let len = lookahead.len();
     let needs: Vec<f32> = (0..len * 3).map(|i| 0.1 + i as f32 * 1e-4).collect();
 
@@ -182,8 +190,8 @@ fn compressor_on_a_selection_matches_the_whole_file_result() {
     let input = tone(RATE as usize * 2, |_| -6.0);
     let (start, end) = (RATE as usize, RATE as usize + 4_800);
 
-    let whole = processed(&input, &mut Compressor::default());
-    let part = rendered(&apply(&input, Span::between(start as u64, end as u64), &mut Compressor::default()).unwrap().0);
+    let whole = processed(&input, &mut compressor());
+    let part = rendered(&apply(&input, Span::between(start as u64, end as u64), &mut compressor()).unwrap().0);
 
     let diff = frames(&whole, start, end).iter().zip(frames(&part, start, end)).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
     println!("compressor selection vs whole file: max diff {diff}");

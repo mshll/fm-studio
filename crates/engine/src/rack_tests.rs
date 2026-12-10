@@ -229,7 +229,7 @@ fn only_live_kinds_with_what_they_need_build() {
     assert_eq!(built(&slot(EffectKind::NoiseReduction, None), RATE), None);
     assert_eq!(built(&slot(EffectKind::NoiseReduction, Some(print(&session))), 44_100), None);
     assert_eq!(built(&slot(EffectKind::NoiseReduction, Some(print(&session))), RATE), Some(2_048));
-    assert_eq!(built(&slot(EffectKind::Limiter, None), RATE), Some(240));
+    assert_eq!(built(&slot(EffectKind::Limiter, None), RATE), Some(336));
     assert_eq!(built(&slot(EffectKind::Delay, None), RATE), Some(0));
     assert_eq!(built(&slot(EffectKind::Multiband, None), RATE), Some(194));
 }
