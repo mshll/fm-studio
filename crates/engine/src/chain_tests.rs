@@ -171,3 +171,41 @@ fn a_value_missing_from_a_short_list_reads_as_the_effects_default() {
     assert_eq!(short.value(4), full.value(4));
     assert_eq!(short.value(full.values.len()), 0.0);
 }
+
+fn two_tones() -> Session {
+    let wave = |hz: f32, amp: f32| (0..48_000).map(move |i| amp * (std::f32::consts::TAU * hz * i as f32 / 48_000.0).sin());
+    let mixed: Vec<f32> = wave(1_000.0, 0.5).zip(wave(5_000.0, 0.05)).map(|(a, b)| a + b).collect();
+    Session::single(Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![mixed])))), "Two tones")
+}
+
+#[test]
+fn normalize_in_a_band_measures_the_peak_of_that_band_alone() {
+    let session = two_tones();
+    let span = Span::between(12_000, 36_000);
+    let band = Band { low_hz: 4_000.0, high_hz: 6_000.0 };
+    let mut step = EffectSettings::of(EffectKind::Normalize);
+    step.values[0] = -6.0;
+    let band_peak = |s: &Session| peak_db(&crate::spectral_extract(s, span, band).expect("extract"), span);
+
+    let (in_band, _) = step.apply_in(&session, span, band, None, &AtomicBool::new(false)).expect("normalize");
+    let (whole_band, _) = step.apply(&session, span, None, &AtomicBool::new(false)).expect("normalize");
+
+    println!("band peak before {:.2}, after {:.2} dBFS", band_peak(&session), band_peak(&in_band));
+    assert!((band_peak(&in_band) + 6.0).abs() < 0.2, "{}", band_peak(&in_band));
+    assert!((peak_db(&whole_band, span) + 6.0).abs() < 0.05);
+}
+
+#[test]
+fn a_chain_in_a_band_measures_its_normalize_steps_in_that_band() {
+    let session = two_tones();
+    let span = Span::between(12_000, 36_000);
+    let band = Band { low_hz: 4_000.0, high_hz: 6_000.0 };
+    let mut step = EffectSettings::of(EffectKind::Normalize);
+    step.values[0] = -6.0;
+    let chain = Chain { steps: vec![step.clone()] };
+
+    let (chained, _) = chain.apply_in(session.clone(), span, band, None, &AtomicBool::new(false)).expect("chain");
+    let (single, _) = step.apply_in(&session, span, band, None, &AtomicBool::new(false)).expect("step");
+
+    assert!((peak_db(&chained, span) - peak_db(&single, span)).abs() < 1e-6);
+}

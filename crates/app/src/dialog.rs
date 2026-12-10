@@ -3,8 +3,8 @@ use crate::eq_graph::Graph;
 use crate::fx::{self, Outcome, Work};
 use crate::presets::Preset;
 use fm_studio_engine::{
-    Amplify, BandKind, CURVE_MAX_DB, CURVE_MIN_DB, Eq, FIRST_ORDER, MAX_POINTS, MAX_SLOPE, MIN_POINTS, NoisePrint, NormalizeTarget,
-    RackTarget, SECOND_ORDER, Session, Span, normalize, preview,
+    Amplify, Band, BandKind, CURVE_MAX_DB, CURVE_MIN_DB, Eq, FIRST_ORDER, MAX_POINTS, MAX_SLOPE, MIN_POINTS, NoisePrint, NormalizeTarget,
+    RackTarget, SECOND_ORDER, Session, Span, band_only, normalize, preview,
 };
 pub use fm_studio_engine::{EQ_BANDS, EffectKind as Kind, EffectSettings as Values};
 use rune::{PopupItem, PopupMenu, TextEdit};
@@ -45,19 +45,19 @@ pub fn instant_work(kind: Kind) -> Option<Work> {
                 .map(Outcome::Print)
                 .ok_or_else(|| std::io::Error::other("the range holds no audio to take a noise print from"))
         })),
-        Kind::Dc | Kind::Invert | Kind::Reverse => work(&Values::of(kind), None),
+        Kind::Dc | Kind::Invert | Kind::Reverse => work(&Values::of(kind), None, Band::FULL),
         _ => None,
     }
 }
 
-pub fn work(values: &Values, print: Option<Arc<NoisePrint>>) -> Option<Work> {
+pub fn work(values: &Values, print: Option<Arc<NoisePrint>>, band: Band) -> Option<Work> {
     match values.kind {
         Kind::CapturePrint | Kind::Silence => return None,
         Kind::NoiseReduction if print.is_none() => return None,
         _ => {}
     }
     let values = values.clone();
-    Some(fx::edit(move |session, span| values.apply(session, span, print, &AtomicBool::new(false))))
+    Some(fx::edit(move |session, span| values.apply_in(session, span, band, print, &AtomicBool::new(false))))
 }
 
 pub fn menu(menu: PopupMenu, has_print: bool, can_apply: bool) -> PopupMenu {
@@ -549,11 +549,11 @@ impl Dialog {
         }
     }
 
-    pub fn apply_work(&self, print: Option<Arc<NoisePrint>>) -> Option<Work> {
-        work(&self.values(), print)
+    pub fn apply_work(&self, print: Option<Arc<NoisePrint>>, band: Band) -> Option<Work> {
+        work(&self.values(), print, band)
     }
 
-    pub fn preview_work(&self, print: Option<Arc<NoisePrint>>, rate: u32) -> Option<Work> {
+    pub fn preview_work(&self, print: Option<Arc<NoisePrint>>, rate: u32, band: Band) -> Option<Work> {
         let max = fx::PREVIEW_SECONDS * u64::from(rate);
         let values = self.values();
         let target = values.target();
@@ -563,7 +563,7 @@ impl Dialog {
         };
         Some(Box::new(move |session, span| {
             let rendered = match (target, effect.as_mut()) {
-                (Some(target), _) => preview(session, span, &mut measured(session, span, target)?, max)?,
+                (Some(target), _) => preview(session, span, &mut measured(session, span, band, target)?, max)?,
                 (None, Some(effect)) => preview(session, span, effect.as_mut(), max)?,
                 (None, None) => return Err(std::io::Error::other("nothing to preview")),
             };
@@ -574,8 +574,8 @@ impl Dialog {
 
 const UNMEASURABLE: &str = "select a longer or louder range";
 
-fn measured(session: &Session, span: Span, target: NormalizeTarget) -> std::io::Result<Amplify> {
-    normalize(session, span, target).ok_or_else(|| std::io::Error::other(UNMEASURABLE))
+fn measured(session: &Session, span: Span, band: Band, target: NormalizeTarget) -> std::io::Result<Amplify> {
+    normalize(&*band_only(session, span, band)?, span, target).ok_or_else(|| std::io::Error::other(UNMEASURABLE))
 }
 
 pub fn parse_value(text: &str, min: f32, max: f32) -> Option<f32> {

@@ -1,6 +1,6 @@
-use crate::effects::{dc_offset_cancellable, normalize_cancellable};
+use crate::effects::{band_only, dc_offset_cancellable, normalize_cancellable};
 use crate::{
-    Amplify, BandKind, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, DeReverb, DeReverbFocus, Delay, Dynamics,
+    Amplify, Band, BandKind, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, DeReverb, DeReverbFocus, Delay, Dynamics,
     DynamicsProcessing, DynamicsProcessingParams, Effect, Eq, ExciterMode, ExpanderSection, FIRST_ORDER, FadeIn, FadeOut, FadeShape,
     GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Mastering, MasteringBand, Multiband, MultibandBand, MultibandLimiter,
     NoisePrint, NoiseReduction, NormalizeTarget, Reverb, ReverbParams, Session, Span, Tap, apply_cancellable, reverse_cancellable,
@@ -456,8 +456,20 @@ impl EffectSettings {
     }
 
     pub fn apply(&self, session: &Session, span: Span, print: Option<Arc<NoisePrint>>, cancel: &AtomicBool) -> io::Result<(Session, Span)> {
+        self.apply_in(session, span, Band::FULL, print, cancel)
+    }
+
+    pub fn apply_in(
+        &self,
+        session: &Session,
+        span: Span,
+        band: Band,
+        print: Option<Arc<NoisePrint>>,
+        cancel: &AtomicBool,
+    ) -> io::Result<(Session, Span)> {
         if let Some(target) = self.target() {
-            let mut amp = normalize_cancellable(session, span, target, cancel)?.ok_or_else(|| io::Error::other(UNMEASURABLE))?;
+            let measured = band_only(session, span, band)?;
+            let mut amp = normalize_cancellable(&measured, span, target, cancel)?.ok_or_else(|| io::Error::other(UNMEASURABLE))?;
             return apply_cancellable(session, span, &mut amp, cancel);
         }
         match self.kind {
@@ -489,10 +501,15 @@ pub struct Chain {
 }
 
 impl Chain {
-    pub fn apply(
+    pub fn apply(&self, session: Session, span: Span, print: Option<Arc<NoisePrint>>, cancel: &AtomicBool) -> io::Result<(Session, Span)> {
+        self.apply_in(session, span, Band::FULL, print, cancel)
+    }
+
+    pub fn apply_in(
         &self,
         mut session: Session,
         mut span: Span,
+        band: Band,
         print: Option<Arc<NoisePrint>>,
         cancel: &AtomicBool,
     ) -> io::Result<(Session, Span)> {
@@ -500,7 +517,7 @@ impl Chain {
             if cancel.load(Ordering::Relaxed) {
                 return Err(cancelled());
             }
-            (session, span) = step.apply(&session, span, print.clone(), cancel)?;
+            (session, span) = step.apply_in(&session, span, band, print.clone(), cancel)?;
         }
         Ok((session, span))
     }

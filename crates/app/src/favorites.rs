@@ -51,7 +51,8 @@ pub fn apply(s: &mut State, i: usize) {
             return;
         }
     }
-    let work = fx::edit(move |session, span| chain.apply(Session::clone(session), span, print, &AtomicBool::new(false)));
+    let band = s.band();
+    let work = fx::edit(move |session, span| chain.apply_in(Session::clone(session), span, band, print, &AtomicBool::new(false)));
     s.start_effect(&name, work);
 }
 

@@ -1157,6 +1157,10 @@ impl State {
     }
 
     pub fn cut(&mut self) {
+        if let Some(marquee) = spectral::active(self) {
+            self.start_job("Cut", marquee.span, fx::cut_band(marquee.band), false);
+            return;
+        }
         let Some(sel) = self.selection.filter(|s| !s.is_empty()) else { return };
         let Some(mut next) = self.edited() else { return };
         self.clipboard = Some(next.cut(sel));
@@ -1164,6 +1168,10 @@ impl State {
     }
 
     pub fn copy(&mut self) {
+        if let Some(marquee) = spectral::active(self) {
+            self.start_job("Copy", marquee.span, fx::copy_band(marquee.band), false);
+            return;
+        }
         let Some(sel) = self.selection.filter(|s| !s.is_empty()) else { return };
         if let Some(doc) = self.ready() {
             self.clipboard = Some(doc.session().copy(sel));
@@ -1527,6 +1535,10 @@ impl State {
         self.start_job(name, self.effect_span(), work, false);
     }
 
+    pub fn band(&self) -> Band {
+        spectral::active(self).map_or(Band::FULL, |m| m.band)
+    }
+
     fn boxed(&self, work: Work) -> Work {
         match spectral::active(self) {
             Some(marquee) => fx::within(work, marquee.band),
@@ -1542,7 +1554,7 @@ impl State {
         if !self.can_heal() {
             return;
         }
-        let band = spectral::active(self).map_or(Band::FULL, |m| m.band);
+        let band = self.band();
         self.start_job("Auto Heal", self.effect_span(), fx::edit(move |s, span| spectral_heal(s, span, band)), false);
     }
 
@@ -1602,6 +1614,11 @@ impl State {
             Err(e) => self.error = Some(e),
             Ok(_) if current.is_none() => {}
             Ok(Outcome::Edit(next, span)) => self.commit(next, span),
+            Ok(Outcome::Copy(clipboard)) => self.clipboard = Some(clipboard),
+            Ok(Outcome::Cut(next, span, clipboard)) => {
+                self.clipboard = Some(clipboard);
+                self.commit(next, span);
+            }
             Ok(Outcome::Print(print)) => {
                 let name = current.map_or(String::new(), |d| d.name.clone());
                 let rate = done.base.rate;
@@ -1646,9 +1663,10 @@ impl State {
         }
         let rate = self.doc.as_ref().map_or(1, Doc::rate);
         let print = self.noise_print.clone();
+        let band = self.band();
         let Some(work) = self.dialog.as_mut().and_then(|d| {
             d.params.iter_mut().for_each(crate::dialog::Param::commit_text);
-            d.preview_work(print, rate)
+            d.preview_work(print, rate, band)
         }) else {
             return;
         };
@@ -1666,7 +1684,7 @@ impl State {
             self.error = Some(e);
             return;
         }
-        if let Some(work) = dialog.apply_work(print) {
+        if let Some(work) = dialog.apply_work(print, self.band()) {
             self.start_effect(dialog.kind.name(), work);
         }
     }

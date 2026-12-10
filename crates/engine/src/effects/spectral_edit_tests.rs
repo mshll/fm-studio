@@ -301,3 +301,41 @@ fn a_delete_longer_than_one_chunk_is_seamless_across_the_chunk_edge() {
     assert!(removed < -60.0, "5 kHz changed by {removed:.1} dB across the chunk edge");
     assert!(kept.abs() < 0.01, "1 kHz changed by {kept:.3} dB across the chunk edge");
 }
+
+#[test]
+fn a_band_extract_plus_the_band_delete_rebuild_the_original() {
+    let x = tones();
+    let span = Span::between(24_000, 72_000);
+    let band = Band { low_hz: 4_000.0, high_hz: 6_000.0 };
+    let original = session(vec![x.clone()]);
+
+    let extracted = channel(&spectral_extract(&original, span, band).unwrap(), 0);
+    let deleted = channel(&spectral_delete(&original, span, band).unwrap().0, 0);
+
+    let worst = (0..x.len()).map(|i| (extracted[i] + deleted[i] - x[i]).abs()).fold(0.0f32, f32::max);
+    assert!(worst < 1e-5, "{worst}");
+    assert!(extracted[..24_000].iter().chain(&extracted[72_000..]).all(|v| *v == 0.0));
+}
+
+#[test]
+fn a_band_extract_keeps_the_band_and_drops_the_rest() {
+    let span = Span::between(24_000, 72_000);
+    let band = Band { low_hz: 4_000.0, high_hz: 6_000.0 };
+
+    let extracted = channel(&spectral_extract(&session(vec![tones()]), span, band).unwrap(), 0);
+
+    let inner = &extracted[30_000..66_000];
+    let (kept, dropped) = (db(level_at(inner, 5_000.0) / 0.25), db(level_at(inner, 1_000.0) / 0.25));
+    println!("band extract: 5 kHz {kept:.2} dB, 1 kHz {dropped:.1} dB");
+    assert!(kept.abs() < 0.1, "{kept}");
+    assert!(dropped < -60.0, "{dropped}");
+}
+
+#[test]
+fn band_only_over_the_full_band_is_the_session_itself() {
+    let original = session(vec![tones()]);
+
+    let view = band_only(&original, Span::between(0, 96_000), Band::FULL).unwrap();
+
+    assert!(matches!(view, Cow::Borrowed(_)));
+}

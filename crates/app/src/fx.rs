@@ -1,4 +1,4 @@
-use fm_studio_engine::{Band, Clip, NoisePrint, Session, Span, spectral_restrict};
+use fm_studio_engine::{Band, Clip, Clipboard, NoisePrint, Session, Span, spectral_delete, spectral_extract, spectral_restrict};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -7,6 +7,8 @@ pub const PREVIEW_SECONDS: u64 = 10;
 
 pub enum Outcome {
     Edit(Session, Span),
+    Copy(Clipboard),
+    Cut(Session, Span, Clipboard),
     Print(NoisePrint),
     Preview(Session),
 }
@@ -63,6 +65,18 @@ impl Fx {
 
 pub fn edit(f: impl FnOnce(&Session, Span) -> io::Result<(Session, Span)> + Send + 'static) -> Work {
     Box::new(move |session, span| f(session, span).map(|(next, span)| Outcome::Edit(next, span)))
+}
+
+pub fn copy_band(band: Band) -> Work {
+    Box::new(move |session, span| Ok(Outcome::Copy(spectral_extract(session, span, band)?.copy(span))))
+}
+
+pub fn cut_band(band: Band) -> Work {
+    Box::new(move |session, span| {
+        let clipboard = spectral_extract(session, span, band)?.copy(span);
+        let (next, span) = spectral_delete(session, span, band)?;
+        Ok(Outcome::Cut(next, span, clipboard))
+    })
 }
 
 pub fn within(work: Work, band: Band) -> Work {

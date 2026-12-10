@@ -44,8 +44,8 @@ pub use effects::{
     DynamicsProcessingParams, Effect, Eq, EqBand, ExciterMode, ExpanderSection, FIRST_ORDER, FIRST_POINT, FadeIn, FadeOut, GateSection,
     HumRemoval, Invert, Limiter, LimiterSection, MAX_DELAY_MS, MAX_HEAL_SECONDS, MAX_POINTS, MAX_SLOPE, MIN_POINTS, Mains, Mastering,
     MasteringBand, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction, NormalizeTarget, POINT_COUNT, Planar, Reverb,
-    ReverbParams, SECOND_ORDER, Tap, TruePeakLimiter, apply, apply_cancellable, dc_offset, loudness, normalize, peak_db, preview, reverse,
-    reverse_cancellable, spectral_delete, spectral_heal, spectral_restrict, true_peak_db,
+    ReverbParams, SECOND_ORDER, Tap, TruePeakLimiter, apply, apply_cancellable, band_only, dc_offset, loudness, normalize, peak_db,
+    preview, reverse, reverse_cancellable, spectral_delete, spectral_extract, spectral_heal, spectral_restrict, true_peak_db,
 };
 pub use envelope::{Envelope, MAX_ENVELOPE_DB, Point, max_envelope_gain};
 pub use export::{DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings, LoudnessPreset, LoudnessTarget, Mp3Mode, export};
