@@ -20,8 +20,7 @@ pub struct Settings {
     unreadable: Vec<Value>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Serialize)]
 struct Stored {
     latency_ms: i32,
     audio_host: Option<Value>,
@@ -46,26 +45,39 @@ impl Settings {
                 return Settings::default();
             }
         };
-        let stored = match serde_json::from_slice::<Stored>(&bytes) {
+        let stored = match serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes) {
             Ok(stored) => stored,
             Err(e) => {
                 log::warn!("settings: {} is damaged ({e}); using defaults", path.display());
                 return Settings::default();
             }
         };
-        let audio_host = stored.audio_host.map_or_else(AudioHost::default, |raw| {
-            AudioHost::deserialize(&raw).unwrap_or_else(|e| {
+        let field = |name: &str| stored.get(name).filter(|v| !v.is_null());
+        let latency_ms = field("latency_ms").map_or(0, |raw| {
+            i32::deserialize(raw).unwrap_or_else(|e| {
+                log::warn!("settings: the latency could not be read ({e}); using the default");
+                0
+            })
+        });
+        let audio_host = field("audio_host").map_or_else(AudioHost::default, |raw| {
+            AudioHost::deserialize(raw).unwrap_or_else(|e| {
                 log::warn!("settings: the audio system could not be read ({e}); using the default");
                 AudioHost::default()
             })
         });
-        let plugin_folders = stored.plugin_folders.and_then(|raw| {
-            Vec::<PathBuf>::deserialize(&raw)
+        let plugin_folders = field("plugin_folders").and_then(|raw| {
+            Vec::<PathBuf>::deserialize(raw)
                 .map_err(|e| log::warn!("settings: the plugin folders could not be read ({e}); using the defaults"))
                 .ok()
         });
-        let mut settings = Settings { latency_ms: clamp_latency(stored.latency_ms), audio_host, plugin_folders, ..Settings::default() };
-        for raw in stored.favorites {
+        let favorites = field("favorites").map_or_else(Vec::new, |raw| {
+            Vec::<Value>::deserialize(raw).unwrap_or_else(|e| {
+                log::warn!("settings: the favorites could not be read ({e}); none are loaded");
+                Vec::new()
+            })
+        });
+        let mut settings = Settings { latency_ms: clamp_latency(latency_ms), audio_host, plugin_folders, ..Settings::default() };
+        for raw in favorites {
             match Favorite::deserialize(&raw) {
                 Ok(favorite) => settings.favorites.push(favorite),
                 Err(e) => {
