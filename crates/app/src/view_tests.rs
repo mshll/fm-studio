@@ -151,6 +151,7 @@ fn every_menu_and_tooltip_shortcut_parses() {
         "mod+s",
         "mod+shift+s",
         "mod+shift+e",
+        "mod+w",
         "mod+q",
         "mod+z",
         "mod+shift+z",
