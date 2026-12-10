@@ -43,7 +43,7 @@ pub fn apply(s: &mut State, i: usize) {
     let print = s.noise_print.clone();
     if chain.steps.iter().any(|v| v.kind == Kind::NoiseReduction) {
         let problem = match &print {
-            None => Some("Capture a noise print first (Shift+P)".to_string()),
+            None => Some(NEEDS_PRINT.to_string()),
             Some(p) => s.print_mismatch(p),
         };
         if let Some(e) = problem {
@@ -55,6 +55,8 @@ pub fn apply(s: &mut State, i: usize) {
     let work = fx::edit(move |session, span| chain.apply_in(Session::clone(session), span, band, print, &AtomicBool::new(false)));
     s.start_effect(&name, work);
 }
+
+pub const NEEDS_PRINT: &str = "Capture a noise print first (Shift+P)";
 
 pub fn new_name(favorites: &[Favorite]) -> String {
     (1..).map(|n| format!("Favorite {n}")).find(|name| favorites.iter().all(|f| f.name != *name)).unwrap_or_default()
