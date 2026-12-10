@@ -40,6 +40,7 @@ mod rack_presets;
 mod record;
 mod recovery;
 mod reverb_window;
+mod ruler;
 mod scenes;
 mod settings;
 mod sheet;

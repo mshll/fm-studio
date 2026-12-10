@@ -6,18 +6,14 @@ use crate::icons::{self, Glyph};
 use crate::keys::VerticalZoom;
 use crate::record::{self, METER_W, Target};
 use crate::wave::{self, WaveView};
-use crate::{dialog_view, favorites, marker_view, multi, multi_view, sheet, theme};
+use crate::{dialog_view, favorites, marker_view, multi, multi_view, ruler, sheet, theme};
 use fm_studio_engine::WavFormat;
 use rune::{
-    Align, Color, Cursor, Cx, El, FileDialogOptions, KeyPlatform, Keybind, LineCap, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent,
-    canvas, canvas_with, col, el, memo, row, text,
+    Align, Color, Cursor, Cx, El, FileDialogOptions, KeyPlatform, Keybind, Phase, PopupItem, PopupMenu, Tx, WheelEvent, canvas,
+    canvas_with, col, el, memo, row, text,
 };
 use std::sync::Arc;
 
-const TICK_STEPS: [f64; 22] = [
-    0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0,
-];
-const MIN_TICK_GAP: f64 = 90.0;
 const EDGE_HIT: f32 = 8.0;
 const SCALE_H: f32 = 12.0;
 const SCALE_LABEL_W: f32 = 24.0;
@@ -640,45 +636,15 @@ fn effects_command(s: &mut State, id: &str) {
     }
 }
 
-// Adapted from Howl (MIT, Copyright (c) 2026 Ryan Vogel): apps/howl/src/view.rs
 fn ruler(s: &State, doc: &Doc) -> El {
-    let mut r = el()
-        .key("ruler")
+    el().key("ruler")
         .w_full()
         .h(theme::RULER_H)
         .clip_soft(0.0)
         .cursor(Cursor::Pointer)
-        .on_drag(|s: &mut State, d: &mut rune::Drag, _| s.scrub(d.x, d.phase));
-    let rate = f64::from(doc.rate());
-    let v = &s.viewport;
-    let step = TICK_STEPS.iter().copied().find(|t| t * rate / v.frames_per_point >= MIN_TICK_GAP).unwrap_or(3600.0);
-    let step_frames = step * rate;
-    let first = (v.start / step_frames).floor() as u64;
-    let last = ((v.start + v.visible()) / step_frames).ceil() as u64;
-    let mut ticks = Shape::new();
-    for i in first..=last {
-        let frame = i as f64 * step_frames;
-        let x = v.x_of(frame);
-        ticks = ticks.line([x, 14.0], [x, theme::RULER_H], 1.0, LineCap::Butt, theme::HAIRLINE);
-        r = r.child(text(ruler_label(frame / rate, step)).font(theme::SMALL).color(theme::INK_DIM).absolute(x + 4.0, 4.0));
-    }
-    r.child(canvas(ticks.view_box(v.width, theme::RULER_H)).absolute(0.0, 0.0).w_full().h(theme::RULER_H))
+        .on_drag(|s: &mut State, d: &mut rune::Drag, _| s.scrub(d.x, d.phase))
+        .child(ruler::scale(&s.viewport, f64::from(doc.rate()), &marker_view::flag_spans(s, Mode::Waveform)))
         .child(marker_view::ruler_marks(s, Mode::Waveform))
-}
-
-fn ruler_label(seconds: f64, step: f64) -> String {
-    let m = (seconds / 60.0).floor();
-    let sec = seconds - m * 60.0;
-    let decimals = if step >= 1.0 {
-        0
-    } else if step >= 0.1 {
-        1
-    } else if step >= 0.01 {
-        2
-    } else {
-        3
-    };
-    if decimals == 0 { format!("{m}:{:02}", sec.round()) } else { format!("{m}:{sec:0w$.d$}", w = decimals + 3, d = decimals) }
 }
 
 fn body(s: &State) -> El {

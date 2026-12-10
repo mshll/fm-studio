@@ -52,6 +52,23 @@ fn marker_at(rt: &Runtime<State>, id: u64) -> u64 {
 }
 
 #[test]
+fn no_ruler_label_sits_under_a_marker_flag() {
+    for rt in [run(wave()), run(multi())] {
+        let elements = rt.elements();
+        let spans = |keyed: &dyn Fn(&str) -> bool| -> Vec<[f32; 4]> {
+            elements.iter().filter(|e| e.key.as_deref().is_some_and(keyed)).map(|e| e.rect).collect()
+        };
+        let labels = spans(&|k| k.starts_with("ruler-label-"));
+        let flags = spans(&|k| k.strip_prefix("marker-").is_some_and(|id| id.parse::<u64>().is_ok()));
+        assert!(labels.len() >= 3 && !flags.is_empty(), "{labels:?} {flags:?}");
+
+        for l in &labels {
+            assert!(flags.iter().all(|f| l[0] + l[2] <= f[0] || f[0] + f[2] <= l[0]), "label {l:?} under a flag in {flags:?}");
+        }
+    }
+}
+
+#[test]
 fn a_click_on_a_multitrack_flag_goes_to_the_marker_not_under_the_pointer() {
     let mut rt = run(multi());
     let r = rect(&rt, "marker-1");
