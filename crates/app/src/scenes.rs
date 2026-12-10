@@ -617,6 +617,7 @@ fn preferences_scanning(s: &mut State) {
 fn export_sheet(s: &mut State) {
     markers_wave(s);
     sheet::open_export(s);
+    s.sheets.export.loudness = 1;
 }
 
 fn batch_sheet(s: &mut State) {
@@ -626,6 +627,7 @@ fn batch_sheet(s: &mut State) {
     b.inputs = ["Interview 01.wav", "Interview 02.wav", "Interview 03.wav", "Promo read.wav"].map(PathBuf::from).to_vec();
     b.steps = vec![tuned(Kind::Eq, &[]), tuned(Kind::Compressor, &[(0, -24.0)]), tuned(Kind::Normalize, &[])];
     b.folder = Some(PathBuf::from(r"D:\Radio\Processed"));
+    s.settings.favorites = vec![Favorite { name: "Voice Over".into(), chain: fm_studio_engine::Chain { steps: b.steps.clone() } }];
 }
 
 fn batch_running(s: &mut State) {

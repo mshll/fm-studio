@@ -15,11 +15,11 @@ fn temp_dir(name: &str) -> tempfile::TempDir {
 fn the_option_lists_name_every_format_and_its_choices() {
     assert_eq!(FORMATS, ["WAV", "MP3", "FLAC", "OGG Vorbis"]);
     let o = Output::default();
-    assert_eq!(o.option(), Some(("Bit depth", vec!["16-bit", "24-bit", "32-bit float"], 1)));
+    assert_eq!(o.option(), Some(("Sample Type", vec!["16-bit", "24-bit", "32-bit (float)"], 1)));
     let mp3 = Output { format: 1, ..Output::default() };
     assert_eq!(mp3.option(), Some(("Quality", vec!["320 kbps", "V0", "V2", "V4"], 2)));
     let flac = Output { format: 2, ..Output::default() };
-    assert_eq!(flac.option(), Some(("Bit depth", vec!["16-bit", "24-bit"], 1)));
+    assert_eq!(flac.option(), Some(("Sample Type", vec!["16-bit", "24-bit"], 1)));
     assert_eq!(Output { format: 3, ..Output::default() }.option(), None);
     assert_eq!(loudness_options(), ["Off", "-16 LUFS podcast", "-23 LUFS EBU R128", "-14 LUFS music"]);
 }
@@ -847,4 +847,26 @@ fn a_batch_delay_step_counts_samples_at_the_open_file_rate() {
     edit_step(&mut s, 0);
 
     assert_eq!(delay_samples(&mut s), "48000");
+}
+
+#[test]
+fn a_favorite_fills_the_batch_effects_as_auditions_favorite_picker_does() {
+    let mut s = State::new();
+    open_batch(&mut s);
+    add_step(&mut s, Kind::Reverse);
+    let rt = runtime(s);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("batch-favorite")));
+
+    let mut s = rt.state;
+    let steps = vec![Values::of(Kind::Invert), Values::of(Kind::Dc)];
+    s.settings.favorites =
+        vec![crate::settings::Favorite { name: "Voice".into(), chain: fm_studio_engine::Chain { steps: steps.clone() } }];
+    let rt = runtime(s);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("batch-favorite")));
+
+    let mut s = rt.state;
+    use_favorite(&mut s, 0);
+    assert_eq!(s.sheets.batch.steps, steps);
+    use_favorite(&mut s, 5);
+    assert_eq!(s.sheets.batch.steps, steps);
 }
