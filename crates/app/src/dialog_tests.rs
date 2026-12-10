@@ -457,7 +457,7 @@ fn the_mastering_dialog_lays_out_three_bands_then_the_five_amounts() {
     let band = [("Frequency", "Hz", 20.0, 20_000.0, 1.0, 1), ("Gain", "dB", -30.0, 15.0, 0.1, 1), ("Q", "Q", 0.2, 12.0, 0.1, 1)];
     let amount = |min| ("Amount", "%", min, 100.0, 1.0, 0);
     let mut want: Vec<_> = band.iter().cycle().take(9).copied().collect();
-    want.extend([amount(0.0), amount(0.0), amount(-100.0), amount(0.0), ("Gain", "dB", -30.0, 15.0, 0.1, 1)]);
+    want.extend([amount(0.0), amount(0.0), amount(-100.0), amount(0.0), ("Amount", "dB", -30.0, 15.0, 0.1, 1)]);
 
     assert_eq!(shape, want);
     assert!(d.params.iter().step_by(3).take(3).all(|p| p.log));

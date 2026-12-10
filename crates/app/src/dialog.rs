@@ -398,7 +398,7 @@ impl Dialog {
                 }
                 let amount = |min| Param::new("Amount", "%", (min, 100.0, 1.0), 0, 0.0);
                 d.params.extend([amount(0.0), amount(0.0), amount(-100.0), amount(0.0)]);
-                d.params.push(Param::new("Gain", "dB", (-30.0, 15.0, 0.1), 1, 0.0));
+                d.params.push(Param::new("Amount", "dB", (-30.0, 15.0, 0.1), 1, 0.0));
             }
             Kind::DynamicsProcessing => {
                 let ms = |label, max| Param::new(label, "ms", (0.0, max, 1.0), 0, 0.0);
