@@ -392,6 +392,7 @@ fn dereverb(amount: f32, focus: DeReverbFocus) -> DeReverb {
     let mut d = DeReverb::default();
     d.amount = amount;
     d.focus = focus;
+    d.auto_gain = false;
     d
 }
 

@@ -436,12 +436,20 @@ fn zero_amount_outputs_the_input_delayed_by_the_latency_bit_for_bit() {
 #[test]
 fn gain_scales_the_output_and_zero_db_is_exact() {
     let wet = reverberant(0.6);
-    let effect = DeReverb { amount: 0.0, gain_db: 6.0, ..DeReverb::default() };
+    let effect = DeReverb { amount: 0.0, gain_db: 6.0, auto_gain: false, ..DeReverb::default() };
 
     let (out, _) = processed(effect, std::slice::from_ref(&wet), BLOCK);
 
     let scale = db_to_gain(6.0);
     assert!(out[0].iter().zip(&wet).all(|(y, x)| *y == x * scale));
+}
+
+#[test]
+fn auto_gain_replaces_the_manual_gain_as_auditions_dimmed_gain_field_shows() {
+    let wet = reverberant(0.6);
+    let run = |gain_db| processed(DeReverb { amount: 60.0, gain_db, auto_gain: true, ..DeReverb::default() }, std::slice::from_ref(&wet), BLOCK).0;
+
+    assert!(run(6.0)[0].iter().zip(&run(0.0)[0]).all(|(a, b)| a.to_bits() == b.to_bits()));
 }
 
 #[test]
