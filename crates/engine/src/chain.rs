@@ -1,7 +1,7 @@
 use crate::effects::{dc_offset_cancellable, normalize_cancellable};
 use crate::{
-    Amplify, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, DeReverb, DeReverbFocus, Delay, Dynamics, DynamicsProcessing, DynamicsProcessingParams, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
-    ExciterMode, GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Mastering, MasteringBand, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction,
+    Amplify, BandKind, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, DeReverb, DeReverbFocus, Delay, Dynamics, DynamicsProcessing, DynamicsProcessingParams, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
+    ExciterMode, FIRST_ORDER, GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Mastering, MasteringBand, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction,
     NormalizeTarget, Reverb, ReverbParams, Session, Span, Tap,
     apply_cancellable, reverse_cancellable,
 };
@@ -235,7 +235,11 @@ impl EffectSettings {
             }
             EffectKind::Eq => {
                 let eq = Eq::default();
-                let bands = eq.bands.iter().flat_map(|b| [b.freq, if b.kind.is_pass() { b.slope } else { b.gain_db }, b.q]);
+                let bands = eq.bands.iter().flat_map(|b| match b.kind {
+                    BandKind::HighPass | BandKind::LowPass => [b.freq, b.slope, b.q],
+                    BandKind::LowShelf | BandKind::HighShelf => [b.freq, b.gain_db, FIRST_ORDER],
+                    BandKind::Peak => [b.freq, b.gain_db, b.q],
+                });
                 (0, bands.chain([eq.gain_db]).collect())
             }
             EffectKind::Delay => {
@@ -286,14 +290,7 @@ impl EffectSettings {
     pub fn eq(&self) -> Eq {
         let mut eq = Eq::default();
         for (b, band) in eq.bands.iter_mut().enumerate() {
-            band.freq = self.value(b * 3);
-            if band.kind.is_pass() {
-                band.slope = self.value(b * 3 + 1);
-            } else {
-                band.gain_db = self.value(b * 3 + 1);
-            }
-            band.q = self.value(b * 3 + 2);
-            band.enabled = self.bands_on[b];
+            *band = band.with_audition(self.value(b * 3), self.value(b * 3 + 1), self.value(b * 3 + 2), self.bands_on[b]);
         }
         eq.gain_db = self.value(EQ_GAIN);
         eq
