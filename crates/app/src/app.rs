@@ -338,9 +338,16 @@ impl State {
 
     pub fn recover(&mut self, dir: &Path) {
         let Recovered { mut wave, mut multi, takes, mut problems, read, take_records } = recovery::read(dir);
-        let mut takes_placed = true;
+        let mut unplaced = Vec::new();
         for (peaks, meta) in takes {
+            let belongs = |path: Option<&Path>| match (meta.document.as_deref(), path) {
+                (Some(document), Some(path)) => recovery::same_file(document, path),
+                (Some(_), None) => false,
+                (None, _) => true,
+            };
             let placed = match (meta.target, &mut wave, &mut multi) {
+                (TakeTarget::Waveform, Some((_, m)), _) if !belongs(Some(&m.path)) => Err(elsewhere(&meta)),
+                (TakeTarget::Multitrack, _, Some((_, m))) if !belongs(m.path.as_deref()) => Err(elsewhere(&meta)),
                 (TakeTarget::Waveform, Some((session, _)), _) => place_wave_take(session, peaks, meta.at, meta.limit).map(|_| ()),
                 (TakeTarget::Multitrack, _, Some((session, _))) => {
                     multi::place_take(session, peaks, meta.at, &meta.tracks, meta.latency_ms).map(|_| ())
@@ -356,7 +363,7 @@ impl State {
                 && e != multi::TOO_SHORT
             {
                 problems.push(e);
-                takes_placed = false;
+                unplaced.push(meta.file);
             }
         }
         let has_wave = wave.is_some();
@@ -385,9 +392,7 @@ impl State {
             self.error = Some(format!("Some changes could not be recovered: {}", problems.join("; ")));
         }
         let mut forget = read;
-        if takes_placed {
-            forget.extend(take_records);
-        }
+        forget.extend(take_records.into_iter().filter(|(file, _)| !unplaced.contains(file)).map(|(_, path)| path));
         self.recovered_from = match (problems.is_empty(), forget.is_empty()) {
             (true, _) => Some((dir.to_path_buf(), None)),
             (false, false) => Some((dir.to_path_buf(), Some(forget))),
@@ -2011,6 +2016,11 @@ pub fn recovery_dialog(names: &[String], count: Option<String>) -> MessageDialog
         Some(count) => dialog.detail(count),
         None => dialog,
     }
+}
+
+fn elsewhere(meta: &TakeMeta) -> String {
+    let name = meta.document.as_deref().map(file_name).unwrap_or_default();
+    format!("the take recorded into {name} is offered again on the next launch")
 }
 
 pub fn recovery_count(place: usize, total: usize) -> Option<String> {
