@@ -5,7 +5,7 @@ use crate::multi::envelope_edit::{self, Line};
 use crate::multi::track_height::{self, Row};
 use crate::multi::{self, Gesture, MAX_DB, MIN_DB, Param, Part, Toggle};
 use crate::view::{Shown, segment_button, shortcut_tip, strip, tip};
-use crate::{marker_view, sheet, theme};
+use crate::{marker_view, ruler, sheet, theme};
 use fm_studio_engine::{Bus, Clip, Envelope, Fade, Peaks, RackTarget, Route, Session, Track, fade_in_gain, fade_out_gain};
 use rune::{
     Color, Cursor, Drag, El, LineCap, Phase, PopupItem, PopupMenu, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo,
@@ -36,10 +36,6 @@ const POINT_HOVER: f32 = 8.0;
 const METER_TICKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
 const METER_CHAR_W: f32 = 7.0;
 const METER_LABEL_GAP: f32 = 6.0;
-const TICK_STEPS: [f64; 22] = [
-    0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0,
-];
-const MIN_TICK_GAP: f64 = 90.0;
 
 pub fn hit(track: &Track, v: &Viewport, x: f32, y: f32, lane_h: f32) -> Option<(usize, Part)> {
     if y < PAD || y > lane_h - PAD {
@@ -207,7 +203,7 @@ fn vline() -> El {
 fn ruler(s: &State, session: &Session) -> El {
     let v = &s.multi.viewport;
     let rate = f64::from(session.rate);
-    let mut lane = el()
+    let lane = el()
         .key("multi-ruler")
         .grow(1.0)
         .h_full()
@@ -224,38 +220,11 @@ fn ruler(s: &State, session: &Session) -> El {
             s.multi.cursor = frame;
             s.multi.selection = None;
         })
-        .on_wheel(|s: &mut State, e: WheelEvent, _: &mut Tx| ruler_wheel(s, e));
-    let step = TICK_STEPS.iter().copied().find(|t| t * rate / v.frames_per_point >= MIN_TICK_GAP).unwrap_or(3600.0);
-    let step_frames = step * rate;
-    let first = (v.start / step_frames).floor() as u64;
-    let last = ((v.start + v.visible()) / step_frames).ceil() as u64;
-    let mut ticks = Shape::new();
-    for i in first..=last {
-        let frame = i as f64 * step_frames;
-        let x = v.x_of(frame);
-        ticks = ticks.line([x, 14.0], [x, theme::RULER_H], 1.0, LineCap::Butt, theme::HAIRLINE);
-        lane = lane.child(text(ruler_label(frame / rate, step)).font(theme::SMALL).color(theme::INK_DIM).absolute(x + 4.0, 4.0));
-    }
-    let lane = lane
-        .child(canvas(ticks.view_box(v.width.max(1.0), theme::RULER_H)).absolute(0.0, 0.0).w_full().h(theme::RULER_H))
+        .on_wheel(|s: &mut State, e: WheelEvent, _: &mut Tx| ruler_wheel(s, e))
+        .child(ruler::scale(v, rate, &marker_view::flag_spans(s, Mode::Multitrack)))
         .child(marker_view::ruler_marks(s, Mode::Multitrack))
         .child(marker(s));
     row().w_full().h(theme::RULER_H).fill(theme::GROUND).child(el().w(HEADER_W).h_full()).child(vline()).child(lane)
-}
-
-fn ruler_label(seconds: f64, step: f64) -> String {
-    let m = (seconds / 60.0).floor();
-    let sec = seconds - m * 60.0;
-    let decimals = if step >= 1.0 {
-        0
-    } else if step >= 0.1 {
-        1
-    } else if step >= 0.01 {
-        2
-    } else {
-        3
-    };
-    if decimals == 0 { format!("{m}:{:02}", sec.round()) } else { format!("{m}:{sec:0w$.d$}", w = decimals + 3, d = decimals) }
 }
 
 fn marker(s: &State) -> El {

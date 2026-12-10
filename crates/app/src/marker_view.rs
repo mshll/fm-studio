@@ -70,11 +70,43 @@ fn edges(m: &Marker, v: &Viewport) -> (f32, f32) {
     (v.x_of(m.at as f64), v.x_of((m.at + m.len) as f64))
 }
 
-fn flag(m: &Marker, a: f32, b: f32, next: f32, picked: bool) -> El {
+pub fn flag_spans(s: &State, mode: Mode) -> Vec<(f32, f32)> {
+    if s.mode != mode {
+        return Vec::new();
+    }
+    let v = markers_ui::viewport(s);
+    let markers = markers_ui::shown(s);
+    let renaming = markers_ui::renaming(s);
+    markers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            let (a, b) = edges(m, v);
+            if b < 0.0 || a > v.width {
+                return None;
+            }
+            if renaming == Some(m.id) {
+                let x = rename_x(a.max(0.0), v.width);
+                return Some((x, x + RENAME_W));
+            }
+            let next = markers.get(i + 1).map_or(v.width, |n| v.x_of(n.at as f64));
+            let (left, w) = flag_box(m, a, b, next);
+            let name = rune::text::measure(&m.name, &[], theme::SMALL, None).0 + 2.0 * NAME_PAD;
+            Some((left, left + w.min(name)))
+        })
+        .collect()
+}
+
+fn flag_box(m: &Marker, a: f32, b: f32, next: f32) -> (f32, f32) {
     let range = m.len > 0;
     let left = if range { a.max(0.0) } else { a } + 1.0;
     let right = if range { b.min(next) } else { next };
-    let w = (right - left).max(MIN_FLAG_W);
+    (left, (right - left).max(MIN_FLAG_W))
+}
+
+fn flag(m: &Marker, a: f32, b: f32, next: f32, picked: bool) -> El {
+    let range = m.len > 0;
+    let (left, w) = flag_box(m, a, b, next);
     let tint = match (range, picked) {
         (_, true) => BAND_SELECTED,
         (true, false) => BAND,
@@ -113,6 +145,10 @@ fn flag(m: &Marker, a: f32, b: f32, next: f32, picked: bool) -> El {
         })
 }
 
+fn rename_x(x: f32, width: f32) -> f32 {
+    x.min(width - RENAME_W).max(0.0)
+}
+
 fn rename_field(s: &State, x: f32, width: f32) -> El {
     let field = text_input(&s.markers.edit, theme::SMALL)
         .key("marker-rename-field")
@@ -144,7 +180,7 @@ fn rename_field(s: &State, x: f32, width: f32) -> El {
         .radius(theme::RADIUS)
         .fill(theme::CONTROL)
         .clip_rounded(theme::RADIUS)
-        .absolute(x.min(width - RENAME_W).max(0.0), 2.0)
+        .absolute(rename_x(x, width), 2.0)
         .child(field)
 }
 
