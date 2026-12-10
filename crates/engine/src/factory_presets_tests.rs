@@ -116,7 +116,25 @@ fn only_the_true_peak_hard_limiter_detects_true_peaks() {
     let true_peak = |name| preset(EffectKind::Limiter, name).choice == 1;
     assert!(true_peak("True Peak"));
     assert!(!true_peak("Heavy"));
-    assert_values(&preset(EffectKind::Limiter, "True Peak"), &[-1.0, 0.0, 12.0, 200.0], 1e-3);
+    assert_values(&preset(EffectKind::Limiter, "True Peak"), &[-1.0, 0.0, 12.0, 200.0, 1.0], 1e-3);
+}
+
+#[test]
+fn every_hard_limiter_preset_links_its_channels_as_audition_shows() {
+    for p in factory_presets(EffectKind::Limiter, 48_000) {
+        assert!(p.settings.limiter().link, "{}", p.name);
+    }
+}
+
+#[test]
+fn multiband_presets_use_the_limiter_mode_audition_shows() {
+    let brickwall = ["Broadcast", "Indie Lo-Fi", "Internet Delivery", "Pop Master", "Tighter Bass", "Toy"];
+    let presets = converted(EffectKind::Multiband, 48_000);
+    assert_eq!(presets.len(), 18);
+    for (p, unmapped) in presets {
+        assert_eq!(p.settings.multiband().limiter.brickwall, brickwall.contains(&p.name.as_str()), "{}", p.name);
+        assert!(unmapped.is_empty(), "{}: {unmapped:?}", p.name);
+    }
 }
 
 #[test]

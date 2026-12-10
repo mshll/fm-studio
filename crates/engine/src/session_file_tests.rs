@@ -1030,8 +1030,7 @@ fn a_resolved_slot_reports_its_import_notes_and_a_still_kept_slot_reports_none()
         used: 100.0,
         unit: "%".into(),
     };
-    let unlinked = ImportNote::Unsupported { feature: "Hard Limiter unlinked channels".into(), place: "Master".into() };
-    assert_eq!(notes, [clamped, unlinked]);
+    assert_eq!(notes, [clamped]);
 }
 
 #[test]

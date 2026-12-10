@@ -136,13 +136,13 @@ fn a_compressor_reports_its_look_ahead_as_latency() {
 
 #[test]
 fn the_lookahead_minimum_covers_a_long_rising_run() {
-    let mut lookahead = Lookahead::new(&limiter(), RATE, 1);
-    let len = lookahead.len();
+    let len = Lookahead::new(&limiter(), RATE, 1).len();
+    let mut gate = Gate::new(len, len);
     let needs: Vec<f32> = (0..len * 3).map(|i| 0.1 + i as f32 * 1e-4).collect();
 
     for (n, &need) in needs.iter().enumerate() {
-        let minimum = lookahead.minimum(need);
-        lookahead.frame += 1;
+        let minimum = gate.minimum(need, len);
+        gate.frame += 1;
         let want = needs[n.saturating_sub(len)..=n].iter().fold(1.0f32, |m, v| m.min(*v));
         assert_eq!(minimum, want, "frame {n}");
     }
@@ -159,4 +159,21 @@ fn compressor_on_a_selection_matches_the_whole_file_result() {
     let diff = frames(&whole, start, end).iter().zip(frames(&part, start, end)).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
     println!("compressor selection vs whole file: max diff {diff}");
     assert!(diff < 1e-3, "{diff}");
+}
+
+#[test]
+fn an_unlinked_limiter_leaves_a_quiet_channel_untouched() {
+    let wave = |db: f32| (0..RATE as usize).map(move |i| db_to_gain(db) * (std::f32::consts::TAU * FREQ * i as f32 / RATE as f32).sin());
+    let data = AudioData::from_vecs(RATE, vec![wave(0.0).collect(), wave(-20.0).collect()]);
+    let input = Session::single(Arc::new(Peaks::build(Arc::new(data))), "link");
+    let settled = |link| {
+        let out = processed(&input, &mut Limiter { ceiling_db: -10.0, link, ..limiter() });
+        let tail = frames(&out, RATE as usize / 2, RATE as usize);
+        [0, 1].map(|c| peak_db(&tail.iter().skip(c).step_by(2).copied().collect::<Vec<_>>()))
+    };
+
+    let ([linked_l, linked_r], [unlinked_l, unlinked_r]) = (settled(true), settled(false));
+
+    assert!((linked_l + 10.0).abs() < 0.01 && (linked_r + 30.0).abs() < 0.01, "linked: {linked_l} / {linked_r}");
+    assert!((unlinked_l + 10.0).abs() < 0.01 && (unlinked_r + 20.0).abs() < 0.01, "unlinked: {unlinked_l} / {unlinked_r}");
 }

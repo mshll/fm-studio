@@ -79,3 +79,19 @@ fn solo_flips_only_that_band_solo() {
 fn the_limiter_header_flips_only_the_limiter() {
     flips_only("limiter", 8);
 }
+
+#[test]
+fn the_brickwall_option_toggles_only_the_limiter_mode() {
+    let mut rt = runtime();
+    let before = rt.state.dialog.as_ref().map(Dialog::values).expect("dialog");
+    assert_eq!(before.values[28], 0.0, "off by default, as in Audition");
+    let (x, y) = rt.find("multiband-brickwall").expect("checkbox");
+
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+
+    let mut want = before;
+    want.values[28] = 1.0;
+    assert_eq!(rt.state.dialog.as_ref().map(Dialog::values), Some(want));
+}

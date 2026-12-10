@@ -5,7 +5,7 @@ use crate::icons::{self, Glyph};
 use crate::param_control::{DIALOG, control};
 use crate::preset_bar::{self, Actions, Bar};
 use crate::{
-    deesser_window, delay_window, dereverb_window, dynamics_processing_window, dynamics_window, effect_presets, eq_window,
+    deesser_window, delay_window, dereverb_window, dynamics_processing_window, dynamics_window, effect_presets, eq_window, limiter_window,
     mastering_window, multi, multiband_window, reverb_window, sheet, theme,
 };
 use rune::{El, Tx, canvas, col, el, row, text};
@@ -19,6 +19,7 @@ pub fn view(s: &State, d: &Dialog) -> El {
     let (width, body) = match d.kind {
         Kind::Eq => (eq_window::WIDTH, eq_window::body(s, d)),
         Kind::Delay => (WIDTH, delay_window::body(d)),
+        Kind::Limiter => (WIDTH, limiter_window::body(d)),
         Kind::Dynamics => (dynamics_window::WIDTH, dynamics_window::body(d)),
         Kind::DynamicsProcessing => (dynamics_processing_window::WIDTH, dynamics_processing_window::body(d)),
         Kind::Multiband => (multiband_window::WIDTH, multiband_window::body(d)),
