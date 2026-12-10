@@ -53,6 +53,28 @@ fn w_closes_as_in_audition() {
 }
 
 #[test]
+fn r_repeats_the_last_command_as_in_audition() {
+    assert_eq!(command(&chord('r', false)), Some(Command::Repeat));
+    assert_eq!(command(&chord('r', true)), None);
+}
+
+#[test]
+fn ctrl_alt_shift_k_splits_all_and_other_alt_chords_do_nothing() {
+    let alt = |c: char, shift: bool| KeyEvent { key: Key::Command(c), mods: Mods { alt: true, ..chord(c, shift).mods } };
+    assert_eq!(command(&alt('k', true)), Some(Command::SplitAll));
+    assert_eq!(command(&alt('k', false)), None);
+    assert_eq!(command(&alt('s', false)), None);
+}
+
+#[test]
+fn alt_comma_and_alt_period_nudge_clips() {
+    let alt = |t: &str| KeyEvent { key: Key::Text(t.into()), mods: Mods { alt: true, ..Mods::default() } };
+    assert_eq!(clip_nudge(&alt(",")), Some(false));
+    assert_eq!(clip_nudge(&alt(".")), Some(true));
+    assert_eq!(clip_nudge(&plain(Key::Text(",".into()))), None);
+}
+
+#[test]
 fn q_quits_except_on_macos_where_the_app_menu_owns_it() {
     let want = if cfg!(target_os = "macos") { None } else { Some(Command::Quit) };
     assert_eq!(command(&chord('q', false)), want);

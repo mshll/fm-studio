@@ -1,7 +1,7 @@
 use crate::app::{Mode, State};
 use crate::spectral::Tool;
 use crate::{favorites, markers_ui, multi, sheet};
-use rune::{Key, KeyEvent};
+use rune::{Key, KeyEvent, Keybind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -20,14 +20,19 @@ pub enum Command {
     Quit,
     Close,
     DeselectAll,
+    Repeat,
     Split,
+    SplitAll,
     Crop,
     Loop,
     AutoHeal,
 }
 
 pub fn command(e: &KeyEvent) -> Option<Command> {
-    let c = ['o', 'a', 'x', 'c', 'v', 'z', 's', 'n', 'e', 'q', 'w', 'k', 't', 'l', 'u'].into_iter().find(|c| e.is_command(*c))?;
+    if e.mods.alt {
+        return Keybind::new("mod+alt+shift+k").matches(e).then_some(Command::SplitAll);
+    }
+    let c = ['o', 'a', 'x', 'c', 'v', 'z', 's', 'n', 'e', 'q', 'w', 'r', 'k', 't', 'l', 'u'].into_iter().find(|c| e.is_command(*c))?;
     match (c, e.mods.shift) {
         ('z', true) => Some(Command::Redo),
         ('s', true) => Some(Command::SaveAs),
@@ -39,6 +44,7 @@ pub fn command(e: &KeyEvent) -> Option<Command> {
         ('q', false) => Some(Command::Quit),
         ('n', false) => Some(Command::NewSession),
         ('w', false) => Some(Command::Close),
+        ('r', false) => Some(Command::Repeat),
         ('o', false) => Some(Command::Open),
         ('a', false) => Some(Command::SelectAll),
         ('x', false) => Some(Command::Cut),
@@ -101,6 +107,16 @@ pub fn favorite(e: &KeyEvent) -> Option<usize> {
     let Key::Text(t) = &e.key else { return None };
     let digit = t.parse::<usize>().ok().filter(|d| (1..=favorites::SHORTCUTS).contains(d))?;
     Some(digit - 1)
+}
+
+pub fn clip_nudge(e: &KeyEvent) -> Option<bool> {
+    if Keybind::new("alt+comma").matches(e) {
+        Some(false)
+    } else if Keybind::new("alt+period").matches(e) {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

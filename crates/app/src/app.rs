@@ -1,7 +1,8 @@
-use crate::dialog::{Configure, Dialog, Kind};
+use crate::dialog::{Configure, Dialog, Kind, Values};
 use crate::editor::{Selection, Side, Viewport, timecode};
 use crate::fx::{self, Done, Fx, Job, Outcome, Work};
 use crate::handles::{self, Edge, FadeDrag};
+use crate::keys::VerticalZoom;
 use crate::markers_ui::MarkerUi;
 use crate::multi::{self, Multi};
 use crate::plugin_window;
@@ -12,9 +13,10 @@ use crate::settings::{self, Settings};
 use crate::sheet::{self, Sheets};
 use crate::spectral::{self, Spectral};
 use crate::update::{self, Update};
+use crate::wave;
 use fm_studio_engine::{
-    AudioHost, Band, Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, PlayerError, Session, Span,
-    Track, WavFormat, apply, read_markers, spectral_delete, spectral_heal, write_markers,
+    AudioHost, Band, Chain, Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, PlayerError, Session,
+    Span, Track, WavFormat, apply, read_markers, spectral_delete, spectral_heal, write_markers,
 };
 use rune::{
     CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, Phase, QuitResponse, TextEdit, Tx, Waker,
@@ -114,6 +116,14 @@ enum Answer {
     Cancel,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum Repeat {
+    Effect(Values),
+    Favorite(String, Chain),
+    Silence,
+    Heal,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Waveform,
@@ -158,6 +168,7 @@ pub enum AudioMode {
 pub struct State {
     pub doc: Option<Doc>,
     pub viewport: Viewport,
+    pub amplitude: u8,
     pub selection: Option<Selection>,
     pub cursor: u64,
     pub playhead: Option<u64>,
@@ -186,6 +197,7 @@ pub struct State {
     pub noise_print: Option<Arc<NoisePrint>>,
     pub noise_from: Option<String>,
     pub fx: Fx,
+    pub repeat: Option<Repeat>,
     pub fade_drag: Option<FadeDrag>,
     pub spectral: Spectral,
     pub sheets: Sheets,
@@ -216,6 +228,7 @@ impl State {
         State {
             doc: None,
             viewport: Viewport::new(),
+            amplitude: 0,
             selection: None,
             cursor: 0,
             playhead: None,
@@ -245,6 +258,7 @@ impl State {
             noise_print: None,
             noise_from: None,
             fx: Fx::default(),
+            repeat: None,
             fade_drag: None,
             sheets: Sheets::default(),
             plugins: Plugins::new(Arc::new(plugins::scan_child)),
@@ -914,6 +928,7 @@ impl State {
         self.markers.selected.take_if(|(mode, _)| *mode == Mode::Waveform);
         self.selection = None;
         self.cursor = 0;
+        self.amplitude = 0;
         self.fit_view();
     }
 
@@ -1085,6 +1100,7 @@ impl State {
         self.spectral.marquee = None;
         self.markers.selected.take_if(|(mode, _)| *mode == Mode::Waveform);
         self.error = None;
+        self.amplitude = 0;
         self.fit = true;
     }
 
@@ -1428,6 +1444,7 @@ impl State {
         self.error = None;
         self.selection = None;
         self.cursor = 0;
+        self.amplitude = 0;
         self.viewport.start = 0.0;
         self.viewport.frames_per_point = f64::from(rate) * EMPTY_SECONDS / f64::from(self.viewport.width.max(1.0));
         self.fit = false;
@@ -1588,6 +1605,9 @@ impl State {
             self.open_effect(kind);
             return;
         }
+        if kind == Kind::Silence {
+            self.repeat = Some(Repeat::Silence);
+        }
         if kind == Kind::Silence && spectral::active(self).is_some() {
             self.delete();
             return;
@@ -1599,8 +1619,45 @@ impl State {
             self.commit(next, span);
             return;
         }
+        if kind != Kind::CapturePrint {
+            self.repeat = Some(Repeat::Effect(Values::of(kind)));
+        }
         if let Some(work) = crate::dialog::instant_work(kind) {
             self.start_effect(kind.name(), work);
+        }
+    }
+
+    pub fn can_repeat(&self) -> bool {
+        self.mode == Mode::Waveform && !self.rec.is_recording() && self.repeat.is_some() && self.can_apply_effect()
+    }
+
+    pub fn repeat_last(&mut self) {
+        if !self.can_repeat() {
+            return;
+        }
+        match self.repeat.clone() {
+            Some(Repeat::Effect(values)) => self.apply_values(values),
+            Some(Repeat::Favorite(name, chain)) => crate::favorites::apply_chain(self, name, chain),
+            Some(Repeat::Silence) => self.run_effect(Kind::Silence),
+            Some(Repeat::Heal) => self.auto_heal(),
+            None => {}
+        }
+    }
+
+    fn apply_values(&mut self, values: Values) {
+        let print = self.noise_print.clone().filter(|_| values.kind == Kind::NoiseReduction);
+        let problem = match (&print, values.kind) {
+            (None, Kind::NoiseReduction) => Some(crate::favorites::NEEDS_PRINT.to_string()),
+            (Some(p), _) => self.print_mismatch(p),
+            (None, _) => None,
+        };
+        if let Some(e) = problem {
+            self.error = Some(e);
+            return;
+        }
+        if let Some(work) = crate::dialog::work(&values, print, self.band()) {
+            self.repeat = Some(Repeat::Effect(values.clone()));
+            self.start_effect(values.kind.name(), work);
         }
     }
 
@@ -1629,6 +1686,7 @@ impl State {
             return;
         }
         let band = self.band();
+        self.repeat = Some(Repeat::Heal);
         self.start_job("Auto Heal", self.effect_span(), fx::edit(move |s, span| spectral_heal(s, span, band)), false);
     }
 
@@ -1759,6 +1817,7 @@ impl State {
             return;
         }
         if let Some(work) = dialog.apply_work(print, self.band()) {
+            self.repeat = Some(Repeat::Effect(dialog.values()));
             self.start_effect(dialog.kind.name(), work);
         }
     }
@@ -1886,6 +1945,14 @@ impl State {
             Mode::Waveform => self.move_cursor(to),
             Mode::Multitrack => self.multi.move_cursor(to),
         }
+    }
+
+    pub fn zoom_amplitude(&mut self, zoom: VerticalZoom) {
+        self.amplitude = match zoom {
+            VerticalZoom::In => (self.amplitude + 1).min(wave::MAX_ZOOM),
+            VerticalZoom::Out => self.amplitude.saturating_sub(1),
+            VerticalZoom::Fit => 0,
+        };
     }
 
     pub fn escape(&mut self) {

@@ -180,6 +180,105 @@ fn close_in_multitrack_needs_a_session_that_is_not_loading() {
     assert!(!s.can_close());
 }
 
+fn fx_waker(s: &State) -> std::sync::mpsc::Receiver<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let waker: Waker = Arc::new(move || {
+        if let Ok(tx) = tx.lock() {
+            tx.send(()).expect("test is waiting");
+        }
+    });
+    assert!(s.shared.waker.set(waker).is_ok());
+    rx
+}
+
+#[test]
+fn repeat_applies_the_last_effect_to_the_new_selection_as_its_own_step() {
+    let mut s = simulated();
+    let rx = fx_waker(&s);
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.selection = Some(Span::between(0, 100));
+    s.run_effect(Kind::Invert);
+    wait_for_fx(&mut s, &rx);
+    s.selection = Some(Span::between(200, 300));
+
+    s.repeat_last();
+
+    assert_eq!(s.fx.running.as_deref(), Some("Invert"));
+    wait_for_fx(&mut s, &rx);
+    let sample = |s: &State, at: u64| s.doc.as_ref().map(|d| d.session().columns(0, at as f64, 1.0, 1)[0].max);
+    assert_eq!(sample(&s, 50), Some(0.0));
+    assert!(sample(&s, 260).is_some_and(|v| (v + 0.1).abs() < 1e-6));
+    assert!(sample(&s, 160).is_some_and(|v| (v - 0.1).abs() < 1e-6));
+    s.undo();
+    assert!(s.can_undo());
+}
+
+#[test]
+fn repeat_keeps_the_settings_applied_in_the_effect_window() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    let mut dialog = Dialog::new(Kind::Amplify);
+    dialog.params[0].set(-6.0);
+    let values = dialog.values();
+    s.dialog = Some(dialog);
+
+    s.apply_dialog();
+
+    assert_eq!(s.repeat, Some(Repeat::Effect(values)));
+}
+
+#[test]
+fn silence_and_heal_repeat_but_a_noise_print_does_not() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.select_all();
+    s.run_effect(Kind::Silence);
+    assert_eq!(s.repeat, Some(Repeat::Silence));
+    s.capture_noise_print();
+    assert_eq!(s.repeat, Some(Repeat::Silence));
+}
+
+#[test]
+fn repeating_noise_reduction_needs_a_print() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.repeat = Some(Repeat::Effect(Values::of(Kind::NoiseReduction)));
+
+    s.repeat_last();
+
+    assert!(!s.fx.busy());
+    assert_eq!(s.error.as_deref(), Some(crate::favorites::NEEDS_PRINT));
+}
+
+#[test]
+fn repeat_is_off_in_multitrack_and_before_any_effect() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    assert!(!s.can_repeat());
+    s.repeat = Some(Repeat::Silence);
+    assert!(s.can_repeat());
+    s.set_mode(Mode::Multitrack);
+    assert!(!s.can_repeat());
+}
+
+#[test]
+fn amplitude_zoom_doubles_per_step_within_its_range_and_resets_with_a_new_file() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.zoom_amplitude(VerticalZoom::Out);
+    assert_eq!(s.amplitude, 0);
+    for _ in 0..10 {
+        s.zoom_amplitude(VerticalZoom::In);
+    }
+    assert_eq!(s.amplitude, wave::MAX_ZOOM);
+    s.zoom_amplitude(VerticalZoom::Fit);
+    assert_eq!(s.amplitude, 0);
+    s.zoom_amplitude(VerticalZoom::In);
+    s.load_generated("B.wav", generated(48_000, 4_800));
+    assert_eq!(s.amplitude, 0);
+}
+
 fn simulated() -> State {
     let mut s = State::new();
     s.audio = AudioMode::Simulated;

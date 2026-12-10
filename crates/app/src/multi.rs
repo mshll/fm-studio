@@ -549,13 +549,43 @@ impl Multi {
     }
 
     pub fn split(&mut self) -> bool {
+        self.split_clips(self.selected)
+    }
+
+    pub fn split_all(&mut self) -> bool {
+        self.split_clips(None)
+    }
+
+    fn split_clips(&mut self, only: Option<(usize, usize)>) -> bool {
         let Some(mut next) = self.edited() else { return false };
         let before = clip_count(&next);
-        next.split_at(self.cursor, self.selected);
+        next.split_at(self.cursor, only);
         if clip_count(&next) == before {
             return false;
         }
         self.commit(next);
+        true
+    }
+
+    pub fn nudge_clip(&mut self, right: bool) -> bool {
+        let Some((t, c)) = self.selected else { return false };
+        let Some(mut next) = self.edited() else { return false };
+        let Some(clips) = next.tracks.get(t).map(|t| &t.clips) else { return false };
+        let Some(clip) = clips.get(c) else { return false };
+        let step = self.viewport.frames_per_point.round().max(1.0) as u64;
+        let to = if right {
+            let limit = clips.get(c + 1).map_or(u64::MAX, |n| n.at) - clip.len;
+            clip.at.saturating_add(step).min(limit)
+        } else {
+            let limit = c.checked_sub(1).map_or(0, |i| clips[i].end());
+            clip.at.saturating_sub(step).max(limit)
+        };
+        if to == clip.at {
+            return false;
+        }
+        let moved = next.move_clip(t, c, t, to);
+        self.commit(next);
+        self.selected = Some((t, moved));
         true
     }
 
@@ -1848,6 +1878,20 @@ pub fn split(s: &mut State) {
     }
 }
 
+pub fn split_all(s: &mut State) {
+    if editable(s) && s.multi.split_all() {
+        sync_player(s);
+    }
+}
+
+pub fn nudge_clip(s: &mut State, right: bool) -> bool {
+    let moved = editable(s) && s.multi.duck.is_none() && s.multi.nudge_clip(right);
+    if moved {
+        sync_player(s);
+    }
+    moved
+}
+
 pub fn undo(s: &mut State) {
     if editable(s) {
         s.multi.undo();
@@ -2104,6 +2148,7 @@ pub fn on_command(s: &mut State, c: Command, tx: &mut Tx) -> bool {
         Command::Save => save(s, tx),
         Command::SaveAs => save_as(s, tx),
         Command::Split => split(s),
+        Command::SplitAll => split_all(s),
         Command::SelectAll => s.multi.select_all(),
         _ => return false,
     }

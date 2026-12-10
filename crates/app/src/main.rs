@@ -136,11 +136,18 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return applies;
     }
     if let Some(zoom) = keys::vertical_zoom(e) {
-        let applies = s.mode == Mode::Multitrack && s.multi.session().is_some() && !s.rec.is_recording() && !keys::typing(s);
-        if applies {
-            s.multi.vertical_zoom(zoom);
+        if s.rec.is_recording() || keys::typing(s) {
+            return false;
         }
-        return applies;
+        match s.mode {
+            Mode::Multitrack if s.multi.session().is_some() => s.multi.vertical_zoom(zoom),
+            Mode::Waveform if s.doc.is_some() => s.zoom_amplitude(zoom),
+            _ => return false,
+        }
+        return true;
+    }
+    if let Some(right) = keys::clip_nudge(e) {
+        return s.mode == Mode::Multitrack && !s.rec.is_recording() && !keys::typing(s) && multi::nudge_clip(s, right);
     }
     if let Some(tool) = keys::tool(e)
         && s.mode == Mode::Waveform
@@ -163,7 +170,7 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Command::NewSession => s.request(Pending::NewSession, tx),
         Command::Quit => s.exit(tx),
         Command::Close => s.close(tx),
-        Command::Split => return false,
+        Command::Split | Command::SplitAll => return false,
         _ if s.rec.is_recording() => return false,
         Command::Export => sheet::open_export(s),
         Command::Loop => s.toggle_loop(),
@@ -174,6 +181,7 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Command::Crop => return false,
         Command::AutoHeal if s.mode == Mode::Waveform => s.auto_heal(),
         Command::AutoHeal => return false,
+        Command::Repeat => s.repeat_last(),
         Command::Cut => s.cut(),
         Command::Copy => s.copy(),
         Command::Paste => s.paste(),

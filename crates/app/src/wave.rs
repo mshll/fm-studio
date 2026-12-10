@@ -11,10 +11,20 @@ const CURVE_STEPS: usize = 96;
 pub struct WaveView {
     pub session: Arc<Session>,
     pub viewport: Viewport,
+    pub zoom: u8,
 }
 
 const MARK_GAP: f32 = 14.0;
-const EXTRA_MARKS: [(f32, &str); 3] = [(-12.0, "−12"), (-3.0, "−3"), (-18.0, "−18")];
+const EXTRA_MARKS: [f32; 3] = [-12.0, -3.0, -18.0];
+pub const MAX_ZOOM: u8 = 6;
+
+pub fn gain(zoom: u8) -> f32 {
+    2f32.powi(i32::from(zoom))
+}
+
+fn scaled(level: f32, gain: f32) -> f32 {
+    (level * gain).clamp(-1.0, 1.0)
+}
 
 pub fn shape(v: &WaveView, [w, h]: [f32; 2], scale: f32) -> Shape {
     let channels = v.session.channels.max(1);
@@ -22,7 +32,8 @@ pub fn shape(v: &WaveView, [w, h]: [f32; 2], scale: f32) -> Shape {
     let step = 1.0 / scale;
     let frames_per_px = v.viewport.frames_per_point / f64::from(scale);
     let lane_h = h / channels as f32;
-    let marks = db_marks(lane_h);
+    let marks = db_marks(lane_h, v.zoom);
+    let gain = gain(v.zoom);
     let mut s = Shape::new();
 
     for ch in 0..channels {
@@ -34,7 +45,7 @@ pub fn shape(v: &WaveView, [w, h]: [f32; 2], scale: f32) -> Shape {
         }
         s = s.line([0.0, mid], [w, mid], step, LineCap::Butt, theme::CENTER_LINE);
         if frames_per_px < 1.0 {
-            let points = sample_points(&v.session, ch, &v.viewport, w, mid, amp);
+            let points = sample_points(&v.session, ch, &v.viewport, w, mid, amp, gain);
             if frames_per_px < 0.2 {
                 for &[x, y] in &points {
                     s = s.rounded_rect([x - 1.5, y - 1.5, 3.0, 3.0], 1.5, theme::WAVE);
@@ -44,8 +55,8 @@ pub fn shape(v: &WaveView, [w, h]: [f32; 2], scale: f32) -> Shape {
         } else {
             let cols = v.session.columns(ch, v.viewport.start, frames_per_px, columns);
             for (i, p) in cols.iter().enumerate() {
-                let hi = mid - p.max.clamp(-1.0, 1.0) * amp;
-                let lo = (mid - p.min.clamp(-1.0, 1.0) * amp).max(hi + step);
+                let hi = mid - scaled(p.max, gain) * amp;
+                let lo = (mid - scaled(p.min, gain) * amp).max(hi + step);
                 s = s.rect([i as f32 * step, hi, step, lo - hi], theme::WAVE);
             }
         }
@@ -58,7 +69,7 @@ pub fn shape(v: &WaveView, [w, h]: [f32; 2], scale: f32) -> Shape {
 }
 
 // Adapted from Howl (MIT, Copyright (c) 2026 Ryan Vogel): apps/howl/src/wave.rs
-fn sample_points(session: &Session, ch: usize, v: &Viewport, w: f32, mid: f32, amp: f32) -> Vec<[f32; 2]> {
+fn sample_points(session: &Session, ch: usize, v: &Viewport, w: f32, mid: f32, amp: f32, gain: f32) -> Vec<[f32; 2]> {
     let first = v.start.floor().max(0.0) as u64;
     let last = ((v.start + f64::from(w) * v.frames_per_point).ceil() as u64 + 1).min(session.frames());
     let count = last.saturating_sub(first) as usize;
@@ -66,7 +77,7 @@ fn sample_points(session: &Session, ch: usize, v: &Viewport, w: f32, mid: f32, a
         .columns(ch, first as f64, 1.0, count)
         .iter()
         .enumerate()
-        .map(|(i, p)| [v.x_of((first + i as u64) as f64), mid - p.max.clamp(-1.0, 1.0) * amp])
+        .map(|(i, p)| [v.x_of((first + i as u64) as f64), mid - scaled(p.max, gain) * amp])
         .collect()
 }
 
@@ -92,13 +103,17 @@ pub fn overview(session: &Session, [w, h]: [f32; 2], scale: f32) -> Shape {
     s
 }
 
-pub fn db_marks(lane_h: f32) -> Vec<(f32, &'static str)> {
+pub fn db_marks(lane_h: f32, zoom: u8) -> Vec<(f32, String)> {
     let mid = lane_h / 2.0;
     let amp = lane_h / 2.0 - 2.0;
-    let at = |db: f32| 10f32.powf(db / 20.0) * amp;
-    let mut marks = vec![(mid - at(-6.0), "−6"), (mid, "−∞"), (mid + at(-6.0), "−6")];
-    for (db, label) in EXTRA_MARKS {
-        let pair = [(mid - at(db), label), (mid + at(db), label)];
+    let gain = gain(zoom);
+    let shift = 6.0 * f32::from(zoom);
+    let at = |db: f32| 10f32.powf(db / 20.0) * gain * amp;
+    let label = |db: f32| format!("−{}", -db);
+    let six = -6.0 - shift;
+    let mut marks = vec![(mid - at(six), label(six)), (mid, "−∞".to_string()), (mid + at(six), label(six))];
+    for db in EXTRA_MARKS.map(|db| db - shift) {
+        let pair = [(mid - at(db), label(db)), (mid + at(db), label(db))];
         let fits = |y: f32| y >= MARK_GAP / 2.0 && marks.iter().all(|(m, _)| (m - y).abs() >= MARK_GAP);
         if pair.iter().all(|(y, _)| fits(*y)) {
             marks.extend(pair);
@@ -129,7 +144,8 @@ pub fn live_columns(live: &[Vec<Peak>], at: u64, v: &Viewport, n: usize) -> Vec<
         .collect()
 }
 
-pub fn live_shape(columns: &[Vec<Option<Peak>>], at: u64, v: &Viewport, channels: usize, [w, h]: [f32; 2]) -> Shape {
+pub fn live_shape(columns: &[Vec<Option<Peak>>], at: u64, v: &Viewport, channels: usize, zoom: u8, [w, h]: [f32; 2]) -> Shape {
+    let gain = gain(zoom);
     let channels = channels.max(1);
     let lane_h = h / channels as f32;
     let mut s = Shape::new();
@@ -145,8 +161,8 @@ pub fn live_shape(columns: &[Vec<Option<Peak>>], at: u64, v: &Viewport, channels
         s = s.line([start, mid], [end.max(start), mid], 1.0, LineCap::Butt, theme::CENTER_LINE);
         for (i, p) in cols.iter().enumerate() {
             let Some(p) = p else { continue };
-            let hi = mid - p.max.clamp(-1.0, 1.0) * amp;
-            let lo = (mid - p.min.clamp(-1.0, 1.0) * amp).max(hi + 1.0);
+            let hi = mid - scaled(p.max, gain) * amp;
+            let lo = (mid - scaled(p.min, gain) * amp).max(hi + 1.0);
             s = s.rect([i as f32, hi, 1.0, lo - hi], theme::WAVE);
         }
         if ch > 0 {

@@ -1,4 +1,4 @@
-use crate::app::State;
+use crate::app::{Repeat, State};
 use crate::dialog::{Kind, Values};
 use crate::fx;
 use crate::settings::Favorite;
@@ -40,6 +40,13 @@ pub fn apply(s: &mut State, i: usize) {
         return;
     }
     let Some(Favorite { name, chain }) = s.settings.favorites.get(i).cloned() else { return };
+    apply_chain(s, name, chain);
+}
+
+pub fn apply_chain(s: &mut State, name: String, chain: Chain) {
+    if !s.can_apply_effect() {
+        return;
+    }
     let print = s.noise_print.clone();
     if chain.steps.iter().any(|v| v.kind == Kind::NoiseReduction) {
         let problem = match &print {
@@ -52,6 +59,7 @@ pub fn apply(s: &mut State, i: usize) {
         }
     }
     let band = s.band();
+    s.repeat = Some(Repeat::Favorite(name.clone(), chain.clone()));
     let work = fx::edit(move |session, span| chain.apply_in(Session::clone(session), span, band, print, &AtomicBool::new(false)));
     s.start_effect(&name, work);
 }
