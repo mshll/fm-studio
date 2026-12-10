@@ -10,8 +10,8 @@ use crate::settings::Favorite;
 use crate::sheet;
 use crate::spectral::{Marquee, Tool};
 use fm_studio_engine::{
-    Band, BatchProgress, Chain, Clip, Duck, Envelope, Fade, FadeShape, Height, PeakBuilder, Peaks, PluginError, PluginInfo, PluginSlot,
-    RackTarget, SampleWriter, Session, Span, Track, auto_duck,
+    Band, BatchProgress, Chain, Clip, Duck, Envelope, Fade, FadeShape, Height, PeakBuilder, Peaks, PluginError, PluginInfo,
+    PluginParameter, PluginSlot, RackTarget, SampleWriter, Session, Span, Track, auto_duck,
 };
 use std::f32::consts::TAU;
 use std::path::PathBuf;
@@ -50,6 +50,7 @@ pub const SCENES: &[Scene] = &[
     ("mixing-rack-smashed", mixing_rack_smashed),
     ("plugin-window", plugin_window),
     ("plugin-window-save", plugin_window_save),
+    ("plugin-window-params", plugin_window_params),
     ("mixing-envelope", mixing_envelope),
     ("auto-duck", auto_duck_sheet),
     ("markers-wave", markers_wave),
@@ -552,6 +553,34 @@ fn plugin_window_save(s: &mut State) {
     if let Some(id) = open_reverb(s, true) {
         plugin_window::start_naming(s, id);
     }
+}
+
+fn plugin_window_params(s: &mut State) {
+    mixing_rack_plugins(s);
+    let Some(id) = open_reverb(s, false) else { return };
+    let param = |id: u32, name: &str, value: f64, text: &str, unit: &str| PluginParameter {
+        id,
+        name: name.into(),
+        unit: unit.into(),
+        steps: 0,
+        value,
+        text: text.into(),
+    };
+    let params = vec![
+        param(0, "Dry Level", 0.8, "80", "%"),
+        param(1, "Early Level", 0.1, "10", "%"),
+        param(2, "Late Level", 0.2, "20", "%"),
+        param(3, "Size", 0.12, "12", "m"),
+        param(4, "Width", 1.0, "100", "%"),
+        param(5, "Predelay", 0.04, "4", "ms"),
+        param(6, "Decay", 0.0, "0.1", "s"),
+        param(7, "Diffuse", 0.9, "90", "%"),
+        param(8, "Low Cut Frequency Before The Early Reflections Stage", 0.02, "4", "Hz"),
+        param(9, "High Cut", 0.8, "16000", "Hz"),
+        param(10, "Low Crossover", 0.25, "500", "Hz"),
+        param(11, "Low Multiplier", 0.5, "1.30", "x"),
+    ];
+    plugin_window::show_parameters(s, id, params);
 }
 
 fn open_reverb(s: &mut State, bypass: bool) -> Option<u64> {
