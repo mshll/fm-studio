@@ -1,5 +1,5 @@
 use crate::app::State;
-use crate::dialog::{Configure, Dialog, EQ_BANDS, Param, Values, format_number, ticks};
+use crate::dialog::{Dialog, EQ_BANDS, Param, Values, format_number, ticks};
 use crate::dialog_view::{changed, dialog_param};
 use crate::eq_graph::{self, Axes, Grab, RANGES, freq, gain, q};
 use crate::param_control::{DIALOG, fine_key, nudge, to_limit, value_control, value_control_in};
@@ -22,7 +22,6 @@ const MASTER_INSET: f32 = 8.0;
 const MASTER_THUMB: f32 = 12.0;
 const SLOPES: [u32; 7] = [6, 12, 18, 24, 30, 36, 48];
 const ORDER_PX: f32 = 4.0;
-const DEFAULT_RATE: u32 = 48_000;
 
 fn master() -> usize {
     EQ_BANDS * 3
@@ -44,18 +43,12 @@ pub fn band_names(b: usize) -> (String, String) {
     (short.into(), long.into())
 }
 
-fn rate(s: &State, d: &Dialog) -> u32 {
-    let rack = matches!(d.configure, Some(Configure::Insert { .. } | Configure::Slot { .. }));
-    let session = if rack { s.multi.session().map(|x| x.rate) } else { None };
-    session.or_else(|| s.doc.as_ref().map(|doc| doc.rate())).unwrap_or(DEFAULT_RATE)
-}
-
 fn axes(rate: u32, d: &Dialog) -> Axes {
     Axes { w: GRAPH_W, h: GRAPH_H, nyquist: rate as f32 / 2.0, range_db: d.graph.range_db() }
 }
 
 pub fn body(s: &State, d: &Dialog) -> El {
-    let rate = rate(s, d);
+    let rate = crate::effect_presets::rate(s);
     let axes = axes(rate, d);
     let values = d.values();
     col().gap(16.0).child(row().gap(0.0).child(master_column(d)).child(graph(&values, rate, axes, d))).child(columns(d)).child(range(d))
