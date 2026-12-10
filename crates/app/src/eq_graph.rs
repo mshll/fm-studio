@@ -1,4 +1,4 @@
-use fm_studio_engine::{BandKind, Eq};
+use fm_studio_engine::{BandKind, EffectSettings, Eq};
 
 pub const MIN_HZ: f32 = 20.0;
 pub const RANGES: [f32; 2] = [30.0, 96.0];
@@ -41,17 +41,30 @@ pub struct Handle {
     pub y: f32,
 }
 
-pub fn handles(eq: &Eq, rate: u32, axes: &Axes) -> Vec<Handle> {
+pub fn freq(b: usize) -> usize {
+    b * 3
+}
+
+pub fn gain(b: usize) -> usize {
+    b * 3 + 1
+}
+
+pub fn q(b: usize) -> usize {
+    b * 3 + 2
+}
+
+pub fn handles(values: &EffectSettings, rate: u32, axes: &Axes) -> Vec<Handle> {
+    let eq = values.eq();
     let shown: Vec<usize> = (0..eq.bands.len()).filter(|b| eq.bands[*b].enabled).collect();
-    let freqs: Vec<f32> = shown.iter().map(|b| eq.bands[*b].freq).collect();
+    let freqs: Vec<f32> = shown.iter().map(|b| values.value(freq(*b))).collect();
     let response = eq.response_db(rate, &freqs);
     shown
         .iter()
+        .zip(&freqs)
         .zip(response)
-        .map(|(&band, drawn)| {
-            let b = &eq.bands[band];
-            let db = if b.kind.is_pass() { drawn } else { b.gain_db };
-            Handle { band, x: axes.x(b.freq), y: axes.y(db) }
+        .map(|((&band, hz), drawn)| {
+            let db = if eq.bands[band].kind.is_pass() { drawn } else { values.value(gain(band)) };
+            Handle { band, x: axes.x(*hz), y: axes.y(db) }
         })
         .collect()
 }
@@ -86,7 +99,7 @@ pub fn drag(grab: &Grab, kind: BandKind, axes: &Axes, (dx, dy): (f32, f32), fine
     let k = if fine { FINE } else { 1.0 };
     if q_mode {
         let q = grab.q * 2f32.powf(-dy * k * Q_PER_POINT);
-        return Moved { freq: grab.freq, gain_db: None, q: (!kind.is_pass()).then_some(q) };
+        return Moved { freq: grab.freq, gain_db: None, q: (kind == BandKind::Peak).then_some(q) };
     }
     let freq = axes.hz(grab.x + dx * k);
     let gain_db = (!kind.is_pass()).then(|| axes.db(grab.y + dy * k));

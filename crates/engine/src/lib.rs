@@ -40,7 +40,7 @@ pub use duck::{Duck, auto_duck, duck_regions};
 pub use edit::{Clipboard, EditError};
 pub use effects::{
     Amplify, BandKind, Biquad, Compressor, CompressorSection, Curve, CURVE_MAX_DB, CURVE_MIN_DB, DYNAMICS_PROCESSING_VALUES, DcRemove, DeEssMode, DeEsser, DEREVERB_AMOUNT, DEREVERB_GAIN_DB, DeReverb, DeReverbFocus, Delay, Dynamics,
-    DynamicsProcessing, DynamicsProcessingParams, Effect, FIRST_POINT, MAX_POINTS, MIN_POINTS, POINT_COUNT, Eq, EqBand, ExciterMode, ExpanderSection, MAX_SLOPE,
+    DynamicsProcessing, DynamicsProcessingParams, Effect, FIRST_POINT, MAX_POINTS, MIN_POINTS, POINT_COUNT, Eq, EqBand, ExciterMode, ExpanderSection, FIRST_ORDER, MAX_SLOPE, SECOND_ORDER,
     FadeIn, FadeOut, GateSection, HumRemoval, Invert, Limiter, LimiterSection, MAX_DELAY_MS, Mains, Mastering, MasteringBand, Multiband, MultibandBand,
     MultibandLimiter, NoisePrint, NoiseReduction, NormalizeTarget, Planar, Reverb, ReverbParams, Tap, TruePeakLimiter, apply, apply_cancellable, dc_offset, loudness, normalize, peak_db, preview, reverse,
     reverse_cancellable, true_peak_db,

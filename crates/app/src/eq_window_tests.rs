@@ -72,8 +72,8 @@ fn the_wheel_over_a_handle_changes_its_q_and_over_a_pass_handle_its_slope() {
     s.dialog = Some(d);
     let axes = Axes { w: GRAPH_W, h: GRAPH_H, nyquist: 24_000.0, range_db: 30.0 };
     let at = |s: &State, band: usize| {
-        let eq = s.dialog.as_ref().map(|d| d.values().eq()).expect("dialog");
-        eq_graph::handles(&eq, 48_000, &axes).into_iter().find(|h| h.band == band).expect("handle")
+        let values = s.dialog.as_ref().map(Dialog::values).expect("dialog");
+        eq_graph::handles(&values, 48_000, &axes).into_iter().find(|h| h.band == band).expect("handle")
     };
     let notch_up = |s: &mut State, band: usize| {
         let h = at(s, band);
@@ -82,10 +82,31 @@ fn the_wheel_over_a_handle_changes_its_q_and_over_a_pass_handle_its_slope() {
 
     assert!(notch_up(&mut s, PEAK_3));
     assert!(notch_up(&mut s, 0));
+    if let Some(d) = &mut s.dialog {
+        d.params[PEAK_3 * 3 + 1].set(12.0);
+        d.params[PEAK_3 * 3 + 2].set(4.0);
+    }
+    assert!(notch_up(&mut s, PEAK_3));
+    assert!(notch_up(&mut s, 1));
 
     let d = s.dialog.as_ref().expect("dialog");
-    assert!((d.params[PEAK_3 * 3 + 2].current() - 2.38).abs() < 0.01, "q {}", d.params[PEAK_3 * 3 + 2].current());
+    assert!((d.params[PEAK_3 * 3 + 2].current() - 4.76).abs() < 0.01, "q {}", d.params[PEAK_3 * 3 + 2].current());
     assert_eq!(d.params[1].current(), 30.0);
+    assert_eq!(d.params[5].current(), 1.0, "a shelf keeps its order");
+}
+
+#[test]
+fn the_shelf_order_toggle_picks_first_or_second_order() {
+    let mut rt = runtime();
+    assert_eq!((value(&rt, 5), value(&rt, 23)), (1.0, 1.0));
+    let (x, y) = rt.find("eq-order-7-2").expect("second order");
+
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+
+    assert_eq!((value(&rt, 5), value(&rt, 23)), (1.0, 2.0));
+    assert!(rt.find("eq-order-1").is_some());
 }
 
 #[test]

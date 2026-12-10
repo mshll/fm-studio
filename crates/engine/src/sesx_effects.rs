@@ -1,8 +1,7 @@
-use crate::{CURVE_MAX_DB, CURVE_MIN_DB, DEREVERB_AMOUNT, DeReverbFocus, EQ_BANDS, EffectKind, ExciterMode, EffectSettings, ImportedEffect, MAX_DELAY_MS, MAX_POINTS, MAX_SLOPE, MIN_POINTS};
+use crate::{CURVE_MAX_DB, CURVE_MIN_DB, DEREVERB_AMOUNT, DeReverbFocus, EQ_BANDS, EffectKind, ExciterMode, EffectSettings, FIRST_ORDER, ImportedEffect, MAX_DELAY_MS, MAX_POINTS, MAX_SLOPE, MIN_POINTS, SECOND_ORDER};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use roxmltree::Node;
-use std::f32::consts::FRAC_1_SQRT_2;
 
 const PARAMETRIC_EQ: &str = "8edcd326-33de-4a4d-985b-f1bf48ed1427";
 const DYNAMICS: &str = "1eee85a7-3087-439e-906d-dc6204330e25";
@@ -18,7 +17,6 @@ const DEREVERB: &str = "aeb0b5ea-5024-4f02-8097-81f8fd7aba92";
 const BAND_GAIN_DB: f32 = 96.0;
 const MASTER_GAIN_DB: (f32, f32) = (-96.0, 48.0);
 const Q_SCALE: f32 = 10_000.0;
-const GENTLE_DB: f32 = 6.0;
 const DYNAMICS_SECTIONS: [usize; 4] = [4, 5, 2, 2];
 const LIMITER_SCALES: [(f32, f32); 4] = [(-100.0, 0.0), (-100.0, 50.0), (5.0, 20.0), (40.0, 200.0)];
 const LIMITER_CONTROLS: [Control; 4] = [
@@ -268,56 +266,24 @@ fn parametric_eq(component: Node, rate: f32) -> Option<SlotImport> {
         settings.bands_on[band] = on?;
         Some(())
     };
+    let order = |i| flag(i).map(|second| if second { SECOND_ORDER } else { FIRST_ORDER });
     set(0, [Some(hz(38)?), Some(slope(39)?), None], flag(37))?;
-    let (freq, q) = shelf(hz(0)?, gain(1)?, flag(26)?, Side::Low);
-    set(1, [Some(freq), gain(1), Some(q)], flag(29))?;
+    set(1, [Some(hz(0)?), Some(gain(1)?), Some(order(26)?)], flag(29))?;
     for (k, setting) in PEAK_Q_SETTINGS.into_iter().enumerate() {
         let base = 4 + k * 4;
         let freq = hz(base)?;
-        let band_gain = gain(base + 2)?;
-        let q = if constant_q { p(base + 1)? * Q_SCALE } else { freq / (p(32 + k)? * Q_SCALE) };
-        let value = peak_q(q, band_gain);
+        let value = if constant_q { p(base + 1)? * Q_SCALE } else { freq / (p(32 + k)? * Q_SCALE) };
         let q = value.clamp(Q_RANGE.0, Q_RANGE.1);
         if q != value {
             unmapped.push(Unmapped::Clamped { setting, unit: "", value, used: q });
         }
-        set(2 + k, [Some(freq), Some(band_gain), Some(q)], flag(base + 3))?;
+        set(2 + k, [Some(freq), Some(gain(base + 2)?), Some(q)], flag(base + 3))?;
     }
-    let (freq, q) = shelf(hz(2)?, gain(3)?, flag(27)?, Side::High);
-    set(7, [Some(freq), gain(3), Some(q)], flag(30))?;
+    set(7, [Some(hz(2)?), Some(gain(3)?), Some(order(27)?)], flag(30))?;
     set(8, [Some(hz(41)?), Some(slope(42)?), None], flag(40))?;
     let (low, high) = MASTER_GAIN_DB;
     settings.values[EQ_BANDS * 3] = low + p(24)?.clamp(0.0, 1.0) * (high - low);
     settings.values.iter().all(|v| v.is_finite()).then_some(SlotImport::Mapped { settings, unmapped })
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Side {
-    Low,
-    High,
-}
-
-fn steep_edges(gain_db: f32) -> Option<(f32, f32)> {
-    let g = gain_db.abs();
-    (g > GENTLE_DB).then(|| (10f32.powf(g / 40.0), 10f32.powf((g - 3.0) / 10.0)))
-}
-
-fn peak_q(q: f32, gain_db: f32) -> f32 {
-    steep_edges(gain_db).map_or(q, |(a, l2)| {
-        let g = a * a;
-        q * ((g - l2 / g) / (l2 - 1.0)).sqrt()
-    })
-}
-
-fn shelf(freq: f32, gain_db: f32, second_order: bool, side: Side) -> (f32, f32) {
-    let a = 10f32.powf(gain_db.abs() / 40.0);
-    let (q, shift) = if second_order {
-        (FRAC_1_SQRT_2, steep_edges(gain_db).map_or(1.0, |(a, l2)| ((a.powi(4) - l2) / (a * a * (l2 - 1.0))).sqrt().sqrt().recip()))
-    } else {
-        (a.sqrt() / (a + 1.0), steep_edges(gain_db).map_or(1.0, |(a, l2)| a * ((l2 - 1.0) / (a.powi(4) - l2)).sqrt()))
-    };
-    let freq = if side == Side::Low { freq * shift } else { freq / shift };
-    (freq, q)
 }
 
 struct Chunk<'a> {

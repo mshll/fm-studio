@@ -196,3 +196,58 @@ fn the_flat_racks_leave_a_signal_as_it_was() {
         assert!(worst < 1e-3, "{name}: {worst}");
     }
 }
+
+fn eq_as_imported_before(component: Node) -> crate::Eq {
+    let p = |i: usize| param(component, i).expect("parameter");
+    let hz = |i| 20.0 + p(i).clamp(0.0, 1.0) * (EQ_TABLE_RATE as f32 / 2.0 - 20.0);
+    let gain = |i| (p(i).clamp(0.0, 1.0) - 0.5) * 96.0;
+    let on = |i| p(i) >= 0.5;
+    let slope = |i| (p(i) * 60.0 / 6.0).round().clamp(1.0, 10.0) * 6.0;
+    let steep = |g: f32| (g.abs() > 6.0).then(|| (10f32.powf(g.abs() / 40.0), 10f32.powf((g.abs() - 3.0) / 10.0)));
+    let shelf = |freq: f32, g: f32, second: bool, low: bool| {
+        let a = 10f32.powf(g.abs() / 40.0);
+        let (q, shift) = if second {
+            (std::f32::consts::FRAC_1_SQRT_2, steep(g).map_or(1.0, |(a, l2)| ((a.powi(4) - l2) / (a * a * (l2 - 1.0))).sqrt().sqrt().recip()))
+        } else {
+            (a.sqrt() / (a + 1.0), steep(g).map_or(1.0, |(a, l2)| a * ((l2 - 1.0) / (a.powi(4) - l2)).sqrt()))
+        };
+        (if low { freq * shift } else { freq / shift }, q)
+    };
+    let peak_q = |q: f32, g: f32| steep(g).map_or(q, |(a, l2)| q * ((a * a - l2 / (a * a)) / (l2 - 1.0)).sqrt());
+    let mut eq = crate::Eq::default();
+    let b = &mut eq.bands;
+    b[0] = crate::EqBand { freq: hz(38), slope: slope(39), enabled: on(37), ..b[0] };
+    let (freq, q) = shelf(hz(0), gain(1), on(26), true);
+    b[1] = crate::EqBand { freq, gain_db: gain(1), q, enabled: on(29), ..b[1] };
+    for k in 0..5 {
+        let base = 4 + k * 4;
+        let audition_q = if on(25) { p(base + 1) * 10_000.0 } else { hz(base) / (p(32 + k) * 10_000.0) };
+        let q = peak_q(audition_q, gain(base + 2)).clamp(0.1, 100.0);
+        b[2 + k] = crate::EqBand { freq: hz(base), gain_db: gain(base + 2), q, enabled: on(base + 3), ..b[2 + k] };
+    }
+    let (freq, q) = shelf(hz(2), gain(3), on(27), false);
+    b[7] = crate::EqBand { freq, gain_db: gain(3), q, enabled: on(30), ..b[7] };
+    b[8] = crate::EqBand { freq: hz(41), slope: slope(42), enabled: on(40), ..b[8] };
+    eq.gain_db = -96.0 + p(24).clamp(0.0, 1.0) * 144.0;
+    eq
+}
+
+#[test]
+fn eq_presets_build_the_filters_the_import_built_when_it_stored_rbj_values() {
+    let doc = Document::parse(PRESETS).expect("factory_presets.xml parses");
+    let components: Vec<Node> = doc.root_element().children().filter(|c| c.has_tag_name("component") && kind_of(*c) == Some(EffectKind::Eq)).collect();
+    let presets = factory_presets(EffectKind::Eq, 48_000);
+    assert_eq!(components.len(), presets.len());
+    let freqs: Vec<f32> = (0..=120).map(|i| 20.0 * 1_000f32.powf(i as f32 / 120.0)).collect();
+    for (component, preset) in components.into_iter().zip(presets) {
+        let (want, got) = (eq_as_imported_before(component), preset.settings.eq());
+        for (b, (w, g)) in want.bands.iter().zip(&got.bands).enumerate() {
+            let close = |x: f32, y: f32| (x - y).abs() <= y.abs() * 1e-5;
+            let same = close(g.freq, w.freq) && close(g.q, w.q) && g.gain_db == w.gain_db && g.slope == w.slope && g.enabled == w.enabled;
+            assert!(same, "{} band {b}: built {g:?}, imported before {w:?}", preset.name);
+        }
+        for (f, (w, g)) in freqs.iter().zip(want.response_db(48_000, &freqs).into_iter().zip(got.response_db(48_000, &freqs))) {
+            assert!((g - w).abs() < 0.01, "{} at {f:.0} Hz: {g} dB, before {w} dB", preset.name);
+        }
+    }
+}

@@ -74,6 +74,7 @@ fn a_shelf_band_reaches_its_full_gain_inside_the_shelf() {
         for gain in [6.0, -9.0] {
             let mut eq = with_band(band, gain);
             eq.bands[band].freq = corner;
+            eq.bands[band].q = std::f32::consts::FRAC_1_SQRT_2;
             let measured = change_db(&mut eq, freq);
             assert!(
                 (measured - f64::from(gain)).abs() < 0.2,
@@ -364,4 +365,12 @@ fn switched_off_bands_leave_the_drawn_response_flat() {
     eq.bands[4].gain_db = 9.0;
 
     assert!(eq.response_db(RATE, &[20.0, 800.0, 20_000.0]).iter().all(|db| *db == 0.0));
+}
+
+#[test]
+fn default_settings_build_the_default_eq_with_first_order_shelves() {
+    let settings = EffectSettings::of(crate::EffectKind::Eq);
+
+    assert_eq!(settings.eq().bands, Eq::default().bands);
+    assert_eq!([settings.values[5], settings.values[23], settings.values[8]], [crate::FIRST_ORDER, crate::FIRST_ORDER, 2.0]);
 }
