@@ -185,7 +185,7 @@ pub(super) struct Lookahead {
     written: usize,
     gates: Vec<Gate>,
     gains: Vec<f32>,
-    faded_from: Vec<f32>,
+    offsets: Vec<f32>,
     fade: usize,
     fade_len: usize,
     pub(super) peaks: Vec<f32>,
@@ -211,7 +211,7 @@ impl Lookahead {
             written: 0,
             gates: vec![Gate::new(capacity, len); channels.max(1)],
             gains: vec![1.0; channels.max(1)],
-            faded_from: vec![1.0; channels.max(1)],
+            offsets: vec![0.0; channels.max(1)],
             fade: 0,
             fade_len: lookahead_frames(LINK_FADE_MS, rate),
             peaks: vec![0.0; channels],
@@ -235,12 +235,23 @@ impl Lookahead {
             (self.len, self.linked) = (len, limiter.link);
             self.clear();
         } else if limiter.link != self.linked {
-            for c in 0..self.faded_from.len() {
-                self.faded_from[c] = self.shown(c);
+            for c in 0..self.offsets.len() {
+                self.offsets[c] = self.shown(c);
             }
             self.linked = limiter.link;
             self.fade = self.fade_len;
             self.replay();
+            if self.linked {
+                let held = self.offsets.iter().fold(1.0, |m: f32, g| m.min(*g));
+                self.gates[0].gain = self.gates[0].gain.min(held);
+            } else {
+                for (gate, held) in self.gates.iter_mut().zip(&self.offsets) {
+                    gate.gain = gate.gain.min(*held);
+                }
+            }
+            for c in 0..self.offsets.len() {
+                self.offsets[c] -= self.gates[if self.linked { 0 } else { c }].gain;
+            }
         } else if lower {
             self.replay();
             for (gate, held) in self.gates.iter_mut().zip(&self.gains) {
@@ -299,8 +310,7 @@ impl Lookahead {
         if self.fade == 0 {
             return gain;
         }
-        let t = 1.0 - self.fade as f32 / self.fade_len as f32;
-        self.faded_from[c] + t * (gain - self.faded_from[c])
+        (gain + self.offsets[c] * self.fade as f32 / self.fade_len as f32).min(1.0)
     }
 
     pub(super) fn limit(&mut self, onset: Onset, block: &mut Planar, i: usize) {

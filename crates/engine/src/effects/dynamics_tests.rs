@@ -303,3 +303,18 @@ fn live_link_and_ceiling_changes_do_not_allocate() {
 
     assert_eq!(after, before);
 }
+
+#[test]
+fn a_live_link_toggle_during_release_keeps_the_release() {
+    let burst = RATE as usize / 20;
+    let wave: Vec<f32> = sine(RATE as usize / 2, 0.0).into_iter().enumerate().map(|(i, v)| if i < burst { v } else { v * 0.1 }).collect();
+    let input = vec![wave.clone(), wave];
+    let toggle = (burst + RATE as usize / 40) / BLOCK;
+    let want = run_live(&mut live(&limiter_settings(-6.0, true, false)), &input, &[]);
+
+    let got = run_live(&mut live(&limiter_settings(-6.0, true, false)), &input, &[(toggle, limiter_settings(-6.0, false, false))]);
+
+    let diff = got.iter().flatten().zip(want.iter().flatten()).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+    println!("equal channels, toggle during release: max difference from no toggle {diff:e}");
+    assert!(diff < 1e-4, "{diff}");
+}
