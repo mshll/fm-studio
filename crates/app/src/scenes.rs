@@ -54,6 +54,7 @@ pub const SCENES: &[Scene] = &[
     ("mixing-envelope", mixing_envelope),
     ("auto-duck", auto_duck_sheet),
     ("markers-wave", markers_wave),
+    ("waveform-amplitude", waveform_amplitude),
     ("meters-wave", meters_wave),
     ("meters-multi", meters_multi),
     ("spectral-marquee", spectral_marquee),
@@ -660,6 +661,14 @@ fn markers_wave(s: &mut State) {
     session.rename_marker(intro, "Intro");
     session.add_marker(frames(9.0), 0);
     s.commit_markers(session.markers);
+}
+
+fn waveform_amplitude(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let Some(take) = generate(Voice::Speech { pitch: 125.0, seed: 6 }, 12.0, 2) else { return };
+    s.viewport.width = 1280.0;
+    s.load_generated("Interview.wav", take);
+    s.amplitude = 2;
 }
 
 fn held_level(live: &[rune::Live<f32>; 2], frac: fn(f32) -> f32) {

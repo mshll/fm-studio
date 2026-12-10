@@ -533,6 +533,77 @@ fn split_outside_every_clip_adds_no_undo_step() {
 }
 
 #[test]
+fn split_all_cuts_every_clip_under_the_cursor_even_with_one_selected() {
+    let mut m = one_clip(2);
+    if let Some(mut s) = m.edited() {
+        s.place(1, clip(peaks(NEW_RATE, 100), 120));
+        m.commit(s);
+    }
+    m.selected = Some((0, 0));
+    m.cursor = 140;
+
+    assert!(m.split_all());
+
+    assert_eq!(audio(&m, 0), vec![(100, 40), (140, 60)]);
+    assert_eq!(audio(&m, 1), vec![(120, 20), (140, 80)]);
+    assert_eq!(m.selected, Some((0, 0)));
+}
+
+fn two_clips() -> Multi {
+    let mut s = session(1);
+    s.place(0, clip(peaks(NEW_RATE, 100), 100));
+    s.place(0, clip(peaks(NEW_RATE, 100), 250));
+    let mut m = multi(s);
+    m.viewport.frames_per_point = 30.0;
+    m
+}
+
+#[test]
+fn nudge_moves_the_selected_clip_one_point_in_its_own_undo_step() {
+    let mut m = two_clips();
+    m.selected = Some((0, 0));
+
+    assert!(m.nudge_clip(false));
+    assert!(m.nudge_clip(true));
+    assert!(m.nudge_clip(true));
+
+    assert_eq!(audio(&m, 0), vec![(130, 100), (250, 100)]);
+    assert_eq!(m.selected, Some((0, 0)));
+    m.undo();
+    assert_eq!(audio(&m, 0), vec![(100, 100), (250, 100)]);
+}
+
+#[test]
+fn nudge_stops_at_the_next_clip_and_at_the_session_start() {
+    let mut m = two_clips();
+    m.selected = Some((0, 0));
+    for _ in 0..4 {
+        m.nudge_clip(true);
+    }
+    assert_eq!(audio(&m, 0), vec![(150, 100), (250, 100)]);
+    assert!(!m.nudge_clip(true));
+
+    m.selected = Some((0, 1));
+    for _ in 0..4 {
+        m.nudge_clip(false);
+    }
+    assert_eq!(audio(&m, 0), vec![(150, 100), (250, 100)]);
+
+    m.selected = Some((0, 0));
+    for _ in 0..8 {
+        m.nudge_clip(false);
+    }
+    assert_eq!(audio(&m, 0), vec![(0, 100), (250, 100)]);
+}
+
+#[test]
+fn nudge_without_a_selected_clip_does_nothing() {
+    let mut m = two_clips();
+    assert!(!m.nudge_clip(true));
+    assert!(!m.can_undo());
+}
+
+#[test]
 fn an_empty_session_takes_the_takes_rate_in_the_takes_undo_step() {
     let mut m = multi(session(1));
     m.cursor = 48_000;

@@ -388,6 +388,7 @@ pub fn edit_menu(s: &State) -> PopupMenu {
     PopupMenu::new()
         .item(item("undo", "Undo", s.can_undo(), "mod+z"))
         .item(item("redo", "Redo", s.can_redo(), "mod+shift+z"))
+        .item(item("repeat", "Repeat Last Command", s.can_repeat(), "mod+r"))
         .separator()
         .item(item("cut", "Cut", selected, "mod+x"))
         .item(item("copy", "Copy", selected, "mod+c"))
@@ -412,6 +413,7 @@ fn edit_command(s: &mut State, id: &str) {
     match id {
         "undo" if s.can_undo() => s.undo(),
         "redo" if s.can_redo() => s.redo(),
+        "repeat" => s.repeat_last(),
         "cut" if selected => s.cut(),
         "copy" if selected => s.copy(),
         "paste" if s.can_paste() => s.paste(),
@@ -751,7 +753,7 @@ fn gutter(s: &State, doc: &Doc) -> El {
     let lane_h = wave_h / channels as f32;
     let mut scale = el().key("db-scale").w(theme::GUTTER_W).h(wave_h);
     for c in (0..channels).filter(|_| lane_h > 0.0) {
-        for (y, label) in wave::db_marks(lane_h) {
+        for (y, label) in wave::db_marks(lane_h, s.amplitude) {
             scale = scale.child(
                 row()
                     .w(theme::GUTTER_W)
@@ -772,8 +774,9 @@ const WAVE_SHARE: f32 = 0.4;
 fn waveform(s: &State, doc: &Doc) -> El {
     let v = &s.viewport;
     let session = doc.session();
-    let version = (Arc::as_ptr(session) as usize, v.start.to_bits(), v.frames_per_point.to_bits(), v.width.to_bits(), s.spectral.shown);
-    let wave = WaveView { session: session.clone(), viewport: v.clone() };
+    let version =
+        (Arc::as_ptr(session) as usize, v.start.to_bits(), v.frames_per_point.to_bits(), v.width.to_bits(), s.spectral.shown, s.amplitude);
+    let wave = WaveView { session: session.clone(), viewport: v.clone(), zoom: s.amplitude };
     let lanes = memo("wave-lanes", version, move || canvas_with(move |size, scale| wave::shape(&wave, size, scale)).w_full().h_full());
     let measure = |s: &mut State, rect: [f32; 4]| s.spectral.wave_h = rect[3];
     let marker = el().key("marker").w(1.0).h_full().fill(theme::PLAYHEAD).absolute(0.0, 0.0).live_offset(&s.live_marker);
@@ -854,9 +857,12 @@ fn wave_overlays(s: &State, doc: &Doc, mut area: El) -> El {
     let v = &s.viewport;
     if let Some(Target::Wave { at, .. }) = &s.rec.target {
         let columns = wave::live_columns(&s.rec.live, *at, v, v.width.ceil().max(1.0) as usize);
-        let (at, viewport, channels) = (*at, v.clone(), doc.session().channels);
+        let (at, viewport, channels, zoom) = (*at, v.clone(), doc.session().channels, s.amplitude);
         area = area.child(
-            canvas_with(move |size, _| wave::live_shape(&columns, at, &viewport, channels, size)).w_full().h_full().absolute(0.0, 0.0),
+            canvas_with(move |size, _| wave::live_shape(&columns, at, &viewport, channels, zoom, size))
+                .w_full()
+                .h_full()
+                .absolute(0.0, 0.0),
         );
     }
     if let Some(drag) = s.fade_drag {
