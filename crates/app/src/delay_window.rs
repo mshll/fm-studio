@@ -1,6 +1,7 @@
 use crate::app::State;
 use crate::dialog::Dialog;
 use crate::dialog_view::changed;
+use crate::effect_window::choice;
 use crate::param_control::{DIALOG, control};
 use crate::sheet_view::checkbox;
 use crate::theme;
@@ -9,7 +10,8 @@ use rune::{El, col, el, row, text};
 const CHANNELS: [(&str, usize); 2] = [("Left Channel", 0), ("Right Channel", 3)];
 
 pub fn body(d: &Dialog) -> El {
-    CHANNELS.into_iter().fold(col().gap(20.0), |body, (title, base)| body.child(channel(d, title, base)))
+    let body = CHANNELS.into_iter().fold(col().gap(20.0), |body, (title, base)| body.child(channel(d, title, base)));
+    body.children(d.choice.as_ref().map(choice))
 }
 
 fn channel(d: &Dialog, title: &'static str, base: usize) -> El {

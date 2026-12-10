@@ -230,8 +230,8 @@ pub(crate) fn segmented(options: &'static [&'static str], index: usize) -> El {
                 .child(text(label.to_string()).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }));
             let b = if on { b.fill(theme::CONTROL_PRESS) } else { b.hover_fill(theme::CONTROL_HOVER) };
             r.child(b.on_press(move |s: &mut State| {
-                if let Some(c) = s.dialog.as_mut().and_then(|d| d.choice.as_mut()) {
-                    c.index = i;
+                if let Some(d) = &mut s.dialog {
+                    d.choose(i);
                 }
                 changed(s);
             }))
