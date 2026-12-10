@@ -870,3 +870,17 @@ fn a_favorite_fills_the_batch_effects_as_auditions_favorite_picker_does() {
     use_favorite(&mut s, 5);
     assert_eq!(s.sheets.batch.steps, steps);
 }
+
+#[test]
+fn a_favorite_with_noise_reduction_needs_a_print_before_it_fills_the_batch() {
+    let mut s = State::new();
+    open_batch(&mut s);
+    add_step(&mut s, Kind::Reverse);
+    let chain = fm_studio_engine::Chain { steps: vec![Values::of(Kind::NoiseReduction)] };
+    s.settings.favorites = vec![crate::settings::Favorite { name: "Clean".into(), chain }];
+
+    use_favorite(&mut s, 0);
+
+    assert_eq!(s.sheets.batch.steps, vec![Values::of(Kind::Reverse)]);
+    assert_eq!(s.sheets.batch.error.as_deref(), Some(crate::favorites::NEEDS_PRINT));
+}
