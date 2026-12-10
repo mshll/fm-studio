@@ -3,8 +3,8 @@
 use std::cell::Cell;
 use std::ffi::{c_char, c_void};
 use std::ptr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use vst3::Steinberg::Vst::*;
@@ -16,6 +16,7 @@ const VENDOR: &str = "FM Studio";
 const AMOUNT: ParamID = 0;
 const BYPASS: ParamID = 1;
 const PROGRAM: ParamID = 2;
+const REPORT_LATENCY: ParamID = 99;
 const DEFAULT_AMOUNT: f64 = 0.25;
 const PROGRAMS: [(&str, f64); 3] = [("Default", DEFAULT_AMOUNT), ("Smooth", 0.1), ("Open", 0.75)];
 const PROGRAM_LIST: ProgramListID = 1;
@@ -27,6 +28,31 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static OVERLAPS: AtomicU32 = AtomicU32::new(0);
 static EVENTS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 static FRAME: AtomicPtr<IPlugFrame> = AtomicPtr::new(ptr::null_mut());
+static HANDLER: AtomicPtr<IComponentHandler> = AtomicPtr::new(ptr::null_mut());
+static REPORTED_LATENCY: AtomicU32 = AtomicU32::new(u32::MAX);
+static GATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+static GATE_WINDOW: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SendMessageW(window: *mut c_void, message: u32, wparam: usize, lparam: isize) -> isize;
+}
+
+fn wait_at_gate() {
+    let (lock, changed) = &GATE;
+    if let Ok(mut entered) = lock.lock() {
+        *entered = true;
+        changed.notify_all();
+    }
+    let window = GATE_WINDOW.load(Ordering::Acquire);
+    #[cfg(target_os = "windows")]
+    if !window.is_null() {
+        unsafe { SendMessageW(window, 0, 0, 0) };
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+}
 
 fn record(event: u8) {
     if let Ok(mut events) = EVENTS.lock() {
@@ -101,13 +127,15 @@ enum Kind {
     Sidechain,
     Settling,
     Units,
+    Gate,
+    Crash,
 }
 
 const fn class(tag: u32) -> TUID {
     uid(0x464D5374, 0x7564696F, 0x54657374, tag)
 }
 
-const COMPONENTS: [(TUID, Kind); 12] = [
+const COMPONENTS: [(TUID, Kind); 14] = [
     (class(0x46696C74), Kind::Filter),
     (class(0x4C696665), Kind::Lifecycle),
     (class(0x46697832), Kind::FixedStereo),
@@ -120,6 +148,8 @@ const COMPONENTS: [(TUID, Kind); 12] = [
     (class(0x53696465), Kind::Sidechain),
     (class(0x5374746C), Kind::Settling),
     (class(0x556E6974), Kind::Units),
+    (class(0x47617465), Kind::Gate),
+    (class(0x43726173), Kind::Crash),
 ];
 const SIDECHAIN: SpeakerArrangement = SpeakerArr::kMono;
 const AUX: SpeakerArrangement = SpeakerArr::kStereo;
@@ -128,7 +158,16 @@ impl Kind {
     fn flexible(self) -> bool {
         matches!(
             self,
-            Kind::Filter | Kind::Lifecycle | Kind::Timed | Kind::Double | Kind::Windowed | Kind::Sidechain | Kind::Settling | Kind::Units
+            Kind::Filter
+                | Kind::Lifecycle
+                | Kind::Timed
+                | Kind::Double
+                | Kind::Windowed
+                | Kind::Sidechain
+                | Kind::Settling
+                | Kind::Units
+                | Kind::Gate
+                | Kind::Crash
         )
     }
 
@@ -285,6 +324,9 @@ impl Filter {
 impl IPluginBaseTrait for Filter {
     unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
         lifecycle_step(self.kind == Kind::Lifecycle);
+        if self.kind == Kind::Gate {
+            wait_at_gate();
+        }
         kResultOk
     }
 
@@ -405,6 +447,10 @@ impl IAudioProcessorTrait for Filter {
     }
 
     unsafe fn getLatencySamples(&self) -> u32 {
+        let reported = REPORTED_LATENCY.load(Ordering::Acquire);
+        if reported != u32::MAX {
+            return reported;
+        }
         if self.kind == Kind::Settling { self.applied_latency.get() } else { self.latency.get() }
     }
 
@@ -421,6 +467,10 @@ impl IAudioProcessorTrait for Filter {
     }
 
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+        if self.kind == Kind::Crash {
+            // SAFETY: none; this kind exists to fault while the host runs it.
+            unsafe { ptr::write_volatile(ptr::without_provenance_mut::<u8>(16), 1) };
+        }
         let data = unsafe { &*data };
         if let Some(changes) = unsafe { ComRef::from_raw(data.inputParameterChanges) } {
             for index in 0..unsafe { changes.getParameterCount() } {
@@ -592,6 +642,11 @@ impl IEditControllerTrait for Controller {
 
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
         let value = value.clamp(0.0, 1.0);
+        if id == REPORT_LATENCY {
+            let Some(handler) = (unsafe { ComRef::from_raw(HANDLER.load(Ordering::Acquire)) }) else { return kResultFalse };
+            REPORTED_LATENCY.store((value * 1000.0).round() as u32, Ordering::Release);
+            return unsafe { handler.restartComponent(RestartFlags_::kLatencyChanged) };
+        }
         match id {
             AMOUNT => self.amount.set(value),
             BYPASS => self.bypass.set(value),
@@ -604,7 +659,8 @@ impl IEditControllerTrait for Controller {
         kResultOk
     }
 
-    unsafe fn setComponentHandler(&self, _handler: *mut IComponentHandler) -> tresult {
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        HANDLER.store(handler, Ordering::Release);
         kResultOk
     }
 
@@ -891,6 +947,21 @@ extern "system" fn events(buffer: *mut u8, capacity: usize) -> usize {
         unsafe { ptr::copy_nonoverlapping(events.as_ptr(), buffer, n) };
     }
     n
+}
+
+#[unsafe(export_name = "FMStudioTestWaitAtGate")]
+extern "system" fn wait_for_gate_entry() {
+    let (lock, changed) = &GATE;
+    let Ok(mut entered) = lock.lock() else { return };
+    while !*entered {
+        let Ok(next) = changed.wait(entered) else { return };
+        entered = next;
+    }
+}
+
+#[unsafe(export_name = "FMStudioTestGateWindow")]
+extern "system" fn gate_window(window: *mut c_void) {
+    GATE_WINDOW.store(window, Ordering::Release);
 }
 
 #[unsafe(export_name = "FMStudioTestResizeView")]
