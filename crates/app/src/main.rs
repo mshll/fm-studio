@@ -25,6 +25,7 @@ mod fx;
 mod handles;
 mod icons;
 mod keys;
+mod limiter_window;
 mod marker_view;
 mod markers_ui;
 mod mastering_window;

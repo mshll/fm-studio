@@ -110,7 +110,7 @@ fn fhd() -> EffectSettings {
     let mut s = EffectSettings::of(EffectKind::Multiband);
     s.values = vec![
         0.0, 120.0, 2_000.0, 10_000.0, -22.0, 2.3, 2.0, 100.0, 0.0, -22.0, 2.6, 3.0, 100.0, 0.0, -22.0, 2.6, 2.5, 100.0, 0.0, -30.0, 3.0,
-        3.0, 100.0, 0.0, -6.0, -1.0, 2.0, 500.0,
+        3.0, 100.0, 0.0, -6.0, -1.0, 2.0, 500.0, 1.0,
     ];
     s
 }
@@ -119,7 +119,7 @@ fn fhd() -> EffectSettings {
 fn the_default_settings_are_auditions_defaults_and_map_back_to_the_effect() {
     let s = EffectSettings::of(EffectKind::Multiband);
     let band = [0.0, 2.0, 10.0, 100.0, 0.0];
-    let want = [&[0.0, 120.0, 2_000.0, 10_000.0][..], &band, &band, &band, &band, &[0.0, 0.0, 4.0, 500.0]].concat();
+    let want = [&[0.0, 120.0, 2_000.0, 10_000.0][..], &band, &band, &band, &band, &[0.0, 0.0, 4.0, 500.0, 0.0]].concat();
 
     let m = s.multiband();
 
@@ -145,7 +145,10 @@ fn the_settings_layout_fills_every_band_and_the_limiter() {
         MultibandBand { on: true, solo: true, threshold_db: -30.0, ratio: 3.0, attack_ms: 3.0, release_ms: 100.0, gain_db: 0.0 }
     );
     assert!(!m.bands[2].on && !m.bands[2].solo);
-    assert_eq!(m.limiter, MultibandLimiter { on: false, threshold_db: -6.0, margin_db: -1.0, attack_ms: 2.0, release_ms: 500.0 });
+    assert_eq!(
+        m.limiter,
+        MultibandLimiter { on: false, threshold_db: -6.0, margin_db: -1.0, attack_ms: 2.0, release_ms: 500.0, brickwall: true }
+    );
 }
 
 #[test]
@@ -727,7 +730,7 @@ fn the_limiter_releases_like_audition() {
 
     for (release_ms, points, tolerance) in audition {
         let mut m = inert();
-        m.limiter = MultibandLimiter { threshold_db: -6.0, margin_db: -1.0, attack_ms: 2.0, release_ms, ..m.limiter };
+        m.limiter = MultibandLimiter { threshold_db: -6.0, margin_db: -1.0, attack_ms: 2.0, release_ms, brickwall: true, ..m.limiter };
 
         let output = mono(m, RATE, &burst(step));
 
@@ -791,4 +794,42 @@ fn the_high_crossover_follows_auditions_band_3_and_4_shapes() {
     println!("high crossover: rms error {rms:.3} dB, max error {max:.3} dB");
     assert!(rms <= XOVER_HIGH_RMS_TOLERANCE_DB, "rms error {rms:.3} dB, want at most {XOVER_HIGH_RMS_TOLERANCE_DB} dB");
     assert!(max <= XOVER_HIGH_MAX_TOLERANCE_DB, "max error {max:.3} dB, want at most {XOVER_HIGH_MAX_TOLERANCE_DB} dB");
+}
+
+#[test]
+fn without_brickwall_the_limiter_ramps_in_over_its_look_ahead() {
+    let step = RATE as usize;
+    let limited = |brickwall| {
+        let mut m = inert();
+        m.limiter = MultibandLimiter { threshold_db: -6.0, margin_db: -1.0, release_ms: 500.0, brickwall, ..m.limiter };
+        mono(m, RATE, &burst(step))
+    };
+    let mut unlimited = inert();
+    (unlimited.limiter.threshold_db, unlimited.limiter.margin_db) = (20.0, 25.0);
+    let reference = mono(unlimited, RATE, &burst(step));
+    let reduction = |out: &[f32], at: usize| peak_db(&out[at - 24..at + 24]) - peak_db(&reference[at - 24..at + 24]);
+
+    let (ramp, wall) = (limited(false), limited(true));
+
+    let over = reference.iter().position(|v| v.abs() > db_to_gain(-1.0)).expect("the burst passes the margin");
+    let first = ramp.iter().zip(&reference).position(|(a, b)| (a - b).abs() > 1e-6).expect("the limiter reduces");
+    let half = over - LIMITER_LOOKAHEAD_FRAMES as usize / 2;
+    let (ramp_half, wall_half) = (reduction(&ramp, half), reduction(&wall, half));
+    let peak = peak_db(&ramp[step..2 * step]);
+    let release: Vec<String> = [2.0, 10.0, 20.0, 50.0, 100.0, 500.0, 1_000.0]
+        .iter()
+        .map(|ms| {
+            let at = 2 * step + (ms * RATE as f32 / 1_000.0).round() as usize;
+            format!("{ms} ms {:.2} (brickwall {:.2})", reduction(&ramp, at), reduction(&wall, at))
+        })
+        .collect();
+    println!(
+        "ramp starts {} frames before the first peak over the margin; halfway in {ramp_half:.2} dB (brickwall {wall_half:.2}); \
+         burst peak {peak:.2} dBFS; after the burst: {}",
+        over - first,
+        release.join(", ")
+    );
+    assert!((150..=LIMITER_LOOKAHEAD_FRAMES as usize).contains(&(over - first)), "{}", over - first);
+    assert!(ramp_half > wall_half + 1.0, "halfway into the look-ahead: ramp {ramp_half:.2} dB, brickwall {wall_half:.2} dB");
+    assert!(peak <= -1.0 + 0.05, "{peak}");
 }

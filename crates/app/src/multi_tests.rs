@@ -863,8 +863,8 @@ fn a_new_session_clears_an_import() {
     assert!(s.multi.take_notice().is_none());
 }
 
-fn unlinked_limiter() -> ImportedEffect {
-    let params: String = [0.9, 0.5, 0.0, 0.375, 0.0]
+fn limiter_without_decay_to_ceiling() -> ImportedEffect {
+    let params: String = [0.9, 0.5, 0.0, 0.375, 1.0, 0.0]
         .iter()
         .enumerate()
         .map(|(i, v)| format!(r#"<parameter index="{i}" name="p{i}" parameterValue="{v}"/>"#))
@@ -881,7 +881,7 @@ fn an_opened_session_whose_kept_effect_now_maps_reports_its_import_notes_once() 
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("Show.fmsession");
     let mut session = Session::empty(NEW_RATE, NEW_CHANNELS);
-    session.insert_imported(RackTarget::Master, 0, unlinked_limiter());
+    session.insert_imported(RackTarget::Master, 0, limiter_without_decay_to_ceiling());
     save_session(&session, &path).unwrap();
     let mut s = shell();
     s.multi.opening = Some(path.clone());
@@ -893,7 +893,7 @@ fn an_opened_session_whose_kept_effect_now_maps_reports_its_import_notes_once() 
     assert_eq!(s.multi.path(), Some(path.as_path()));
     assert!(s.multi.session().is_some_and(|x| x.master_rack.slots[0].imported.is_none()));
     assert!(s.multi.is_dirty(), "a re-mapped slot is not saved yet");
-    let note = ImportNote::Unsupported { feature: "Hard Limiter unlinked channels".into(), place: "Master".into() };
+    let note = ImportNote::Unsupported { feature: "Hard Limiter decay to ceiling off".into(), place: "Master".into() };
     let notice = s.multi.take_notice();
     let title = notice.as_ref().map(|n| n.message_text().to_string());
     let detail = notice.and_then(|n| n.detail_text().map(str::to_string));

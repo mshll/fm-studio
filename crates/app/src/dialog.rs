@@ -284,6 +284,7 @@ impl Dialog {
                 d.params.push(Param::new("Input Boost", "dB", (-100.0, 50.0, 0.1), 1, 0.0).keep_zeros());
                 d.params.push(Param::new("Look-Ahead Time", "ms", (5.0, 20.0, 0.1), 1, 0.0));
                 d.params.push(Param::new("Release Time", "ms", (40.0, 200.0, 1.0), 0, 0.0));
+                d.params.push(Param::new("Link Channels", "", (0.0, 1.0, 1.0), 0, 0.0));
                 d.choice = Some(Choice { label: "Mode", options: &["Peak", "True Peak"], index: 0 });
             }
             Kind::Dynamics => {
@@ -305,6 +306,7 @@ impl Dialog {
                     d.params.extend([ms("Attack", 500.0), ms("Release", 5000.0), db("Gain", (-18.0, 18.0))]);
                 }
                 d.params.extend([db("Threshold", (-60.0, 0.0)), db("Margin", (-60.0, 0.0)), ms("Attack", 20.0), ms("Release", 5000.0)]);
+                d.params.push(Param::new("Brickwall Limiter", "", (0.0, 1.0, 1.0), 0, 0.0));
             }
             Kind::DeEsser => {
                 d.choice = Some(Choice { label: "Mode", options: &["Broadband", "Multiband"], index: 0 });

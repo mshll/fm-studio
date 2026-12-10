@@ -1,7 +1,7 @@
-use super::dynamics::{Limiter, Lookahead};
+use super::dynamics::{Limiter, Lookahead, Onset};
 use super::volume::blocks;
 use super::{Effect, Planar};
-use crate::{DEFAULT_CEILING_DBTP, Session, Span, db_to_gain, gain_to_db};
+use crate::{DEFAULT_CEILING_DBTP, Session, Span, gain_to_db};
 use std::f64::consts::PI;
 use std::sync::atomic::AtomicBool;
 
@@ -106,7 +106,7 @@ pub(super) struct InterSample {
     detectors: Vec<Detector>,
     delay: Vec<[f32; HALF]>,
     at: usize,
-    last: f32,
+    last: Vec<f32>,
 }
 
 impl InterSample {
@@ -116,7 +116,7 @@ impl InterSample {
             detectors: vec![Detector::default(); channels],
             delay: vec![[0.0; HALF]; channels],
             at: 0,
-            last: 0.0,
+            last: vec![0.0; channels],
         }
     }
 
@@ -124,24 +124,23 @@ impl InterSample {
         self.detectors.iter_mut().for_each(|d| *d = Detector::default());
         self.delay.iter_mut().for_each(|d| d.fill(0.0));
         self.at = 0;
-        self.last = 0.0;
+        self.last.fill(0.0);
     }
 
-    pub(super) fn peak(&mut self, block: &mut Planar, i: usize, input: f32) -> f32 {
-        let mut peak = 0f32;
-        for (c, (detector, delay)) in self.detectors.iter_mut().zip(&mut self.delay).enumerate().take(block.channels()) {
+    pub(super) fn peaks(&mut self, block: &mut Planar, i: usize, peaks: &mut [f32]) {
+        let lanes = self.detectors.iter_mut().zip(&mut self.delay).zip(&mut self.last).zip(peaks);
+        for (c, (((detector, delay), last), peak)) in lanes.enumerate().take(block.channels()) {
             let v = &mut block.channel_mut(c)[i];
-            peak = peak.max(detector.push(*v * input, &self.kernel));
+            let now = detector.push(*v, &self.kernel);
+            *peak = now.max(std::mem::replace(last, now));
             *v = std::mem::replace(&mut delay[self.at], *v);
         }
         self.at = (self.at + 1) % HALF;
-        peak.max(std::mem::replace(&mut self.last, peak))
     }
 }
 
 #[derive(Debug, Clone, Default)]
 struct State {
-    ceiling: f32,
     inter: InterSample,
     lookahead: Lookahead,
 }
@@ -168,11 +167,7 @@ impl Effect for TruePeakLimiter {
         limiter.ceiling_db = self.ceiling_dbtp;
         limiter.lookahead_ms = LOOKAHEAD_MS;
         limiter.release_ms = RELEASE_MS;
-        self.state = State {
-            ceiling: db_to_gain(self.ceiling_dbtp),
-            inter: InterSample::new(channels),
-            lookahead: Lookahead::new(&limiter, rate, channels),
-        };
+        self.state = State { inter: InterSample::new(channels), lookahead: Lookahead::new(&limiter, rate, channels) };
     }
 
     fn latency(&self) -> u64 {
@@ -182,9 +177,8 @@ impl Effect for TruePeakLimiter {
     fn process(&mut self, _pos: u64, block: &mut Planar) {
         let state = &mut self.state;
         for i in 0..block.frames() {
-            let around = state.inter.peak(block, i, 1.0);
-            let need = if around > state.ceiling { state.ceiling / around } else { 1.0 };
-            state.lookahead.limit(need, block, i);
+            state.inter.peaks(block, i, &mut state.lookahead.peaks);
+            state.lookahead.limit(Onset::Clamp, block, i);
         }
     }
 }

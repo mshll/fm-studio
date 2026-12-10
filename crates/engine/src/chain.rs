@@ -201,7 +201,7 @@ impl EffectSettings {
             }
             EffectKind::Limiter => {
                 let l = Limiter::default();
-                (0, vec![l.ceiling_db, l.input_gain_db, l.lookahead_ms, l.release_ms])
+                (0, vec![l.ceiling_db, l.input_gain_db, l.lookahead_ms, l.release_ms, f32::from(u8::from(l.link))])
             }
             EffectKind::Dynamics => {
                 let Dynamics { gate: g, compressor: c, expander: e, limiter: l, .. } = Dynamics::default();
@@ -213,7 +213,7 @@ impl EffectSettings {
                 let m = Multiband::default();
                 let bands = m.bands.iter().flat_map(|b| [b.threshold_db, b.ratio, b.attack_ms, b.release_ms, b.gain_db]);
                 let l = m.limiter;
-                let limiter = [l.threshold_db, l.margin_db, l.attack_ms, l.release_ms];
+                let limiter = [l.threshold_db, l.margin_db, l.attack_ms, l.release_ms, f32::from(u8::from(l.brickwall))];
                 (0, [m.output_db].into_iter().chain(m.crossovers_hz).chain(bands).chain(limiter).collect())
             }
             EffectKind::DeEsser => {
@@ -320,6 +320,7 @@ impl EffectSettings {
         l.input_gain_db = self.value(1);
         l.lookahead_ms = self.value(2);
         l.release_ms = self.value(3);
+        l.link = self.value(4) >= 0.5;
         l.true_peak = self.choice == 1;
         l
     }
@@ -381,7 +382,14 @@ impl EffectSettings {
                 gain_db: v(at + 4),
             }
         };
-        let limiter = MultibandLimiter { on: on(8), threshold_db: v(24), margin_db: v(25), attack_ms: v(26), release_ms: v(27) };
+        let limiter = MultibandLimiter {
+            on: on(8),
+            threshold_db: v(24),
+            margin_db: v(25),
+            attack_ms: v(26),
+            release_ms: v(27),
+            brickwall: v(28) >= 0.5,
+        };
         Multiband::new([v(1), v(2), v(3)], std::array::from_fn(band), v(0), limiter)
     }
 

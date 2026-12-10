@@ -467,7 +467,7 @@ fn an_audition_13_hard_limiter_becomes_our_peak_limiter() {
     let (settings, unmapped) = mapped(&entry);
 
     assert_eq!(settings.kind, EffectKind::Limiter);
-    assert_close(&settings.values, &[-0.1, 0.0, 7.0, 100.0]);
+    assert_close(&settings.values, &[-0.1, 0.0, 7.0, 100.0, 1.0]);
     assert_eq!(settings.choice, 0);
     assert!(unmapped.is_empty(), "{unmapped:?}");
 }
@@ -478,7 +478,7 @@ fn an_audition_13_true_peak_hard_limiter_becomes_our_true_peak_limiter() {
 
     let (settings, unmapped) = mapped(&entry);
 
-    assert_close(&settings.values, &[-1.0, 0.0, 12.0, 200.0]);
+    assert_close(&settings.values, &[-1.0, 0.0, 12.0, 200.0, 1.0]);
     assert_eq!(settings.choice, 1);
     assert!(unmapped.is_empty(), "{unmapped:?}");
 }
@@ -497,18 +497,18 @@ fn a_hard_limiter_becomes_our_limiter() {
     let (settings, unmapped) = mapped(&entry);
 
     assert_eq!(settings.kind, EffectKind::Limiter);
-    assert_close(&settings.values, &[-0.1, 0.0, 7.0, 100.0]);
+    assert_close(&settings.values, &[-0.1, 0.0, 7.0, 100.0, 1.0]);
     assert!(unmapped.is_empty());
 }
 
 #[test]
-fn hard_limiter_values_at_auditions_range_ends_import_whole_and_unlinked_channels_are_reported() {
+fn hard_limiter_values_at_auditions_range_ends_and_unlinked_channels_import_whole() {
     let entry = parsed(&hard_limiter_xml([0.0, 0.0, 1.0, 0.0, 0.0]));
 
     let (settings, unmapped) = mapped(&entry);
 
-    assert_eq!(settings.values, [-100.0, -100.0, 20.0, 40.0]);
-    assert_eq!(unmapped, [Unmapped::Feature("unlinked channels")]);
+    assert_eq!(settings.values, [-100.0, -100.0, 20.0, 40.0, 0.0]);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
 }
 
 #[test]
@@ -559,7 +559,7 @@ fn finite_or_kept(entry: &RackEntry) -> bool {
 fn hard_limiter_controls_follow_audition_scales() {
     let entry = parsed(&hard_limiter_xml([0.9, 0.8, 0.5, 1.0, 1.0]));
 
-    assert_close(&mapped(&entry).0.values, &[-10.0, 20.0, 12.5, 200.0]);
+    assert_close(&mapped(&entry).0.values, &[-10.0, 20.0, 12.5, 200.0, 1.0]);
 }
 
 #[test]
@@ -591,9 +591,9 @@ pub(crate) fn fhd_multiband() -> Vec<f32> {
     floats
 }
 
-pub(crate) const FHD_SETTINGS: [f32; 28] = [
+pub(crate) const FHD_SETTINGS: [f32; 29] = [
     0.0, 120.0, 2000.0, 10_000.0, -22.0, 2.3, 2.0, 100.0, 0.0, -22.0, 2.6, 3.0, 100.0, 0.0, -22.0, 2.6, 2.5, 100.0, 0.0, -30.0, 3.0, 3.0,
-    100.0, 0.0, -6.0, -1.0, 2.0, 500.0,
+    100.0, 0.0, -6.0, -1.0, 2.0, 500.0, 1.0,
 ];
 
 fn multiband_chunk_xml(bytes: &[u8]) -> String {
@@ -642,19 +642,33 @@ fn every_multiband_field_lands_in_its_own_place() {
         mapped(&entry).0.values,
         [
             1.5, 110.0, 2100.0, 9900.0, -21.0, 2.1, 1.1, 101.0, 0.5, -22.0, 2.2, 1.2, 102.0, -0.5, -23.0, 2.3, 1.3, 103.0, 1.5, -24.0, 2.4,
-            1.4, 104.0, -1.5, -7.0, -2.0, 3.0, 600.0,
+            1.4, 104.0, -1.5, -7.0, -2.0, 3.0, 600.0, 1.0,
         ]
     );
 }
 
 #[test]
-fn audition_multiband_defaults_map_onto_ours_and_report_the_missing_brickwall() {
+fn audition_multiband_defaults_map_onto_ours() {
     let entry = parsed(&multiband_xml(&audition_multiband()));
 
     let (settings, unmapped) = mapped(&entry);
 
     assert_eq!(*settings, EffectSettings::of(EffectKind::Multiband));
-    assert_eq!(unmapped, [Unmapped::Feature("limiter without brickwall")]);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+}
+
+#[test]
+fn the_multiband_brickwall_option_imports_as_its_limiter_mode() {
+    for brickwall in [0.0, 1.0] {
+        let mut floats = audition_multiband();
+        floats[57] = brickwall;
+
+        let entry = parsed(&multiband_xml(&floats));
+        let (settings, _) = mapped(&entry);
+
+        assert_eq!(settings.values[28], brickwall);
+        assert_eq!(settings.multiband().limiter.brickwall, brickwall == 1.0);
+    }
 }
 
 #[test]
@@ -701,7 +715,7 @@ fn a_multiband_value_past_our_range_is_reported_only_for_a_part_that_is_on() {
 }
 
 #[test]
-fn a_bypassed_multiband_limiter_reports_neither_its_range_nor_its_brickwall() {
+fn a_bypassed_multiband_limiter_does_not_report_its_range() {
     let mut floats = audition_multiband();
     floats[50] = 50.0;
     floats[52] = 1.0;

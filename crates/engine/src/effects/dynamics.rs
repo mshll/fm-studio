@@ -28,6 +28,7 @@ pub struct Limiter {
     pub lookahead_ms: f32,
     pub release_ms: f32,
     pub true_peak: bool,
+    pub link: bool,
     lookahead: Lookahead,
     inter: InterSample,
 }
@@ -40,6 +41,7 @@ impl Default for Limiter {
             lookahead_ms: 7.0,
             release_ms: 100.0,
             true_peak: false,
+            link: true,
             lookahead: Lookahead::default(),
             inter: InterSample::default(),
         }
@@ -106,80 +108,46 @@ pub(crate) fn lookahead_frames(ms: f32, rate: u32) -> usize {
     ((ms.max(0.0) * 0.001 * rate as f32).round() as usize).max(1)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Onset {
+    Clamp,
+    Ramp,
+    Hold,
+}
+
 #[derive(Debug, Clone, Default)]
-pub(super) struct Lookahead {
-    pub(super) input: f32,
-    pub(super) ceiling: f32,
-    release: f32,
+pub(super) struct Gate {
     gain: f32,
     frame: u64,
-    at: usize,
-    lines: Vec<Vec<f32>>,
     needs: Vec<f32>,
     minima: Vec<f32>,
     sum: f64,
     window: Vec<(u64, f32)>,
     front: usize,
     count: usize,
-    len: usize,
 }
 
-impl Lookahead {
-    pub(super) fn new(limiter: &Limiter, rate: u32, channels: usize) -> Lookahead {
-        Lookahead::with_capacity(limiter, rate, channels, lookahead_frames(limiter.lookahead_ms, rate))
+impl Gate {
+    fn new(capacity: usize, len: usize) -> Gate {
+        let mut gate =
+            Gate { needs: vec![1.0; capacity], minima: vec![1.0; capacity], window: vec![(0, 0.0); capacity + 1], ..Gate::default() };
+        gate.clear(len);
+        gate
     }
 
-    pub(super) fn with_capacity(limiter: &Limiter, rate: u32, channels: usize, capacity: usize) -> Lookahead {
-        let len = lookahead_frames(limiter.lookahead_ms, rate).min(capacity);
-        let capacity = capacity.max(len);
-        Lookahead {
-            input: db_to_gain(limiter.input_gain_db),
-            ceiling: db_to_gain(limiter.ceiling_db),
-            release: coefficient(limiter.release_ms, rate),
-            gain: 1.0,
-            frame: 0,
-            at: 0,
-            lines: vec![vec![0.0; capacity]; channels],
-            needs: vec![1.0; capacity],
-            minima: vec![1.0; capacity],
-            sum: len as f64,
-            window: vec![(0, 0.0); capacity + 1],
-            front: 0,
-            count: 0,
-            len,
-        }
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.len
-    }
-
-    pub(super) fn retune(&mut self, limiter: &Limiter, rate: u32) {
-        self.input = db_to_gain(limiter.input_gain_db);
-        self.ceiling = db_to_gain(limiter.ceiling_db);
-        self.release = coefficient(limiter.release_ms, rate);
-        let len = lookahead_frames(limiter.lookahead_ms, rate).min(self.needs.len());
-        if len != self.len {
-            self.len = len;
-            self.clear();
-        }
-    }
-
-    pub(super) fn clear(&mut self) {
+    fn clear(&mut self, len: usize) {
         self.gain = 1.0;
         self.frame = 0;
-        self.at = 0;
-        self.lines.iter_mut().for_each(|l| l.fill(0.0));
         self.needs.fill(1.0);
         self.minima.fill(1.0);
-        self.sum = self.len as f64;
+        self.sum = len as f64;
         self.front = 0;
         self.count = 0;
     }
 
-    fn minimum(&mut self, need: f32) -> f32 {
+    fn minimum(&mut self, need: f32, len: usize) -> f32 {
         let cap = self.window.len();
-        let oldest = self.frame.saturating_sub(self.len() as u64);
+        let oldest = self.frame.saturating_sub(len as u64);
         while self.count > 0 && self.window[self.front].0 < oldest {
             self.front = (self.front + 1) % cap;
             self.count -= 1;
@@ -192,33 +160,95 @@ impl Lookahead {
         self.window[self.front].1
     }
 
-    fn step(&mut self, need: f32) -> f32 {
-        let minimum = self.minimum(need);
-        self.sum += f64::from(minimum) - f64::from(self.minima[self.at]);
-        self.minima[self.at] = minimum;
-        let target = (self.sum / self.len() as f64) as f32;
-        self.gain = if target < self.gain { target } else { target + self.release * (self.gain - target) };
-        let delayed = std::mem::replace(&mut self.needs[self.at], need);
+    fn step(&mut self, need: f32, onset: Onset, len: usize, at: usize, release: f32) -> f32 {
+        let minimum = self.minimum(need, len);
         self.frame += 1;
-        self.gain.min(delayed)
+        if onset == Onset::Hold {
+            self.gain = if minimum < self.gain { minimum } else { minimum + release * (self.gain - minimum) };
+            return self.gain;
+        }
+        self.sum += f64::from(minimum) - f64::from(self.minima[at]);
+        self.minima[at] = minimum;
+        let target = (self.sum / len as f64) as f32;
+        self.gain = if target < self.gain { target } else { target + release * (self.gain - target) };
+        let delayed = std::mem::replace(&mut self.needs[at], need);
+        if onset == Onset::Clamp { self.gain.min(delayed) } else { self.gain }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct Lookahead {
+    pub(super) ceiling: f32,
+    release: f32,
+    at: usize,
+    lines: Vec<Vec<f32>>,
+    gates: Vec<Gate>,
+    gains: Vec<f32>,
+    pub(super) peaks: Vec<f32>,
+    linked: bool,
+    len: usize,
+}
+
+impl Lookahead {
+    pub(super) fn new(limiter: &Limiter, rate: u32, channels: usize) -> Lookahead {
+        Lookahead::with_capacity(limiter, rate, channels, lookahead_frames(limiter.lookahead_ms, rate))
     }
 
-    pub(super) fn limit(&mut self, need: f32, block: &mut Planar, i: usize) {
-        let gain = self.step(need);
-        self.pass(gain, block, i);
+    pub(super) fn with_capacity(limiter: &Limiter, rate: u32, channels: usize, capacity: usize) -> Lookahead {
+        let len = lookahead_frames(limiter.lookahead_ms, rate).min(capacity);
+        let capacity = capacity.max(len);
+        Lookahead {
+            ceiling: db_to_gain(limiter.ceiling_db),
+            release: coefficient(limiter.release_ms, rate),
+            at: 0,
+            lines: vec![vec![0.0; capacity]; channels],
+            gates: vec![Gate::new(capacity, len); channels.max(1)],
+            gains: vec![1.0; channels.max(1)],
+            peaks: vec![0.0; channels],
+            linked: limiter.link,
+            len,
+        }
     }
 
-    pub(super) fn hold(&mut self, need: f32, block: &mut Planar, i: usize) {
-        let hold = self.minimum(need);
-        self.gain = if hold < self.gain { hold } else { hold + self.release * (self.gain - hold) };
-        self.frame += 1;
-        self.pass(self.gain, block, i);
+    pub(super) fn len(&self) -> usize {
+        self.len
     }
 
-    fn pass(&mut self, gain: f32, block: &mut Planar, i: usize) {
-        for (c, line) in self.lines.iter_mut().enumerate().take(block.channels()) {
+    pub(super) fn retune(&mut self, limiter: &Limiter, rate: u32) {
+        self.ceiling = db_to_gain(limiter.ceiling_db);
+        self.release = coefficient(limiter.release_ms, rate);
+        let len = lookahead_frames(limiter.lookahead_ms, rate).min(self.lines.first().map_or(self.len, Vec::len));
+        if len != self.len || limiter.link != self.linked {
+            (self.len, self.linked) = (len, limiter.link);
+            self.clear();
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.at = 0;
+        self.lines.iter_mut().for_each(|l| l.fill(0.0));
+        self.gates.iter_mut().for_each(|g| g.clear(self.len));
+    }
+
+    fn need(&self, peak: f32) -> f32 {
+        if peak > self.ceiling { self.ceiling / peak } else { 1.0 }
+    }
+
+    pub(super) fn limit(&mut self, onset: Onset, block: &mut Planar, i: usize) {
+        let channels = block.channels().min(self.lines.len());
+        if self.linked {
+            let need = self.need(self.peaks[..channels].iter().fold(0.0, |m: f32, p| m.max(*p)));
+            self.gains[0] = self.gates[0].step(need, onset, self.len, self.at, self.release);
+        } else {
+            for c in 0..channels {
+                let need = self.need(self.peaks[c]);
+                self.gains[c] = self.gates[c].step(need, onset, self.len, self.at, self.release);
+            }
+        }
+        for (c, line) in self.lines.iter_mut().enumerate().take(channels) {
+            let gain = self.gains[if self.linked { 0 } else { c }];
             let v = &mut block.channel_mut(c)[i];
-            *v = std::mem::replace(&mut line[self.at], *v * self.input) * gain;
+            *v = std::mem::replace(&mut line[self.at], *v) * gain;
         }
         self.at = (self.at + 1) % self.len;
     }
@@ -239,15 +269,21 @@ impl Effect for Limiter {
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
+        let input = db_to_gain(self.input_gain_db);
         let state = &mut self.lookahead;
+        let channels = block.channels().min(state.peaks.len());
         for i in 0..block.frames() {
-            let peak = if self.true_peak {
-                self.inter.peak(block, i, state.input)
+            for c in 0..channels {
+                block.channel_mut(c)[i] *= input;
+            }
+            if self.true_peak {
+                self.inter.peaks(block, i, &mut state.peaks);
             } else {
-                (0..block.channels()).map(|c| (block.channel(c)[i] * state.input).abs()).fold(0.0, f32::max)
-            };
-            let need = if peak > state.ceiling { state.ceiling / peak } else { 1.0 };
-            state.limit(need, block, i);
+                for (c, peak) in state.peaks.iter_mut().enumerate().take(channels) {
+                    *peak = block.channel(c)[i].abs();
+                }
+            }
+            state.limit(Onset::Clamp, block, i);
         }
     }
 }
@@ -261,8 +297,8 @@ impl Live for Limiter {
 
     fn retune(&mut self, settings: &EffectSettings, rate: u32) {
         let from = settings.limiter();
-        (self.ceiling_db, self.input_gain_db, self.lookahead_ms, self.release_ms) =
-            (from.ceiling_db, from.input_gain_db, from.lookahead_ms, from.release_ms);
+        (self.ceiling_db, self.input_gain_db, self.lookahead_ms, self.release_ms, self.link) =
+            (from.ceiling_db, from.input_gain_db, from.lookahead_ms, from.release_ms, from.link);
         self.lookahead.retune(&from, rate);
         if from.true_peak != self.true_peak {
             self.true_peak = from.true_peak;

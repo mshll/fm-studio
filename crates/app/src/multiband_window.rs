@@ -1,8 +1,9 @@
 use crate::app::State;
 use crate::dialog::{Dialog, Param};
-use crate::dialog_view::changed;
+use crate::dialog_view::{changed, flip};
 use crate::effect_window::light;
 use crate::param_control::{Access, DIALOG, slider, value_control};
+use crate::sheet_view::checkbox;
 use crate::theme;
 use rune::{El, col, el, row, text};
 use std::ops::Range;
@@ -22,6 +23,7 @@ const BAND_PARAMS: usize = 5;
 const FIRST_BAND: usize = 4;
 const BAND_ORDER: [usize; BAND_PARAMS] = [0, 4, 1, 2, 3];
 const LIMITER: Range<usize> = 24..28;
+const BRICKWALL: usize = 28;
 const SOLO_FLAG: usize = 4;
 const LIMITER_FLAG: usize = 8;
 
@@ -57,7 +59,14 @@ fn band(d: &Dialog, b: usize) -> El {
 
 fn master(d: &Dialog) -> El {
     let limiter = col().gap(10.0).child(toggle(d, "limiter".to_string(), "Limiter".to_string(), LIMITER_FLAG, true).w_full());
-    controls(d, MASTER, [OUTPUT], col().w(MASTER_W).gap(20.0)).child(controls(d, MASTER, LIMITER, limiter))
+    let brickwall = d.params.get(BRICKWALL).is_some_and(|p| p.current() >= 0.5);
+    let options = col()
+        .role("group")
+        .label("Options")
+        .gap(10.0)
+        .child(text("Options").font(theme::LABEL).color(theme::INK))
+        .child(checkbox("multiband-brickwall", "Brickwall Limiter", brickwall, |s| flip(s, BRICKWALL)));
+    controls(d, MASTER, [OUTPUT], col().w(MASTER_W).gap(20.0)).child(controls(d, MASTER, LIMITER, limiter)).child(options)
 }
 
 fn controls(d: &Dialog, a: Access, indices: impl IntoIterator<Item = usize>, into: El) -> El {

@@ -51,6 +51,13 @@ pub fn changed(s: &mut State) {
     }
 }
 
+pub fn flip(s: &mut State, i: usize) {
+    if let Some(p) = dialog_param(s, i) {
+        p.set(if p.current() >= 0.5 { 0.0 } else { 1.0 });
+    }
+    changed(s);
+}
+
 pub fn dialog_param(s: &mut State, i: usize) -> Option<&mut Param> {
     s.dialog.as_mut().and_then(|d| d.params.get_mut(i))
 }

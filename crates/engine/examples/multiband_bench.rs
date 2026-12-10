@@ -37,7 +37,7 @@ fn fhd() -> Multiband {
         [120.0, 2_000.0, 10_000.0],
         [band(-22.0, 2.3, 2.0), band(-22.0, 2.6, 3.0), band(-22.0, 2.6, 2.5), band(-30.0, 3.0, 3.0)],
         0.0,
-        MultibandLimiter { on: true, threshold_db: -6.0, margin_db: -1.0, attack_ms: 2.0, release_ms: 500.0 },
+        MultibandLimiter { on: true, threshold_db: -6.0, margin_db: -1.0, attack_ms: 2.0, release_ms: 500.0, brickwall: true },
     )
 }
 

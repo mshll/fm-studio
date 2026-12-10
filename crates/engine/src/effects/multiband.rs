@@ -1,5 +1,5 @@
 use super::biquad::Biquad;
-use super::dynamics::{Limiter, Lookahead, coefficient, lookahead_frames};
+use super::dynamics::{Limiter, Lookahead, Onset, coefficient, lookahead_frames};
 use super::{Effect, Live, Planar, SETTLED, settle};
 use crate::{EffectSettings, db_to_gain, gain_to_db};
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
@@ -35,6 +35,7 @@ pub struct MultibandLimiter {
     pub margin_db: f32,
     pub attack_ms: f32,
     pub release_ms: f32,
+    pub brickwall: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -49,7 +50,7 @@ pub struct Multiband {
 impl Default for Multiband {
     fn default() -> Multiband {
         let band = MultibandBand { on: true, solo: false, threshold_db: 0.0, ratio: 2.0, attack_ms: 10.0, release_ms: 100.0, gain_db: 0.0 };
-        let limiter = MultibandLimiter { on: true, threshold_db: 0.0, margin_db: 0.0, attack_ms: 4.0, release_ms: 500.0 };
+        let limiter = MultibandLimiter { on: true, threshold_db: 0.0, margin_db: 0.0, attack_ms: 4.0, release_ms: 500.0, brickwall: false };
         Multiband::new([120.0, 2000.0, 10000.0], [band; BANDS], 0.0, limiter)
     }
 }
@@ -203,6 +204,7 @@ struct Stages {
     split: Vec<[f32; BANDS]>,
     compressors: [BandCompressor; BANDS],
     limiter: Lookahead,
+    boost: f32,
 }
 
 impl Stages {
@@ -212,6 +214,7 @@ impl Stages {
             split: vec![[0.0; BANDS]; channels],
             compressors: Default::default(),
             limiter: Lookahead::new(&m.limiter_stage(), rate, channels),
+            boost: 1.0,
         }
     }
 
@@ -227,10 +230,14 @@ impl Multiband {
         let l = &self.limiter;
         let mut stage = Limiter::default();
         stage.ceiling_db = l.margin_db;
-        stage.input_gain_db = if l.on { l.margin_db - l.threshold_db } else { 0.0 };
         stage.lookahead_ms = LIMITER_LOOKAHEAD_MS;
         stage.release_ms = l.release_ms * RELEASE_SCALE;
         stage
+    }
+
+    fn boost(&self) -> f32 {
+        let l = &self.limiter;
+        if l.on { db_to_gain(l.margin_db - l.threshold_db) } else { 1.0 }
     }
 
     fn crossovers(&self, rate: u32) -> [f32; 3] {
@@ -242,13 +249,14 @@ impl Multiband {
 
     fn tune(&mut self, rate: u32) {
         let crossovers = self.crossovers(rate);
-        let limiter = self.limiter_stage();
+        let (limiter, boost) = (self.limiter_stage(), self.boost());
         let s = &mut self.stages;
         s.splits.iter_mut().for_each(|split| split.tune(rate, crossovers));
         for (compressor, band) in s.compressors.iter_mut().zip(&self.bands) {
             compressor.tune(band, rate);
         }
         s.limiter.retune(&limiter, rate);
+        s.boost = boost;
     }
 
     fn gains(&mut self) -> [f32; BANDS] {
@@ -288,8 +296,9 @@ impl Effect for Multiband {
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
         let channels = block.channels().min(self.stages.splits.len());
-        let output = db_to_gain(self.output_db);
+        let output = db_to_gain(self.output_db) * self.stages.boost;
         let limiting = self.limiter.on;
+        let onset = if self.limiter.brickwall { Onset::Hold } else { Onset::Ramp };
         for i in 0..block.frames() {
             for c in 0..channels {
                 let x = block.channel(c)[i];
@@ -299,12 +308,11 @@ impl Effect for Multiband {
             let s = &mut self.stages;
             for c in 0..channels {
                 let sum: f32 = s.split[c].iter().zip(&gains).map(|(v, gain)| v * gain).sum();
-                block.channel_mut(c)[i] = sum * output;
+                let v = sum * output;
+                block.channel_mut(c)[i] = v;
+                s.limiter.peaks[c] = if limiting { v.abs() } else { 0.0 };
             }
-            let limiter = &mut s.limiter;
-            let peak = (0..channels).map(|c| (block.channel(c)[i] * limiter.input).abs()).fold(0.0, f32::max);
-            let need = if limiting && peak > limiter.ceiling { limiter.ceiling / peak } else { 1.0 };
-            limiter.hold(need, block, i);
+            s.limiter.limit(onset, block, i);
         }
     }
 }

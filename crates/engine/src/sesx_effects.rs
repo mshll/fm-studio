@@ -365,8 +365,7 @@ fn multiband(component: Node) -> Option<SlotImport> {
     }
     let limiter_on = !flag(MULTIBAND_LIMITER_BYPASS);
     settings.bands_on[8] = limiter_on;
-    let mut unmapped =
-        if limiter_on && !flag(MULTIBAND_BRICKWALL) { vec![Unmapped::Feature("limiter without brickwall")] } else { Vec::new() };
+    let mut unmapped = Vec::new();
     let sources = MULTIBAND_SOURCES.map(|i| raw[i]);
     let on = [true, settings.bands_on[0], settings.bands_on[1], settings.bands_on[2], settings.bands_on[3], limiter_on];
     settings.values.clear();
@@ -379,6 +378,7 @@ fn multiband(component: Node) -> Option<SlotImport> {
         }
         at += n;
     }
+    settings.values.push(f32::from(u8::from(flag(MULTIBAND_BRICKWALL))));
     Some(SlotImport::Mapped { settings, unmapped })
 }
 
@@ -492,14 +492,12 @@ fn hard_limiter(component: Node) -> Option<SlotImport> {
     let raw = (0..LIMITER_SCALES.len()).map(|i| param(component, i)).collect::<Option<Vec<f32>>>()?;
     let scaled: Vec<f32> = raw.iter().zip(LIMITER_SCALES).map(|(v, (low, high))| low + v.clamp(0.0, 1.0) * (high - low)).collect();
     let mut unmapped = Vec::new();
-    if param(component, 4)? < 0.5 {
-        unmapped.push(Unmapped::Feature("unlinked channels"));
-    }
     if param(component, 5).is_some_and(|v| v < 0.5) {
         unmapped.push(Unmapped::Feature("decay to ceiling off"));
     }
     let mut settings = EffectSettings::of(EffectKind::Limiter);
     settings.values = within(&scaled, &LIMITER_CONTROLS, &mut unmapped);
+    settings.values.push(f32::from(u8::from(param(component, 4)? >= 0.5)));
     settings.choice = usize::from(param(component, 6).is_some_and(|v| v >= 0.5));
     Some(SlotImport::Mapped { settings, unmapped })
 }

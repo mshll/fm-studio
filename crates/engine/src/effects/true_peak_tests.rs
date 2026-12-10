@@ -125,3 +125,42 @@ fn the_hard_limiter_in_true_peak_mode_passes_a_quiet_signal_time_aligned() {
     let (a, b) = (rendered(&s), rendered(&out));
     assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-6));
 }
+
+#[test]
+fn a_live_input_boost_rise_in_true_peak_mode_never_passes_the_ceiling() {
+    use super::super::Live;
+    let tone = sine(997.0, 0.5, 0.3, 9_600);
+    let mut worst = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for offset in 0..(2 * HALF) {
+        let mut settings = crate::EffectSettings::of(crate::EffectKind::Limiter);
+        settings.values[0] = -1.0;
+        settings.choice = 1;
+        let mut limiter = settings.limiter();
+        limiter.prepare_live(RATE, 2, 512);
+        let split = 4_800 + offset;
+        let mut out = Vec::new();
+        for (from, to) in [(0, split), (split, tone.len())] {
+            if from == split {
+                settings.values[1] = 12.0;
+                limiter.retune(&settings, RATE);
+            }
+            for start in (from..to).step_by(512) {
+                let end = (start + 512).min(to);
+                let mut block = Planar::new(2, end - start);
+                block.set_frames(end - start);
+                for c in 0..2 {
+                    block.channel_mut(c).copy_from_slice(&tone[start..end]);
+                }
+                limiter.process(0, &mut block);
+                out.extend((0..end - start).flat_map(|i| [block.channel(0)[i], block.channel(1)[i]]));
+            }
+        }
+        let mut meter = TruePeakMeter::new(2);
+        meter.push(&out);
+        let sample = gain_to_db(out.iter().fold(0.0, |m: f32, v| m.max(v.abs())));
+        worst = (worst.0.max(sample), worst.1.max(meter.db()));
+    }
+    println!("worst over the boost offsets: sample peak {:.4} dBFS, true peak {:.4} dBTP", worst.0, worst.1);
+    assert!(worst.0 <= -1.0 + 1e-4, "{}", worst.0);
+    assert!(worst.1 <= -1.0 + 0.01, "{}", worst.1);
+}
