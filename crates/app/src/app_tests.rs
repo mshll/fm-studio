@@ -583,6 +583,72 @@ fn a_session_saved_after_a_partial_recovery_keeps_its_audio_once_the_folder_goes
 }
 
 #[test]
+fn a_partly_recovered_folder_is_offered_again_only_for_what_failed() {
+    let data = temp_data("partial-offer");
+    let mut session = armed_session(48_000);
+    session.place(0, Clip::whole(generated(48_000, 4_800), 0));
+    let wave = wave_want().wave;
+    let old = crashed(&data, Want { wave, multi: Some((Arc::new(session), MultiMeta { path: None })) });
+    std::fs::write(old.join("multitrack.json"), b"not json").expect("damage the folder");
+    let mut s = simulated();
+    s.recover(&old);
+    assert!(s.error.is_some() && s.doc.is_some());
+
+    s.end_recovery();
+
+    assert_eq!(recovery::found(&data), vec![old.clone()]);
+    let again = recovery::read(&old);
+    assert!(again.wave.is_none() && !again.problems.is_empty());
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_take_with_nowhere_to_go_stays_in_the_folder() {
+    let data = temp_data("partial-take");
+    let mut r = Recovery::claim(&data).expect("claim");
+    fm_studio_engine::save_wav(&Session::single(generated(48_000, 4_800), ""), WavFormat::Float32, &r.take_path()).expect("backup");
+    r.start_take(&TakeMeta {
+        target: TakeTarget::Multitrack,
+        at: 0,
+        tracks: vec![0],
+        rate: 48_000,
+        latency_ms: 0.0,
+        file: None,
+        limit: None,
+    })
+    .expect("describe");
+    let (tx, rx) = std::sync::mpsc::channel();
+    r.soon();
+    r.tick(wave_want(), move || tx.send(()).expect("test is waiting"));
+    rx.recv().expect("autosaved");
+    let old = folder(&r);
+    drop(r);
+    let mut s = simulated();
+    s.recover(&old);
+    assert!(s.error.is_some() && s.doc.is_some());
+
+    s.end_recovery();
+
+    assert_eq!(recovery::read(&old).takes.len(), 1);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_folder_with_nothing_recovered_is_offered_again() {
+    let data = temp_data("nothing-recovered");
+    let old = crashed(&data, wave_want());
+    std::fs::write(old.join("waveform.json"), b"{}").expect("damage the folder");
+    let mut s = simulated();
+    s.recover(&old);
+    assert!(s.error.is_some());
+
+    s.end_recovery();
+
+    assert_eq!(recovery::found(&data), vec![old]);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
 fn a_crashed_take_too_short_for_the_shift_is_dropped_without_keeping_the_folder() {
     let data = temp_data("short-take");
     let mut r = Recovery::claim(&data).expect("claim");
@@ -611,7 +677,7 @@ fn a_crashed_take_too_short_for_the_shift_is_dropped_without_keeping_the_folder(
     s.recover(&old);
 
     assert_eq!(s.error, None);
-    assert_eq!(s.recovered_from.as_deref(), Some(old.as_path()));
+    assert_eq!(s.recovered_from.as_ref().map(|(dir, _)| dir.as_path()), Some(old.as_path()));
     std::fs::remove_dir_all(&data).expect("clean up");
 }
 

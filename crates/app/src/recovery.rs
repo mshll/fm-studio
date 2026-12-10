@@ -61,6 +61,8 @@ pub struct Recovered {
     pub multi: Option<(Session, MultiMeta)>,
     pub takes: Vec<(Arc<Peaks>, TakeMeta)>,
     pub problems: Vec<String>,
+    pub read: Vec<PathBuf>,
+    pub take_records: Vec<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -393,7 +395,7 @@ pub fn found(data_dir: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|dir| abandoned(dir))
         .filter_map(|dir| {
-            if [WAVE_META, MULTI_META, TAKE_META].iter().any(|n| dir.join(n).is_file()) || !landed_records(&dir).is_empty() {
+            if has_work(&dir) {
                 let modified = std::fs::metadata(&dir).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
                 Some((modified, dir))
             } else {
@@ -429,6 +431,17 @@ fn meta<M: for<'a> Deserialize<'a>>(path: &Path) -> Option<M> {
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
+fn has_work(dir: &Path) -> bool {
+    [WAVE_META, MULTI_META, TAKE_META].iter().any(|n| dir.join(n).is_file()) || !landed_records(dir).is_empty()
+}
+
+pub fn forget(dir: &Path, read: &[PathBuf]) {
+    read.iter().for_each(|path| remove(path));
+    if !has_work(dir) {
+        discard(dir);
+    }
+}
+
 pub fn discard(dir: &Path) {
     if let Err(e) = std::fs::remove_dir_all(dir) {
         log::warn!("recovery: could not remove {}: {e}", dir.display());
@@ -439,11 +452,21 @@ pub fn read(dir: &Path) -> Recovered {
     let mut problems = Vec::new();
     let wave = part(dir, WAVE, WAVE_META, &mut problems).map(|(session, meta)| (Session { pan_law: PanLaw::Balance, ..session }, meta));
     let multi = part(dir, MULTI, MULTI_META, &mut problems);
-    let records = landed_records(dir);
-    let mut takes: Vec<(Arc<Peaks>, TakeMeta)> = records.iter().filter_map(|path| take(dir, path, &mut problems)).collect();
-    let open = take(dir, &dir.join(TAKE_META), &mut problems)
-        .filter(|(_, meta)| meta.file.is_none() || takes.iter().all(|(_, landed)| landed.file != meta.file));
-    takes.extend(open);
+    let read: Vec<PathBuf> = [(wave.is_some(), WAVE_META), (multi.is_some(), MULTI_META)]
+        .into_iter()
+        .filter(|(loaded, _)| *loaded)
+        .map(|(_, name)| dir.join(name))
+        .collect();
+    let mut take_records = Vec::new();
+    let mut takes: Vec<(Arc<Peaks>, TakeMeta)> = Vec::new();
+    for path in landed_records(dir).into_iter().chain([dir.join(TAKE_META)]) {
+        if let Some((peaks, meta)) = take(dir, &path, &mut problems) {
+            take_records.push(path);
+            if meta.file.is_none() || takes.iter().all(|(_, landed)| landed.file != meta.file) {
+                takes.push((peaks, meta));
+            }
+        }
+    }
     let root = dir.parent().unwrap_or(dir);
     let sessions = || wave.iter().map(|(s, _)| s).chain(multi.iter().map(|(s, _)| s));
     let sources = || sessions().flat_map(|s| &s.tracks).flat_map(|t| &t.clips).filter_map(|c| c.source.as_ref());
@@ -457,7 +480,7 @@ pub fn read(dir: &Path) -> Recovered {
             origin.clear();
         }
     }
-    Recovered { wave, multi, takes, problems }
+    Recovered { wave, multi, takes, problems, read, take_records }
 }
 
 fn landed_records(dir: &Path) -> Vec<PathBuf> {
