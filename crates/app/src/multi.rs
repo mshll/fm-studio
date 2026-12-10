@@ -904,7 +904,7 @@ impl Multi {
         let named = self.named_racks.iter().rev().find(|(t, _, held)| *t == target && same_effects(held, rack));
         match named {
             Some((_, name, _)) => name.clone(),
-            None if rack.slots.is_empty() => DEFAULT_PRESET.to_string(),
+            None if rack.slots.is_empty() && rack.output_db == 0.0 => DEFAULT_PRESET.to_string(),
             None => CUSTOM_PRESET.to_string(),
         }
     }
@@ -1305,7 +1305,17 @@ fn clip_count(session: &Session) -> usize {
 }
 
 fn same_mix(a: &Session, b: &Session) -> bool {
+    let outputs = |s: &Session| {
+        s.tracks
+            .iter()
+            .map(|t| &t.rack)
+            .chain(s.buses.iter().map(|b| &b.rack))
+            .chain([&s.master_rack])
+            .map(|r| r.output_db)
+            .collect::<Vec<_>>()
+    };
     a.master == b.master
+        && outputs(a) == outputs(b)
         && a.tracks.iter().zip(&b.tracks).all(|(x, y)| x.gain == y.gain && x.pan == y.pan && x.mute == y.mute && x.solo == y.solo)
         && a.buses.iter().zip(&b.buses).all(|(x, y)| x.gain == y.gain && x.pan == y.pan && x.mute == y.mute)
 }
