@@ -447,6 +447,33 @@ fn an_audio_system_that_fails_to_start_is_swapped_for_this_run_only() {
 }
 
 #[test]
+fn an_audio_system_that_closed_the_app_while_opening_is_dropped_for_the_system_one() {
+    let dir = settings_dir("host-crashed", AudioHost::Asio);
+    let marker = dir.path().join(AUDIO_MARKER);
+    std::fs::write(&marker, "ASIO\n").expect("marker written");
+    let mut s = State::new();
+    s.settings = Settings::load(dir.path());
+
+    s.guard_audio(dir.path());
+
+    let system = AudioHost::System.name();
+    assert_eq!(s.error, Some(format!("ASIO closed FM Studio while it started. Using {system} until you choose ASIO again.")));
+    assert_eq!((s.settings.audio_host, Settings::load(dir.path()).audio_host), (AudioHost::System, AudioHost::System));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn an_audio_system_that_opened_cleanly_is_kept() {
+    let dir = settings_dir("host-clean", AudioHost::Asio);
+    let mut s = State::new();
+    s.settings = Settings::load(dir.path());
+
+    s.guard_audio(dir.path());
+
+    assert_eq!((s.error.as_ref(), s.settings.audio_host), (None, AudioHost::Asio));
+}
+
+#[test]
 fn a_saved_audio_system_missing_at_startup_is_kept_for_the_next_launch() {
     let dir = settings_dir("host-missing", AudioHost::Asio);
     let mut s = State::new();

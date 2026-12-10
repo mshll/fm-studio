@@ -43,10 +43,12 @@ pub struct InputInfo {
 }
 
 pub fn input_devices(host: AudioHost) -> Vec<InputInfo> {
-    let host = host.cpal();
-    let default = host.default_input_device().and_then(|d| d.id().ok());
-    let Ok(devices) = host.input_devices() else { return Vec::new() };
-    devices.map(|d| InputInfo { name: device_name(&d), is_default: default.is_some() && d.id().ok() == default }).collect()
+    host.opening(|| {
+        let host = host.cpal();
+        let default = host.default_input_device().and_then(|d| d.id().ok());
+        let Ok(devices) = host.input_devices() else { return Vec::new() };
+        devices.map(|d| InputInfo { name: device_name(&d), is_default: default.is_some() && d.id().ok() == default }).collect()
+    })
 }
 
 fn device_name(device: &cpal::Device) -> String {
@@ -374,8 +376,8 @@ impl Recorder {
     pub fn open(host: AudioHost, input: Input, rate: Option<u32>) -> Result<Recorder, RecordError> {
         match input {
             Input::Simulated => Ok(Recorder::simulated(rate.unwrap_or(SIM_RATE))),
-            Input::Default => Recorder::open_device(host, None, rate),
-            Input::Named(name) => Recorder::open_device(host, Some(name), rate),
+            Input::Default => host.opening(|| Recorder::open_device(host, None, rate)),
+            Input::Named(name) => host.opening(|| Recorder::open_device(host, Some(name), rate)),
         }
     }
 
