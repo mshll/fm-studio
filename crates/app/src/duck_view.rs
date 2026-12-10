@@ -2,8 +2,8 @@ use crate::app::State;
 use crate::dialog::Param;
 use crate::dialog_view;
 use crate::icons::{self, Glyph};
-use crate::param_control::{self, Access};
 use crate::multi::{self, DuckForm};
+use crate::param_control::{self, Access};
 use crate::sheet_view::{footer, frame, labeled};
 use crate::theme;
 use crate::view::shortcut_tip;
@@ -52,13 +52,8 @@ fn keys(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn form(session: &Session, form: &DuckForm) -> El {
     let music = session.tracks.get(form.music).map_or_else(String::new, |t| t.name.clone());
     let voice = form.voice.and_then(|v| session.tracks.get(v)).map_or_else(String::new, |t| t.name.clone());
-    let others: Vec<(String, String)> = session
-        .tracks
-        .iter()
-        .enumerate()
-        .filter(|(t, _)| *t != form.music)
-        .map(|(t, track)| (t.to_string(), track.name.clone()))
-        .collect();
+    let others: Vec<(String, String)> =
+        session.tracks.iter().enumerate().filter(|(t, _)| *t != form.music).map(|(t, track)| (t.to_string(), track.name.clone())).collect();
     let selected = form.voice.map_or_else(String::new, |v| v.to_string());
     let picker = el()
         .key("duck-voice")
@@ -85,11 +80,9 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
         })
         .child(el().grow(1.0).min_w(0.0).child(text(voice).font(theme::BODY).color(theme::INK).truncate()))
         .child(canvas(icons::glyph(Glyph::Chevron, theme::INK_DIM)).w(icons::SIZE).h(icons::SIZE));
-    let rows = form
-        .fields
-        .iter()
-        .enumerate()
-        .fold(col().gap(theme::SPACE_S).child(labeled("Duck under", picker)), |c, (i, p)| c.child(param_control::control(DUCK, i, p, form.typing == Some(i))));
+    let rows = form.fields.iter().enumerate().fold(col().gap(theme::SPACE_S).child(labeled("Duck under", picker)), |c, (i, p)| {
+        c.child(param_control::control(DUCK, i, p, form.typing == Some(i)))
+    });
     let run = if form.running {
         el().h(theme::CONTROL_H).px(theme::DIALOG_BUTTON_PX).items_center().child(text("Ducking…").font(theme::LABEL).color(theme::INK_DIM))
     } else {

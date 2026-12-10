@@ -305,12 +305,8 @@ impl Engine {
         let forward = planner.plan_fft_forward(size);
         let inverse = planner.plan_fft_inverse(size);
         let scratch = vec![Complex::default(); forward.get_scratch_len().max(inverse.get_scratch_len())];
-        let lane = Lane {
-            input: vec![0.0; size],
-            output: vec![0.0; size],
-            delayed: vec![0.0; size],
-            spectrum: vec![Complex::default(); bins],
-        };
+        let lane =
+            Lane { input: vec![0.0; size], output: vec![0.0; size], delayed: vec![0.0; size], spectrum: vec![Complex::default(); bins] };
         let mut engine = Engine {
             size,
             hop,
@@ -723,7 +719,13 @@ impl Band {
         self.levels[FIT - 1] = self.run.top - drop;
         let since = self.run.since;
         let decaying = since >= room.skip && drop >= DROP_DB && drop >= since as f32 * slowest;
-        self.start = if !decaying { 0.0 } else if self.start == 0.0 { heard } else { self.start };
+        self.start = if !decaying {
+            0.0
+        } else if self.start == 0.0 {
+            heard
+        } else {
+            self.start
+        };
         let fits = decaying && room.falling >= 0.5 && since >= room.skip + FIT && heard > self.peak * FIT_RANGE;
         let slope = fits.then(|| self.slope()).filter(|s| *s < -slowest);
         let over_db = 10.0 * ((heard + TINY) / (self.hold * self.level * room.reach + TINY)).log10();
@@ -810,7 +812,16 @@ impl Noise {
     }
 
     fn clear(&mut self) {
-        let all = [&mut self.smooth, &mut self.least, &mut self.pending, &mut self.presence, &mut self.sum, &mut self.weight, &mut self.level, &mut self.clean];
+        let all = [
+            &mut self.smooth,
+            &mut self.least,
+            &mut self.pending,
+            &mut self.presence,
+            &mut self.sum,
+            &mut self.weight,
+            &mut self.level,
+            &mut self.clean,
+        ];
         for v in all {
             v.fill(0.0);
         }

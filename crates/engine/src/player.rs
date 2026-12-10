@@ -2,17 +2,17 @@ use crate::mix::{self, Mixer, Routing};
 use crate::rack::{self, Fitted, Racks, SharedPlugin, SlotState};
 use crate::record::Latency;
 use crate::{
-    AudioHost, Clip, EffectKind, Plugin, PluginControl, PluginError, PluginInfo, PluginSlot, ProcessMode, RackEffect,
-    Session, Slot, Span, Track,
+    AudioHost, Clip, EffectKind, Plugin, PluginControl, PluginError, PluginInfo, PluginSlot, ProcessMode, RackEffect, Session, Slot, Span,
+    Track,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -545,8 +545,7 @@ impl Streamer {
         let latency = usize::try_from(latency.max(racks.warm_up_frames())).unwrap_or(usize::MAX);
         let prime = PRIME_FRAMES.max(demand).saturating_add(latency).div_ceil(BLOCK);
         let capacity = (2 * prime).max(RING_BLOCKS) * BLOCK * channels;
-        let (rings, mut consumers): (Vec<_>, Vec<_>) =
-            session.tracks.iter().map(|_| rtrb::RingBuffer::new(capacity)).unzip();
+        let (rings, mut consumers): (Vec<_>, Vec<_>) = session.tracks.iter().map(|_| rtrb::RingBuffer::new(capacity)).unzip();
         let mut source = Source { session, next: from, rings, bounds };
         for _ in 0..prime {
             source.render_block(buf, channels);
@@ -742,8 +741,7 @@ impl Player {
         self.reloaded |= self.sync_plugins(&session);
         let old = self.session.as_deref();
         let rebuild = self.reloaded || !old.is_some_and(|old| rack::same_structure(old, &session));
-        let same = !rebuild
-            && old.is_some_and(|old| same_clips(old, &session) && old.rack_latencies() == session.rack_latencies());
+        let same = !rebuild && old.is_some_and(|old| same_clips(old, &session) && old.rack_latencies() == session.rack_latencies());
         let playing = self.is_playing();
         let refill = !same && playing;
         let generation = self.generation + u64::from(refill);
@@ -772,9 +770,8 @@ impl Player {
             .filter(|(_, s)| s.settings.kind == EffectKind::Plugin)
             .filter_map(|(_, s)| Some((s, s.plugin.as_deref()?)))
             .collect();
-        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.plugins)
-            .into_iter()
-            .partition(|live| wanted.iter().any(|(s, p)| live.serves(s, p, rate, width)));
+        let (kept, gone): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.plugins).into_iter().partition(|live| wanted.iter().any(|(s, p)| live.serves(s, p, rate, width)));
         let mut changed = !gone.is_empty();
         self.retire(gone);
         self.plugins = kept;
@@ -972,9 +969,10 @@ fn join(handle: Option<JoinHandle<()>>) {
 
 fn same_clips(a: &Session, b: &Session) -> bool {
     a.tracks.len() == b.tracks.len()
-        && a.tracks.iter().zip(&b.tracks).all(|(x, y)| {
-            x.clips.len() == y.clips.len() && x.clips.iter().zip(&y.clips).all(|(c, d)| same_clip(c, d))
-        })
+        && a.tracks
+            .iter()
+            .zip(&b.tracks)
+            .all(|(x, y)| x.clips.len() == y.clips.len() && x.clips.iter().zip(&y.clips).all(|(c, d)| same_clip(c, d)))
 }
 
 fn same_clip(a: &Clip, b: &Clip) -> bool {

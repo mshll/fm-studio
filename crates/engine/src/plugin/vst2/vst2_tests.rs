@@ -101,10 +101,7 @@ fn scan_lists_the_effects_of_a_shell_and_leaves_out_its_instruments_and_unusable
 
     let infos = scan(&file).expect("scans");
 
-    assert_eq!(
-        infos.iter().map(|i| (i.class_id.as_str(), i.name.as_str())).collect::<Vec<_>>(),
-        [(GAIN_ID, "FM Studio Test Gain")]
-    );
+    assert_eq!(infos.iter().map(|i| (i.class_id.as_str(), i.name.as_str())).collect::<Vec<_>>(), [(GAIN_ID, "FM Studio Test Gain")]);
 }
 
 #[test]

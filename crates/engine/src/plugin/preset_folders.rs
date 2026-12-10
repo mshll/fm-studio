@@ -40,7 +40,8 @@ fn folder_name(name: &str) -> String {
 
 pub(super) fn folders_in(roots: &[PathBuf], info: &PluginInfo) -> Vec<PathBuf> {
     let (vendor, name) = (info.vendor.trim(), info.name.trim());
-    let standard = roots.iter().filter(|_| !vendor.is_empty() && !name.is_empty()).map(|root| root.join(folder_name(vendor)).join(folder_name(name)));
+    let standard =
+        roots.iter().filter(|_| !vendor.is_empty() && !name.is_empty()).map(|root| root.join(folder_name(vendor)).join(folder_name(name)));
     standard.chain([info.path.join("Contents").join("Resources").join("Presets")]).collect()
 }
 

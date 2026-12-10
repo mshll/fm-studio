@@ -5,21 +5,21 @@ mod app;
 #[cfg(windows)]
 mod assoc;
 mod crash;
-#[cfg(target_os = "linux")]
-mod desktop;
 mod curve_graph;
 mod deesser_window;
 mod delay_window;
 mod dereverb_window;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod dialog;
 mod dialog_view;
 mod dynamics_processing_window;
 mod dynamics_window;
+mod editor;
 mod effect_presets;
 mod effect_window;
 mod eq_graph;
 mod eq_window;
-mod editor;
 mod favorites;
 mod fx;
 mod handles;
@@ -41,13 +41,13 @@ mod record;
 mod recovery;
 mod reverb_window;
 mod scenes;
+mod settings;
+mod sheet;
+mod sheet_view;
 mod spectral;
 #[cfg(test)]
 #[path = "../../engine/src/plugin/test_plugin.rs"]
 mod test_plugin;
-mod settings;
-mod sheet;
-mod sheet_view;
 mod theme;
 mod update;
 mod view;

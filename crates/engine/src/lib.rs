@@ -39,19 +39,19 @@ pub use document::Document;
 pub use duck::{Duck, auto_duck, duck_regions};
 pub use edit::{Clipboard, EditError};
 pub use effects::{
-    Amplify, BandKind, Biquad, Compressor, CompressorSection, Curve, CURVE_MAX_DB, CURVE_MIN_DB, DYNAMICS_PROCESSING_VALUES, DcRemove, DeEssMode, DeEsser, DEREVERB_AMOUNT, DEREVERB_GAIN_DB, DeReverb, DeReverbFocus, Delay, Dynamics,
-    DynamicsProcessing, DynamicsProcessingParams, Effect, FIRST_POINT, MAX_POINTS, MIN_POINTS, POINT_COUNT, Eq, EqBand, ExciterMode, ExpanderSection, FIRST_ORDER, MAX_SLOPE, SECOND_ORDER,
-    FadeIn, FadeOut, GateSection, HumRemoval, Invert, Limiter, LimiterSection, MAX_DELAY_MS, Mains, Mastering, MasteringBand, Multiband, MultibandBand,
-    MultibandLimiter, NoisePrint, NoiseReduction, NormalizeTarget, Planar, Reverb, ReverbParams, Tap, TruePeakLimiter, apply, apply_cancellable, dc_offset, loudness, normalize, peak_db, preview, reverse,
+    Amplify, BandKind, Biquad, CURVE_MAX_DB, CURVE_MIN_DB, Compressor, CompressorSection, Curve, DEREVERB_AMOUNT, DEREVERB_GAIN_DB,
+    DYNAMICS_PROCESSING_VALUES, DcRemove, DeEssMode, DeEsser, DeReverb, DeReverbFocus, Delay, Dynamics, DynamicsProcessing,
+    DynamicsProcessingParams, Effect, Eq, EqBand, ExciterMode, ExpanderSection, FIRST_ORDER, FIRST_POINT, FadeIn, FadeOut, GateSection,
+    HumRemoval, Invert, Limiter, LimiterSection, MAX_DELAY_MS, MAX_POINTS, MAX_SLOPE, MIN_POINTS, Mains, Mastering, MasteringBand,
+    Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction, NormalizeTarget, POINT_COUNT, Planar, Reverb, ReverbParams,
+    SECOND_ORDER, Tap, TruePeakLimiter, apply, apply_cancellable, dc_offset, loudness, normalize, peak_db, preview, reverse,
     reverse_cancellable, true_peak_db,
 };
-pub use export::{
-    DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings, LoudnessPreset, LoudnessTarget, Mp3Mode, export,
-};
 pub use envelope::{Envelope, MAX_ENVELOPE_DB, Point, max_envelope_gain};
+pub use export::{DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings, LoudnessPreset, LoudnessTarget, Mp3Mode, export};
 pub use factory_presets::{FactoryPreset, FactoryRack, factory_presets, factory_rack_presets};
-pub use host::AudioHost;
 pub use fade::{FadeShape, db_to_gain, fade_in_gain, fade_out_gain, gain_to_db};
+pub use host::AudioHost;
 pub use markers::{markers_path, read_markers, write_markers};
 pub use mix::{Renderer, render, render_all};
 pub use peaks::{Peak, PeakBuilder, Peaks};
@@ -68,8 +68,6 @@ pub use session::{Bus, BusSend, Clip, Fade, Height, Marker, PanLaw, Route, Sessi
 pub use session_file::{Opened, SessionError, load_session, load_session_with_notes, save_session, write_session};
 pub use sesx::{ImportNote, Imported, import_sesx};
 pub use span::Span;
-pub use spectrum::{
-    Analyzer, Columns, FFT_SIZE, MIN_HZ, SPECTRUM_ROWS, Spectrogram, byte_db, hz_of_row, level_byte, row_of_hz,
-};
+pub use spectrum::{Analyzer, Columns, FFT_SIZE, MIN_HZ, SPECTRUM_ROWS, Spectrogram, byte_db, hz_of_row, level_byte, row_of_hz};
 pub use store::{SampleWriter, Samples, cache_dir, sweep_cache};
 pub use wav::{WavFormat, save_wav, save_wav_span, wav_format};

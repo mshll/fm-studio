@@ -176,7 +176,6 @@ fn non_finite_input_leaves_the_state_finite() {
     assert!(out.iter().flatten().all(|v| v.is_finite()));
 }
 
-
 fn band_response_db(h: &[f32]) -> Vec<f32> {
     let fft = RealFftPlanner::<f64>::new().plan_fft_forward(h.len());
     let mut buffer: Vec<f64> = h.iter().map(|&v| f64::from(v)).collect();
@@ -244,4 +243,3 @@ fn pink_noise_takes_auditions_reverb_colour() {
         assert!(worst <= tolerance, "Amount {amount}: largest colour error {worst:.2} dB");
     }
 }
-

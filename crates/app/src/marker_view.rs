@@ -37,8 +37,7 @@ pub fn ruler_marks(s: &State, mode: Mode) -> El {
         lines = lines.line([a, 0.0], [a, theme::RULER_H], 1.0, LineCap::Butt, RULER_LINE);
         flags.push(if renaming == Some(m.id) { rename_field(s, a.max(0.0), v.width) } else { flag(m, a, b, next, picked) });
     }
-    root.child(canvas(lines.view_box(v.width.max(1.0), theme::RULER_H)).absolute(0.0, 0.0).w_full().h(theme::RULER_H))
-        .children(flags)
+    root.child(canvas(lines.view_box(v.width.max(1.0), theme::RULER_H)).absolute(0.0, 0.0).w_full().h(theme::RULER_H)).children(flags)
 }
 
 pub fn lane_marks(s: &State, mode: Mode) -> El {

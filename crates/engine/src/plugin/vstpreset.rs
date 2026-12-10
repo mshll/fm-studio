@@ -60,8 +60,8 @@ pub(super) fn decode(bytes: &[u8], class_id: &str) -> Result<PluginState, Plugin
     if slice(bytes, list, 4)? != LIST {
         return Err(damaged());
     }
-    let count = usize::try_from(i32::from_le_bytes(slice(bytes, list + 4, 4)?.try_into().map_err(|_| damaged())?))
-        .map_err(|_| damaged())?;
+    let count =
+        usize::try_from(i32::from_le_bytes(slice(bytes, list + 4, 4)?.try_into().map_err(|_| damaged())?)).map_err(|_| damaged())?;
     let entries = slice(bytes, list + 8, count.checked_mul(ENTRY).ok_or_else(damaged)?)?;
     let mut state = PluginState::default();
     let mut component = false;

@@ -469,8 +469,15 @@ fn a_leftover_load_marker_blocks_that_plugin_and_tells_the_user_once() {
     for file in ["Crashy.vst3", "Crashy.dll"] {
         let data = temp(&format!("marker-{file}"));
         let bundle = data.join(file);
-        std::fs::write(data.join(MARKER), format!("{}
-", bundle.display())).expect("marker");
+        std::fs::write(
+            data.join(MARKER),
+            format!(
+                "{}
+",
+                bundle.display()
+            ),
+        )
+        .expect("marker");
 
         let mut p = Plugins::new(in_process());
         p.load(&data);
@@ -547,7 +554,8 @@ fn pressing_a_blocked_slot_unblocks_and_loads_it_in_place() {
 fn pressing_a_slot_whose_plugin_failed_tries_again_and_says_so_each_time() {
     let root = temp("retry-missing");
     let bundle = test_plugin::install(&temp("retry-source"));
-    let info = PluginInfo { path: root.join(bundle.file_name().expect("a bundle name")), ..scan_bundle(&bundle).expect("scanned").remove(0) };
+    let info =
+        PluginInfo { path: root.join(bundle.file_name().expect("a bundle name")), ..scan_bundle(&bundle).expect("scanned").remove(0) };
     let mut s = shell(in_process(), &temp("retry-missing-data"));
     let mut session = Session::clone(s.multi.session().expect("a session"));
     let slot = session.insert_plugin(RackTarget::Master, 0, PluginSlot { info: info.clone(), state: PluginState::default(), latency: 0 });

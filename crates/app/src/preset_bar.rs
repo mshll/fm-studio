@@ -91,7 +91,15 @@ fn icon(key: String, glyph: Glyph, label: &str, enabled: bool, on: impl Fn(&mut 
 }
 
 fn button(key: String, label: &str, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let b = el().key(key).role("button").label(label).h(theme::CONTROL_H).px(theme::BUTTON_PX).items_center().radius(theme::RADIUS).fill(theme::CONTROL);
+    let b = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(theme::CONTROL_H)
+        .px(theme::BUTTON_PX)
+        .items_center()
+        .radius(theme::RADIUS)
+        .fill(theme::CONTROL);
     if !enabled {
         return b.disabled(true).child(text(label.to_string()).font(theme::LABEL).color(theme::INK_DISABLED));
     }
@@ -119,10 +127,19 @@ fn name_field(edit: &TextEdit, prefix: &str, a: Actions) -> El {
             }
             escape
         });
-    el().grow(1.0).min_w(0.0).h(theme::CONTROL_H).px(theme::SPACE_M).items_center().radius(theme::RADIUS).fill(theme::LANE).clip_rounded(theme::RADIUS).child(field)
+    el().grow(1.0)
+        .min_w(0.0)
+        .h(theme::CONTROL_H)
+        .px(theme::SPACE_M)
+        .items_center()
+        .radius(theme::RADIUS)
+        .fill(theme::LANE)
+        .clip_rounded(theme::RADIUS)
+        .child(field)
 }
 
 pub fn confirm(question: String, action: &str) -> bool {
-    let answer = MessageDialog::warning(question).button(MessageButton::destructive(action)).button(MessageButton::cancel("Cancel")).try_show();
+    let answer =
+        MessageDialog::warning(question).button(MessageButton::destructive(action)).button(MessageButton::cancel("Cancel")).try_show();
     answer == MessageResult::Clicked(0)
 }

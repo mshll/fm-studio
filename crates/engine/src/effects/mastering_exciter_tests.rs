@@ -10,8 +10,8 @@ const PINK_SECONDS: f32 = 8.0;
 const SEGMENT: usize = 8_192;
 const PINK_TOP_HZ: f32 = 17_000.0;
 const LIFT_HZ: [f32; 21] = [
-    200.0, 300.0, 500.0, 700.0, 1_000.0, 1_200.0, 1_500.0, 1_800.0, 2_000.0, 2_500.0, 3_000.0, 3_500.0, 4_000.0, 5_000.0, 6_000.0,
-    7_000.0, 8_000.0, 10_000.0, 12_000.0, 16_000.0, 20_000.0,
+    200.0, 300.0, 500.0, 700.0, 1_000.0, 1_200.0, 1_500.0, 1_800.0, 2_000.0, 2_500.0, 3_000.0, 3_500.0, 4_000.0, 5_000.0, 6_000.0, 7_000.0,
+    8_000.0, 10_000.0, 12_000.0, 16_000.0, 20_000.0,
 ];
 const LIFTS: [(ExciterMode, f32, f32, [f32; 21]); 4] = [
     (
@@ -45,10 +45,7 @@ const LIFTS: [(ExciterMode, f32, f32, [f32; 21]); 4] = [
         ExciterMode::Tube,
         50.0,
         -23.0,
-        [
-            0.00, -0.02, -0.03, -0.08, -0.09, -0.06, 0.05, 0.19, 0.29, 0.63, 1.30, 2.19, 3.26, 5.18, 6.54, 7.34, 7.81, 8.27, 8.33, 8.31,
-            8.30,
-        ],
+        [0.00, -0.02, -0.03, -0.08, -0.09, -0.06, 0.05, 0.19, 0.29, 0.63, 1.30, 2.19, 3.26, 5.18, 6.54, 7.34, 7.81, 8.27, 8.33, 8.31, 8.30],
     ),
 ];
 const RMS_RISES: [(ExciterMode, f32, f32); 7] = [
@@ -177,9 +174,10 @@ fn harmonics(wave: &[f32], hz: f64, count: usize) -> (f64, Vec<f64>) {
     let end = wave.len() - RATE as usize / 20;
     let tail = &wave[end - RATE as usize / 10..end];
     let amplitude = |k: f64| {
-        let sum = tail.iter().enumerate().fold(Complex::new(0.0, 0.0), |s, (i, &v)| {
-            s + Complex::from_polar(f64::from(v), -TAU * k * hz * i as f64 / f64::from(RATE))
-        });
+        let sum = tail
+            .iter()
+            .enumerate()
+            .fold(Complex::new(0.0, 0.0), |s, (i, &v)| s + Complex::from_polar(f64::from(v), -TAU * k * hz * i as f64 / f64::from(RATE)));
         2.0 * sum.norm() / tail.len() as f64
     };
     let dc = tail.iter().map(|&v| f64::from(v)).sum::<f64>() / tail.len() as f64;
@@ -302,4 +300,3 @@ fn non_finite_input_leaves_the_state_finite() {
         assert!(out.iter().flatten().all(|v| v.is_finite()), "{mode:?}");
     }
 }
-

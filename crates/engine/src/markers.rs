@@ -12,10 +12,7 @@ impl Session {
         let free = |id: &u64| self.markers.iter().all(|m| m.id != *id);
         let id = self.markers.iter().map(|m| m.id).max().map_or(Some(1), |m| m.checked_add(1)).filter(|&id| id <= MAX_ID);
         let id = id.or_else(|| (1..).find(free)).unwrap_or_default();
-        let name = (1..)
-            .map(|n| format!("Marker {n:02}"))
-            .find(|name| self.markers.iter().all(|m| m.name != *name))
-            .unwrap_or_default();
+        let name = (1..).map(|n| format!("Marker {n:02}")).find(|name| self.markers.iter().all(|m| m.name != *name)).unwrap_or_default();
         self.markers.push(Marker { id, name, at, len });
         self.sort_markers();
         id

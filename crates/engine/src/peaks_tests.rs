@@ -6,10 +6,7 @@ fn peaks_of(samples: Vec<f32>) -> Peaks {
 
 fn brute(samples: &[f32], a: usize, b: usize) -> Peak {
     let s = &samples[a..b];
-    Peak {
-        min: s.iter().copied().fold(f32::INFINITY, f32::min),
-        max: s.iter().copied().fold(f32::NEG_INFINITY, f32::max),
-    }
+    Peak { min: s.iter().copied().fold(f32::INFINITY, f32::min), max: s.iter().copied().fold(f32::NEG_INFINITY, f32::max) }
 }
 
 #[test]

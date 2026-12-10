@@ -75,9 +75,8 @@ pub(super) fn binary(bundle: &Path) -> Option<PathBuf> {
     if named.is_file() {
         return Some(named);
     }
-    let native = |path: &PathBuf| {
-        path.is_file() && native_extension().is_none_or(|e| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e)))
-    };
+    let native =
+        |path: &PathBuf| path.is_file() && native_extension().is_none_or(|e| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e)));
     let mut found = fs::read_dir(&folder).ok()?.filter_map(|entry| entry.ok().map(|e| e.path())).filter(native);
     let only = found.next()?;
     found.next().is_none().then_some(only)
@@ -88,8 +87,7 @@ pub(super) fn precheck(bundle: &Path) -> Precheck {
         return Precheck::Scan;
     }
     let contents = bundle.join("Contents");
-    let only_32_bit =
-        cfg!(target_os = "windows") && contents.join("x86-win").is_dir() && !contents.join(native_folder()).is_dir();
+    let only_32_bit = cfg!(target_os = "windows") && contents.join("x86-win").is_dir() && !contents.join(native_folder()).is_dir();
     let reason = if only_32_bit { "the plugin has only a 32-bit version" } else { NO_VERSION };
     Precheck::Unusable(PluginError::Unsupported(reason.into()))
 }
@@ -113,10 +111,8 @@ impl Module {
     }
 
     pub(super) fn factory(&self) -> Result<ComPtr<IPluginFactory>, PluginError> {
-        let get = unsafe {
-            self.loaded.library.get::<unsafe extern "system" fn() -> *mut IPluginFactory>(b"GetPluginFactory")
-        }
-        .map_err(|_| PluginError::Load("not a VST3 plugin".into()))?;
+        let get = unsafe { self.loaded.library.get::<unsafe extern "system" fn() -> *mut IPluginFactory>(b"GetPluginFactory") }
+            .map_err(|_| PluginError::Load("not a VST3 plugin".into()))?;
         unsafe { ComPtr::from_raw(get()) }.ok_or_else(|| PluginError::Load("the plugin has no effects".into()))
     }
 }
@@ -157,9 +153,8 @@ impl Loaded {
         use libloading::os::windows::{self, LOAD_WITH_ALTERED_SEARCH_PATH};
         let binary = std::path::absolute(binary).map_err(load_error)?;
         // SAFETY: loading runs the plugin's start-up code; the altered search path lets it find DLLs beside it.
-        let library = Library::from(
-            unsafe { windows::Library::load_with_flags(&binary, LOAD_WITH_ALTERED_SEARCH_PATH) }.map_err(load_error)?,
-        );
+        let library =
+            Library::from(unsafe { windows::Library::load_with_flags(&binary, LOAD_WITH_ALTERED_SEARCH_PATH) }.map_err(load_error)?);
         let started = match unsafe { library.get::<unsafe extern "system" fn() -> bool>(b"InitDll") } {
             Ok(init) => unsafe { init() },
             Err(_) => true,
@@ -190,9 +185,7 @@ impl Loaded {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     fn enter(_bundle: &Path, binary: &Path) -> Result<Loaded, PluginError> {
         use libloading::os::unix;
-        let raw = unsafe { unix::Library::open(Some(binary), unix::RTLD_LAZY | unix::RTLD_LOCAL) }
-            .map_err(load_error)?
-            .into_raw();
+        let raw = unsafe { unix::Library::open(Some(binary), unix::RTLD_LAZY | unix::RTLD_LOCAL) }.map_err(load_error)?.into_raw();
         let library = Library::from(unsafe { unix::Library::from_raw(raw) });
         let entry = unsafe { library.get::<unsafe extern "system" fn(*mut std::ffi::c_void) -> bool>(b"ModuleEntry") };
         let started = match entry {

@@ -193,7 +193,11 @@ fn report(dry: &[f32], syllables: &[Syllable]) {
     let tail = tails(syllables, dry.len());
     for (name, effect) in settings() {
         let (out, _) = processed(effect, std::slice::from_ref(&step));
-        println!("stepped dry input, {name}: quiet halves {:.2} dB, whole {:.2} dB", change_db(&out[0], &step, &quiet), change_db(&out[0], &step, &[(0, step.len())]));
+        println!(
+            "stepped dry input, {name}: quiet halves {:.2} dB, whole {:.2} dB",
+            change_db(&out[0], &step, &quiet),
+            change_db(&out[0], &step, &[(0, step.len())])
+        );
     }
     let noise = pink(dry.len(), NOISE_DBFS);
     println!("report only, per RT60 and setting:");
@@ -236,7 +240,10 @@ fn decayed(syllables: &[Syllable], len: usize, rt60: f32) -> Vec<(usize, usize)>
 fn noise_floor(dry: &[f32], syllables: &[Syllable], out_dir: Option<&str>) {
     let tail = tails(syllables, dry.len());
     println!("steady room tone added, shadow-filtered over the tail windows (and after a 60 dB decay):");
-    println!("{:>6} {:>6} {:>14} {:>13} {:>13} {:>14} {:>9}", "RT60 s", "dBFS", "setting", "room tail dB", "room late dB", "reverb cut dB", "late ms");
+    println!(
+        "{:>6} {:>6} {:>14} {:>13} {:>13} {:>14} {:>9}",
+        "RT60 s", "dBFS", "setting", "room tail dB", "room late dB", "reverb cut dB", "late ms"
+    );
     for (r, rt60) in RT60S.into_iter().enumerate() {
         let wet = convolve(dry, &rir(rt60, 0x0dd_ba11 + r as u64));
         let late = decayed(syllables, dry.len(), rt60);
@@ -267,7 +274,8 @@ fn rir(rt60: f32, seed: u64) -> Vec<f32> {
     let first = (0.0025 * rate).round() as usize;
     let len = (4.0 / 3.0 * rt60 * rate).ceil() as usize;
     let mut rng = Rng(seed);
-    let mut h: Vec<f64> = (0..len).map(|n| if n < first { 0.0 } else { rng.gauss() * (-6.9078 * n as f64 / (rt60 * rate)).exp() }).collect();
+    let mut h: Vec<f64> =
+        (0..len).map(|n| if n < first { 0.0 } else { rng.gauss() * (-6.9078 * n as f64 / (rt60 * rate)).exp() }).collect();
     let energy: f64 = h.iter().map(|v| v * v).sum();
     let scale = (rt60 / 0.6 / energy).sqrt();
     h.iter_mut().for_each(|v| *v *= scale);
@@ -293,11 +301,7 @@ fn convolve(x: &[f32], h: &[f32]) -> Vec<f32> {
 
 fn tails(syllables: &[Syllable], len: usize) -> Vec<(usize, usize)> {
     let guard = (TAIL_GUARD * f64::from(RATE)) as usize;
-    syllables
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.end + guard, syllables.get(i + 1).map_or(len, |n| n.start)))
-        .collect()
+    syllables.iter().enumerate().map(|(i, s)| (s.end + guard, syllables.get(i + 1).map_or(len, |n| n.start))).collect()
 }
 
 fn energy(v: &[f32], windows: &[(usize, usize)]) -> f64 {
@@ -472,9 +476,14 @@ fn main() {
     let latency = probe.latency();
     println!("latency: {latency} samples, {:.2} ms at {RATE} Hz", latency as f64 * 1e3 / f64::from(RATE));
     let us = per_block_us(&[before.clone(), before.clone()]);
-    println!("CPU: {us:.2} us per {BLOCK}-frame stereo block at {RATE} Hz ({:.2}% of block time)", 100.0 * us / (BLOCK as f64 / f64::from(RATE) * 1e6));
+    println!(
+        "CPU: {us:.2} us per {BLOCK}-frame stereo block at {RATE} Hz ({:.2}% of block time)",
+        100.0 * us / (BLOCK as f64 / f64::from(RATE) * 1e6)
+    );
     if let Some(dir) = out_dir {
         write(&Path::new(&dir).join("before.wav"), &before);
-        println!("wrote before.wav (RT60 1.0 s), after.wav (dad's settings), after_100.wav (Amount 100, Low), noisy_before.wav and noisy_after.wav (-50 dBFS room tone, dad's settings) to {dir}");
+        println!(
+            "wrote before.wav (RT60 1.0 s), after.wav (dad's settings), after_100.wav (Amount 100, Low), noisy_before.wav and noisy_after.wav (-50 dBFS room tone, dad's settings) to {dir}"
+        );
     }
 }

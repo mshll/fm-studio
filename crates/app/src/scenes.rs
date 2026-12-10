@@ -5,15 +5,15 @@ use crate::multi::envelope_edit::Line;
 use crate::multi::{PointRef, Stats};
 use crate::plugin_window;
 use crate::plugins::{self, Entry, Status};
-use crate::sheet;
 use crate::recovery;
 use crate::settings::Favorite;
+use crate::sheet;
 use fm_studio_engine::{
-    BatchProgress, Chain, Clip, Duck, Envelope, Fade, FadeShape, Height, PeakBuilder, Peaks, PluginError, PluginInfo, PluginSlot, RackTarget, SampleWriter,
-    Session, Span, Track, auto_duck,
+    BatchProgress, Chain, Clip, Duck, Envelope, Fade, FadeShape, Height, PeakBuilder, Peaks, PluginError, PluginInfo, PluginSlot,
+    RackTarget, SampleWriter, Session, Span, Track, auto_duck,
 };
-use std::path::PathBuf;
 use std::f32::consts::TAU;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 type Scene = (&'static str, fn(&mut State));
@@ -321,7 +321,20 @@ fn dereverb_rack(s: &mut State) {
 }
 
 fn mastering_rack(s: &mut State) {
-    let preset = [(0, 30.0), (2, 12.0), (3, 617.0), (4, 2.8), (5, 0.9), (6, 8747.0), (7, -1.1), (8, 12.0), (9, 25.0), (10, 25.0), (11, 60.0), (12, 45.0)];
+    let preset = [
+        (0, 30.0),
+        (2, 12.0),
+        (3, 617.0),
+        (4, 2.8),
+        (5, 0.9),
+        (6, 8747.0),
+        (7, -1.1),
+        (8, 12.0),
+        (9, 25.0),
+        (10, 25.0),
+        (11, 60.0),
+        (12, 45.0),
+    ];
     let mut values = tuned(Kind::Mastering, &preset);
     values.choice = 1;
     values.bands_on[..3].copy_from_slice(&[false, true, true]);
@@ -604,7 +617,6 @@ fn favorites_sheet(s: &mut State) {
     s.load_generated("Interview.wav", take);
     let voice = Chain { steps: vec![tuned(Kind::Eq, &[]), tuned(Kind::Compressor, &[(0, -24.0)]), tuned(Kind::Limiter, &[])] };
     let level = Chain { steps: vec![tuned(Kind::Normalize, &[])] };
-    s.settings.favorites =
-        vec![Favorite { name: "Radio voice".into(), chain: voice }, Favorite { name: "Level out".into(), chain: level }];
+    s.settings.favorites = vec![Favorite { name: "Radio voice".into(), chain: voice }, Favorite { name: "Level out".into(), chain: level }];
     favorites::open_edit(s);
 }

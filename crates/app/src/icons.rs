@@ -29,7 +29,10 @@ pub fn glyph(kind: Glyph, color: Color) -> Shape {
         Glyph::Stop => s.rounded_rect([3.5, 3.5, 9.0, 9.0], 1.5, color),
         Glyph::Record => s.rounded_rect([3.0, 3.0, 10.0, 10.0], 5.0, color),
         Glyph::ToStart => s.rounded_rect([3.0, 3.0, 2.0, 10.0], 0.5, color).fill(vec![[13.0, 3.0], [6.0, 8.0], [13.0, 13.0]], color),
-        Glyph::Loop => stroke(s, "M3.5 7 V6 A2.5 2.5 0 0 1 6 3.5 H12 M10 1.5 L12 3.5 L10 5.5 M12.5 9 V10 A2.5 2.5 0 0 1 10 12.5 H4 M6 10.5 L4 12.5 L6 14.5"),
+        Glyph::Loop => stroke(
+            s,
+            "M3.5 7 V6 A2.5 2.5 0 0 1 6 3.5 H12 M10 1.5 L12 3.5 L10 5.5 M12.5 9 V10 A2.5 2.5 0 0 1 10 12.5 H4 M6 10.5 L4 12.5 L6 14.5",
+        ),
         Glyph::ZoomIn => stroke(s, "M3.5 8 H12.5 M8 3.5 V12.5"),
         Glyph::ZoomOut => stroke(s, "M3.5 8 H12.5"),
         Glyph::Fit => stroke(s, "M2.5 3.5 V12.5 M13.5 3.5 V12.5 M5.5 8 H10.5 M7 6.5 L5.5 8 L7 9.5 M9 6.5 L10.5 8 L9 9.5"),

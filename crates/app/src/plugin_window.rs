@@ -9,8 +9,8 @@ use crate::theme;
 use fm_studio_engine::{EditorParent, PluginControl, PluginInfo, RackTarget};
 use rune::raw_window_handle::RawWindowHandle;
 use rune::{
-    AppHandle, Chrome, ColorScheme, Cx, El, KeyEvent, PopupItem, PopupMenu, SharedWindowSpec, TextEdit, Tx, WindowHandle, WindowOptions, WindowPlacement,
-    canvas, col, el, row, text,
+    AppHandle, Chrome, ColorScheme, Cx, El, KeyEvent, PopupItem, PopupMenu, SharedWindowSpec, TextEdit, Tx, WindowHandle, WindowOptions,
+    WindowPlacement, canvas, col, el, row, text,
 };
 use std::cell::OnceCell;
 use std::fmt::Display;
@@ -305,9 +305,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let Some(plugin) = x.plugin.as_ref() else { return page };
     let index = session.rack(target).and_then(|r| r.slots.iter().position(|x| x.id == slot)).unwrap_or_default();
     let place = format!("{} · Slot {}", multi::target_name(session, target), index + 1);
-    page.child(header(s, slot))
-        .child(el().w_full().grow(1.0))
-        .child(footer(&plugin.info.name, !x.bypass, slot, place))
+    page.child(header(s, slot)).child(el().w_full().grow(1.0)).child(footer(&plugin.info.name, !x.bypass, slot, place))
 }
 
 fn header(s: &State, slot: u64) -> El {
@@ -333,7 +331,14 @@ fn header(s: &State, slot: u64) -> El {
         save,
         cancel: stop_naming,
     };
-    let bar = row().key("plugin-header").w_full().h(HEADER_H - 1.0).px(theme::SPACE_M).items_center().fill(theme::PANEL).child(preset_bar::view(bar, actions));
+    let bar = row()
+        .key("plugin-header")
+        .w_full()
+        .h(HEADER_H - 1.0)
+        .px(theme::SPACE_M)
+        .items_center()
+        .fill(theme::PANEL)
+        .child(preset_bar::view(bar, actions));
     col().w_full().child(bar).child(el().w_full().h(1.0).fill(theme::OUTLINE))
 }
 
@@ -510,7 +515,10 @@ pub fn save_as(s: &mut State, slot: u64, confirm: impl FnOnce(String, &str) -> b
         return;
     }
     let Some(control) = control(s, slot) else { return };
-    let saved = control.save_preset().map_err(|e| e.to_string()).and_then(|bytes| presets::save(&folder, &name, extension, &bytes).map_err(|e| e.to_string()));
+    let saved = control
+        .save_preset()
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| presets::save(&folder, &name, extension, &bytes).map_err(|e| e.to_string()));
     match saved {
         Ok(path) => {
             shown(s, slot, Some((stem(&path), Some(path))));

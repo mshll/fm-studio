@@ -110,7 +110,8 @@ pub fn naming(s: &mut State) -> &mut TextEdit {
 }
 
 pub fn save_as(s: &mut State, confirm: impl FnOnce(String, &str) -> bool) {
-    let Some((target, name)) = s.multi.rack_naming.as_ref().map(|(t, e)| (*t, e.text.trim().to_string())).filter(|(_, n)| !n.is_empty()) else {
+    let Some((target, name)) = s.multi.rack_naming.as_ref().map(|(t, e)| (*t, e.text.trim().to_string())).filter(|(_, n)| !n.is_empty())
+    else {
         return;
     };
     let Some(folder) = s.data_dir.as_deref().map(folder) else { return };

@@ -12,8 +12,7 @@ fn dir(name: &str) -> PathBuf {
 }
 
 fn write_wav(path: &Path, hz: f64) {
-    let spec =
-        hound::WavSpec { channels: 2, sample_rate: 44_100, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let spec = hound::WavSpec { channels: 2, sample_rate: 44_100, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
     let mut w = hound::WavWriter::create(path, spec).unwrap();
     for i in 0..30_000 {
         let v = ((TAU * hz * f64::from(i) / 44_100.0).sin() * 12_000.0) as i16;
@@ -41,8 +40,7 @@ fn settings(inputs: Vec<PathBuf>, out_dir: &Path, format: ExportFormat) -> Batch
 }
 
 fn names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> =
-        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     names.sort();
     names
 }

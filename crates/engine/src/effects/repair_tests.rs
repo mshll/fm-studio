@@ -73,7 +73,8 @@ fn dc_offset_measures_and_removes_only_the_selection() {
 
 #[test]
 fn hum_removal_notches_the_mains_and_its_harmonics() {
-    let signal: Vec<f32> = sine(50.0, 0.5, RATE as usize * 4).zip(sine(150.0, 0.5, RATE as usize * 4)).map(|(a, b)| (a + b) as f32).collect();
+    let signal: Vec<f32> =
+        sine(50.0, 0.5, RATE as usize * 4).zip(sine(150.0, 0.5, RATE as usize * 4)).map(|(a, b)| (a + b) as f32).collect();
     let tail = &signal[RATE as usize * 2..];
 
     let out = hum(Mains::Hz50, signal.clone());

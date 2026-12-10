@@ -77,11 +77,7 @@ fn recover(data: &Path, crashed: &Path) -> Vec<(String, String)> {
     for path in ["waveform.fmsession", "multitrack.fmsession"].map(|n| own[0].join(n)).iter().filter(|p| p.exists()) {
         load_session(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     }
-    line.split_whitespace()
-        .skip(1)
-        .filter_map(|pair| pair.split_once('='))
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect()
+    line.split_whitespace().skip(1).filter_map(|pair| pair.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
 fn value(fields: &[(String, String)], key: &str) -> String {
@@ -128,7 +124,8 @@ fn a_take_that_landed_right_before_a_crash_comes_back() {
 
     let session = load_session(&folder.join("waveform.fmsession")).expect("autosaved waveform");
     assert_eq!(session.frames(), 3 * 48_000);
-    let names: Vec<String> = std::fs::read_dir(&folder).expect("folder").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let names: Vec<String> =
+        std::fs::read_dir(&folder).expect("folder").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(names.iter().any(|n| n.starts_with("take-") && n.ends_with(".json")), "a landed take record in {names:?}");
 
     let fields = recover(&data, &folder);

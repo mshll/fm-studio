@@ -68,7 +68,9 @@ fn processed(effect: DeEsser, rate: u32, wave: &[f32]) -> Vec<f32> {
 
 fn gain_db_over(rate: u32, input: &[f32], output: &[f32], frames: std::ops::Range<usize>, freq: f64) -> f32 {
     let project = |wave: &[f32]| {
-        frames.clone().fold(Complex::new(0.0, 0.0), |sum, i| sum + Complex::from_polar(f64::from(wave[i]), -TAU * freq * i as f64 / f64::from(rate)))
+        frames
+            .clone()
+            .fold(Complex::new(0.0, 0.0), |sum, i| sum + Complex::from_polar(f64::from(wave[i]), -TAU * freq * i as f64 / f64::from(rate)))
     };
     gain_to_db((project(output).norm() / project(input).norm()) as f32)
 }
@@ -178,9 +180,24 @@ fn dads_settings_render_audition_s_column_at_96_khz() {
 #[test]
 fn the_default_band_levels_seven_khz_off_near_minus_4_5_db_as_audition_renders() {
     let columns: [(u32, f32, [f32; 10], [f32; 10]); 3] = [
-        (44_100, 0.2, [0.07, 0.07, 0.07, -0.72, -2.29, -3.29, -3.87, -4.19, -4.35, -4.44], [0.04, 0.04, 0.04, 0.03, 0.0, -0.01, -0.03, -0.03, -0.04, -0.04]),
-        (48_000, 0.2, [0.0, 0.0, 0.0, -0.71, -2.35, -3.37, -3.94, -4.24, -4.40, -4.48], [0.05, 0.05, 0.05, 0.03, 0.01, -0.01, -0.03, -0.03, -0.04, -0.04]),
-        (96_000, 0.4, [-0.31, -0.31, -0.31, -1.22, -2.78, -3.72, -4.22, -4.45, -4.56, -4.61], [0.05, 0.05, 0.05, 0.03, 0.0, -0.01, -0.03, -0.04, -0.04, -0.04]),
+        (
+            44_100,
+            0.2,
+            [0.07, 0.07, 0.07, -0.72, -2.29, -3.29, -3.87, -4.19, -4.35, -4.44],
+            [0.04, 0.04, 0.04, 0.03, 0.0, -0.01, -0.03, -0.03, -0.04, -0.04],
+        ),
+        (
+            48_000,
+            0.2,
+            [0.0, 0.0, 0.0, -0.71, -2.35, -3.37, -3.94, -4.24, -4.40, -4.48],
+            [0.05, 0.05, 0.05, 0.03, 0.01, -0.01, -0.03, -0.03, -0.04, -0.04],
+        ),
+        (
+            96_000,
+            0.4,
+            [-0.31, -0.31, -0.31, -1.22, -2.78, -3.72, -4.22, -4.45, -4.56, -4.61],
+            [0.05, 0.05, 0.05, 0.03, 0.0, -0.01, -0.03, -0.04, -0.04, -0.04],
+        ),
     ];
     for (rate, tolerance, band, rest) in columns {
         let want = std::array::from_fn(|k| (band[k], rest[k]));
@@ -400,7 +417,10 @@ fn the_detector_rises_and_falls_as_audition_s_default_attack_and_release() {
             for &(ms, want) in points {
                 let got = gain_to_db(gain_near(&trace, start + ms / 1000.0));
                 println!("{rate} Hz, {ms} ms after the step at {start} s: {got:.2} dB (Audition {want:.2})");
-                assert!((got - want).abs() <= tolerance, "{rate} Hz, {ms} ms after {start} s: {got:.2} dB, Audition {want:.2} (it acts 2 to 5 ms early)");
+                assert!(
+                    (got - want).abs() <= tolerance,
+                    "{rate} Hz, {ms} ms after {start} s: {got:.2} dB, Audition {want:.2} (it acts 2 to 5 ms early)"
+                );
             }
         }
         let (attack, release) = (e_fold_ms(&trace, 1.02, gain_near(&trace, 1.95)), e_fold_ms(&trace, 2.02, 1.0));
@@ -475,7 +495,15 @@ fn a_non_finite_or_huge_sample_leaves_the_output_finite_and_the_gain_unlatched()
 
 #[test]
 fn a_band_above_nyquist_passes_the_audio_through() {
-    for (rate, center, bandwidth) in [(8_000, 5_000.0, 100.0), (22_050, 11_500.0, 500.0), (22_050, 12_000.0, 100.0), (22_050, 12_000.0, 3_000.0), (22_050, 11_000.0, 1_000.0), (8_000, 5_000.0, 2_000.0), (8_000, 4_000.0, 500.0)] {
+    for (rate, center, bandwidth) in [
+        (8_000, 5_000.0, 100.0),
+        (22_050, 11_500.0, 500.0),
+        (22_050, 12_000.0, 100.0),
+        (22_050, 12_000.0, 3_000.0),
+        (22_050, 11_000.0, 1_000.0),
+        (8_000, 5_000.0, 2_000.0),
+        (8_000, 4_000.0, 500.0),
+    ] {
         let input = tone(rate, 440.0, -20.0, (ROW_SECONDS * rate as f32) as usize);
         for mode in [DeEssMode::Broadband, DeEssMode::Multiband] {
             let output = processed(deesser(mode, -30.0, center, bandwidth), rate, &input);

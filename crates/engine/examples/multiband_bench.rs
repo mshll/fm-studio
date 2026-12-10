@@ -24,7 +24,15 @@ fn pink(seed: u64, frames: usize) -> Vec<f32> {
 }
 
 fn fhd() -> Multiband {
-    let band = |threshold_db, ratio, attack_ms| MultibandBand { on: true, solo: false, threshold_db, ratio, attack_ms, release_ms: 100.0, gain_db: 0.0 };
+    let band = |threshold_db, ratio, attack_ms| MultibandBand {
+        on: true,
+        solo: false,
+        threshold_db,
+        ratio,
+        attack_ms,
+        release_ms: 100.0,
+        gain_db: 0.0,
+    };
     Multiband::new(
         [120.0, 2_000.0, 10_000.0],
         [band(-22.0, 2.3, 2.0), band(-22.0, 2.6, 3.0), band(-22.0, 2.6, 2.5), band(-30.0, 3.0, 3.0)],
@@ -64,6 +72,9 @@ fn main() {
         let input: Vec<Vec<f32>> = (0..2).map(|c| pink(c + 1, frames)).collect();
         let budget = BLOCK as f64 / f64::from(rate) * 1e6;
         let us = per_block_us(&fhd(), rate, &input);
-        println!("{rate} Hz FHD on pink noise at {RMS_DB} dBFS RMS {us:8.2} us per {BLOCK}-frame stereo block ({:.2}% of block time)", 100.0 * us / budget);
+        println!(
+            "{rate} Hz FHD on pink noise at {RMS_DB} dBFS RMS {us:8.2} us per {BLOCK}-frame stereo block ({:.2}% of block time)",
+            100.0 * us / budget
+        );
     }
 }

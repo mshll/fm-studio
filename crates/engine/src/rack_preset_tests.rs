@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    AudioData, Clip, EffectKind, EffectSettings, NoisePrint, Peaks, PluginInfo, PluginSlot, PluginState, RackTarget, Renderer, Session, Slot, Span,
-    Track,
+    AudioData, Clip, EffectKind, EffectSettings, NoisePrint, Peaks, PluginInfo, PluginSlot, PluginState, RackTarget, Renderer, Session,
+    Slot, Span, Track,
 };
 use std::path::PathBuf;
 use std::sync::Arc;

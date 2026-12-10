@@ -43,9 +43,8 @@ pub fn load(path: &Path) -> Result<Peaks, LoadError> {
         .map_err(LoadError::Format)?;
     let track = format.default_track(TrackType::Audio).ok_or(LoadError::NoAudioTrack)?;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or(LoadError::NoAudioTrack)?;
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(LoadError::Format)?;
+    let mut decoder =
+        symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(LoadError::Format)?;
     let track_id = track.id;
 
     let mut planes: Vec<Vec<f32>> = Vec::new();

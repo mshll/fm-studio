@@ -136,7 +136,12 @@ fn unregister_keeps_another_apps_extension_data() {
     let wav: Vec<String> = root.tree().into_iter().filter(|k| k.starts_with(r"\.wav")).collect();
     assert_eq!(
         wav,
-        vec![r"\.wav".to_string(), r"\.wav[]=Other.wav".to_string(), r"\.wav\OpenWithProgids".to_string(), r"\.wav\OpenWithProgids[Other.Audio]=".to_string()]
+        vec![
+            r"\.wav".to_string(),
+            r"\.wav[]=Other.wav".to_string(),
+            r"\.wav\OpenWithProgids".to_string(),
+            r"\.wav\OpenWithProgids[Other.Audio]=".to_string()
+        ]
     );
 }
 

@@ -118,9 +118,11 @@ fn gain_at(stairs: &[(i32, f32)], level: i32) -> f32 {
 }
 
 fn assert_held(name: &str, stairs: &[(i32, f32)], from: i32, held: f32) {
-    let worst = stairs.iter().filter(|s| (from..=-2).contains(&s.0)).map(|&(l, g)| l as f32 + g).fold(held, |w, h| {
-        if (h - held).abs() > (w - held).abs() { h } else { w }
-    });
+    let worst = stairs
+        .iter()
+        .filter(|s| (from..=-2).contains(&s.0))
+        .map(|&(l, g)| l as f32 + g)
+        .fold(held, |w, h| if (h - held).abs() > (w - held).abs() { h } else { w });
     println!("{name}: held at {worst:.2} at worst (Audition {held:.2}, error {:.2})", worst - held);
     assert!((worst - held).abs() <= 0.3, "{name}: held at {worst:.2}, want {held:.2}");
 }
@@ -343,7 +345,10 @@ fn held_at(rate: u32, freq: f64) -> f32 {
 
 #[test]
 fn the_rms_detector_reads_a_sine_higher_as_the_rate_rises_as_audition_does() {
-    let audition = [(1_000.0, [(44_100, -14.23), (48_000, -14.30), (96_000, -14.97)]), (5_000.0, [(44_100, -13.47), (48_000, -13.49), (96_000, -13.71)])];
+    let audition = [
+        (1_000.0, [(44_100, -14.23), (48_000, -14.30), (96_000, -14.97)]),
+        (5_000.0, [(44_100, -13.47), (48_000, -13.49), (96_000, -13.71)]),
+    ];
     for (freq, rates) in audition {
         let at_48 = held_at(48_000, freq);
         for (rate, want) in rates {
@@ -381,7 +386,9 @@ fn a_low_cut_processes_only_the_band_above_it() {
         let input = mix(high_db, low_db);
         let output = mono(split, &input);
         let (high, low) = (tone_gain(&input, &output, 5_000.0), tone_gain(&input, &output, 100.0));
-        println!("5 kHz at {high_db}, 100 Hz at {low_db}: 5 kHz {high:.2} (Audition {want_high:.2}), 100 Hz {low:.2} (Audition {want_low:.2})");
+        println!(
+            "5 kHz at {high_db}, 100 Hz at {low_db}: 5 kHz {high:.2} (Audition {want_high:.2}), 100 Hz {low:.2} (Audition {want_low:.2})"
+        );
         assert!((high - want_high).abs() <= high_tolerance, "5 kHz {high:.2}");
         assert!((low - want_low).abs() <= low_tolerance, "100 Hz {low:.2}");
     }

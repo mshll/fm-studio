@@ -1,6 +1,5 @@
 use fm_studio_engine::{
-    AudioData, Peaks, Player, PluginEvent, PluginInfo, PluginSlot, PluginState, ProcessMode, RackTarget, Renderer,
-    Session, scan_bundle,
+    AudioData, Peaks, Player, PluginEvent, PluginInfo, PluginSlot, PluginState, ProcessMode, RackTarget, Renderer, Session, scan_bundle,
 };
 use std::path::Path;
 use std::sync::Arc;

@@ -159,7 +159,11 @@ fn slot_row(target: RackTarget, slot: &Slot, i: usize, count: usize, face: Face,
         .focusable(true)
         .keyboard_focus_only()
         .on_press_tx(change(move |m| m.toggle_bypass(target, id)))
-        .child(el().w(theme::CHECK).h(theme::CHECK).radius(3.0).border(1.0, theme::INK_DIM).fill(if on { theme::WAVE } else { theme::LANE }));
+        .child(el().w(theme::CHECK).h(theme::CHECK).radius(3.0).border(1.0, theme::INK_DIM).fill(if on {
+            theme::WAVE
+        } else {
+            theme::LANE
+        }));
     let ink = if on && face.runs { theme::INK } else { theme::INK_DIM };
     let name = el()
         .key(format!("rack-slot-{id}"))
@@ -263,9 +267,7 @@ fn drag_slot(s: &mut State, d: &mut Drag, tx: &mut Tx, start: RackDrag, count: u
 }
 
 pub(crate) fn slot_menu(i: usize, count: usize) -> PopupMenu {
-    PopupMenu::new()
-        .item(PopupItem::new("up", "Move Up").enabled(i > 0))
-        .item(PopupItem::new("down", "Move Down").enabled(i + 1 < count))
+    PopupMenu::new().item(PopupItem::new("up", "Move Up").enabled(i > 0)).item(PopupItem::new("down", "Move Down").enabled(i + 1 < count))
 }
 
 pub(crate) fn slot_pick(s: &mut State, target: RackTarget, id: u64, i: usize, item: &str) {

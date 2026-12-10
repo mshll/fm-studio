@@ -59,9 +59,7 @@ pub fn selected(s: &State) -> Option<u64> {
 }
 
 pub fn renaming(s: &State) -> Option<u64> {
-    s.markers
-        .renaming
-        .filter(|id| s.markers.mode == s.mode && session(s).is_some_and(|x| x.marker(*id).is_some()))
+    s.markers.renaming.filter(|id| s.markers.mode == s.mode && session(s).is_some_and(|x| x.marker(*id).is_some()))
 }
 
 pub fn is_renaming(s: &State) -> bool {

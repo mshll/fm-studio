@@ -101,9 +101,7 @@ fn a_32_bit_plugin_is_unusable() {
 
     assert_eq!(
         file.precheck(),
-        Precheck::Unusable(PluginError::Unsupported(
-            "it is a 32-bit plugin, and FM Studio runs 64-bit plugins only".into()
-        ))
+        Precheck::Unusable(PluginError::Unsupported("it is a 32-bit plugin, and FM Studio runs 64-bit plugins only".into()))
     );
 }
 

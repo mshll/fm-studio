@@ -126,7 +126,10 @@ const AUX: SpeakerArrangement = SpeakerArr::kStereo;
 
 impl Kind {
     fn flexible(self) -> bool {
-        matches!(self, Kind::Filter | Kind::Lifecycle | Kind::Timed | Kind::Double | Kind::Windowed | Kind::Sidechain | Kind::Settling | Kind::Units)
+        matches!(
+            self,
+            Kind::Filter | Kind::Lifecycle | Kind::Timed | Kind::Double | Kind::Windowed | Kind::Sidechain | Kind::Settling | Kind::Units
+        )
     }
 
     fn layout(self) -> (Option<SpeakerArrangement>, SpeakerArrangement) {
@@ -247,7 +250,15 @@ impl Filter {
             for i in 0..data.numSamples as usize {
                 let sample = x.map_or(1.0, |x| unsafe { *x.add(i) });
                 y += a * (sample - y);
-                unsafe { *out.add(i) = if silent { 0.0 } else if self.bypass.get() { sample } else { y } };
+                unsafe {
+                    *out.add(i) = if silent {
+                        0.0
+                    } else if self.bypass.get() {
+                        sample
+                    } else {
+                        y
+                    }
+                };
             }
             memory.set(y);
         }
@@ -662,7 +673,13 @@ impl IUnitInfoTrait for Controller {
         kResultOk
     }
 
-    unsafe fn getProgramInfo(&self, _list_id: ProgramListID, _index: i32, _id: vst3::Steinberg::Vst::CString, _value: *mut String128) -> tresult {
+    unsafe fn getProgramInfo(
+        &self,
+        _list_id: ProgramListID,
+        _index: i32,
+        _id: vst3::Steinberg::Vst::CString,
+        _value: *mut String128,
+    ) -> tresult {
         kNotImplemented
     }
 

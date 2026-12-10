@@ -122,8 +122,7 @@ mod win32 {
             wake: Box<dyn Fn()>,
         ) -> Result<(Editor, (i32, i32)), PluginError> {
             super::super::module::enter_com();
-            let view = unsafe { ComPtr::from_raw(controller.createView(ViewType::kEditor)) }
-                .ok_or(PluginError::NoEditor)?;
+            let view = unsafe { ComPtr::from_raw(controller.createView(ViewType::kEditor)) }.ok_or(PluginError::NoEditor)?;
             if unsafe { view.isPlatformTypeSupported(kPlatformTypeHWND) } != kResultTrue {
                 return Err(window_error("the plugin window does not support Windows"));
             }
@@ -131,8 +130,7 @@ mod win32 {
             let resizable = unsafe { view.canResize() } == kResultTrue;
             let frame = ComWrapper::new(Frame { hwnd: Cell::new(ptr::null_mut()) });
             let (attached, sizing) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
-            let guest =
-                View { view: view.clone(), frame: frame.clone(), attached: attached.clone(), sizing: sizing.clone() };
+            let guest = View { view: view.clone(), frame: frame.clone(), attached: attached.clone(), sizing: sizing.clone() };
             let window = Window::create(parent, size.right, size.bottom, Box::new(guest), wake)?;
             frame.hwnd.set(window.hwnd());
             logged("setFrame", unsafe { view.setFrame(raw::<_, IPlugFrame>(&frame)) });

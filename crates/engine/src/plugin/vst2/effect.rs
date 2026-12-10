@@ -44,11 +44,7 @@ pub(super) fn parse_class_id(hex: &str) -> Option<i32> {
 }
 
 fn version_text(version: i32) -> String {
-    if version >= 0x10000 {
-        format!("{}.{}.{}", version >> 16, (version >> 8) & 0xFF, version & 0xFF)
-    } else {
-        version.to_string()
-    }
+    if version >= 0x10000 { format!("{}.{}.{}", version >> 16, (version >> 8) & 0xFF, version & 0xFF) } else { version.to_string() }
 }
 
 impl Effect {
@@ -59,9 +55,8 @@ impl Effect {
         }
         let path = std::path::absolute(path).map_err(load_error)?;
         // SAFETY: loading runs the library's start-up code, which is what loading a plugin means; the altered search path lets it find DLLs beside it.
-        let library = Library::from(
-            unsafe { windows::Library::load_with_flags(&path, LOAD_WITH_ALTERED_SEARCH_PATH) }.map_err(load_error)?,
-        );
+        let library =
+            Library::from(unsafe { windows::Library::load_with_flags(&path, LOAD_WITH_ALTERED_SEARCH_PATH) }.map_err(load_error)?);
         // SAFETY: both names are the VST2 entry, which takes the host callback and returns the effect.
         let entry = unsafe { library.get::<Entry>(b"VSTPluginMain").or_else(|_| library.get::<Entry>(b"main")) }
             .map(|entry| *entry)

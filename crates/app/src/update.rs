@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
-use velopack::sources::{AutoSource, GithubSource, UpdateSource};
 use velopack::locator::{LocationContext, auto_locate_app_manifest};
 use velopack::logging::{default_logfile_path, init_logging};
+use velopack::sources::{AutoSource, GithubSource, UpdateSource};
 use velopack::{UpdateCheck, UpdateManager, VelopackApp, VelopackAsset};
 
 pub const REPO: &str = "https://github.com/mshll/fm-studio";

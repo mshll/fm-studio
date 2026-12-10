@@ -1,6 +1,6 @@
 use crate::app::State;
-use crate::theme;
 use crate::dialog::{Configure, Dialog, Kind, Values};
+use crate::theme;
 use fm_studio_engine::RackTarget;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -35,7 +35,24 @@ fn keys(rt: &Runtime<State>) -> Vec<String> {
 
 #[test]
 fn every_built_in_effect_opens_in_the_effect_frame() {
-    for kind in [Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::Compressor, Kind::Limiter, Kind::Dynamics, Kind::DynamicsProcessing, Kind::Multiband, Kind::NoiseReduction, Kind::Hum, Kind::Eq, Kind::Delay, Kind::DeEsser, Kind::DeReverb, Kind::Reverb, Kind::Mastering] {
+    for kind in [
+        Kind::Amplify,
+        Kind::Normalize,
+        Kind::FadeIn,
+        Kind::Compressor,
+        Kind::Limiter,
+        Kind::Dynamics,
+        Kind::DynamicsProcessing,
+        Kind::Multiband,
+        Kind::NoiseReduction,
+        Kind::Hum,
+        Kind::Eq,
+        Kind::Delay,
+        Kind::DeEsser,
+        Kind::DeReverb,
+        Kind::Reverb,
+        Kind::Mastering,
+    ] {
         let rt = runtime(Dialog::new(kind));
         assert!(keys(&rt).contains(&"effect-presets".to_string()), "{kind:?}");
     }

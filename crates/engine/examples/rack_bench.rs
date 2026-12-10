@@ -2,8 +2,8 @@
 mod test_plugin;
 
 use fm_studio_engine::{
-    AudioData, CallbackStats, Clip, EffectKind, EffectSettings, NoisePrint, Peaks, Planar, Player, PluginEvent,
-    PluginSlot, PluginState, RackTarget, Session, Slot, Span, build, scan_bundle,
+    AudioData, CallbackStats, Clip, EffectKind, EffectSettings, NoisePrint, Peaks, Planar, Player, PluginEvent, PluginSlot, PluginState,
+    RackTarget, Session, Slot, Span, build, scan_bundle,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -155,9 +155,7 @@ fn plugged(bundle: &Path) {
         session.insert_plugin(target, 0, plugin.clone()).expect("slot");
     }
     println!();
-    println!(
-        "{TRACKS} tracks, the test plugin on every track and the master vs none, {BLOCK}-frame callbacks, {PLAYED_SECONDS} s"
-    );
+    println!("{TRACKS} tracks, the test plugin on every track and the master vs none, {BLOCK}-frame callbacks, {PLAYED_SECONDS} s");
     header("session");
     row("none", BLOCK, play(&Arc::new(plain), BLOCK));
     row("plugins", BLOCK, play(&Arc::new(session), BLOCK));

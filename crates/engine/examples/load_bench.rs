@@ -1,5 +1,5 @@
-use std::time::Instant;
 use fm_studio_engine::load;
+use std::time::Instant;
 
 fn main() {
     for path in std::env::args().skip(1) {

@@ -225,12 +225,7 @@ impl IAttributeListTrait for Attributes {
         })
     }
 
-    unsafe fn getBinary(
-        &self,
-        id: IAttributeList_::AttrID,
-        data: *mut *const c_void,
-        size_in_bytes: *mut uint32,
-    ) -> tresult {
+    unsafe fn getBinary(&self, id: IAttributeList_::AttrID, data: *mut *const c_void, size_in_bytes: *mut uint32) -> tresult {
         if data.is_null() || size_in_bytes.is_null() {
             return kInvalidArgument;
         }
@@ -581,13 +576,8 @@ impl Class for Changes {
 
 impl Changes {
     pub(super) fn new() -> ComWrapper<Changes> {
-        let queue = || {
-            ComWrapper::new(Queue {
-                id: Cell::new(0),
-                points: std::array::from_fn(|_| Cell::new((0, 0.0))),
-                count: Cell::new(0),
-            })
-        };
+        let queue =
+            || ComWrapper::new(Queue { id: Cell::new(0), points: std::array::from_fn(|_| Cell::new((0, 0.0))), count: Cell::new(0) });
         ComWrapper::new(Changes { queues: (0..QUEUES).map(|_| queue()).collect(), used: Cell::new(0) })
     }
 

@@ -55,6 +55,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         if: runner.environment == 'github-hosted'
 
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+
       - name: Test
         run: cargo test --workspace
 

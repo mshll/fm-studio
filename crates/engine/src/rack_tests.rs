@@ -84,8 +84,7 @@ fn with_rack(session: &Session, target: RackTarget, slot: EffectSettings, print:
 }
 
 fn offline(session: &Session, settings: &EffectSettings, print: Option<Arc<NoisePrint>>) -> Vec<f32> {
-    let (applied, _) =
-        settings.apply(session, Span::between(0, session.frames()), print, &AtomicBool::new(false)).expect("apply");
+    let (applied, _) = settings.apply(session, Span::between(0, session.frames()), print, &AtomicBool::new(false)).expect("apply");
     let mut out = vec![0.0; FRAMES * 2];
     render_all(&applied, 0, &mut out, 2);
     out
@@ -222,7 +221,8 @@ fn a_seek_resets_rack_state_and_realigns_latency() {
 #[test]
 fn only_live_kinds_with_what_they_need_build() {
     let session = stereo();
-    let slot = |kind, print| Slot { id: 1, settings: EffectSettings::of(kind), bypass: false, print, plugin: None, imported: None, preset: None };
+    let slot =
+        |kind, print| Slot { id: 1, settings: EffectSettings::of(kind), bypass: false, print, plugin: None, imported: None, preset: None };
     let built = |s: &Slot, rate| build(s, rate, 2, 2, 512).map(|e| e.latency());
 
     assert_eq!(built(&slot(EffectKind::Reverse, None), RATE), None);
@@ -257,7 +257,15 @@ fn every_live_kind_reports_the_latency_it_builds_with() {
 
 #[test]
 fn a_dynamics_processing_slot_reports_its_look_ahead_plus_its_band_split() {
-    let slot = Slot { id: 1, settings: settings(EffectKind::DynamicsProcessing), bypass: false, print: None, plugin: None, imported: None, preset: None };
+    let slot = Slot {
+        id: 1,
+        settings: settings(EffectKind::DynamicsProcessing),
+        bypass: false,
+        print: None,
+        plugin: None,
+        imported: None,
+        preset: None,
+    };
 
     let effect = build(&slot, RATE, 2, 2, 512).expect("dynamics processing");
 
@@ -316,8 +324,14 @@ fn a_racked_delay_renders_its_taps_at_their_times_with_the_latency_hidden() {
 #[test]
 fn a_limiter_look_ahead_change_moves_its_latency_without_a_rebuild() {
     let mut s = settings(EffectKind::Limiter);
-    let mut effect = build(&Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None, imported: None, preset: None }, RATE, 2, 2, 512)
-        .expect("limiter");
+    let mut effect = build(
+        &Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None, imported: None, preset: None },
+        RATE,
+        2,
+        2,
+        512,
+    )
+    .expect("limiter");
 
     s.values[2] = 20.0;
     effect.set(&s);
@@ -328,15 +342,24 @@ fn a_limiter_look_ahead_change_moves_its_latency_without_a_rebuild() {
 #[test]
 fn switching_a_limiter_to_true_peak_moves_its_latency_without_a_rebuild() {
     let mut s = settings(EffectKind::Limiter);
-    let mut effect = build(&Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None, imported: None, preset: None }, RATE, 2, 2, 512)
-        .expect("limiter");
+    let mut effect = build(
+        &Slot { id: 1, settings: s.clone(), bypass: false, print: None, plugin: None, imported: None, preset: None },
+        RATE,
+        2,
+        2,
+        512,
+    )
+    .expect("limiter");
     let peak = effect.latency();
 
     s.choice = 1;
     effect.set(&s);
 
     assert_eq!(effect.latency(), peak + 8);
-    assert_eq!(effect.latency(), latency(&Slot { id: 1, settings: s, bypass: false, print: None, plugin: None, imported: None, preset: None }, RATE));
+    assert_eq!(
+        effect.latency(),
+        latency(&Slot { id: 1, settings: s, bypass: false, print: None, plugin: None, imported: None, preset: None }, RATE)
+    );
 }
 
 #[test]
@@ -433,13 +456,8 @@ fn moving_a_slot_in_a_rack_that_does_not_exist_changes_nothing() {
 }
 
 fn plugin_slot(latency: u64) -> PluginSlot {
-    let info = PluginInfo {
-        path: "Gone.vst3".into(),
-        class_id: "00".into(),
-        name: "Gone".into(),
-        vendor: String::new(),
-        version: String::new(),
-    };
+    let info =
+        PluginInfo { path: "Gone.vst3".into(), class_id: "00".into(), name: "Gone".into(), vendor: String::new(), version: String::new() };
     PluginSlot { info, state: PluginState::default(), latency }
 }
 
@@ -698,10 +716,42 @@ fn a_state_saved_with_the_plugin_bypassed_plays_wet_once_restored_with_power_on(
 #[test]
 fn processing_toggling_retuning_and_resetting_a_rack_does_not_allocate() {
     let mut rack = one_slot(settings(EffectKind::Limiter), false);
-    rack.slots.push(Slot { id: 2, settings: settings(EffectKind::Amplify), bypass: true, print: None, plugin: None, imported: None, preset: None });
-    rack.slots.push(Slot { id: 3, settings: settings(EffectKind::Multiband), bypass: false, print: None, plugin: None, imported: None, preset: None });
-    rack.slots.push(Slot { id: 4, settings: settings(EffectKind::Mastering), bypass: false, print: None, plugin: None, imported: None, preset: None });
-    rack.slots.push(Slot { id: 5, settings: settings(EffectKind::DynamicsProcessing), bypass: false, print: None, plugin: None, imported: None, preset: None });
+    rack.slots.push(Slot {
+        id: 2,
+        settings: settings(EffectKind::Amplify),
+        bypass: true,
+        print: None,
+        plugin: None,
+        imported: None,
+        preset: None,
+    });
+    rack.slots.push(Slot {
+        id: 3,
+        settings: settings(EffectKind::Multiband),
+        bypass: false,
+        print: None,
+        plugin: None,
+        imported: None,
+        preset: None,
+    });
+    rack.slots.push(Slot {
+        id: 4,
+        settings: settings(EffectKind::Mastering),
+        bypass: false,
+        print: None,
+        plugin: None,
+        imported: None,
+        preset: None,
+    });
+    rack.slots.push(Slot {
+        id: 5,
+        settings: settings(EffectKind::DynamicsProcessing),
+        bypass: false,
+        print: None,
+        plugin: None,
+        imported: None,
+        preset: None,
+    });
     rack.slots.push(Slot { id: 6, settings: dad_dereverb(), bypass: false, print: None, plugin: None, imported: None, preset: None });
     let mut live = live(&rack);
     let (mut off, mut on) = (bypassed(&rack, true), bypassed(&rack, false));
@@ -1074,7 +1124,9 @@ fn a_render_less_than_3_s_into_a_dereverb_session_plays_on_from_its_start() {
 fn four_tracks(offset: u64) -> Session {
     let frames = 8 * RATE as usize;
     let mut session = Session { buses: vec![crate::Bus::new("Room")], ..Session::empty(RATE, 2) };
-    for (t, seed) in [0x2545_f491_4f6c_dd1d_u64, 0x9e37_79b9_7f4a_7c15, 0x3c6e_f372_fe94_f82b, 0xa54f_f53a_5f1d_36f1].into_iter().enumerate() {
+    for (t, seed) in
+        [0x2545_f491_4f6c_dd1d_u64, 0x9e37_79b9_7f4a_7c15, 0x3c6e_f372_fe94_f82b, 0xa54f_f53a_5f1d_36f1].into_iter().enumerate()
+    {
         let data = AudioData::from_vecs(RATE, vec![signal(seed, frames), signal(seed.rotate_left(17), frames)]);
         let mut clip = crate::Clip::whole(Arc::new(Peaks::build(Arc::new(data))), 0);
         (clip.offset, clip.len) = (offset, clip.len - offset);

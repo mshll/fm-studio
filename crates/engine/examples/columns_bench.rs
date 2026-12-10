@@ -1,7 +1,7 @@
+use fm_studio_engine::{AudioData, Peaks, Session, Span};
 use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
-use fm_studio_engine::{AudioData, Peaks, Session, Span};
 
 const RATE: u32 = 48_000;
 const COLUMNS: usize = 2560;

@@ -107,7 +107,8 @@ struct BandCompressor {
 
 impl BandCompressor {
     fn coefficients(band: &MultibandBand, rate: u32) -> [f32; 4] {
-        let [peak, smoothing, attack] = [PEAK_RELEASE_MS, band.attack_ms * LEVEL_SCALE, band.attack_ms * ATTACK_SCALE].map(|ms| coefficient(ms, rate));
+        let [peak, smoothing, attack] =
+            [PEAK_RELEASE_MS, band.attack_ms * LEVEL_SCALE, band.attack_ms * ATTACK_SCALE].map(|ms| coefficient(ms, rate));
         [peak, smoothing, attack, release(band.release_ms, rate)]
     }
 
@@ -126,7 +127,11 @@ impl BandCompressor {
         self.peak = flush(level.max(self.peak * self.peak_release));
         self.level_db = toward(self.level_db, gain_to_db(self.peak.max(QUIET)), self.smoothing);
         let target = db_to_gain(-(self.level_db - self.threshold_db).max(0.0) * self.slope);
-        self.gain = flush(if target < self.gain { toward(self.gain, target, self.attack) } else { toward(self.gain, 1.0, self.release).min(target) });
+        self.gain = flush(if target < self.gain {
+            toward(self.gain, target, self.attack)
+        } else {
+            toward(self.gain, 1.0, self.release).min(target)
+        });
         self.gain * self.makeup
     }
 }

@@ -31,7 +31,12 @@ fn response(filter: &mut ZeroPhaseHighpass, rate: u32, freq: f64) -> (f64, f64) 
 
 #[test]
 fn the_high_pass_follows_the_squared_second_order_magnitude_with_zero_phase() {
-    for (rate, cutoff, q, taps) in [(48_000, 2_099.5, 0.746, 511), (48_000, 5_000.0, BUTTERWORTH, 255), (44_100, 2_099.5, 0.746, 511), (96_000, 5_000.0, BUTTERWORTH, 255)] {
+    for (rate, cutoff, q, taps) in [
+        (48_000, 2_099.5, 0.746, 511),
+        (48_000, 5_000.0, BUTTERWORTH, 255),
+        (44_100, 2_099.5, 0.746, 511),
+        (96_000, 5_000.0, BUTTERWORTH, 255),
+    ] {
         let mut filter = ZeroPhaseHighpass::new(rate, cutoff, q, taps, 1);
         for freq in [200.0, 500.0, 1_000.0, 2_000.0, 3_000.0, 5_000.0, 8_000.0, 15_000.0] {
             let want = squared_high_pass(freq, cutoff, q);

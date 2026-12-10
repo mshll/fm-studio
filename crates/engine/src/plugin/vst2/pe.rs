@@ -51,12 +51,12 @@ pub(in super::super) fn precheck(path: &Path) -> Precheck {
     let Ok(map) = (unsafe { Mmap::map(&file) }) else { return Precheck::Skip };
     match read(&map) {
         Some(Image { machine: NATIVE, entry: true }) => Precheck::Scan,
-        Some(Image { machine: X86, entry: true }) => Precheck::Unusable(PluginError::Unsupported(
-            "it is a 32-bit plugin, and FM Studio runs 64-bit plugins only".into(),
-        )),
-        Some(Image { entry: true, .. }) => Precheck::Unusable(PluginError::Unsupported(
-            "it is built for a different kind of processor than this computer".into(),
-        )),
+        Some(Image { machine: X86, entry: true }) => {
+            Precheck::Unusable(PluginError::Unsupported("it is a 32-bit plugin, and FM Studio runs 64-bit plugins only".into()))
+        }
+        Some(Image { entry: true, .. }) => {
+            Precheck::Unusable(PluginError::Unsupported("it is built for a different kind of processor than this computer".into()))
+        }
         _ => Precheck::Skip,
     }
 }

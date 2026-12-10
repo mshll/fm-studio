@@ -11,16 +11,8 @@ const CACHE_BYTES: usize = 64 << 20;
 const RANGES: [u8; 3] = [60, 90, 120];
 const DEFAULT_RANGE: u8 = 90;
 const MAX_SIDE: usize = 8192;
-const LABELS: [(f64, &str); 8] = [
-    (100.0, "100"),
-    (200.0, "200"),
-    (500.0, "500"),
-    (1000.0, "1k"),
-    (2000.0, "2k"),
-    (5000.0, "5k"),
-    (10000.0, "10k"),
-    (20000.0, "20k"),
-];
+const LABELS: [(f64, &str); 8] =
+    [(100.0, "100"), (200.0, "200"), (500.0, "500"), (1000.0, "1k"), (2000.0, "2k"), (5000.0, "5k"), (10000.0, "10k"), (20000.0, "20k")];
 const LABEL_GAP: f32 = 14.0;
 const LABEL_HALF_H: f32 = 7.0;
 const LABEL_X: f32 = 4.0;
@@ -225,13 +217,8 @@ pub fn pane(s: &State, doc: &Doc) -> El {
     let v = &s.viewport;
     let session = doc.session();
     sp.request(doc.id, session, v);
-    let mut pane = el()
-        .key("spectral")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .clip_soft(0.0)
-        .on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| {
+    let mut pane =
+        el().key("spectral").w_full().grow(1.0).min_h(0.0).clip_soft(0.0).on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| {
             s.spectral.size = [rect[2], rect[3]];
             s.spectral.scale = tx.scale();
         });
@@ -240,9 +227,8 @@ pub fn pane(s: &State, doc: &Doc) -> El {
         pane = pane.child(el().key("spectral-image").w(w).h(sp.size[1]).absolute(v.x_of(c.start), 0.0).pixels(&sp.pixels));
     }
     let (selection, viewport, channels) = (s.selection, v.clone(), session.channels.max(1));
-    pane = pane.child(
-        canvas_with(move |size, scale| overlay(selection, &viewport, channels, size, scale)).w_full().h_full().absolute(0.0, 0.0),
-    );
+    pane = pane
+        .child(canvas_with(move |size, scale| overlay(selection, &viewport, channels, size, scale)).w_full().h_full().absolute(0.0, 0.0));
     let lane_h = sp.size[1] / channels as f32;
     for c in 0..channels {
         for (y, label) in labels(lane_h, session.rate) {

@@ -91,7 +91,10 @@ fn zero_reduction_reconstructs_the_input_in_time() {
 #[test]
 fn noise_reduction_reports_its_window_as_latency() {
     let input = session(RATE, noise(SECOND));
-    let mut effect = NoiseReduction { print: Arc::new(NoisePrint::capture(&input, Span::between(0, SECOND as u64)).unwrap()), ..NoiseReduction::default() };
+    let mut effect = NoiseReduction {
+        print: Arc::new(NoisePrint::capture(&input, Span::between(0, SECOND as u64)).unwrap()),
+        ..NoiseReduction::default()
+    };
 
     effect.prepare(RATE, 1, SECOND as u64, 4096);
 

@@ -33,7 +33,8 @@ fn the_window_shows_the_equalizer_then_each_section_in_audition_order() {
     let rt = runtime();
     let elements = rt.elements();
     let want = ["Equalizer", "Reverb", "Exciter", "Widener", "Loudness Maximizer", "Output Gain"];
-    let groups: Vec<_> = elements.iter().filter(|e| e.role == "group").filter_map(|e| e.label.as_deref()).filter(|l| want.contains(l)).collect();
+    let groups: Vec<_> =
+        elements.iter().filter(|e| e.role == "group").filter_map(|e| e.label.as_deref()).filter(|l| want.contains(l)).collect();
     let rows: Vec<_> = elements.iter().filter_map(|e| e.key.as_deref()?.strip_prefix("row-")).collect();
 
     assert_eq!(groups, want);

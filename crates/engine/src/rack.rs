@@ -1,6 +1,6 @@
 use crate::effects::{
-    INTER_SAMPLE_DELAY, Live, MAX_LOOKAHEAD_MS, MAX_PREROLL_SECONDS, NOISE_LATENCY, compressor_latency, dereverb_latency, dereverb_preroll, dynamics_latency, dynamics_processing_latency,
-    lookahead_frames, mastering_latency, multiband_latency,
+    INTER_SAMPLE_DELAY, Live, MAX_LOOKAHEAD_MS, MAX_PREROLL_SECONDS, NOISE_LATENCY, compressor_latency, dereverb_latency, dereverb_preroll,
+    dynamics_latency, dynamics_processing_latency, lookahead_frames, mastering_latency, multiband_latency,
 };
 use crate::session_file::MAX_ID;
 use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, PluginInfo, PluginProcessor, PluginState, Session};
@@ -155,7 +155,13 @@ impl RackEffect for Fitted {
             }
             self.processor.process(&mut self.narrow);
             for c in 0..block.channels() {
-                let from = if width == 1 { 0 } else if c < width { c } else { continue };
+                let from = if width == 1 {
+                    0
+                } else if c < width {
+                    c
+                } else {
+                    continue;
+                };
                 block.channel_mut(c)[start..start + n].copy_from_slice(self.narrow.channel(from));
             }
             start += n;
@@ -428,14 +434,9 @@ impl LiveRack {
             .slots
             .iter()
             .filter_map(|s| {
-                let effect = if s.settings.kind == EffectKind::Plugin {
-                    plugins(s)?
-                } else {
-                    build(s, rate, channels, width, max_block)?
-                };
+                let effect = if s.settings.kind == EffectKind::Plugin { plugins(s)? } else { build(s, rate, channels, width, max_block)? };
                 let delay = Delay::new(channels, effect.latency() as usize);
-                let mut slot =
-                    Instance { id: s.id, effect, bypass: s.bypass, version: 0, delay, wet: 0, hold: 0, plugin_bypassed: false };
+                let mut slot = Instance { id: s.id, effect, bypass: s.bypass, version: 0, delay, wet: 0, hold: 0, plugin_bypassed: false };
                 slot.settle(fade);
                 Some(slot)
             })
@@ -545,10 +546,8 @@ impl Racks {
         let master = live(&session.master_rack);
         let bus_latency = bus_racks.iter().map(LiveRack::latency).max().unwrap_or(0);
         let lag = |latency: u64| Lag::new((bus_latency - latency) as usize * stride);
-        let buses = bus_racks
-            .into_iter()
-            .map(|rack| BusLane { lag: lag(rack.latency()), rack, sum: vec![0.0; max_block * stride] })
-            .collect();
+        let buses =
+            bus_racks.into_iter().map(|rack| BusLane { lag: lag(rack.latency()), rack, sum: vec![0.0; max_block * stride] }).collect();
         Racks { tracks, buses, direct: lag(0), bus_latency, master }
     }
 
@@ -653,12 +652,20 @@ impl Session {
 
     pub fn insert_plugin(&mut self, target: RackTarget, index: usize, plugin: PluginSlot) -> Option<u64> {
         let settings = EffectSettings::of(EffectKind::Plugin);
-        self.insert(target, index, Slot { id: 0, settings, bypass: false, print: None, plugin: Some(Arc::new(plugin)), imported: None, preset: None })
+        self.insert(
+            target,
+            index,
+            Slot { id: 0, settings, bypass: false, print: None, plugin: Some(Arc::new(plugin)), imported: None, preset: None },
+        )
     }
 
     pub fn insert_imported(&mut self, target: RackTarget, index: usize, effect: ImportedEffect) -> Option<u64> {
         let settings = EffectSettings::of(EffectKind::Imported);
-        self.insert(target, index, Slot { id: 0, settings, bypass: false, print: None, plugin: None, imported: Some(Arc::new(effect)), preset: None })
+        self.insert(
+            target,
+            index,
+            Slot { id: 0, settings, bypass: false, print: None, plugin: None, imported: Some(Arc::new(effect)), preset: None },
+        )
     }
 
     pub fn replace_rack(&mut self, target: RackTarget, rack: Rack) -> bool {

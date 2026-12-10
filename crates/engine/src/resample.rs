@@ -24,21 +24,10 @@ impl Resampler {
         if from == 0 || to == 0 || channels == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a resampler needs a rate and a channel"));
         }
-        let inner = Fft::<f32>::new(from as usize, to as usize, CHUNK, channels, FixedSync::Input)
-            .map_err(io::Error::other)?;
+        let inner = Fft::<f32>::new(from as usize, to as usize, CHUNK, channels, FixedSync::Input).map_err(io::Error::other)?;
         let delay = inner.output_delay();
         let scratch = vec![0.0; inner.output_frames_max() * channels];
-        Ok(Resampler {
-            inner,
-            from,
-            to,
-            channels,
-            pending: Vec::with_capacity(CHUNK * channels),
-            scratch,
-            delay,
-            consumed: 0,
-            produced: 0,
-        })
+        Ok(Resampler { inner, from, to, channels, pending: Vec::with_capacity(CHUNK * channels), scratch, delay, consumed: 0, produced: 0 })
     }
 
     pub fn output_frames(from: u32, to: u32, frames: u64) -> u64 {
@@ -79,13 +68,10 @@ impl Resampler {
         let frames_in = self.pending.len() / self.channels;
         let frames_out = self.scratch.len() / self.channels;
         let indexing = Indexing { input_offset: 0, output_offset: 0, partial_len: partial, active_channels_mask: None };
-        let result = InterleavedSlice::new(&self.pending, self.channels, frames_in)
-            .map_err(io::Error::other)
-            .and_then(|input| {
-                let mut output = InterleavedSlice::new_mut(&mut self.scratch, self.channels, frames_out)
-                    .map_err(io::Error::other)?;
-                self.inner.process_into_buffer(&input, &mut output, Some(&indexing)).map_err(io::Error::other)
-            });
+        let result = InterleavedSlice::new(&self.pending, self.channels, frames_in).map_err(io::Error::other).and_then(|input| {
+            let mut output = InterleavedSlice::new_mut(&mut self.scratch, self.channels, frames_out).map_err(io::Error::other)?;
+            self.inner.process_into_buffer(&input, &mut output, Some(&indexing)).map_err(io::Error::other)
+        });
         self.pending.clear();
         let written = match result {
             Ok((_, written)) => written,

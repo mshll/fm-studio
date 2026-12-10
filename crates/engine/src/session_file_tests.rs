@@ -233,8 +233,7 @@ fn saving_again_reuses_the_written_take() {
     s.tracks[0].gain = 0.25;
     save_session(&s, &path).unwrap();
 
-    let recorded: Vec<_> =
-        std::fs::read_dir(dir.0.join("s Recorded")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let recorded: Vec<_> = std::fs::read_dir(dir.0.join("s Recorded")).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(recorded, ["Vox_1.wav"]);
     let files: Vec<_> = std::fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(files.len(), 2, "temporary file left behind: {files:?}");
@@ -340,10 +339,7 @@ fn malformed_json_is_a_parse_error() {
 
 #[test]
 fn wrong_format_or_version_is_a_parse_error() {
-    assert!(parse_error(
-        "format",
-        r#"{"format":"other","version":4,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
-    ));
+    assert!(parse_error("format", r#"{"format":"other","version":4,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#));
     assert!(parse_error(
         "version",
         r#"{"format":"fm-studio-session","version":5,"rate":48000,"channels":1,"master_db":0.0,"sources":[],"tracks":[]}"#
@@ -401,9 +397,7 @@ fn clips_that_cannot_render_are_a_parse_error() {
 }
 
 fn header(rate: u32, channels: usize) -> String {
-    format!(
-        r#"{{"format":"fm-studio-session","version":4,"rate":{rate},"channels":{channels},"master_db":0.0,"sources":[],"tracks":[]}}"#
-    )
+    format!(r#"{{"format":"fm-studio-session","version":4,"rate":{rate},"channels":{channels},"master_db":0.0,"sources":[],"tracks":[]}}"#)
 }
 
 #[test]
@@ -442,8 +436,7 @@ fn a_source_whose_file_is_gone_is_written_to_the_recorded_folder_once() {
         save_session(&s, &path).unwrap();
     }
 
-    let recorded: Vec<_> =
-        std::fs::read_dir(dir.0.join("s Recorded")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let recorded: Vec<_> = std::fs::read_dir(dir.0.join("s Recorded")).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(recorded, ["Vox_1.wav"]);
     assert_eq!(json(&path)["sources"], serde_json::json!([{"path": "s Recorded/Vox_1.wav"}]));
     assert_close(&rendered(&load_session(&path).unwrap()), &rendered(&s));
@@ -523,7 +516,8 @@ fn clip_gain_round_trips() {
     let a = write_wav(&dir.0.join("a.wav"), 48_000, &[wave(300, 0.05)]);
     let mut s = Session::multitrack(48_000, 1);
     s.add_track("a");
-    s.tracks[0].clips = vec![Clip { gain: 0.25, ..clip(&a, 0, 100, 0) }, Clip { gain: 0.0, ..clip(&a, 100, 100, 100) }, clip(&a, 200, 100, 200)];
+    s.tracks[0].clips =
+        vec![Clip { gain: 0.25, ..clip(&a, 0, 100, 0) }, Clip { gain: 0.0, ..clip(&a, 100, 100, 100) }, clip(&a, 200, 100, 200)];
     let path = dir.0.join("s.fmsession");
 
     save_session(&s, &path).unwrap();
@@ -767,7 +761,8 @@ const IMPORTED: &str = r#","imported":{"name":"DeEsser","preset":"","component":
 
 #[test]
 fn damaged_plugin_slots_are_parse_errors() {
-    let effect = |kind: &str| format!(r#"{{"kind":"{kind}","values":[],"choice":0,"bands_on":[true,true,true,true,true,true,true,true,true]}}"#);
+    let effect =
+        |kind: &str| format!(r#"{{"kind":"{kind}","values":[],"choice":0,"bands_on":[true,true,true,true,true,true,true,true,true]}}"#);
     let plugin = |format: &str, component: &str| {
         format!(
             r#","plugin":{{"format":"{format}","path":"Gone.vst3","class_id":"00","name":"n","vendor":"v",

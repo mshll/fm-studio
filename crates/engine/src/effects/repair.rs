@@ -75,10 +75,7 @@ impl Effect for DcRemove {
 impl HumRemoval {
     fn chain(&self, rate: u32) -> impl Iterator<Item = Biquad> + use<> {
         let (hz, q, nyquist) = (self.mains.hz(), self.q.max(0.01), rate as f32 / 2.0);
-        (1..=self.harmonics)
-            .map(move |k| k as f32 * hz)
-            .take_while(move |f| *f < nyquist)
-            .map(move |f| Biquad::notch(rate, f, q))
+        (1..=self.harmonics).map(move |k| k as f32 * hz).take_while(move |f| *f < nyquist).map(move |f| Biquad::notch(rate, f, q))
     }
 
     fn tune(&mut self, rate: u32) {

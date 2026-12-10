@@ -1056,7 +1056,8 @@ fn looping_turns_on_and_off() {
 #[test]
 fn paste_into_a_blank_untitled_file_keeps_the_clipboards_rate_and_channels() {
     let mut s = simulated();
-    let source = Session::single(Arc::new(Peaks::build(Arc::new(fm_studio_engine::AudioData::from_vecs(44_100, vec![vec![0.1; 44_100]])))), "B");
+    let source =
+        Session::single(Arc::new(Peaks::build(Arc::new(fm_studio_engine::AudioData::from_vecs(44_100, vec![vec![0.1; 44_100]])))), "B");
     s.clipboard = Some(source.copy(Span::between(0, 44_100)));
     s.new_file();
 

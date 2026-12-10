@@ -17,14 +17,7 @@ pub struct Compressor {
 
 impl Default for Compressor {
     fn default() -> Compressor {
-        Compressor {
-            threshold_db: 0.0,
-            ratio: 1.0,
-            attack_ms: 10.0,
-            release_ms: 100.0,
-            makeup_db: 0.0,
-            stage: Compression::default(),
-        }
+        Compressor { threshold_db: 0.0, ratio: 1.0, attack_ms: 10.0, release_ms: 100.0, makeup_db: 0.0, stage: Compression::default() }
     }
 }
 
@@ -55,11 +48,7 @@ impl Default for Limiter {
 
 pub(super) fn coefficient(ms: f32, rate: u32) -> f32 {
     let frames = ms.max(0.0) * 0.001 * rate as f32;
-    if frames < 1e-3 {
-        0.0
-    } else {
-        (-1.0 / frames).exp()
-    }
+    if frames < 1e-3 { 0.0 } else { (-1.0 / frames).exp() }
 }
 
 impl Compressor {
@@ -208,11 +197,7 @@ impl Lookahead {
         self.sum += f64::from(minimum) - f64::from(self.minima[self.at]);
         self.minima[self.at] = minimum;
         let target = (self.sum / self.len() as f64) as f32;
-        self.gain = if target < self.gain {
-            target
-        } else {
-            target + self.release * (self.gain - target)
-        };
+        self.gain = if target < self.gain { target } else { target + self.release * (self.gain - target) };
         let delayed = std::mem::replace(&mut self.needs[self.at], need);
         self.frame += 1;
         self.gain.min(delayed)
@@ -261,11 +246,7 @@ impl Effect for Limiter {
             } else {
                 (0..block.channels()).map(|c| (block.channel(c)[i] * state.input).abs()).fold(0.0, f32::max)
             };
-            let need = if peak > state.ceiling {
-                state.ceiling / peak
-            } else {
-                1.0
-            };
+            let need = if peak > state.ceiling { state.ceiling / peak } else { 1.0 };
             state.limit(need, block, i);
         }
     }

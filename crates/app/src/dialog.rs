@@ -1,15 +1,32 @@
 use crate::curve_graph::CurveEdit;
-use crate::fx::{self, Outcome, Work};
 use crate::eq_graph::Graph;
+use crate::fx::{self, Outcome, Work};
 use crate::presets::Preset;
+use fm_studio_engine::{
+    Amplify, BandKind, CURVE_MAX_DB, CURVE_MIN_DB, Eq, FIRST_ORDER, MAX_POINTS, MAX_SLOPE, MIN_POINTS, NoisePrint, NormalizeTarget,
+    RackTarget, SECOND_ORDER, Session, Span, normalize, preview,
+};
 pub use fm_studio_engine::{EQ_BANDS, EffectKind as Kind, EffectSettings as Values};
-use fm_studio_engine::{Amplify, BandKind, CURVE_MAX_DB, CURVE_MIN_DB, Eq, FIRST_ORDER, MAX_POINTS, MAX_SLOPE, MIN_POINTS, SECOND_ORDER, NoisePrint, RackTarget, NormalizeTarget, Session, Span, normalize, preview};
 use rune::{PopupItem, PopupMenu, TextEdit};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const GROUPS: [(&str, &[Kind]); 6] = [
-    ("Amplitude and Compression", &[Kind::Amplify, Kind::Normalize, Kind::FadeIn, Kind::FadeOut, Kind::Compressor, Kind::Limiter, Kind::Dynamics, Kind::DynamicsProcessing, Kind::DeEsser, Kind::Multiband]),
+    (
+        "Amplitude and Compression",
+        &[
+            Kind::Amplify,
+            Kind::Normalize,
+            Kind::FadeIn,
+            Kind::FadeOut,
+            Kind::Compressor,
+            Kind::Limiter,
+            Kind::Dynamics,
+            Kind::DynamicsProcessing,
+            Kind::DeEsser,
+            Kind::Multiband,
+        ],
+    ),
     ("Noise Reduction / Restoration", &[Kind::CapturePrint, Kind::NoiseReduction, Kind::DeReverb, Kind::Hum, Kind::Dc]),
     ("Delay and Echo", &[Kind::Delay]),
     ("Filter and EQ", &[Kind::Eq]),
@@ -74,7 +91,19 @@ const LOG_STEP: f32 = 0.01;
 
 impl Param {
     pub fn new(label: &'static str, unit: &'static str, (min, max, step): (f32, f32, f32), decimals: usize, value: f32) -> Param {
-        Param { label, unit, min, max, step, decimals, value, edit: TextEdit::new(shown_value(value, decimals, true)), log: false, trim: true, typed: false }
+        Param {
+            label,
+            unit,
+            min,
+            max,
+            step,
+            decimals,
+            value,
+            edit: TextEdit::new(shown_value(value, decimals, true)),
+            log: false,
+            trim: true,
+            typed: false,
+        }
     }
 
     pub fn log(self) -> Param {
@@ -366,7 +395,12 @@ impl Dialog {
                 }
                 d.params.push(ms("Look-Ahead Time", 500.0));
                 d.params.extend([db("Input Gain"), db("Output Gain"), hz("Low Cutoff"), hz("High Cutoff")]);
-                d.params.extend([flag("Link Channels"), flag("RMS"), flag("Spline Curves"), flag("Noise Gating (if expanding more than 50:1)")]);
+                d.params.extend([
+                    flag("Link Channels"),
+                    flag("RMS"),
+                    flag("Spline Curves"),
+                    flag("Noise Gating (if expanding more than 50:1)"),
+                ]);
                 d.params.push(Param::new("Make-Up Gain", "dB", (0.0, 100.0, 0.1), 1, 0.0));
                 d.params.push(Param::new("Points", "", (MIN_POINTS as f32, MAX_POINTS as f32, 1.0), 0, 0.0));
                 for _ in 0..MAX_POINTS {

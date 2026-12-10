@@ -220,7 +220,8 @@ fn timing(h: &[f32], rate: u32) -> (f32, f32) {
 fn correlation(l: &[f32], r: &[f32]) -> f32 {
     let mean = |v: &[f32]| v.iter().map(|&x| f64::from(x)).sum::<f64>() / v.len() as f64;
     let (ml, mr) = (mean(l), mean(r));
-    let dot = |a: &[f32], ma: f64, b: &[f32], mb: f64| a.iter().zip(b).map(|(x, y)| (f64::from(*x) - ma) * (f64::from(*y) - mb)).sum::<f64>();
+    let dot =
+        |a: &[f32], ma: f64, b: &[f32], mb: f64| a.iter().zip(b).map(|(x, y)| (f64::from(*x) - ma) * (f64::from(*y) - mb)).sum::<f64>();
     (dot(l, ml, r, mr) / (dot(l, ml, l, ml) * dot(r, mr, r, mr)).sqrt()) as f32
 }
 
@@ -317,7 +318,9 @@ fn room_size_moves_the_reverb_time_and_level() {
 fn damping_shortens_the_highs_and_keeps_their_level() {
     let h = response(ReverbParams { damping: 100.0, ..clean(2_000.0) }).swap_remove(0);
     assert_near("clean decay 2000 damping 100 wet energy dB", energy_db(&h), -14.22, 1.0);
-    for (centre, want) in [(125.0, 0.84), (500.0, 0.77), (1_000.0, 0.82), (2_000.0, 0.74), (4_000.0, 0.58), (8_000.0, 0.39), (16_000.0, 0.26)] {
+    for (centre, want) in
+        [(125.0, 0.84), (500.0, 0.77), (1_000.0, 0.82), (2_000.0, 0.74), (4_000.0, 0.58), (8_000.0, 0.39), (16_000.0, 0.26)]
+    {
         assert_rt(&format!("clean decay 2000 damping 100 band {centre}"), band_rt(&h, centre), want);
     }
     let h = response(wet(dad())).swap_remove(0);
@@ -411,7 +414,9 @@ fn size_and_early_delay_place_the_onset_and_the_strong_part() {
         let (got, _) = timing(&response(dads(|p| p.room_size = size))[0], RATE);
         assert_near(&format!("onset ms at size {size}"), got, onset, 2.0);
     }
-    for (size, early_delay, strong, tolerance) in [(60.25, 0.5, 50.3, 2.0), (60.25, 0.0, 42.8, 2.0), (60.25, 1.0, 72.6, 2.0), (10.0, 0.5, 36.7, 4.0), (90.0, 0.5, 64.1, 2.0)] {
+    for (size, early_delay, strong, tolerance) in
+        [(60.25, 0.5, 50.3, 2.0), (60.25, 0.0, 42.8, 2.0), (60.25, 1.0, 72.6, 2.0), (10.0, 0.5, 36.7, 4.0), (90.0, 0.5, 64.1, 2.0)]
+    {
         let (_, got) = timing(&response(dads(|p| (p.room_size, p.early_delay) = (size, early_delay)))[0], RATE);
         assert_near(&format!("strong ms at size {size} early delay {early_delay}"), got, strong, tolerance);
     }
@@ -443,7 +448,9 @@ fn width_scales_the_side_and_keeps_the_mid() {
     assert_near("width 100 side against mid level dB", s1 - m1, 0.06, 0.5);
     let second = frames(1_000.0, RATE);
     assert_near("width 100 correlation", correlation(&wide[0], &wide[1]), -0.005, 0.05);
-    for (row, p, want) in [("dad's preset", wet(dad()), 0.15), ("clean decay 500", clean(500.0), 0.15), ("clean decay 2000", clean(2_000.0), 0.16)] {
+    for (row, p, want) in
+        [("dad's preset", wet(dad()), 0.15), ("clean decay 500", clean(500.0), 0.15), ("clean decay 2000", clean(2_000.0), 0.16)]
+    {
         let h = response(p);
         assert_near(&format!("{row} width 85 correlation over 1 s"), correlation(&h[0][..second], &h[1][..second]), want, 0.05);
     }
@@ -473,7 +480,9 @@ fn at_44_1_khz_the_decay_and_timing_hold() {
 
 #[test]
 fn diffusion_lowers_the_wet_and_leaves_the_decay() {
-    for (diffusion, energy, onset_ms) in [(0.0, -8.47, 32.9), (25.0, -9.68, 27.9), (50.0, -11.06, 27.9), (75.0, -12.64, 27.9), (100.0, -14.44, 27.9)] {
+    for (diffusion, energy, onset_ms) in
+        [(0.0, -8.47, 32.9), (25.0, -9.68, 27.9), (50.0, -11.06, 27.9), (75.0, -12.64, 27.9), (100.0, -14.44, 27.9)]
+    {
         let h = response(ReverbParams { diffusion, ..clean(2_000.0) });
         assert_near(&format!("clean decay 2000 diffusion {diffusion} wet energy dB"), stereo_energy_db(&h), energy, 0.5);
         assert_rt(&format!("clean decay 2000 diffusion {diffusion} T30"), t30(&h[0], RATE), 0.85);

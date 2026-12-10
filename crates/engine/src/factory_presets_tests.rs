@@ -207,7 +207,10 @@ fn eq_as_imported_before(component: Node) -> crate::Eq {
     let shelf = |freq: f32, g: f32, second: bool, low: bool| {
         let a = 10f32.powf(g.abs() / 40.0);
         let (q, shift) = if second {
-            (std::f32::consts::FRAC_1_SQRT_2, steep(g).map_or(1.0, |(a, l2)| ((a.powi(4) - l2) / (a * a * (l2 - 1.0))).sqrt().sqrt().recip()))
+            (
+                std::f32::consts::FRAC_1_SQRT_2,
+                steep(g).map_or(1.0, |(a, l2)| ((a.powi(4) - l2) / (a * a * (l2 - 1.0))).sqrt().sqrt().recip()),
+            )
         } else {
             (a.sqrt() / (a + 1.0), steep(g).map_or(1.0, |(a, l2)| a * ((l2 - 1.0) / (a.powi(4) - l2)).sqrt()))
         };
@@ -235,7 +238,8 @@ fn eq_as_imported_before(component: Node) -> crate::Eq {
 #[test]
 fn eq_presets_build_the_filters_the_import_built_when_it_stored_rbj_values() {
     let doc = Document::parse(PRESETS).expect("factory_presets.xml parses");
-    let components: Vec<Node> = doc.root_element().children().filter(|c| c.has_tag_name("component") && kind_of(*c) == Some(EffectKind::Eq)).collect();
+    let components: Vec<Node> =
+        doc.root_element().children().filter(|c| c.has_tag_name("component") && kind_of(*c) == Some(EffectKind::Eq)).collect();
     let presets = factory_presets(EffectKind::Eq, 48_000);
     assert_eq!(components.len(), presets.len());
     let freqs: Vec<f32> = (0..=120).map(|i| 20.0 * 1_000f32.powf(i as f32 / 120.0)).collect();
