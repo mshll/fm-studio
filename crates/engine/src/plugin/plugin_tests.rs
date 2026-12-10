@@ -43,6 +43,7 @@ const TIMED: &str = "464D53747564696F5465737443747874";
 const DOUBLE: &str = "464D53747564696F5465737444626C36";
 const SIDECHAIN: &str = "464D53747564696F5465737453696465";
 const SETTLING: &str = "464D53747564696F546573745374746C";
+const REPORT_LATENCY: u32 = 99;
 const UNITS: &str = "464D53747564696F54657374556E6974";
 #[cfg(target_os = "windows")]
 const GATE: &str = "464D53747564696F5465737447617465";
@@ -480,6 +481,19 @@ fn a_missing_bundle_or_unknown_class_is_reported() {
     assert_eq!(gone, Some(PluginError::Missing(missing)));
     assert_eq!(wrong, Some(PluginError::NoClass(unknown.into())));
     assert_eq!(garbled, Some(PluginError::NoClass("not a class".into())));
+}
+
+#[test]
+fn a_latency_change_the_plugin_reports_is_read_and_marks_an_edit() {
+    let dir = Dir::new("reported-latency");
+    let bundle = install(dir.0.path());
+    let plugin = Plugin::load(&bundle, CLASS_ID, ProcessMode::Realtime, RATE, 2, MAX_BLOCK).expect("the test plugin loads");
+    let (_fx, mut control) = plugin.split();
+
+    control.set_parameter(REPORT_LATENCY, 0.064);
+
+    assert!(control.take_edited());
+    assert_eq!(control.latency(), 64);
 }
 
 #[cfg(target_os = "windows")]
