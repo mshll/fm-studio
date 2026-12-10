@@ -99,6 +99,33 @@ fn a_span_plays_up_to_its_end_then_silence_and_stops() {
 }
 
 #[test]
+fn a_span_plays_its_look_ahead_like_the_export_of_the_span() {
+    use crate::{EffectKind, EffectSettings, RackTarget, Renderer};
+    let wave: Vec<f32> = (0..9_600).map(|i| if (4_150..4_160).contains(&i) { 0.95 } else { 0.1 * (i as f32 * 0.05).sin() }).collect();
+    let mut track = Track::new("a");
+    track.clips.push(Clip::whole(source(vec![wave.clone(), wave]), 0));
+    let mut session = Session { tracks: vec![track], ..Session::empty(48_000, 2) };
+    let mut limiter = EffectSettings::of(EffectKind::Limiter);
+    limiter.values = vec![-6.0, 3.0, 7.0, 40.0];
+    session.insert_slot(RackTarget::Master, 0, limiter, None).expect("limiter");
+    let session = Arc::new(session);
+    let span = Span { start: 0, end: 4_000 };
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play_span(0, span, false);
+    let mut played = Vec::new();
+    while played.len() < 4_000 * CHANNELS {
+        played.extend(pulled(&mut pull));
+    }
+    played.truncate(4_000 * CHANNELS);
+    let mut exported = vec![0.0; 4_000 * CHANNELS];
+    Renderer::new(&session, 0, CHANNELS).expect("renders").render(&mut exported);
+
+    let worst = played.iter().zip(&exported).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-5, "playback and export differ by {worst} before the span end");
+}
+
+#[test]
 fn a_span_that_runs_past_the_session_end_stops_at_the_session_end() {
     let session = Arc::new(session());
     let frames = session.frames();

@@ -402,6 +402,10 @@ impl Callback {
         if !self.mixer.render(tracks, &mut pull, &params.routing, params.master, mix) {
             self.shared.underruns.fetch_add(1, Ordering::Relaxed);
         }
+        if !feed.bounds.looping {
+            let past = feed.bounds.run(position_of(state), n / self.channels) * self.channels;
+            mix[past..].fill(0.0);
+        }
         let mut peak = [0.0f32; 2];
         for frame in mix.chunks_exact(self.channels) {
             peak[0] = peak[0].max(frame[0].abs());
@@ -464,7 +468,8 @@ impl Source {
                 chunk.fill_from_iter(buf.iter().copied());
             }
         }
-        self.next = self.bounds.after(self.next, (buf.len() / channels) as u64);
+        let frames = (buf.len() / channels) as u64;
+        self.next = if self.bounds.looping { self.bounds.after(self.next, frames) } else { self.next + frames };
     }
 
     fn has_room(&self, slots: usize) -> bool {
@@ -475,12 +480,12 @@ impl Source {
 fn layer_within(track: &Track, mut at: u64, buf: &mut [f32], channels: usize, bounds: Bounds, pan: bool) {
     let mut rest = buf;
     while !rest.is_empty() {
-        let (head, tail) = rest.split_at_mut(bounds.run(at, rest.len() / channels) * channels);
-        mix::layer_panned(track, at, head, channels, channels.min(2), pan);
         if !bounds.looping {
-            tail.fill(0.0);
+            mix::layer_panned(track, at, rest, channels, channels.min(2), pan);
             return;
         }
+        let (head, tail) = rest.split_at_mut(bounds.run(at, rest.len() / channels) * channels);
+        mix::layer_panned(track, at, head, channels, channels.min(2), pan);
         rest = tail;
         at = bounds.span.start;
     }
