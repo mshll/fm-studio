@@ -3,7 +3,7 @@ use crate::effects::{
     dynamics_latency, dynamics_processing_latency, lookahead_frames, mastering_latency, multiband_latency,
 };
 use crate::session_file::MAX_ID;
-use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, PluginInfo, PluginProcessor, PluginState, Session};
+use crate::{EffectKind, EffectSettings, Invert, NoisePrint, Planar, PluginInfo, PluginProcessor, PluginState, Session, db_to_gain};
 use serde::{Deserialize, Serialize};
 use std::cell::UnsafeCell;
 use std::sync::Arc;
@@ -41,9 +41,13 @@ pub struct PluginSlot {
     pub latency: u64,
 }
 
+pub const RACK_OUTPUT_MIN_DB: f32 = -96.0;
+pub const RACK_OUTPUT_MAX_DB: f32 = 48.0;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rack {
     pub slots: Vec<Slot>,
+    pub output_db: f32,
 }
 
 pub trait RackEffect: Send {
@@ -279,6 +283,10 @@ fn preroll(slot: &Slot, rate: u32) -> u64 {
 }
 
 impl Rack {
+    pub fn output_gain(&self) -> f32 {
+        db_to_gain(self.output_db)
+    }
+
     fn latency(&self, rate: u32) -> u64 {
         self.slots.iter().map(|s| latency(s, rate)).sum()
     }
@@ -425,6 +433,54 @@ pub(crate) struct LiveRack {
     max_block: usize,
     fade: usize,
     hold: usize,
+    output: Output,
+}
+
+/// The rack's output gain, ramped linearly over one fade when it changes live.
+struct Output {
+    target: f32,
+    gain: f32,
+    step: f32,
+}
+
+impl Output {
+    fn new(gain: f32) -> Output {
+        Output { target: gain, gain, step: 0.0 }
+    }
+
+    fn unity(&self) -> bool {
+        self.target == 1.0 && self.gain == 1.0
+    }
+
+    fn settle(&mut self) {
+        self.gain = self.target;
+    }
+
+    fn aim(&mut self, target: f32, fade: usize) {
+        if target != self.target {
+            self.target = target;
+            self.step = (target - self.gain) / fade as f32;
+        }
+    }
+
+    fn apply(&mut self, interleaved: &mut [f32], stride: usize, channels: usize) {
+        if self.unity() {
+            return;
+        }
+        for frame in interleaved.chunks_mut(stride) {
+            if self.gain != self.target {
+                let next = self.gain + self.step;
+                self.gain = if (self.step > 0.0 && next >= self.target) || (self.step < 0.0 && next <= self.target) || self.step == 0.0 {
+                    self.target
+                } else {
+                    next
+                };
+            }
+            for x in frame.iter_mut().take(channels) {
+                *x *= self.gain;
+            }
+        }
+    }
 }
 
 impl LiveRack {
@@ -442,7 +498,8 @@ impl LiveRack {
             })
             .collect();
         let frames = if slots.is_empty() { 0 } else { max_block };
-        LiveRack { slots, planar: Planar::new(channels, frames), dry: Planar::new(channels, frames), max_block, fade, hold }
+        let output = Output::new(rack.output_gain());
+        LiveRack { slots, planar: Planar::new(channels, frames), dry: Planar::new(channels, frames), max_block, fade, hold, output }
     }
 
     pub(crate) fn latency(&self) -> u64 {
@@ -450,7 +507,7 @@ impl LiveRack {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.slots.is_empty()
+        self.slots.is_empty() && self.output.unity()
     }
 
     #[cfg(test)]
@@ -464,9 +521,11 @@ impl LiveRack {
             slot.delay.clear();
             slot.settle(self.fade);
         }
+        self.output.settle();
     }
 
-    fn update(&mut self, states: &[SlotState]) {
+    fn update(&mut self, states: &[SlotState], output: f32) {
+        self.output.aim(output, self.fade);
         for slot in &mut self.slots {
             let Some(state) = states.iter().find(|s| s.id == slot.id) else { continue };
             if state.version != slot.version {
@@ -478,9 +537,13 @@ impl LiveRack {
     }
 
     pub(crate) fn process(&mut self, interleaved: &mut [f32], stride: usize) {
-        if self.slots.is_empty() {
-            return;
+        if !self.slots.is_empty() {
+            self.process_slots(interleaved, stride);
         }
+        self.output.apply(interleaved, stride, self.planar.channels());
+    }
+
+    fn process_slots(&mut self, interleaved: &mut [f32], stride: usize) {
         for chunk in interleaved.chunks_mut(self.max_block * stride) {
             self.planar.load(chunk, stride);
             for slot in &mut self.slots {
@@ -562,8 +625,10 @@ impl Racks {
         self.buses.iter_mut().for_each(|b| b.lag.clear());
     }
 
-    pub(crate) fn update(&mut self, states: &[SlotState]) {
-        self.all().for_each(|r| r.update(states));
+    pub(crate) fn update(&mut self, states: &[SlotState], outputs: &[f32]) {
+        for (k, rack) in self.all().enumerate() {
+            rack.update(states, outputs.get(k).copied().unwrap_or(1.0));
+        }
     }
 
     pub(crate) fn active(&self) -> usize {
@@ -617,6 +682,10 @@ impl Session {
         let track = self.tracks.iter().map(|t| t.rack.preroll(self.rate)).max().unwrap_or(0);
         let bus = self.buses.iter().map(|b| b.rack.preroll(self.rate)).max().unwrap_or(0);
         (track + bus + self.master_rack.preroll(self.rate)).min(MAX_PREROLL_SECONDS * u64::from(self.rate))
+    }
+
+    pub(crate) fn rack_outputs(&self) -> Vec<f32> {
+        self.racks().map(Rack::output_gain).collect()
     }
 
     pub(crate) fn rack_latencies(&self) -> Vec<u64> {

@@ -1,5 +1,5 @@
 use crate::sesx_effects::{SlotImport, Unmapped, component_kind, mapped_effect, param};
-use crate::{EffectKind, EffectSettings, Rack, Slot};
+use crate::{EffectKind, EffectSettings, RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB, Rack, Slot, gain_to_db};
 use roxmltree::{Document, Node};
 
 const PRESETS: &str = include_str!("factory_presets.xml");
@@ -25,7 +25,9 @@ pub fn factory_rack_presets(rate: u32) -> Vec<FactoryRack> {
 }
 
 fn factory_rack(node: Node, rate: u32) -> Option<FactoryRack> {
-    (node.attribute("inputGain") == Some(UNITY) && node.attribute("outputGain") == Some(UNITY)).then_some(())?;
+    (node.attribute("inputGain") == Some(UNITY)).then_some(())?;
+    let output_db = gain_to_db(node.attribute("outputGain")?.parse().ok()?);
+    (RACK_OUTPUT_MIN_DB..=RACK_OUTPUT_MAX_DB).contains(&output_db).then_some(())?;
     let eq_rate: u32 = node.attribute("eqRate")?.parse().ok()?;
     let slots = node
         .children()
@@ -37,7 +39,7 @@ fn factory_rack(node: Node, rate: u32) -> Option<FactoryRack> {
             Some(Slot { id: 0, settings, bypass, print: None, plugin: None, imported: None, preset: None })
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(FactoryRack { name: node.attribute("name")?.to_string(), rack: Rack { slots } })
+    Some(FactoryRack { name: node.attribute("name")?.to_string(), rack: Rack { slots, output_db } })
 }
 
 pub fn factory_presets(kind: EffectKind, rate: u32) -> Vec<FactoryPreset> {

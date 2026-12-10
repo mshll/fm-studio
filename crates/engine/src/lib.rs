@@ -60,7 +60,7 @@ pub use plugin::{
     EditorParent, Plugin, PluginControl, PluginError, PluginFormat, PluginInfo, PluginProcessor, PluginState, Precheck, ProcessMode,
     default_plugin_dirs, find_bundles, precheck, scan_bundle,
 };
-pub use rack::{ImportedEffect, PluginSlot, Rack, RackEffect, RackTarget, Slot, build};
+pub use rack::{ImportedEffect, PluginSlot, RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB, Rack, RackEffect, RackTarget, Slot, build};
 pub use rack_preset::{read_rack_preset, write_rack_preset};
 pub use record::{Input, InputInfo, Push, RecordError, Recorder, input_devices};
 pub use resample::{Resampler, resample};

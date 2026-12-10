@@ -335,7 +335,7 @@ fn an_underrun_plays_silence_and_keeps_the_track_in_time() {
 #[test]
 fn the_callback_plays_a_latent_feed_without_pulling_a_pre_roll() {
     let limiter = Slot { id: 1, settings: limiter(-1.0, 0.0), bypass: false, print: None, plugin: None, imported: None, preset: None };
-    let (mut callback, _ring) = hand_fed(&[0.25; 4_096], crate::Rack { slots: vec![limiter] });
+    let (mut callback, _ring) = hand_fed(&[0.25; 4_096], crate::Rack { slots: vec![limiter], ..crate::Rack::default() });
     let mut out = [9.0f32; 512];
 
     callback.fill(&mut out);

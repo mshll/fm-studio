@@ -189,3 +189,15 @@ fn a_damaged_or_foreign_file_is_refused() {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }
+
+#[test]
+fn the_file_keeps_the_rack_output_gain() {
+    let mut session = two_tracks();
+    five_effects(&mut session);
+    let mut source = session.rack(RackTarget::Track(0)).cloned().unwrap_or_default();
+    source.output_db = -3.0;
+
+    let back = read_rack_preset(&write_rack_preset(&source).expect("writes")).expect("reads");
+
+    assert_eq!(back.output_db, -3.0);
+}

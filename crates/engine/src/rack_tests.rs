@@ -495,7 +495,7 @@ fn insert_slot_refuses_a_plugin_kind_without_plugin_data() {
 }
 
 fn one_slot(settings: EffectSettings, bypass: bool) -> Rack {
-    Rack { slots: vec![Slot { id: 1, settings, bypass, print: None, plugin: None, imported: None, preset: None }] }
+    Rack { slots: vec![Slot { id: 1, settings, bypass, print: None, plugin: None, imported: None, preset: None }], ..Rack::default() }
 }
 
 fn live(rack: &Rack) -> LiveRack {
@@ -552,9 +552,9 @@ fn toggling_bypass_crossfades_over_10_ms_with_no_step_above_the_larger_of_the_dr
 
     let mut got = dry.clone();
     toggled.process(&mut got[..off * 2], 2);
-    toggled.update(&bypassed(&rack, true));
+    toggled.update(&bypassed(&rack, true), 1.0);
     toggled.process(&mut got[off * 2..on * 2], 2);
-    toggled.update(&bypassed(&rack, false));
+    toggled.update(&bypassed(&rack, false), 1.0);
     toggled.process(&mut got[on * 2..], 2);
 
     for (at, from, to) in [(off, &wet, &dry), (on, &dry, &wet)] {
@@ -618,7 +618,7 @@ fn an_effect_with_its_own_bypass_switches_it_only_while_the_slot_outputs_fully_d
 
     let mut got = input.clone();
     for (i, block) in got.chunks_mut(chunk * 2).enumerate() {
-        switched.update(&bypassed(&rack, i % 2 == 0));
+        switched.update(&bypassed(&rack, i % 2 == 0), 1.0);
         switched.process(block, 2);
     }
 
@@ -661,9 +661,9 @@ fn toggling_a_plugin_slot_stays_click_free_where_switching_its_bypass_parameter_
 
     let mut got = dry.clone();
     toggled.process(&mut got[..off * 2], 2);
-    toggled.update(&bypassed(&rack, true));
+    toggled.update(&bypassed(&rack, true), 1.0);
     toggled.process(&mut got[off * 2..on * 2], 2);
-    toggled.update(&bypassed(&rack, false));
+    toggled.update(&bypassed(&rack, false), 1.0);
     toggled.process(&mut got[on * 2..], 2);
     let mut switched = dry.clone();
     let mut planar = Planar::new(2, 480);
@@ -704,7 +704,7 @@ fn a_state_saved_with_the_plugin_bypassed_plays_wet_once_restored_with_power_on(
     let mut got = dry.clone();
     rack.process(&mut got[..saved * 2], 2);
     let state = control.state().expect("the state reads");
-    rack.update(&bypassed(&on, false));
+    rack.update(&bypassed(&on, false), 1.0);
     rack.process(&mut got[saved * 2..restored * 2], 2);
     control.set_state(&state).expect("the state restores");
     rack.process(&mut got[restored * 2..], 2);
@@ -771,7 +771,7 @@ fn processing_toggling_retuning_and_resetting_a_rack_does_not_allocate() {
 
     let before = crate::plugin::tests::ALLOCATIONS.with(std::cell::Cell::get);
     for i in 0..20 {
-        live.update(if i % 3 == 0 { &off } else { &on });
+        live.update(if i % 3 == 0 { &off } else { &on }, 1.0);
         live.process(&mut block, 2);
     }
     live.reset();
@@ -786,7 +786,7 @@ fn a_reset_jumps_a_bypass_toggle_to_its_end() {
     let rack = one_slot(settings(EffectKind::Limiter), false);
     let mut toggled = live(&rack);
     processed(&mut toggled, &input);
-    toggled.update(&bypassed(&rack, true));
+    toggled.update(&bypassed(&rack, true), 1.0);
 
     toggled.reset();
     let got = processed(&mut toggled, &input);
@@ -820,9 +820,9 @@ fn power_back_on_mid_fade_never_switches_an_effect_with_its_own_bypass() {
 
     let mut got = input.clone();
     live.process(&mut got[..off * 2], 2);
-    live.update(&bypassed(&rack, true));
+    live.update(&bypassed(&rack, true), 1.0);
     live.process(&mut got[off * 2..on * 2], 2);
-    live.update(&bypassed(&rack, false));
+    live.update(&bypassed(&rack, false), 1.0);
     live.process(&mut got[on * 2..], 2);
 
     assert_eq!(flips.load(Ordering::Relaxed), 0);
@@ -838,9 +838,9 @@ fn power_off_during_the_hold_keeps_the_slot_dry_and_the_effect_unheard() {
 
     let mut got = input.clone();
     live.process(&mut got[..on * 2], 2);
-    live.update(&bypassed(&rack, false));
+    live.update(&bypassed(&rack, false), 1.0);
     live.process(&mut got[on * 2..off * 2], 2);
-    live.update(&bypassed(&rack, true));
+    live.update(&bypassed(&rack, true), 1.0);
     live.process(&mut got[off * 2..], 2);
 
     assert_eq!(flips.load(Ordering::Relaxed), 3);
@@ -857,11 +857,11 @@ fn rapid_toggles_never_let_an_effect_with_its_own_bypass_be_heard() {
     let (mut at, mut i) = (0, 0);
     while at < FRAMES / 2 {
         let end = (at + (i * 397) % 1_100 + 1).min(FRAMES / 2);
-        live.update(&bypassed(&rack, i % 2 == 0));
+        live.update(&bypassed(&rack, i % 2 == 0), 1.0);
         live.process(&mut got[at * 2..end * 2], 2);
         (at, i) = (end, i + 1);
     }
-    live.update(&bypassed(&rack, false));
+    live.update(&bypassed(&rack, false), 1.0);
     live.process(&mut got[at * 2..], 2);
 
     assert!(flips.load(Ordering::Relaxed) > 1);
@@ -878,7 +878,7 @@ fn a_reset_mid_fade_or_mid_hold_lands_an_effect_with_its_own_bypass_at_its_end()
         let (toggle, reset) = (1_000, 1_200);
         let mut got = input.clone();
         live.process(&mut got[..toggle * 2], 2);
-        live.update(&bypassed(&rack, to));
+        live.update(&bypassed(&rack, to), 1.0);
         live.process(&mut got[toggle * 2..reset * 2], 2);
 
         live.reset();
@@ -1153,4 +1153,71 @@ fn a_render_from_mid_session_with_dereverbs_on_several_tracks_and_the_master_pla
 
     assert_eq!(session.preroll_frames(), preroll);
     assert_eq!(bits(&rendered_after(&session, at, 0)), bits(&continuous));
+}
+
+fn exported(session: &Session) -> Vec<f32> {
+    let mut out = vec![0.0; FRAMES * 2];
+    Renderer::new(session, 0, 2).expect("renders").render(&mut out);
+    out
+}
+
+#[test]
+fn a_rack_output_gain_scales_an_empty_rack_the_same_live_and_rendered() {
+    let dry = stereo();
+    let want: Vec<f32> = exported(&dry).iter().map(|v| v * db_to_gain(-3.0)).collect();
+    for target in [RackTarget::Track(0), RackTarget::Master] {
+        let mut racked = dry.clone();
+        racked.rack_mut(target).expect("rack").output_db = -3.0;
+
+        let (live, rendered) = (max_error(&played(racked.clone(), 0, 480, FRAMES), &want), max_error(&exported(&racked), &want));
+
+        assert!(live <= 1e-5, "{target:?} played: {live}");
+        assert!(rendered <= 1e-5, "{target:?} rendered: {rendered}");
+    }
+}
+
+#[test]
+fn a_live_rack_output_change_ramps_over_one_fade() {
+    let mut rack = live(&Rack::default());
+    let fade = (RATE / 100) as usize;
+    let input = vec![1.0; 4 * fade * 2];
+    let mut out = input.clone();
+    rack.process(&mut out[..2 * fade], 2);
+    assert!(out[..2 * fade].iter().all(|&v| v == 1.0));
+
+    rack.update(&[], db_to_gain(-6.0));
+    rack.process(&mut out[2 * fade..], 2);
+
+    let left: Vec<f32> = out[2 * fade..].iter().step_by(2).copied().collect();
+    assert!(left.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] <= 0.5 / fade as f32 + 1e-6), "{:?}", &left[..4]);
+    assert!((left[fade - 1] - db_to_gain(-6.0)).abs() <= 1e-6, "{}", left[fade - 1]);
+    assert!(left[fade..].iter().all(|&v| v == db_to_gain(-6.0)));
+}
+
+#[test]
+fn changing_a_rack_output_while_playing_keeps_the_rack_and_reaches_the_new_gain() {
+    let dry = stereo();
+    let (mut player, mut pull) = Player::manual(RATE, 2);
+    player.set_session(Arc::new(dry.clone()));
+    player.play(0);
+    let block = 480;
+    let mut out = vec![0.0; FRAMES * 2];
+    let half = FRAMES / 2 / block * block * 2;
+    for chunk in out[..half].chunks_mut(block * 2) {
+        ready(&pull);
+        pull.fill(chunk);
+    }
+    let mut quieter = dry.clone();
+    quieter.tracks[0].rack.output_db = -6.0;
+    player.set_session(Arc::new(quieter));
+    for chunk in out[half..].chunks_mut(block * 2) {
+        ready(&pull);
+        pull.fill(chunk);
+    }
+
+    let want = exported(&dry);
+    let tail = half + 2 * block * 2;
+    let scaled: Vec<f32> = want[tail..].iter().map(|v| v * db_to_gain(-6.0)).collect();
+    assert!(max_error(&out[..half], &want[..half]) <= 1e-5);
+    assert!(max_error(&out[tail..], &scaled) <= 1e-5, "{}", max_error(&out[tail..], &scaled));
 }
