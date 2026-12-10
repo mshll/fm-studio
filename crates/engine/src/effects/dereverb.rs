@@ -384,6 +384,7 @@ impl Engine {
         let read = self.fill - (self.size - self.hop);
         let (share, gain, auto) = (self.wet.next(), self.gain.next(), self.auto.next());
         let makeup = self.makeup.gain * auto + (1.0 - auto);
+        let gain = gain * (1.0 - auto) + auto;
         for (c, lane) in self.lanes.iter_mut().enumerate().take(channels) {
             let v = &mut block.channel_mut(c)[i];
             let delayed = lane.delayed[self.at];
