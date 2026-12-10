@@ -1,8 +1,8 @@
 use crate::sesx::resolve_kept;
 use crate::{
     Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, Height, ImportNote, ImportedEffect, LoadError, Marker,
-    NoisePrint, Peaks, PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db,
-    load, resample, save_wav,
+    NoisePrint, Peaks, PluginInfo, PluginSlot, PluginState, Point, RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB, Rack, Route, Session, Slot,
+    Track, WavFormat, db_to_gain, gain_to_db, load, resample, save_wav,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -304,8 +304,8 @@ fn envelope(points: Vec<PointJson>, track: &str) -> Result<Envelope, SessionErro
 }
 
 pub(crate) fn rack(slots: Vec<SlotJson>, output_db: f32, owner: &str) -> Result<Rack, SessionError> {
-    if !output_db.is_finite() {
-        return Err(SessionError::Parse(format!("the rack output gain on {owner} is not a number")));
+    if !(RACK_OUTPUT_MIN_DB..=RACK_OUTPUT_MAX_DB).contains(&output_db) {
+        return Err(SessionError::Parse(format!("the rack output gain on {owner} is out of range")));
     }
     let slots = slots
         .into_iter()
