@@ -263,7 +263,12 @@ impl Dialog {
             defaults: Values::of(kind),
         };
         match kind {
-            Kind::Amplify => d.params.push(Param::new("Gain", "dB", (-96.0, 48.0, 0.5), 1, 0.0)),
+            Kind::Amplify => {
+                for label in ["Left", "Right"] {
+                    d.params.push(Param::new(label, "dB", (-96.0, 48.0, 0.5), 1, 0.0));
+                }
+                d.params.push(Param::new("Link Sliders", "", (0.0, 1.0, 1.0), 0, 0.0));
+            }
             Kind::Normalize => {
                 d.choice = Some(Choice { label: "Normalize to", options: &["Peak", "Loudness"], index: 0 });
                 d.params.push(Param::new("Peak", "dBFS", (-60.0, 0.0, 0.5), 1, 0.0));

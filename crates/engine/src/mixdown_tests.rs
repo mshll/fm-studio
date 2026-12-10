@@ -94,7 +94,7 @@ fn selection_inside_a_fade_keeps_clip_relative_fade_positions() {
 
 fn amplify(db: f32) -> EffectSettings {
     let mut s = EffectSettings::of(EffectKind::Amplify);
-    s.values[0] = db;
+    s.values[..2].fill(db);
     s
 }
 

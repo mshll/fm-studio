@@ -16,6 +16,7 @@ IMPORTED = {
     '094e8ed0-1fcc-4bec-ac4a-b358c4ce1f27',  # Mastering
     'f76dad9c-77da-477a-9939-eefefc5c23bd',  # Dynamics Processing
     'aeb0b5ea-5024-4f02-8097-81f8fd7aba92',  # DeReverb
+    'f14fee7d-fe5f-4202-b790-f53209e56411',  # Amplify
 }
 f32 = lambda v: '%.9g' % v
 

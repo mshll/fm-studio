@@ -1286,7 +1286,7 @@ fn opened(s: &mut State, woken: &std::sync::mpsc::Receiver<()>) {
 
 fn amplify(db: f32) -> crate::settings::Favorite {
     let mut v = crate::dialog::Values::of(Kind::Amplify);
-    v.values[0] = db;
+    v.values[..2].fill(db);
     crate::settings::Favorite { name: "Louder".into(), chain: fm_studio_engine::Chain { steps: vec![v] } }
 }
 

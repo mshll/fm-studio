@@ -1060,3 +1060,28 @@ fn only_a_named_audition_preset_is_kept() {
     let names = ["", "(Default)", "(Custom)", "Great Hall"].map(named_preset);
     assert_eq!(names, [None, None, None, Some("Great Hall".to_string())]);
 }
+
+fn amplify_xml(link: f32, gains: [f32; 2]) -> String {
+    let raw = |db: f32| (db + 96.0) / 144.0;
+    let mut values = vec![0.0625, link];
+    values.extend([raw(gains[0]), raw(gains[1])]);
+    values.extend([raw(gains[0]); 30]);
+    values.push(1.0);
+    let params: String = values.iter().enumerate().map(|(i, v)| format!(r#"<parameter index="{i}" parameterValue="{v}"/>"#)).collect();
+    format!(
+        r#"<slot powered="true" slotIndex="0"><component componentID="f14fee7d-fe5f-4202-b790-f53209e56411" name="Amplify" presetName="(Custom)">{params}</component></slot>"#
+    )
+}
+
+#[test]
+fn an_audition_amplify_imports_its_left_and_right_gains_and_link() {
+    for (link, gains) in [(1.0, [6.0, 6.0]), (0.0, [-10.0, 3.0]), (1.0, [-96.0, 48.0])] {
+        let entry = parsed(&amplify_xml(link, gains));
+
+        let (settings, unmapped) = mapped(&entry);
+
+        assert_eq!(settings.kind, EffectKind::Amplify);
+        assert_close(&settings.values, &[gains[0], gains[1], link]);
+        assert!(unmapped.is_empty(), "{unmapped:?}");
+    }
+}

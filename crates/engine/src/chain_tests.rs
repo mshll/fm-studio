@@ -26,7 +26,7 @@ fn every_id_maps_back_to_its_effect() {
 #[test]
 fn a_chain_runs_its_steps_in_order_on_each_file() {
     let mut amplify = EffectSettings::of(EffectKind::Amplify);
-    amplify.values[0] = -6.0;
+    amplify.values[..2].fill(-6.0);
     let chain = Chain { steps: vec![amplify, EffectSettings::of(EffectKind::Reverse)] };
     let session = tone(48_000, 48_000);
     let peak = |s: &Session| peak_db(s, whole(s));
@@ -58,11 +58,11 @@ fn noise_reduction_refuses_a_file_at_another_rate_than_the_print() {
 #[test]
 fn settings_keep_their_field_order_in_json() {
     let mut amplify = EffectSettings::of(EffectKind::Amplify);
-    amplify.values[0] = -3.5;
+    amplify.values[..2].fill(-3.5);
     let json = serde_json::to_string(&Chain { steps: vec![amplify.clone()] }).expect("json");
     assert_eq!(
         json,
-        r#"{"steps":[{"kind":"amplify","values":[-3.5],"choice":0,"bands_on":[true,true,true,true,true,true,true,true,true]}]}"#
+        r#"{"steps":[{"kind":"amplify","values":[-3.5,-3.5,1.0],"choice":0,"bands_on":[true,true,true,true,true,true,true,true,true]}]}"#
     );
     let back: Chain = serde_json::from_str(&json).expect("parses");
     assert_eq!(back.steps, vec![amplify]);

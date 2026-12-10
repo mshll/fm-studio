@@ -38,7 +38,7 @@ fn music(rate: u32, seconds: f64) -> Session {
 fn amplify_by_six_db_doubles_every_sample() {
     let s = music(48_000, 1.0);
 
-    let (louder, _) = apply(&s, Span::at(0), &mut Amplify { gain_db: 6.0206 }).unwrap();
+    let (louder, _) = apply(&s, Span::at(0), &mut Amplify::by(6.0206)).unwrap();
 
     for (a, b) in rendered(&louder).iter().zip(rendered(&s)) {
         assert!((a - 2.0 * b).abs() < 1e-5 * b.abs().max(1e-3), "{a} vs {b}");
@@ -49,7 +49,7 @@ fn amplify_by_six_db_doubles_every_sample() {
 fn undo_after_amplify_restores_the_samples_bit_for_bit() {
     let mut doc = Document::new(music(48_000, 1.0));
     let before = rendered(doc.session());
-    let (next, span) = apply(doc.session(), Span::between(100, 40_000), &mut Amplify { gain_db: -4.5 }).unwrap();
+    let (next, span) = apply(doc.session(), Span::between(100, 40_000), &mut Amplify::by(-4.5)).unwrap();
 
     doc.commit(span, next);
     assert_ne!(bits(&rendered(doc.session())), bits(&before));
@@ -94,7 +94,7 @@ fn normalize_to_loudness_hits_the_target() {
         let (out, _) = apply(&s, Span::at(0), &mut amp).unwrap();
 
         let got = loudness(&out, Span::at(0));
-        println!("normalize loudness {want}: read {got:.4} LUFS (gain {:.3} dB)", amp.gain_db);
+        println!("normalize loudness {want}: read {got:.4} LUFS (gain {:.3} dB)", amp.gains_db[0]);
         assert!((got - f64::from(want)).abs() < 0.5, "{got}");
     }
 }
@@ -118,4 +118,19 @@ fn normalize_cannot_measure_gated_out_loudness() {
     let s = session(48_000, vec![vec![1e-5; 48_000]]);
 
     assert!(normalize(&s, Span::at(0), NormalizeTarget::Loudness(-16.0)).is_none());
+}
+
+#[test]
+fn amplify_gives_each_channel_its_own_gain_and_a_mono_file_the_left_one() {
+    let mut amp = Amplify { gains_db: [6.0206, -6.0206] };
+    let stereo = music(48_000, 1.0);
+    let (out, _) = apply(&stereo, Span::at(0), &mut amp).unwrap();
+    for (got, was) in rendered(&out).chunks(2).zip(rendered(&stereo).chunks(2)) {
+        assert!((got[0] - 2.0 * was[0]).abs() < 1e-5 && (got[1] - 0.5 * was[1]).abs() < 1e-5, "{got:?} from {was:?}");
+    }
+    let mono = session(48_000, vec![rendered(&stereo).into_iter().step_by(2).collect()]);
+    let (out, _) = apply(&mono, Span::at(0), &mut amp).unwrap();
+    for (got, was) in rendered(&out).iter().zip(rendered(&mono)) {
+        assert!((got - 2.0 * was).abs() < 1e-5, "{got} from {was}");
+    }
 }
