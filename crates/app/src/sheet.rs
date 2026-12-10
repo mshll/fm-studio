@@ -153,6 +153,12 @@ pub struct Exporting {
 }
 
 impl Exporting {
+    pub fn shown(name: &str, percent: u32) -> Self {
+        let progress = Progress::new();
+        progress.fraction.store(percent, Ordering::Relaxed);
+        Exporting { name: name.into(), progress, cancel: Arc::new(AtomicBool::new(false)), shown: percent, worker: None }
+    }
+
     pub fn percent(&self) -> u32 {
         self.shown
     }
