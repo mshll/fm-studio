@@ -18,8 +18,8 @@ pub struct Compressor {
 impl Default for Compressor {
     fn default() -> Compressor {
         Compressor {
-            threshold_db: -20.0,
-            ratio: 4.0,
+            threshold_db: 0.0,
+            ratio: 1.0,
             attack_ms: 10.0,
             release_ms: 100.0,
             makeup_db: 0.0,
@@ -42,10 +42,10 @@ pub struct Limiter {
 impl Default for Limiter {
     fn default() -> Limiter {
         Limiter {
-            ceiling_db: -1.0,
+            ceiling_db: -0.1,
             input_gain_db: 0.0,
-            lookahead_ms: 5.0,
-            release_ms: 50.0,
+            lookahead_ms: 7.0,
+            release_ms: 100.0,
             true_peak: false,
             lookahead: Lookahead::default(),
             inter: InterSample::default(),

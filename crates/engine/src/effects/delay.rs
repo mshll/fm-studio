@@ -33,8 +33,9 @@ pub struct Delay {
 
 impl Default for Delay {
     fn default() -> Delay {
-        let tap = Tap { time_ms: 250.0, invert: false, mix: 0.5 };
-        Delay { left: tap, right: tap, mono: false, rate: 0, latency: 0, lines: Vec::new(), glides: Vec::new(), at: 0 }
+        let left = Tap { time_ms: 120.0, invert: false, mix: 0.75 };
+        let right = Tap { time_ms: 180.0, invert: false, mix: 0.65 };
+        Delay { left, right, mono: false, rate: 0, latency: 0, lines: Vec::new(), glides: Vec::new(), at: 0 }
     }
 }
 

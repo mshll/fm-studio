@@ -63,15 +63,15 @@ fn the_checkbox_flips_only_auto_gain() {
 
     click(&mut rt, "dereverb-auto-gain");
 
-    want.values[AUTO_GAIN] = 1.0;
+    want.values[AUTO_GAIN] = 0.0;
     assert_eq!(values(&rt), want);
 }
 
 #[test]
 fn gain_is_dimmed_and_ignores_keys_while_auto_gain_is_on() {
     let mut rt = runtime();
-    click(&mut rt, "dereverb-auto-gain");
     let want = values(&rt);
+    assert_eq!(want.values[AUTO_GAIN], 1.0);
     assert!(rt.find("slider-1").is_some());
 
     rt.update(|_, tx| tx.focus("slider-1", true));
