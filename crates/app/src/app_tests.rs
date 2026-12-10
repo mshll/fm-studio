@@ -1838,6 +1838,95 @@ fn an_effect_with_a_box_changes_only_the_boxed_band() {
     assert!(s.can_undo());
 }
 
+fn two_tone_doc(s: &mut State) {
+    let tone = |hz: f32, amp: f32| (0..48_000).map(move |i| amp * (std::f32::consts::TAU * hz * i as f32 / 48_000.0).sin());
+    let wave: Vec<f32> = tone(1_000.0, 0.5).zip(tone(5_000.0, 0.05)).map(|(a, b)| a + b).collect();
+    s.load_generated("Tones.wav", Arc::new(Peaks::build(Arc::new(fm_studio_engine::AudioData::from_vecs(48_000, vec![wave])))));
+}
+
+fn clipboard_audio(s: &State) -> Vec<f32> {
+    let clipboard = s.clipboard.as_ref().expect("a clipboard");
+    let mut blank = Session::clone(s.doc.as_ref().expect("doc").session());
+    blank.delete(Span::between(0, blank.frames()));
+    blank.paste(Span::at(0), clipboard).expect("paste");
+    let mut out = vec![0.0; blank.frames() as usize];
+    fm_studio_engine::render_all(&blank, 0, &mut out, 1);
+    out
+}
+
+fn level_at(v: &[f32], hz: f64) -> f64 {
+    let (re, im) = v.iter().enumerate().fold((0.0f64, 0.0f64), |(re, im), (i, x)| {
+        let phase = std::f64::consts::TAU * hz * i as f64 / 48_000.0;
+        (re + f64::from(*x) * phase.cos(), im + f64::from(*x) * phase.sin())
+    });
+    2.0 * re.hypot(im) / v.len() as f64
+}
+
+#[test]
+fn copy_with_a_box_takes_only_the_boxed_band_and_leaves_the_file_alone() {
+    let mut s = simulated();
+    let rx = waking(&mut s);
+    two_tone_doc(&mut s);
+    let (before, dirty) = (mono(&s), s.is_dirty());
+    mark_box(&mut s, Span::between(12_000, 36_000), fm_studio_engine::Band { low_hz: 4_000.0, high_hz: 6_000.0 });
+
+    s.copy();
+    wait_for_fx(&mut s, &rx);
+
+    let copied = clipboard_audio(&s);
+    let inner = &copied[3_000..21_000];
+    assert_eq!(copied.len(), 24_000);
+    assert!((level_at(inner, 5_000.0) - 0.05).abs() < 0.001, "{}", level_at(inner, 5_000.0));
+    assert!(level_at(inner, 1_000.0) < 1e-4, "{}", level_at(inner, 1_000.0));
+    assert_eq!(mono(&s), before);
+    assert!(!s.can_undo() && s.is_dirty() == dirty);
+}
+
+#[test]
+fn cut_with_a_box_moves_the_band_to_the_clipboard_in_one_undo_step() {
+    let mut s = simulated();
+    let rx = waking(&mut s);
+    two_tone_doc(&mut s);
+    let before = mono(&s);
+    let span = Span::between(12_000, 36_000);
+    mark_box(&mut s, span, fm_studio_engine::Band { low_hz: 4_000.0, high_hz: 6_000.0 });
+
+    s.cut();
+    wait_for_fx(&mut s, &rx);
+
+    let (after, copied) = (mono(&s), clipboard_audio(&s));
+    assert_eq!(after.len(), before.len());
+    let worst = (0..24_000).map(|i| (after[12_000 + i] + copied[i] - before[12_000 + i]).abs()).fold(0.0f32, f32::max);
+    assert!(worst < 1e-5, "{worst}");
+    assert!(level_at(&after[15_000..33_000], 5_000.0) < 1e-4);
+    assert_eq!(s.selection, Some(span));
+    s.undo();
+    assert_eq!(mono(&s), before);
+    assert!(!s.can_undo());
+}
+
+#[test]
+fn normalize_with_a_box_brings_the_boxed_band_to_the_target() {
+    let mut s = simulated();
+    let rx = waking(&mut s);
+    two_tone_doc(&mut s);
+    let before = mono(&s);
+    mark_box(&mut s, Span::between(12_000, 36_000), fm_studio_engine::Band { low_hz: 4_000.0, high_hz: 6_000.0 });
+    let mut dialog = Dialog::new(Kind::Normalize);
+    dialog.params[0].set(-6.0);
+    s.dialog = Some(dialog);
+
+    s.apply_dialog();
+    wait_for_fx(&mut s, &rx);
+
+    let after = mono(&s);
+    let inner = &after[15_000..33_000];
+    let target = 10f64.powf(-6.0 / 20.0);
+    println!("5 kHz {:.4} (target {target:.4}), 1 kHz {:.4}", level_at(inner, 5_000.0), level_at(inner, 1_000.0));
+    assert!((level_at(inner, 5_000.0) / target - 1.0).abs() < 0.03);
+    assert!((level_at(inner, 1_000.0) - level_at(&before[15_000..33_000], 1_000.0)).abs() < 1e-3);
+}
+
 #[test]
 fn a_new_time_selection_drops_the_box() {
     let mut s = simulated();

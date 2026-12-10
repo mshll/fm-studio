@@ -1,4 +1,5 @@
 use super::*;
+use fm_studio_engine::Band;
 
 #[test]
 fn every_menu_id_maps_back_to_its_effect() {
@@ -99,7 +100,7 @@ fn stepping_moves_by_whole_steps_and_stops_at_the_ends() {
 fn normalizing_silence_asks_for_a_louder_range() {
     let silence = fm_studio_engine::AudioData::from_vecs(48_000, vec![vec![0.0; 48_000]]);
     let session = Session::single(Arc::new(fm_studio_engine::Peaks::build(Arc::new(silence))), "Silence");
-    let work = Dialog::new(Kind::Normalize).apply_work(None).expect("normalize has work");
+    let work = Dialog::new(Kind::Normalize).apply_work(None, Band::FULL).expect("normalize has work");
     let span = Span::between(0, 48_000);
     let job = fx::Job { generation: 1, doc: 1, base: Arc::new(session), span, name: "Normalize".into(), work };
     assert_eq!(job.run().result.err(), Some("Normalize failed: select a longer or louder range".to_string()));
@@ -112,7 +113,7 @@ fn tone() -> Session {
 
 fn edited(values: &Values, session: &Session) -> Session {
     let span = Span::between(0, session.frames());
-    match work(values, None).expect("work")(session, span).expect("runs") {
+    match work(values, None, Band::FULL).expect("work")(session, span).expect("runs") {
         Outcome::Edit(next, _) => next,
         _ => panic!("an edit"),
     }
@@ -154,9 +155,9 @@ fn amplify_values_change_the_level_by_their_gain() {
 
 #[test]
 fn capture_and_silence_have_no_batch_work() {
-    assert!(work(&Values::of(Kind::CapturePrint), None).is_none());
-    assert!(work(&Values::of(Kind::Silence), None).is_none());
-    assert!(work(&Values::of(Kind::NoiseReduction), None).is_none());
+    assert!(work(&Values::of(Kind::CapturePrint), None, Band::FULL).is_none());
+    assert!(work(&Values::of(Kind::Silence), None, Band::FULL).is_none());
+    assert!(work(&Values::of(Kind::NoiseReduction), None, Band::FULL).is_none());
 }
 
 fn dialog_keys(configure: Option<Configure>) -> Vec<String> {
