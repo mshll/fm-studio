@@ -222,14 +222,16 @@ fn an_unparsable_typed_value_changes_nothing() {
 
 #[test]
 fn db_labels_carry_a_sign_and_one_decimal() {
-    assert_eq!(db_label(0.0), "0.0 dB");
-    assert_eq!(db_label(2.04), "+2.0 dB");
+    assert_eq!(db_label(0.0), "+0 dB");
+    assert_eq!(db_label(-0.01), "+0 dB");
+    assert_eq!(db_label(2.04), "+2 dB");
+    assert_eq!(db_label(2.25), "+2.3 dB");
     assert_eq!(db_label(-12.25), "-12.3 dB");
 }
 
 #[test]
 fn pan_labels_name_the_side() {
-    assert_eq!(pan_label(0.0), "C");
+    assert_eq!(pan_label(0.0), "0");
     assert_eq!(pan_label(-30.0), "L30");
     assert_eq!(pan_label(100.0), "R100");
 }

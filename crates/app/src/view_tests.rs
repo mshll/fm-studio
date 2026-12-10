@@ -193,6 +193,17 @@ fn the_edit_menu_offers_select_all_on_a_file_and_selection_edits_once_a_range_is
 }
 
 #[test]
+fn the_status_bar_reads_rate_sample_type_channels_as_in_audition() {
+    let mut rt = rune::Runtime::new(scene("multitrack"), view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let els = rt.elements();
+    let x = |t: &str| els.iter().find(|e| e.text.as_deref() == Some(t)).map(|e| e.rect[0]).expect(t);
+
+    assert!(x("48000 Hz") < x("32-bit Mixing"));
+    assert!(x("32-bit Mixing") < x("Stereo"));
+}
+
+#[test]
 fn deselect_all_needs_a_selection_and_clears_it() {
     let mut s = loaded(1);
     assert!(!edit_menu(&s).find("deselect-all").expect("item").is_enabled());
@@ -263,7 +274,7 @@ fn the_edit_menu_has_nothing_to_select_without_a_file_or_while_recording() {
 fn bit_depth_names_each_wav_format() {
     assert_eq!(
         [WavFormat::Int16, WavFormat::Int24, WavFormat::Int32, WavFormat::Float32].map(bit_depth),
-        ["16-bit", "24-bit", "32-bit", "32-bit float"]
+        ["16-bit", "24-bit", "32-bit", "32-bit (float)"]
     );
 }
 
