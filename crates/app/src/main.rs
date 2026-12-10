@@ -142,6 +142,15 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return applies;
     }
+    if let Some(tool) = keys::tool(e)
+        && s.mode == Mode::Waveform
+        && s.doc.is_some()
+        && !s.rec.is_recording()
+        && !keys::typing(s)
+    {
+        s.spectral.tool = tool;
+        return true;
+    }
     let Some(command) = keys::command(e) else {
         return handle_plain_key(s, e, tx);
     };
@@ -159,6 +168,8 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         _ if s.doc.is_none() => return false,
         Command::Crop if s.mode == Mode::Waveform => s.crop(),
         Command::Crop => return false,
+        Command::AutoHeal if s.mode == Mode::Waveform => s.auto_heal(),
+        Command::AutoHeal => return false,
         Command::Cut => s.cut(),
         Command::Copy => s.copy(),
         Command::Paste => s.paste(),

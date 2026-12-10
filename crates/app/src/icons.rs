@@ -17,6 +17,9 @@ pub enum Glyph {
     Save,
     Delete,
     Chevron,
+    TimeSelection,
+    Marquee,
+    Heal,
 }
 
 // Adapted from Howl (MIT, Copyright (c) 2026 Ryan Vogel): apps/howl/src/wave.rs
@@ -41,6 +44,11 @@ pub fn glyph(kind: Glyph, color: Color) -> Shape {
         Glyph::Save => stroke(s, "M8 2.5 V9.5 M5 6.5 L8 9.5 L11 6.5 M3 11 V13.5 H13 V11"),
         Glyph::Delete => stroke(s, "M3 4.5 H13 M6.5 4.5 V2.5 H9.5 V4.5 M4.5 4.5 L5.2 13.5 H10.8 L11.5 4.5 M7 7 V11 M9 7 V11"),
         Glyph::Chevron => stroke(s, "M4.5 6.5 L8 10 L11.5 6.5"),
+        Glyph::TimeSelection => stroke(s, "M5.5 2.5 H10.5 M8 2.5 V13.5 M5.5 13.5 H10.5"),
+        Glyph::Marquee => {
+            stroke(s, "M2.5 5 V2.5 H5 M7 2.5 H9 M11 2.5 H13.5 V5 M13.5 7 V9 M13.5 11 V13.5 H11 M9 13.5 H7 M5 13.5 H2.5 V11 M2.5 9 V7")
+        }
+        Glyph::Heal => stroke(s, "M2.9 10 L10 2.9 A2.2 2.2 0 0 1 13.1 6 L6 13.1 A2.2 2.2 0 0 1 2.9 10 Z M6.6 8 L8 6.6 L9.4 8 L8 9.4 Z"),
     }
     .view_box(SIZE, SIZE)
 }

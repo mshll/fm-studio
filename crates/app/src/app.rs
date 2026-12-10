@@ -10,11 +10,11 @@ use crate::record::{Rec, Target, meter_frac};
 use crate::recovery::{self, MultiMeta, Recovered, Recovery, TakeMeta, TakeTarget, Want, WaveMeta};
 use crate::settings::{self, Settings};
 use crate::sheet::{self, Sheets};
-use crate::spectral::Spectral;
+use crate::spectral::{self, Spectral};
 use crate::update::{self, Update};
 use fm_studio_engine::{
-    AudioHost, Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, PlayerError, Session, Span, Track,
-    WavFormat, apply, read_markers, write_markers,
+    AudioHost, Band, Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, PlayerError, Session, Span,
+    Track, WavFormat, apply, read_markers, spectral_delete, spectral_heal, write_markers,
 };
 use rune::{
     CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, Phase, QuitResponse, TextEdit, Tx, Waker,
@@ -1196,6 +1196,11 @@ impl State {
     }
 
     pub fn delete(&mut self) {
+        if let Some(marquee) = spectral::active(self) {
+            let band = marquee.band;
+            self.start_job("Delete", marquee.span, fx::edit(move |s, span| spectral_delete(s, span, band)), false);
+            return;
+        }
         let Some(sel) = self.selection.filter(|s| !s.is_empty()) else { return };
         let Some(mut next) = self.edited() else { return };
         next.delete(sel);
@@ -1496,6 +1501,10 @@ impl State {
             self.open_effect(kind);
             return;
         }
+        if kind == Kind::Silence && spectral::active(self).is_some() {
+            self.delete();
+            return;
+        }
         if kind == Kind::Silence {
             let span = self.effect_span();
             let Some(mut next) = self.edited() else { return };
@@ -1504,8 +1513,28 @@ impl State {
             return;
         }
         if let Some(work) = crate::dialog::instant_work(kind) {
-            self.start_job(kind.name(), self.effect_span(), work, false);
+            self.start_effect(kind.name(), work);
         }
+    }
+
+    pub fn start_effect(&mut self, name: &str, work: Work) {
+        let work = match spectral::active(self) {
+            Some(marquee) => fx::within(work, marquee.band),
+            None => work,
+        };
+        self.start_job(name, self.effect_span(), work, false);
+    }
+
+    pub fn can_heal(&self) -> bool {
+        self.can_apply_effect() && self.selection.is_some_and(|s| !s.is_empty())
+    }
+
+    pub fn auto_heal(&mut self) {
+        if !self.can_heal() {
+            return;
+        }
+        let band = spectral::active(self).map_or(Band::FULL, |m| m.band);
+        self.start_job("Auto Heal", self.effect_span(), fx::edit(move |s, span| spectral_heal(s, span, band)), false);
     }
 
     fn open_effect(&mut self, kind: Kind) {
@@ -1628,7 +1657,7 @@ impl State {
             return;
         }
         if let Some(work) = dialog.apply_work(print) {
-            self.start_job(dialog.kind.name(), self.effect_span(), work, false);
+            self.start_effect(dialog.kind.name(), work);
         }
     }
 
@@ -1855,7 +1884,13 @@ impl State {
             self.fit &= self.viewport.start == before;
         }
         let frame = self.frame_at(x.clamp(0.0, width));
+        let before = self.selection;
         self.select_between(anchor, frame);
+        if let (Some(marquee), Some(now)) = (&mut self.spectral.marquee, self.selection)
+            && Some(marquee.span) == before
+        {
+            marquee.span = now;
+        }
     }
 
     fn select_between(&mut self, anchor: u64, frame: u64) {

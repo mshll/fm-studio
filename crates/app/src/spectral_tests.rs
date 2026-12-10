@@ -122,3 +122,30 @@ fn another_documents_image_is_not_shown() {
     assert_eq!(s.image_for(1).map(|c| c.doc), Some(1));
     assert!(s.image_for(2).is_none());
 }
+
+#[test]
+fn a_point_in_a_lane_maps_to_the_frequency_drawn_there() {
+    for hz in [100.0, 1_000.0, 10_000.0] {
+        let y = y_of_hz(hz, 300.0, 48_000);
+        assert!((hz_at(y, 300.0, 48_000) / hz - 1.0).abs() < 0.01, "{hz} Hz drew at {y} and read back {}", hz_at(y, 300.0, 48_000));
+    }
+}
+
+#[test]
+fn the_lane_edges_reach_zero_hz_and_nyquist() {
+    assert_eq!(hz_at(300.0, 300.0, 48_000), 0.0);
+    assert!(hz_at(0.0, 300.0, 48_000) >= 24_000.0);
+    assert_eq!(y_of_hz(0.0, 300.0, 48_000), 300.0);
+    assert_eq!(y_of_hz(f64::INFINITY, 300.0, 48_000), 0.0);
+}
+
+#[test]
+fn a_box_draws_in_every_lane_and_no_time_band_behind_it() {
+    let v = Viewport { start: 0.0, frames_per_point: 100.0, width: 400.0 };
+    let marquee = Marquee { span: Selection::between(10_000, 20_000), band: Band { low_hz: 500.0, high_hz: 5_000.0 } };
+
+    let boxed = overlay(Some(marquee.span), Some(marquee), &v, 2, 48_000, [400.0, 300.0], 1.0);
+    let plain = overlay(Some(marquee.span), None, &v, 2, 48_000, [400.0, 300.0], 1.0);
+
+    assert_ne!(format!("{boxed:?}"), format!("{plain:?}"));
+}

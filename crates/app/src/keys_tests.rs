@@ -2,6 +2,7 @@ use super::*;
 use crate::app::AudioMode;
 use crate::dialog::{Dialog, Kind};
 use crate::multi::Param;
+use crate::spectral::Tool;
 use fm_studio_engine::{AudioData, Clip, Peaks, Session, Span, Track};
 use rune::Mods;
 use std::sync::Arc;
@@ -249,4 +250,15 @@ fn alt_digits_stay_favorites_beside_vertical_zoom() {
     assert_eq!(vertical_zoom(&alt("1", Mods::default())), None);
     assert_eq!(favorite(&alt("1", Mods::default())), Some(0));
     assert_eq!(favorite(&alt("=", Mods::default())), None);
+}
+
+#[test]
+fn ctrl_u_heals_and_plain_letters_pick_spectral_tools() {
+    assert_eq!(command(&chord('u', false)), Some(Command::AutoHeal));
+    let plain = |t: &str| KeyEvent { key: Key::Text(t.into()), mods: Mods::default() };
+    assert_eq!(tool(&plain("t")), Some(Tool::Time));
+    assert_eq!(tool(&plain("E")), Some(Tool::Marquee));
+    assert_eq!(tool(&plain("b")), Some(Tool::Heal));
+    assert_eq!(tool(&plain("d")), None);
+    assert_eq!(tool(&KeyEvent { key: Key::Text("e".into()), mods: Mods { shift: true, ..Mods::default() } }), None);
 }

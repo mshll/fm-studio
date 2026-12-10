@@ -95,12 +95,12 @@ fn breakpoints() -> Vec<f32> {
 
 #[test]
 fn the_toolbar_fits_every_width_and_keeps_the_view_switch() {
-    for name in ["record", "multitrack"] {
+    for name in ["record", "multitrack", "spectral-marquee"] {
         let natural: std::collections::HashMap<String, f32> =
             toolbar_items(name, 3000.0).into_iter().filter(|(_, _, b)| *b).map(|(k, r, _)| (k, r[2])).collect();
         for width in breakpoints() {
             let items = toolbar_items(name, width);
-            let edit = if name == "record" { &["edit"][..] } else { &[] };
+            let edit = if name == "multitrack" { &[][..] } else { &["edit"][..] };
             for key in ["file", "views", "view-wave", "view-multi", "to-start", "play", "record", "loop"].iter().chain(edit) {
                 assert!(items.iter().any(|(k, _, _)| k == key), "{name} at {width} pt lacks {key}");
             }

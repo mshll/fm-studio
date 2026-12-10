@@ -52,8 +52,7 @@ pub fn apply(s: &mut State, i: usize) {
         }
     }
     let work = fx::edit(move |session, span| chain.apply(Session::clone(session), span, print, &AtomicBool::new(false)));
-    let span = s.effect_span();
-    s.start_job(&name, span, work, false);
+    s.start_effect(&name, work);
 }
 
 pub fn new_name(favorites: &[Favorite]) -> String {

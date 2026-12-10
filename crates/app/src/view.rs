@@ -118,7 +118,14 @@ fn pressable(b: El, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -
     )
 }
 
-fn icon_button(key: &str, label: &str, glyph: Glyph, color: Color, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+pub(crate) fn icon_button(
+    key: &str,
+    label: &str,
+    glyph: Glyph,
+    color: Color,
+    enabled: bool,
+    on: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     let b = el()
         .key(key)
         .role("button")
@@ -149,7 +156,7 @@ pub(crate) fn strip(children: impl IntoIterator<Item = El>) -> El {
     children.into_iter().fold(strip, El::child)
 }
 
-fn toggle(b: El, on: bool, enabled: bool) -> El {
+pub(crate) fn toggle(b: El, on: bool, enabled: bool) -> El {
     let b = b.checked(on);
     if on && enabled { b.fill(theme::CONTROL_PRESS) } else { b }
 }
@@ -625,11 +632,23 @@ fn effects_button(s: &State) -> El {
     })
 }
 
+const AUTO_HEAL: &str = "auto-heal";
+
 pub fn effects_menu(s: &State) -> PopupMenu {
-    dialog::menu(s.noise_print.is_some(), s.can_apply_effect()).submenu("Favorites", favorites::menu(s))
+    let heal = PopupItem::new(AUTO_HEAL, "Auto Heal Selection").enabled(s.can_heal());
+    let heal = match "mod+u".parse() {
+        Ok(shortcut) => heal.key_equivalent(shortcut),
+        Err(_) => heal,
+    };
+    let menu = PopupMenu::new().item(heal).separator();
+    dialog::menu(menu, s.noise_print.is_some(), s.can_apply_effect()).submenu("Favorites", favorites::menu(s))
 }
 
 fn effects_command(s: &mut State, id: &str) {
+    if id == AUTO_HEAL {
+        s.auto_heal();
+        return;
+    }
     match Kind::from_id(id) {
         Some(kind) => s.run_effect(kind),
         None => favorites::pick(s, id),
