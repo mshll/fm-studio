@@ -63,7 +63,7 @@ pub struct Recovered {
     pub takes: Vec<(Arc<Peaks>, TakeMeta)>,
     pub problems: Vec<String>,
     pub read: Vec<PathBuf>,
-    pub take_records: Vec<PathBuf>,
+    pub take_records: Vec<(Option<String>, PathBuf)>,
 }
 
 #[derive(Clone)]
@@ -462,7 +462,7 @@ pub fn read(dir: &Path) -> Recovered {
     let mut takes: Vec<(Arc<Peaks>, TakeMeta)> = Vec::new();
     for path in landed_records(dir).into_iter().chain([dir.join(TAKE_META)]) {
         if let Some((peaks, meta)) = take(dir, &path, &mut problems) {
-            take_records.push(path);
+            take_records.push((meta.file.clone(), path));
             if meta.file.is_none() || takes.iter().all(|(_, landed)| landed.file != meta.file) {
                 takes.push((peaks, meta));
             }
@@ -546,7 +546,7 @@ fn session_on_disk(path: &Path, problems: &mut Vec<String>) -> Option<(Session, 
     }
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub fn same_file(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
