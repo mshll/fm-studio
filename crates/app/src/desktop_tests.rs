@@ -13,14 +13,12 @@ fn line<'a>(entry: &'a str, key: &str) -> Option<&'a str> {
 }
 
 #[test]
-fn the_entry_opens_one_file_with_the_appimage_and_lists_audio_and_both_session_types() {
+fn the_entry_opens_one_file_with_the_appimage_and_lists_only_the_two_session_types() {
     let entry = entry(Path::new("/home/dad/Apps/FMStudio.AppImage"));
 
     assert_eq!(line(&entry, "Exec"), Some("\"/home/dad/Apps/FMStudio.AppImage\" %f"));
     let types: Vec<&str> = line(&entry, "MimeType").expect("types").split(';').filter(|t| !t.is_empty()).collect();
-    for wanted in ["audio/vnd.wave", "audio/mpeg", "audio/flac", "audio/ogg", "audio/mp4", "audio/x-aiff", SESSION_TYPE, SESX_TYPE] {
-        assert!(types.contains(&wanted), "{wanted} in {types:?}");
-    }
+    assert_eq!(types, [SESSION_TYPE, SESX_TYPE]);
     assert!(entry.starts_with("[Desktop Entry]\n") && entry.contains("\nType=Application\n") && entry.contains("\nIcon=fm-studio\n"));
 }
 
