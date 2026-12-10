@@ -89,7 +89,7 @@ fn dragging_the_peak_handle_right_and_up_raises_only_its_frequency_and_gain() {
 
 #[test]
 fn the_gain_axis_runs_from_15_db_at_the_top_to_minus_30_at_the_bottom() {
-    let a = axes(GRAPH_W);
+    let a = axes(GRAPH_W, GRAPH_H);
     assert_eq!(y_of(&a, TOP_DB), 0.0);
     assert_eq!(y_of(&a, BOTTOM_DB), GRAPH_H);
     assert!((a.x(TOP_HZ) - GRAPH_W).abs() < 1e-3);
@@ -101,7 +101,7 @@ fn the_wheel_over_a_handle_changes_its_q_even_at_the_bottom_of_the_range() {
     let mut d = Dialog::new(Kind::Mastering);
     d.params[q(PEAK)].set(0.2);
     s.dialog = Some(d);
-    let a = axes(GRAPH_W);
+    let a = axes(GRAPH_W, GRAPH_H);
     let h = handles(&s.dialog.as_ref().expect("dialog").values().mastering(), &a)[0];
     let q_now = |s: &State| s.dialog.as_ref().map(|d| d.params[q(PEAK)].current()).expect("dialog");
 
@@ -127,7 +127,7 @@ fn the_graph_narrows_to_a_small_window_and_keeps_its_handles_on_the_curve() {
     assert!(graph[2] < GRAPH_W, "{graph:?}");
     assert!(graph[0] >= body[0] && graph[0] + graph[2] + DB_LABEL_W <= body[0] + body[2] + 0.5, "{graph:?} in {body:?}");
     let m = rt.state.dialog.as_ref().expect("dialog").values().mastering();
-    let a = axes(graph[2]);
+    let a = axes(graph[2], graph[3]);
     let handle = rect("mastering-handle-1");
     assert!((handle[0] + handle[2] / 2.0 - graph[0] - a.x(m.peak.freq)).abs() < 0.5);
 }
@@ -141,7 +141,7 @@ fn a_handle_drag_in_a_small_window_moves_by_the_narrowed_graph_scale() {
         rt.frame(t);
     }
     let graph = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("mastering-graph")).expect("graph").rect;
-    let a = axes(graph[2]);
+    let a = axes(graph[2], graph[3]);
     let from = value(&rt, freq(PEAK));
     let (x, y) = rt.find("mastering-handle-1").expect("handle");
 
@@ -153,7 +153,7 @@ fn a_handle_drag_in_a_small_window_moves_by_the_narrowed_graph_scale() {
 
     let want_hz = a.hz(a.x(from) + 40.0);
     assert!((value(&rt, freq(PEAK)) / want_hz - 1.0).abs() < 0.02, "frequency {} want {want_hz}", value(&rt, freq(PEAK)));
-    let want_db = 20.0 * (TOP_DB - BOTTOM_DB) / GRAPH_H;
+    let want_db = 20.0 * (TOP_DB - BOTTOM_DB) / graph[3];
     assert!((value(&rt, gain(PEAK)) - want_db).abs() < 0.11, "gain {}", value(&rt, gain(PEAK)));
 }
 
@@ -193,5 +193,32 @@ fn each_section_shows_an_amount_label_left_of_its_slider() {
         let slider = rect(format!("slider-{i}"));
         let on_row = amounts.iter().any(|a| a[0] + a[2] <= slider[0] && a[1] >= slider[1] && a[1] + a[3] <= slider[1] + slider[3]);
         assert!(on_row, "no Amount label left of slider-{i} {slider:?}: {amounts:?}");
+    }
+}
+
+#[test]
+fn the_graph_gives_up_height_before_the_body_scrolls() {
+    for (w, h, want) in [(1280.0, 760.0, Some(GRAPH_H)), (1280.0, 600.0, None), (900.0, 700.0, None), (720.0, 560.0, Some(MIN_GRAPH_H))] {
+        let mut s = State::new();
+        s.dialog = Some(Dialog::new(Kind::Mastering));
+        let mut rt = Runtime::new(s, crate::view::view, (w, h), Env::new(true, 1.0));
+        for t in [0.0, 1.0, 2.0] {
+            rt.frame(t);
+        }
+        let elements = rt.elements();
+        let rect = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect;
+        let (graph, body, last) = (rect("mastering-graph"), rect("effect-body"), rect("row-13"));
+        let (end, room) = (last[1] + last[3] + theme::SPACE_L, body[1] + body[3]);
+
+        match want {
+            Some(want) => assert_eq!(graph[3], want, "graph height at {w}x{h}"),
+            None => {
+                assert!(graph[3] > MIN_GRAPH_H && graph[3] < GRAPH_H, "graph {} at {w}x{h}", graph[3]);
+                assert!((end - room).abs() < 0.5, "body content ends at {end}, body at {room} at {w}x{h}");
+            }
+        }
+        if graph[3] > MIN_GRAPH_H {
+            assert!(end <= room + 0.5, "body content ends {} pt below the body at {w}x{h}", end - room);
+        }
     }
 }

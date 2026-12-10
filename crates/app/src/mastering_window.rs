@@ -3,7 +3,7 @@ use crate::dialog::{Configure, Dialog, format_number};
 use crate::dialog_view::{changed, dialog_param};
 use crate::effect_window::{self, segmented};
 use crate::eq_graph::{self, Axes, Grab, Handle};
-use crate::param_control::{Access, DIALOG, nudge, slider, value_control};
+use crate::param_control::{Access, DIALOG, SLIDER_H, nudge, slider, value_control};
 use crate::sheet_view::checkbox;
 use crate::theme;
 use fm_studio_engine::{BandKind, Mastering, MasteringBand};
@@ -14,6 +14,8 @@ const INNER_W: f32 = WIDTH - 2.0 * theme::SPACE_XL;
 const GRAPH_W: f32 = INNER_W - DB_LABEL_W;
 const GRAPH_H: f32 = 260.0;
 const MIN_GRAPH_W: f32 = 320.0;
+const MIN_LABEL_STEP: f32 = 14.0;
+const MIN_GRAPH_H: f32 = (TOP_DB - BOTTOM_DB) / LABEL_DB as f32 * MIN_LABEL_STEP;
 const TOP_HZ: f32 = 20_000.0;
 const TOP_DB: f32 = 15.0;
 const BOTTOM_DB: f32 = -30.0;
@@ -27,6 +29,9 @@ const HANDLE: f32 = 8.0;
 const ENABLE_W: f32 = 128.0;
 const FIELD_W: f32 = 86.0;
 const ROW_H: f32 = 28.0;
+const TABLE_GAP: f32 = 4.0;
+const HEAD_GAP: f32 = 2.0;
+const CELL_H: f32 = theme::FIELD_H + HEAD_GAP + SLIDER_H;
 const STRIP_GAP: f32 = 24.0;
 const CELL_GAP: f32 = 16.0;
 const SECTION_GAP: f32 = 20.0;
@@ -66,8 +71,8 @@ fn rate(s: &State, d: &Dialog) -> u32 {
     session.or_else(|| s.doc.as_ref().map(|doc| doc.rate())).unwrap_or(DEFAULT_RATE)
 }
 
-fn axes(w: f32) -> Axes {
-    Axes { w, h: GRAPH_H, nyquist: TOP_HZ, range_db: TOP_DB - BOTTOM_DB }
+fn axes(w: f32, h: f32) -> Axes {
+    Axes { w, h, nyquist: TOP_HZ, range_db: TOP_DB - BOTTOM_DB }
 }
 
 pub fn content_w(window_w: f32) -> f32 {
@@ -76,6 +81,23 @@ pub fn content_w(window_w: f32) -> f32 {
 
 fn graph_w(window_w: f32) -> f32 {
     (content_w(window_w) - 2.0 * theme::SPACE_XL - DB_LABEL_W).clamp(MIN_GRAPH_W, GRAPH_W)
+}
+
+fn graph_h(window_w: f32, window_h: f32) -> f32 {
+    let column = RIGHT.len() as f32 * CELL_H + (RIGHT.len() - 1) as f32 * CELL_GAP;
+    let strip = match wide(window_w) {
+        true => column,
+        false => equalizer_h() + SECTION_GAP + column,
+    };
+    (effect_window::body_room(window_h) - strip - SECTION_GAP - FREQ_LABEL_H).clamp(MIN_GRAPH_H, GRAPH_H)
+}
+
+fn equalizer_h() -> f32 {
+    theme::FIELD_H + theme::SPACE_S + BANDS.len() as f32 * ROW_H + (BANDS.len() - 1) as f32 * TABLE_GAP
+}
+
+fn wide(window_w: f32) -> bool {
+    content_w(window_w) - 2.0 * theme::SPACE_XL >= INNER_W
 }
 
 fn y_of(axes: &Axes, db: f32) -> f32 {
@@ -104,7 +126,7 @@ pub fn body(s: &State, d: &Dialog) -> El {
     let m = d.values().mastering();
     let inner = content_w(s.window_w) - 2.0 * theme::SPACE_XL;
     let equalizer = titled("Equalizer").child(table(d));
-    let strip = match inner >= INNER_W {
+    let strip = match wide(s.window_w) {
         true => row().gap(STRIP_GAP).items_start().child(equalizer).child(column(d, &LEFT, LEFT_W)).child(column(d, &RIGHT, RIGHT_W)),
         false => {
             let w = ((inner - STRIP_GAP) / 2.0).floor();
@@ -112,7 +134,7 @@ pub fn body(s: &State, d: &Dialog) -> El {
             col().gap(SECTION_GAP).child(equalizer).child(sections)
         }
     };
-    col().gap(SECTION_GAP).child(graph(&m, rate(s, d), d, graph_w(s.window_w))).child(strip)
+    col().gap(SECTION_GAP).child(graph(&m, rate(s, d), d, axes(graph_w(s.window_w), graph_h(s.window_w, s.window_h)))).child(strip)
 }
 
 fn titled(title: &'static str) -> El {
@@ -123,8 +145,7 @@ fn titled(title: &'static str) -> El {
         .child(el().h(theme::FIELD_H).items_center().child(text(title).font(theme::LABEL).color(theme::INK)))
 }
 
-fn graph(m: &Mastering, rate: u32, d: &Dialog, w: f32) -> El {
-    let axes = axes(w);
+fn graph(m: &Mastering, rate: u32, d: &Dialog, axes: Axes) -> El {
     let grid = eq_graph::freq_grid(axes.nyquist);
     let dbs: Vec<i32> = (BOTTOM_DB as i32..=TOP_DB as i32).step_by(GRID_DB).collect();
     let mut shape = Shape::new();
@@ -262,7 +283,7 @@ fn table(d: &Dialog) -> El {
             None => cell,
         }
     };
-    BANDS.iter().enumerate().fold(col().gap(4.0), |c, (b, (name, _, _))| {
+    BANDS.iter().enumerate().fold(col().gap(TABLE_GAP), |c, (b, (name, _, _))| {
         let enable = el().w(ENABLE_W).child(checkbox(&format!("mastering-band-{b}"), name, d.bands_on[b], move |s| toggle(s, b)));
         c.child(row().h(ROW_H).items_center().child(enable).child(field(freq(b))).child(field(gain(b))).child(field(q(b))))
     })
@@ -282,7 +303,7 @@ fn column(d: &Dialog, cells: &[(&'static str, usize)], w: f32) -> El {
 fn cell(d: &Dialog, title: &'static str, i: usize, w: f32) -> El {
     let a = Access { slider_w: w - AMOUNT_W - theme::SPACE_M, ..DIALOG };
     let field = Access { slider_w: VALUE_SCRUB_W, ..DIALOG };
-    let group = col().role("group").label(title).w(w).gap(2.0);
+    let group = col().role("group").label(title).w(w).gap(HEAD_GAP);
     let Some(p) = d.params.get(i) else { return group };
     let head = row()
         .gap(6.0)

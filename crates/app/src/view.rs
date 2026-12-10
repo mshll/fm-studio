@@ -45,7 +45,10 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(theme::GROUND)
-        .on_layout(|s: &mut State, rect: [f32; 4]| s.window_w = rect[2])
+        .on_layout(|s: &mut State, rect: [f32; 4]| {
+            s.window_w = rect[2];
+            s.window_h = rect[3];
+        })
         .child(toolbar(s))
         .child(hairline());
     let page = match (s.mode, &s.doc) {
