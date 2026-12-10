@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 
 pub const FORMATS: [&str; 4] = ["WAV", "MP3", "FLAC", "OGG Vorbis"];
 pub const WAV_DEPTHS: [(&str, WavFormat); 3] =
-    [("16-bit", WavFormat::Int16), ("24-bit", WavFormat::Int24), ("32-bit float", WavFormat::Float32)];
+    [("16-bit", WavFormat::Int16), ("24-bit", WavFormat::Int24), ("32-bit (float)", WavFormat::Float32)];
 pub const MP3_MODES: [(&str, Mp3Mode); 4] =
     [("320 kbps", Mp3Mode::Cbr(320)), ("V0", Mp3Mode::Vbr(0)), ("V2", Mp3Mode::Vbr(2)), ("V4", Mp3Mode::Vbr(4))];
 pub const FLAC_DEPTHS: [(&str, u8); 2] = [("16-bit", 16), ("24-bit", 24)];
@@ -58,7 +58,7 @@ impl Default for Output {
             flac: 1,
             vorbis: Param::new("Quality", "", (0.0, 10.0, 0.5), 1, 6.0),
             loudness: 0,
-            ceiling: Param::new("True peak ceiling", "dBTP", (-12.0, 0.0, 0.1), 1, DEFAULT_CEILING_DBTP),
+            ceiling: Param::new("Max True Peak Level", "dBTP", (-12.0, 0.0, 0.1), 1, DEFAULT_CEILING_DBTP),
         }
     }
 }
@@ -88,9 +88,9 @@ impl Output {
 
     pub fn option(&self) -> Option<(&'static str, Vec<&'static str>, usize)> {
         match self.format {
-            0 => Some(("Bit depth", WAV_DEPTHS.iter().map(|(l, _)| *l).collect(), self.wav)),
+            0 => Some(("Sample Type", WAV_DEPTHS.iter().map(|(l, _)| *l).collect(), self.wav)),
             1 => Some(("Quality", MP3_MODES.iter().map(|(l, _)| *l).collect(), self.mp3)),
-            2 => Some(("Bit depth", FLAC_DEPTHS.iter().map(|(l, _)| *l).collect(), self.flac)),
+            2 => Some(("Sample Type", FLAC_DEPTHS.iter().map(|(l, _)| *l).collect(), self.flac)),
             _ => None,
         }
     }
@@ -681,6 +681,12 @@ pub fn choose_folder(tx: &mut Tx) {
 
 pub fn is_batch_step(kind: Kind) -> bool {
     !matches!(kind, Kind::CapturePrint | Kind::Silence | Kind::FadeIn | Kind::FadeOut)
+}
+
+pub fn use_favorite(s: &mut State, i: usize) {
+    if let Some(f) = s.settings.favorites.get(i) {
+        s.sheets.batch.steps = f.chain.steps.clone();
+    }
 }
 
 pub fn add_step(s: &mut State, kind: Kind) {

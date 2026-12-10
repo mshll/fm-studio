@@ -343,6 +343,9 @@ fn batch(s: &State) -> El {
         })
         .collect();
     let mut actions = Vec::new();
+    if !s.settings.favorites.is_empty() {
+        actions.push(favorite_picker(s));
+    }
     if !b.steps.is_empty() {
         actions.push(action_button("batch-save-favorite".into(), "Save as Favorite…", "Save as Favorite", |s, _| {
             let steps = s.sheets.batch.steps.clone();
@@ -394,6 +397,18 @@ fn batch(s: &State) -> El {
         panel = panel.child(col().gap(4.0).child(text(sheet::summary(report)).font(theme::NUM).color(theme::INK)).child(failures));
     }
     frame("batch-sheet", "Batch Process", BATCH_W, panel, batch_footer(s))
+}
+
+fn favorite_picker(s: &State) -> El {
+    let names: Vec<String> = s.settings.favorites.iter().map(|f| f.name.clone()).collect();
+    action_button("batch-favorite".into(), "Use Favorite ▾", "Use Favorite", move |_, tx| {
+        let items = names.iter().enumerate().map(|(i, name)| PopupItem::new(i.to_string(), name.clone()));
+        tx.popup_menu(PopupMenu::new().items(items), "batch-favorite", |s: &mut State, picked, _| {
+            if let Some(i) = picked.and_then(|id| id.parse().ok()) {
+                sheet::use_favorite(s, i);
+            }
+        });
+    })
 }
 
 fn batch_footer(s: &State) -> El {
@@ -525,7 +540,7 @@ fn preferences(s: &State) -> El {
     let host = (hosts.len() > 1).then(|| {
         let names: Vec<&str> = hosts.iter().map(|h| h.name()).collect();
         let index = hosts.iter().position(|h| *h == s.sheets.host).unwrap_or(0);
-        labeled("Audio system", segmented("audio-host", &names, index, |s, i| s.sheets.host = s.sheets.hosts[i]))
+        labeled("Device Class", segmented("audio-host", &names, index, |s, i| s.sheets.host = s.sheets.hosts[i]))
     });
     let footer = footer()
         .child(text(sheet::version()).font(theme::NUM).color(theme::INK_DIM))
