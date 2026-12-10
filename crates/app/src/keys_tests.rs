@@ -60,7 +60,8 @@ fn r_repeats_the_last_command_as_in_audition() {
 
 #[test]
 fn ctrl_alt_shift_k_splits_all_and_other_alt_chords_do_nothing() {
-    let alt = |c: char, shift: bool| KeyEvent { key: Key::Command(c), mods: Mods { alt: true, ..chord(c, shift).mods } };
+    let base = if cfg!(target_os = "macos") { mac_chord } else { chord };
+    let alt = |c: char, shift: bool| KeyEvent { key: Key::Command(c), mods: Mods { alt: true, ..base(c, shift).mods } };
     assert_eq!(command(&alt('k', true)), Some(Command::SplitAll));
     assert_eq!(command(&alt('k', false)), None);
     assert_eq!(command(&alt('s', false)), None);
