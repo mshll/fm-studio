@@ -1351,7 +1351,7 @@ fn land_duck(s: &mut State, generation: u64, base: &Arc<Session>, result: Option
 
 pub fn extent(session: &Session) -> u64 {
     let rate = u64::from(session.rate);
-    (session.frames() + rate * 5).max(rate * 30)
+    (session.frames() + rate * 5).max(rate * 30).max(session.length())
 }
 
 pub fn has_audio(session: &Session) -> bool {

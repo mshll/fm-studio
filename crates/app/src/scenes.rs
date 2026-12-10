@@ -744,6 +744,7 @@ fn status_template(s: &mut State) {
     s.audio = AudioMode::Simulated;
     let mut session = Session::multitrack(CD_RATE, 2);
     session.bit_depth = 16;
+    session.min_length = 1_323_000;
     session.tracks = vec![Track::new("Voice Over"), Track::new("Music")];
     s.multi.set_session(session, Some(PathBuf::from("2026.sesx")));
     s.set_mode(Mode::Multitrack);

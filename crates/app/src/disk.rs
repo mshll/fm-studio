@@ -76,7 +76,7 @@ pub fn bits(format: Option<WavFormat>) -> u16 {
 }
 
 pub fn size(session: &Session, bits: u16) -> u64 {
-    session.frames() * session.channels as u64 * u64::from(bits) / 8
+    session.length() * session.channels as u64 * u64::from(bits) / 8
 }
 
 pub fn size_text(bytes: u64) -> String {
