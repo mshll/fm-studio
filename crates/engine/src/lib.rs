@@ -39,13 +39,13 @@ pub use document::Document;
 pub use duck::{Duck, auto_duck, duck_regions};
 pub use edit::{Clipboard, EditError};
 pub use effects::{
-    Amplify, BandKind, Biquad, CURVE_MAX_DB, CURVE_MIN_DB, Compressor, CompressorSection, Curve, DEREVERB_AMOUNT, DEREVERB_GAIN_DB,
+    Amplify, Band, BandKind, Biquad, CURVE_MAX_DB, CURVE_MIN_DB, Compressor, CompressorSection, Curve, DEREVERB_AMOUNT, DEREVERB_GAIN_DB,
     DYNAMICS_PROCESSING_VALUES, DcRemove, DeEssMode, DeEsser, DeReverb, DeReverbFocus, Delay, Dynamics, DynamicsProcessing,
     DynamicsProcessingParams, Effect, Eq, EqBand, ExciterMode, ExpanderSection, FIRST_ORDER, FIRST_POINT, FadeIn, FadeOut, GateSection,
-    HumRemoval, Invert, Limiter, LimiterSection, MAX_DELAY_MS, MAX_POINTS, MAX_SLOPE, MIN_POINTS, Mains, Mastering, MasteringBand,
-    Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction, NormalizeTarget, POINT_COUNT, Planar, Reverb, ReverbParams,
-    SECOND_ORDER, Tap, TruePeakLimiter, apply, apply_cancellable, dc_offset, loudness, normalize, peak_db, preview, reverse,
-    reverse_cancellable, true_peak_db,
+    HumRemoval, Invert, Limiter, LimiterSection, MAX_DELAY_MS, MAX_HEAL_SECONDS, MAX_POINTS, MAX_SLOPE, MIN_POINTS, Mains, Mastering,
+    MasteringBand, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction, NormalizeTarget, POINT_COUNT, Planar, Reverb,
+    ReverbParams, SECOND_ORDER, Tap, TruePeakLimiter, apply, apply_cancellable, dc_offset, loudness, normalize, peak_db, preview, reverse,
+    reverse_cancellable, spectral_delete, spectral_heal, spectral_restrict, true_peak_db,
 };
 pub use envelope::{Envelope, MAX_ENVELOPE_DB, Point, max_envelope_gain};
 pub use export::{DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings, LoudnessPreset, LoudnessTarget, Mp3Mode, export};
