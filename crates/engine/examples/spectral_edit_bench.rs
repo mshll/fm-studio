@@ -85,6 +85,19 @@ fn main() -> std::io::Result<()> {
     println!("delete 4-6 kHz box, 0.5 s: samples outside the box time bit-identical: {}", untouched(&bed, &y, span));
     println!("delete 4-6 kHz box, 0.5 s: change outside 4-6 kHz re change inside: {:.1} dB", 10.0 * (outside / inside).log10());
 
+    let hum = sum(&[&tone(55.0, 0.25), &tone(1_000.0, 0.25), &noise(0.05, 4)]);
+    let (low, high) = (50.0, 60.0);
+    let (out, _) = spectral_delete(&session(hum.clone()), span, Band { low_hz: low, high_hz: high })?;
+    let y = samples(&out);
+    let change = diff(&y[24_000..48_000], &hum[24_000..48_000]);
+    let (inside, outside) = band_power(&change, low, high);
+    let (near, _) = band_power(&change, low - 47.0, high + 47.0);
+    println!("delete 50-60 Hz box, 0.5 s: change outside 50-60 Hz re inside: {:.1} dB", 10.0 * (outside / inside).log10());
+    println!(
+        "delete 50-60 Hz box, 0.5 s: change beyond 3-107 Hz re inside: {:.1} dB",
+        10.0 * ((outside - (near - inside)) / inside).log10()
+    );
+
     for (name, clean) in [
         ("tone bed (440 Hz + 2.5 kHz)", sum(&[&tone(440.0, 0.3), &tone(2_500.0, 0.1)])),
         ("noise bed (-26 dBFS rms)", noise(0.1, 3)),

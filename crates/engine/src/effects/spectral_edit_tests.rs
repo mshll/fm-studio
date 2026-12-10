@@ -284,3 +284,20 @@ fn heal_near_the_file_start_matches_the_level_around_it() {
     let level = db(rms(&y[2_600..2_900]) / rms(&clean[..20_000]));
     assert!(level.abs() < 2.0, "healed level {level:.1} dB re the bed");
 }
+
+#[test]
+fn a_delete_longer_than_one_chunk_is_seamless_across_the_chunk_edge() {
+    let frames = 4 * RATE as usize;
+    let input = session(vec![add(&tone(1_000.0, 0.25, frames), &tone(5_000.0, 0.25, frames))]);
+    let span = Span::between(12_000, 12_000 + 3 * u64::from(RATE));
+
+    let (out, _) = spectral_delete(&input, span, Band { low_hz: 4_000.0, high_hz: 6_000.0 }).unwrap();
+
+    let (x, y) = (channel(&input, 0), channel(&out, 0));
+    let edge = 12_000 + CHUNK as usize;
+    let across = edge - 4_800..edge + 4_800;
+    let removed = db(level_at(&y[across.clone()], 5_000.0) / level_at(&x[across.clone()], 5_000.0));
+    let kept = db(level_at(&y[across.clone()], 1_000.0) / level_at(&x[across], 1_000.0));
+    assert!(removed < -60.0, "5 kHz changed by {removed:.1} dB across the chunk edge");
+    assert!(kept.abs() < 0.01, "1 kHz changed by {kept:.3} dB across the chunk edge");
+}
