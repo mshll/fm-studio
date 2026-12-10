@@ -1705,3 +1705,27 @@ fn a_take_that_landed_before_its_sessions_first_autosave_comes_back_in_that_sess
     s.end_recovery();
     std::fs::remove_dir_all(&data).expect("clean up");
 }
+
+#[test]
+fn a_take_names_its_file_only_while_the_file_matches_the_disk() {
+    let data = temp_data("take-names-file");
+    std::fs::create_dir_all(&data).expect("data");
+    let file = data.join("Interview.wav");
+    fm_studio_engine::save_wav(&Session::single(generated(48_000, 9_600), ""), WavFormat::Int24, &file).expect("file");
+    for dirty in [false, true] {
+        let mut s = simulated();
+        s.recovery = Some(Recovery::claim(&data).expect("claim"));
+        let session = Session::single(generated(48_000, 9_600), "Interview.wav");
+        let document = if dirty { Document::unsaved(session) } else { Document::new(session) };
+        s.doc = Some(Doc { id: 1, name: "Interview.wav".into(), path: file.clone(), document, format: None, markers_unread: false });
+
+        s.record();
+        let dir = s.recovery.as_ref().map(folder).expect("recovery");
+        let meta: TakeMeta = serde_json::from_slice(&std::fs::read(dir.join("take.json")).expect("take record")).expect("take meta");
+        s.finish_record();
+        s.end_recovery();
+
+        assert_eq!(meta.document, (!dirty).then(|| file.clone()), "dirty {dirty}");
+    }
+    std::fs::remove_dir_all(&data).expect("clean up");
+}

@@ -477,8 +477,8 @@ impl State {
         let rate = self.rec.rate().unwrap_or(1);
         let latency_ms = self.latency_report().total_ms;
         let document = match target {
-            TakeTarget::Waveform => self.doc.as_ref().map(|d| d.path.clone()),
-            TakeTarget::Multitrack => self.multi.path().map(Path::to_path_buf),
+            TakeTarget::Waveform => self.doc.as_ref().filter(|d| !d.document.is_dirty()).map(|d| d.path.clone()),
+            TakeTarget::Multitrack => self.multi.path().filter(|_| !self.multi.is_dirty()).map(Path::to_path_buf),
         }
         .filter(|p| p.is_file());
         let Some(r) = self.recovery.as_mut().filter(|r| r.take_path().is_file()) else { return };
