@@ -1,7 +1,7 @@
 use super::*;
 use crate::{Biquad, Eq};
 use roxmltree::Document;
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_1_SQRT_2, TAU};
 
 const RATE: u32 = 48_000;
 
@@ -22,8 +22,6 @@ pub(crate) fn eq_xml(values: &[(usize, f32)]) -> String {
         (3, 0.5),
         (24, 2.0 / 3.0),
         (25, 1.0),
-        (26, 1.0),
-        (27, 1.0),
         (29, 1.0),
         (30, 1.0),
         (38, hz(40.0)),
@@ -160,16 +158,29 @@ fn a_shelf_sits_at_its_edge_level_at_the_audition_frequency_for_either_order() {
 }
 
 #[test]
-fn a_12_db_low_shelf_lands_where_audition_renders_it() {
+fn a_12_db_low_shelf_keeps_audition_values_and_lands_where_audition_renders_it() {
     let shelf = |order| {
         let entry = parsed(&eq_xml(&[(0, hz(300.0)), (1, gain(12.0)), (26, order)]));
-        let band = mapped(&entry).0.eq().bands[1];
-        (band.freq, band.q)
+        let settings = mapped(&entry).0;
+        let band = settings.eq().bands[1];
+        (settings.values[3..6].to_vec(), band.freq, band.q)
     };
 
     let (first, second) = (shelf(0.0), shelf(1.0));
 
-    assert_close(&[first.0, first.1, second.0, second.1], &[561.0, 0.4716, 410.2, FRAC_1_SQRT_2]);
+    assert_close(&first.0, &[300.0, 12.0, 1.0]);
+    assert_close(&second.0, &[300.0, 12.0, 2.0]);
+    assert_close(&[first.1, first.2, second.1, second.2], &[561.0, 0.4716, 410.2, FRAC_1_SQRT_2]);
+}
+
+#[test]
+fn a_steep_peak_keeps_audition_q_and_builds_the_narrower_rbj_q() {
+    let entry = parsed(&eq_xml(&[(4, hz(1_000.0)), (5, 4.0 / Q_SCALE), (6, gain(-30.0))]));
+
+    let settings = mapped(&entry).0;
+
+    assert_close(&settings.values[6..9], &[1_000.0, -30.0, 4.0]);
+    assert!(settings.eq().bands[2].q < 1.0, "{}", settings.eq().bands[2].q);
 }
 
 #[test]
@@ -516,10 +527,10 @@ fn hard_limiter_controls_follow_audition_scales() {
 }
 
 #[test]
-fn a_wide_boost_q_past_our_range_is_reported() {
-    let entry = parsed(&eq_xml(&[(13, 0.1 / Q_SCALE), (14, gain(12.0))]));
+fn a_q_past_our_range_is_reported() {
+    let entry = parsed(&eq_xml(&[(13, 0.05 / Q_SCALE), (14, gain(12.0))]));
     let (settings, unmapped) = mapped(&entry);
-    assert_eq!(settings.eq().bands[4].q, 0.1);
+    assert_eq!(settings.values[4 * 3 + 2], 0.1);
     assert!(matches!(unmapped, [Unmapped::Clamped { setting: "band 3 Q", used, .. }] if *used == 0.1), "{unmapped:?}");
 }
 

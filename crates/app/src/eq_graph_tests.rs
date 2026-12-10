@@ -38,26 +38,48 @@ fn gain_maps_onto_the_chosen_range_with_0_db_in_the_middle() {
     assert_eq!(a.y(60.0), 0.0, "past the range the handle stays on the edge");
 }
 
+fn defaults() -> EffectSettings {
+    EffectSettings::of(fm_studio_engine::EffectKind::Eq)
+}
+
 #[test]
 fn only_switched_on_bands_get_a_handle() {
-    let eq = Eq::default();
-    let bands: Vec<usize> = handles(&eq, RATE, &axes()).iter().map(|h| h.band).collect();
+    let bands: Vec<usize> = handles(&defaults(), RATE, &axes()).iter().map(|h| h.band).collect();
     assert_eq!(bands, vec![1, 2, 3, 4, 5, 6, 7]);
 }
 
 #[test]
 fn a_peak_handle_sits_at_its_gain_and_a_pass_handle_on_the_curve() {
-    let mut eq = Eq::default();
-    eq.bands[4].gain_db = 6.0;
-    eq.bands[0].enabled = true;
-    eq.bands[0].freq = 100.0;
+    let mut v = defaults();
+    v.values[gain(4)] = 6.0;
+    v.bands_on[0] = true;
+    v.values[freq(0)] = 100.0;
     let a = axes();
 
-    let hs = handles(&eq, RATE, &a);
+    let hs = handles(&v, RATE, &a);
     let at = |band: usize| hs.iter().find(|h| h.band == band).copied().expect("handle");
 
     assert_eq!((at(4).x, at(4).y), (a.x(800.0), a.y(6.0)));
     assert!((a.db(at(0).y) + 3.0).abs() < 0.2, "a pass handle sits about 3 dB down: {}", a.db(at(0).y));
+}
+
+#[test]
+fn a_steep_shelf_handle_sits_at_the_audition_frequency_not_the_shifted_one() {
+    let mut v = defaults();
+    v.values[gain(7)] = -15.0;
+    v.values[q(7)] = 2.0;
+    let a = axes();
+
+    let h = handles(&v, RATE, &a).into_iter().find(|h| h.band == 7).expect("handle");
+
+    assert!(v.eq().bands[7].freq < 12_000.0, "the filter is built lower: {}", v.eq().bands[7].freq);
+    assert_eq!((h.x, h.y), (a.x(18_000.0), a.y(-15.0)));
+}
+
+#[test]
+fn alt_dragging_a_shelf_keeps_its_order() {
+    let moved = drag(&grab(), BandKind::LowShelf, &axes(), (0.0, -40.0), false, true);
+    assert_eq!(moved.q, None);
 }
 
 #[test]
