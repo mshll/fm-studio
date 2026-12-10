@@ -196,7 +196,7 @@ fn param(f: Field, p: &crate::dialog::Param, typing: Option<usize>) -> El {
 }
 
 fn output(o: &Output, typing: Option<usize>) -> El {
-    let mut c = group().child(labeled("Format", segmented("format", &FORMATS, o.format, |s, i| s.sheets.output_mut().format = i)));
+    let mut c = group().child(labeled("Format", segmented("format", &FORMATS, o.format, sheet::set_format)));
     c = match o.option() {
         Some((label, options, index)) => {
             c.child(labeled(label, segmented("format-option", &options, index, |s, i| s.sheets.output_mut().set_option(i))))
@@ -232,8 +232,28 @@ fn export(s: &State) -> El {
     let footer = footer()
         .child(el().grow(1.0))
         .child(dialog_view::button("export-cancel", "Cancel", |s, _| sheet::cancel(s)))
-        .child(dialog_view::primary_button("export-confirm", "Export…", sheet::choose_export));
-    frame("export-sheet", "Export", EXPORT_W, col().child(heading).child(output(&s.sheets.export, s.sheets.typing)), footer)
+        .child(dialog_view::primary_button("export-confirm", "Export", |s, _| sheet::confirm_export(s)));
+    let body = col().child(heading).child(target(&s.sheets.target)).child(output(&s.sheets.export, s.sheets.typing));
+    frame("export-sheet", "Export", EXPORT_W, body, footer)
+}
+
+fn target(t: &sheet::Target) -> El {
+    let field = |key: &str, label: &str, edit: &TextEdit, on: fn(&mut State) -> &mut TextEdit| {
+        let input = text_input(edit, theme::NUM).key(key.to_string()).label(label.to_string()).single_line().w_full().on_edit(on);
+        el().grow(1.0).min_w(0.0).h(theme::FIELD_H).px(6.0).items_center().radius(theme::RADIUS_SM).fill(theme::LANE).child(input)
+    };
+    let name = field("export-name", "File Name", &t.name, |s| &mut s.sheets.target.name);
+    let location = row()
+        .grow(1.0)
+        .gap(theme::SPACE_M)
+        .items_center()
+        .child(field("export-location", "Location", &t.location, |s| &mut s.sheets.target.location))
+        .child(action_button("export-browse".into(), "Browse…", "Choose where to export", sheet::browse_export));
+    let mut c = group().child(labeled("File Name", name)).child(labeled("Location", location));
+    if let Some(e) = &t.error {
+        c = c.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).wrap());
+    }
+    c
 }
 
 fn section(label: &str, actions: impl IntoIterator<Item = El>) -> El {

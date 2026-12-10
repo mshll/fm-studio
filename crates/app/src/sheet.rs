@@ -7,7 +7,7 @@ use fm_studio_engine::{
     AudioHost, BatchProgress, BatchReport, BatchSettings, Chain, DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings,
     LoudnessPreset, LoudnessTarget, Mp3Mode, NoisePrint, Session, Span, WavFormat, default_plugin_dirs, export, run_batch,
 };
-use rune::{El, FileDialogOptions, Key, KeyEvent, Tx};
+use rune::{El, FileDialogOptions, Key, KeyEvent, MessageButton, MessageDialog, MessageResult, TextEdit, Tx};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -254,6 +254,7 @@ pub fn configured(steps: &mut Vec<Values>, configure: Configure, values: Values)
 pub struct Sheets {
     pub open: Option<Open>,
     pub export: Output,
+    pub target: Target,
     pub range: Option<(Span, String)>,
     pub batch: Batch,
     pub favorite: Draft,
@@ -265,11 +266,63 @@ pub struct Sheets {
     pub typing: Option<usize>,
 }
 
+pub struct Target {
+    pub name: TextEdit,
+    pub location: TextEdit,
+    pub error: Option<String>,
+    picked: Option<PathBuf>,
+    last: Option<PathBuf>,
+}
+
+impl Default for Target {
+    fn default() -> Target {
+        Target { name: TextEdit::new(""), location: TextEdit::new(""), error: None, picked: None, last: None }
+    }
+}
+
+impl Target {
+    pub fn path(&self, extension: &str) -> Result<PathBuf, String> {
+        let name = self.name.text.trim();
+        if name.is_empty() {
+            return Err("Enter a file name".into());
+        }
+        if name.contains(['/', '\\']) {
+            return Err("A file name cannot hold / or \\".into());
+        }
+        let folder = PathBuf::from(self.location.text.trim());
+        if !folder.is_dir() {
+            return Err(format!("{} is not a folder", folder.display()));
+        }
+        Ok(with_extension(folder.join(name), extension))
+    }
+
+    fn set(&mut self, name: String, folder: &Path) {
+        self.name = TextEdit::new(name);
+        self.location = TextEdit::new(folder.display().to_string());
+        self.error = None;
+        self.picked = None;
+    }
+
+    fn swap_extension(&mut self, from: &str, to: &str) {
+        let name = Path::new(self.name.text.trim());
+        if name.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(from)) {
+            self.name = TextEdit::new(name.with_extension(to).to_string_lossy().into_owned());
+        }
+    }
+}
+
+pub fn default_folder() -> PathBuf {
+    let home = std::env::home_dir().unwrap_or_default();
+    let documents = home.join("Documents");
+    if documents.is_dir() { documents } else { home }
+}
+
 impl Default for Sheets {
     fn default() -> Sheets {
         Sheets {
             open: None,
             export: Output::default(),
+            target: Target::default(),
             range: None,
             batch: Batch::default(),
             favorite: Draft::default(),
@@ -514,12 +567,32 @@ pub fn open_export_range(s: &mut State, span: Span, name: String) {
     if can_export(s) && !span.is_empty() {
         open(s, Open::Export);
         s.sheets.range = Some((span, name));
+        fill_target(s);
     }
 }
 
 pub fn open_export(s: &mut State) {
     if can_export(s) {
         open(s, Open::Export);
+        fill_target(s);
+    }
+}
+
+fn fill_target(s: &mut State) {
+    let Some((_, _, name, folder)) = subject(s) else { return };
+    let extension = s.sheets.export.format().extension();
+    let range = s.sheets.range.as_ref().map(|(_, name)| name.as_str());
+    let name = export_name(s.mode, &name, range, extension);
+    let folder = folder.or_else(|| s.sheets.target.last.clone()).unwrap_or_else(default_folder);
+    s.sheets.target.set(name, &folder);
+}
+
+pub fn set_format(s: &mut State, format: usize) {
+    let from = s.sheets.output_mut().format().extension();
+    s.sheets.output_mut().format = format;
+    let to = s.sheets.output_mut().format().extension();
+    if s.sheets.open == Some(Open::Export) {
+        s.sheets.target.swap_extension(from, to);
     }
 }
 
@@ -555,24 +628,56 @@ pub fn confirm_preferences(s: &mut State) {
     close(s);
 }
 
-pub fn choose_export(s: &mut State, tx: &mut Tx) {
-    s.sheets.export.commit_text();
-    let Some((_, _, name, folder)) = subject(s).filter(|_| can_export(s)) else { return };
+pub fn browse_export(s: &mut State, tx: &mut Tx) {
     let format = s.sheets.export.format();
     let extension = format.extension();
-    let range = s.sheets.range.as_ref().map(|(_, name)| name.as_str());
+    let target = &s.sheets.target;
+    let folder = PathBuf::from(target.location.text.trim());
     let options = FileDialogOptions {
         title: "Export".into(),
-        file_name: Some(export_name(s.mode, &name, range, extension)),
-        directory: folder,
+        file_name: Some(target.name.text.trim().to_string()).filter(|n| !n.is_empty()),
+        directory: folder.is_dir().then_some(folder),
         filters: vec![(format.label().into(), vec![extension.into()])],
         ..FileDialogOptions::default()
     };
     tx.save_file(options, move |s: &mut State, picked, _| match picked {
-        Ok(Some(path)) => start_export(s, with_extension(path, extension)),
+        Ok(Some(path)) => {
+            let path = with_extension(path, extension);
+            let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            s.sheets.target.set(file_name(&path), &folder);
+            s.sheets.target.picked = Some(path);
+        }
         Ok(None) => {}
-        Err(e) => s.error = Some(format!("The file dialog failed: {e}")),
+        Err(e) => s.sheets.target.error = Some(format!("The file dialog failed: {e}")),
     });
+}
+
+pub fn confirm_export(s: &mut State) {
+    s.sheets.export.commit_text();
+    if !can_export(s) {
+        return;
+    }
+    let path = match s.sheets.target.path(s.sheets.export.format().extension()) {
+        Ok(path) => path,
+        Err(e) => {
+            s.sheets.target.error = Some(e);
+            return;
+        }
+    };
+    let asked = s.sheets.target.picked.as_ref() == Some(&path);
+    if path.exists() && !asked && !replace(&path) {
+        return;
+    }
+    s.sheets.target.last = path.parent().map(Path::to_path_buf);
+    start_export(s, path);
+}
+
+fn replace(path: &Path) -> bool {
+    let answer = MessageDialog::warning(format!("{} already exists. Replace it?", file_name(path)))
+        .button(MessageButton::destructive("Replace"))
+        .button(MessageButton::cancel("Cancel"))
+        .try_show();
+    answer == MessageResult::Clicked(0)
 }
 
 fn start_export(s: &mut State, path: PathBuf) {

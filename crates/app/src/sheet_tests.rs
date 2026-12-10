@@ -243,6 +243,104 @@ fn an_export_runs_in_the_background_and_writes_the_whole_file() {
     s.stop();
 }
 
+fn in_folder(s: &mut State, dir: &Path) {
+    if let Some(d) = s.doc.as_mut() {
+        d.path = dir.join("Tone.wav");
+    }
+}
+
+fn wait_export(s: &mut State, rx: &std::sync::mpsc::Receiver<()>) {
+    while s.sheets.exporting.is_some() {
+        rx.recv().expect("wake");
+        poll(s);
+    }
+}
+
+#[test]
+fn export_fills_the_file_name_and_the_files_folder() {
+    let dir = temp_dir("target");
+    let (mut s, _rx) = simulated();
+    generated(&mut s, 480);
+    in_folder(&mut s, dir.path());
+    open_export(&mut s);
+    assert_eq!(s.sheets.target.name.text, "Tone.wav");
+    assert_eq!(s.sheets.target.location.text, dir.path().display().to_string());
+}
+
+#[test]
+fn an_untitled_export_starts_in_the_documents_folder() {
+    let (mut s, _rx) = simulated();
+    generated(&mut s, 480);
+    open_export(&mut s);
+    assert_eq!(s.sheets.target.location.text, default_folder().display().to_string());
+}
+
+#[test]
+fn a_range_export_names_the_range() {
+    let (mut s, _rx) = simulated();
+    generated(&mut s, 480);
+    open_export_range(&mut s, Span::between(0, 100), "Intro".into());
+    assert_eq!(s.sheets.target.name.text, "Tone Intro.wav");
+}
+
+#[test]
+fn the_file_name_follows_the_format() {
+    let (mut s, _rx) = simulated();
+    generated(&mut s, 480);
+    open_export(&mut s);
+    set_format(&mut s, 1);
+    assert_eq!(s.sheets.target.name.text, "Tone.mp3");
+    s.sheets.target.name = TextEdit::new("Final mix");
+    set_format(&mut s, 2);
+    assert_eq!(s.sheets.target.name.text, "Final mix");
+}
+
+#[test]
+fn export_needs_a_name_and_an_existing_folder() {
+    let dir = temp_dir("target-errors");
+    let (mut s, _rx) = simulated();
+    generated(&mut s, 480);
+    open_export(&mut s);
+    s.sheets.target.name = TextEdit::new(" ");
+    confirm_export(&mut s);
+    assert_eq!(s.sheets.target.error.as_deref(), Some("Enter a file name"));
+    s.sheets.target.name = TextEdit::new("Tone");
+    let missing = dir.path().join("missing");
+    s.sheets.target.location = TextEdit::new(missing.display().to_string());
+    confirm_export(&mut s);
+    assert_eq!(s.sheets.target.error, Some(format!("{} is not a folder", missing.display())));
+    assert!(s.sheets.exporting.is_none() && s.sheets.open == Some(Open::Export));
+}
+
+#[test]
+fn export_writes_the_typed_name_in_the_typed_folder_with_the_formats_extension() {
+    let dir = temp_dir("target-export");
+    let (mut s, rx) = simulated();
+    generated(&mut s, 4_800);
+    open_export(&mut s);
+    set_format(&mut s, 2);
+    s.sheets.target.name = TextEdit::new("Final");
+    s.sheets.target.location = TextEdit::new(dir.path().display().to_string());
+    confirm_export(&mut s);
+    wait_export(&mut s, &rx);
+    assert_eq!(s.error, None);
+    assert!(dir.path().join("Final.flac").is_file());
+    s.stop();
+}
+
+#[test]
+fn an_existing_file_is_kept_unless_replacing_is_confirmed() {
+    let dir = temp_dir("target-exists");
+    let (mut s, _rx) = simulated();
+    generated(&mut s, 480);
+    in_folder(&mut s, dir.path());
+    std::fs::write(dir.path().join("Tone.wav"), b"keep").expect("write");
+    open_export(&mut s);
+    confirm_export(&mut s);
+    assert!(s.sheets.exporting.is_none());
+    assert_eq!(std::fs::read(dir.path().join("Tone.wav")).expect("read"), b"keep");
+}
+
 #[test]
 fn a_batch_run_reports_each_written_file() {
     let dir = temp_dir("batch");
