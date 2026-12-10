@@ -84,6 +84,7 @@ pub struct Param {
     pub edit: TextEdit,
     pub log: bool,
     pub trim: bool,
+    pub scale: f64,
 }
 
 const LOG_STEP: f32 = 0.01;
@@ -101,6 +102,7 @@ impl Param {
             edit: TextEdit::new(shown_value(value, decimals, true)),
             log: false,
             trim: true,
+            scale: 1.0,
         }
     }
 
@@ -113,8 +115,13 @@ impl Param {
         Param { trim: false, edit: TextEdit::new(text), ..self }
     }
 
+    pub fn shown_in(&mut self, unit: &'static str, scale: f64, decimals: usize) {
+        (self.unit, self.scale, self.decimals) = (unit, scale, decimals);
+        self.edit.replace_text(self.text_of(self.value));
+    }
+
     fn text_of(&self, value: f32) -> String {
-        shown_value(value, self.decimals, self.trim)
+        shown_value((f64::from(value) * self.scale) as f32, self.decimals, self.trim)
     }
 
     pub fn frac_of(&self, value: f32) -> f32 {
@@ -149,7 +156,9 @@ impl Param {
         if self.edit.text == self.text_of(self.value) {
             return self.value;
         }
-        parse_value(&self.edit.text, self.min, self.max).unwrap_or(self.value)
+        let shown = |v: f32| (f64::from(v) * self.scale) as f32;
+        let typed = parse_value(&self.edit.text, shown(self.min), shown(self.max));
+        typed.map_or(self.value, |v| ((f64::from(v) / self.scale) as f32).clamp(self.min, self.max))
     }
 
     pub fn slide(&mut self, frac: f32, fine: bool) {
@@ -157,7 +166,7 @@ impl Param {
     }
 
     pub fn fine(&self) -> f32 {
-        10f32.powi(-(self.decimals as i32)).min(self.step)
+        ((10f64.powi(-(self.decimals as i32)) / self.scale) as f32).min(self.step)
     }
 
     fn snap(&self, value: f32, fine: bool) -> f32 {
@@ -237,10 +246,14 @@ pub struct Dialog {
     pub preset: Option<(Named, Values)>,
     pub graph: Graph,
     pub curve: CurveEdit,
+    rate: u32,
     defaults: Values,
 }
 
 const MAX_HZ: f32 = 96_000.0;
+const NO_FILE_RATE: u32 = 48_000;
+const BEATS_PER_MS: f64 = 120.0 / 60_000.0;
+const DELAY_TIMES: [usize; 2] = [0, 3];
 
 pub const DEFAULT_PRESET: &str = "(Default)";
 pub const CUSTOM_PRESET: &str = "(Custom)";
@@ -260,6 +273,7 @@ impl Dialog {
             preset: None,
             graph: Graph::default(),
             curve: CurveEdit::default(),
+            rate: NO_FILE_RATE,
             defaults: Values::of(kind),
         };
         match kind {
@@ -356,6 +370,7 @@ impl Dialog {
                 d.params.push(Param::new("Master Gain", "dB", (-96.0, 48.0, 0.1), 1, 0.0));
             }
             Kind::Delay => {
+                d.choice = Some(Choice { label: "Delay Time Units", options: &["ms", "beats", "samples"], index: 0 });
                 for _ in 0..2 {
                     d.params.push(Param::new("Delay Time", "ms", (-500.0, 500.0, 1.0), 2, 0.0).keep_zeros());
                     d.params.push(Param::new("Invert", "", (0.0, 1.0, 1.0), 0, 0.0));
@@ -423,6 +438,35 @@ impl Dialog {
             c.index = values.choice.min(c.options.len().saturating_sub(1));
         }
         self.bands_on = values.bands_on;
+        self.show_units();
+    }
+
+    pub fn choose(&mut self, index: usize) {
+        if let Some(c) = &mut self.choice {
+            c.index = index.min(c.options.len().saturating_sub(1));
+        }
+        self.show_units();
+    }
+
+    pub fn set_rate(&mut self, rate: u32) {
+        self.rate = rate;
+        self.show_units();
+    }
+
+    fn show_units(&mut self) {
+        if self.kind != Kind::Delay {
+            return;
+        }
+        let (unit, scale, decimals) = match self.choice.as_ref().map_or(0, |c| c.index) {
+            1 => ("beats", BEATS_PER_MS, 3),
+            2 => ("samples", f64::from(self.rate) / 1_000.0, 0),
+            _ => ("ms", 1.0, 2),
+        };
+        for i in DELAY_TIMES {
+            if let Some(p) = self.params.get_mut(i) {
+                p.shown_in(unit, scale, decimals);
+            }
+        }
     }
 
     pub fn configure(values: &Values, configure: Configure) -> Dialog {

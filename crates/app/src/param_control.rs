@@ -99,9 +99,11 @@ pub fn slider(a: Access, i: usize, p: &Param) -> El {
 }
 
 fn track(a: Access, i: usize, p: &Param) -> El {
+    let scale = p.scale as f32;
+    let (low, high) = (p.min * scale, p.max * scale);
     let t = match p.log {
-        true => log_ticks_spaced(p.min, p.max, track_w(a), TICK_CHAR_W),
-        false => ticks_spaced(p.min, p.max, (p.max - p.min) * LABEL_GAP / track_w(a), p.step),
+        true => log_ticks_spaced(low, high, track_w(a), TICK_CHAR_W),
+        false => ticks_spaced(low, high, (high - low) * LABEL_GAP / track_w(a), p.step * scale),
     };
     let tick = |x: f32, top: f32, alpha: f32| el().absolute(x - 0.5, top).w(1.0).h(TRACK_Y - 4.0 - top).fill(theme::INK_DIM.alpha(alpha));
     let at = x_of(a, p, p.value);
@@ -114,10 +116,10 @@ fn track(a: Access, i: usize, p: &Param) -> El {
         .w(a.slider_w)
         .h(SLIDER_H);
     for v in &t.minor {
-        s = s.child(tick(x_of(a, p, *v), 17.0, 0.35));
+        s = s.child(tick(x_of(a, p, *v / scale), 17.0, 0.35));
     }
     for v in &t.major {
-        let x = x_of(a, p, *v);
+        let x = x_of(a, p, *v / scale);
         let decimals = if p.log { tick_decimals(*v) } else { t.decimals };
         s = s.child(tick(x, 14.0, 0.7)).child(
             el().absolute(x - TICK_LABEL_W / 2.0, 0.0)

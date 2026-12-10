@@ -268,6 +268,15 @@ fn a_delay_becomes_ours_with_its_times_mixes_and_polarity() {
 }
 
 #[test]
+fn delay_time_units_import_as_the_dialog_choice() {
+    for (stored, choice) in [(0.0, 0), (0.5, 1), (1.0, 2)] {
+        let entry = parsed(&delay_xml([0.62, 0.0, 0.75, 0.68, 0.0, 0.65, stored, 0.0625]));
+
+        assert_eq!(mapped(&entry).0.choice, choice, "stored {stored}");
+    }
+}
+
+#[test]
 fn delay_values_past_audition_scales_are_clamped_and_reported() {
     let entry = parsed(&delay_xml([1.2, 0.0, -0.1, 0.0, 0.0, 1.0, 0.0, 0.0]));
 

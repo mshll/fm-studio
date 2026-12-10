@@ -1150,6 +1150,9 @@ pub fn edit_effect(s: &mut State, target: RackTarget, id: u64) {
 
 fn open_rack_dialog(s: &mut State, values: &Values, configure: Configure, on: bool, preset: Option<String>) {
     let mut dialog = Dialog::configure(values, configure);
+    if let Some(session) = s.multi.session() {
+        dialog.set_rate(session.rate);
+    }
     dialog.on = on;
     if let Some(name) = preset {
         dialog.hold_preset(Named::ReadOnly(name));

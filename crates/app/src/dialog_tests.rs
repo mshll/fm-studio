@@ -541,3 +541,34 @@ fn every_factory_preset_loads_into_its_dialog_by_name_with_nothing_lost() {
         assert_eq!(lost, Vec::<String>::new());
     }
 }
+
+#[test]
+fn delay_time_units_change_what_the_field_shows_and_never_the_stored_milliseconds() {
+    let mut d = Dialog::new(Kind::Delay);
+    d.set_rate(44_100);
+    assert_eq!((d.params[0].display(), d.params[0].unit), ("120.00".to_string(), "ms"));
+
+    d.choose(2);
+    assert_eq!((d.params[0].display(), d.params[3].display(), d.params[0].unit), ("5292".to_string(), "7938".to_string(), "samples"));
+    d.choose(1);
+    assert_eq!((d.params[0].display(), d.params[0].unit), ("0.240".to_string(), "beats"));
+    let values = d.values();
+    assert_eq!((values.values[0], values.values[3], values.choice), (120.0, 180.0, 1));
+
+    d.params[0].edit.replace_text("0.5");
+    d.params[0].commit_text();
+    assert_eq!(d.values().values[0], 250.0);
+}
+
+#[test]
+fn a_loaded_delay_shows_its_saved_units() {
+    let mut values = Values::of(Kind::Delay);
+    values.choice = 2;
+    let mut d = Dialog::new(Kind::Delay);
+    d.set_rate(48_000);
+
+    d.load(&values);
+
+    assert_eq!((d.params[0].display(), d.params[0].unit), ("5760".to_string(), "samples"));
+    assert_eq!(d.values(), values);
+}

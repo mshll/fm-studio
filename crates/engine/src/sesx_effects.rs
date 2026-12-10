@@ -54,6 +54,7 @@ const DYNAMICS_CONTROLS: [Control; 13] = [
 const Q_RANGE: (f32, f32) = (0.1, 100.0);
 const PEAK_Q_SETTINGS: [&str; 5] = ["band 1 Q", "band 2 Q", "band 3 Q", "band 4 Q", "band 5 Q"];
 const DELAY_MS: f32 = 1000.0;
+const DELAY_UNITS: usize = 6;
 const DELAY_CONTROLS: [Control; 6] = [
     Control { name: "left delay time", unit: " ms", min: -MAX_DELAY_MS, max: MAX_DELAY_MS },
     Control { name: "left invert", unit: "", min: 0.0, max: 1.0 },
@@ -399,7 +400,11 @@ fn delay(component: Node) -> Option<SlotImport> {
         Some([ms, invert, param(component, base + 2)? * 100.0])
     };
     let values: Vec<f32> = side(0)?.into_iter().chain(side(3)?).collect();
-    Some(fitted(EffectKind::Delay, &values, &DELAY_CONTROLS, Vec::new()))
+    let mut unmapped = Vec::new();
+    let mut settings = EffectSettings::of(EffectKind::Delay);
+    settings.values = within(&values, &DELAY_CONTROLS, &mut unmapped);
+    settings.choice = (param(component, DELAY_UNITS)?.clamp(0.0, 1.0) * 2.0).round() as usize;
+    Some(SlotImport::Mapped { settings, unmapped })
 }
 
 fn deesser(component: Node) -> Option<SlotImport> {

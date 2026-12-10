@@ -1505,6 +1505,9 @@ impl State {
 
     fn open_effect(&mut self, kind: Kind) {
         let mut dialog = Dialog::new(kind);
+        if let Some(doc) = &self.doc {
+            dialog.set_rate(doc.rate());
+        }
         if kind == Kind::NoiseReduction {
             let Some(print) = &self.noise_print else {
                 self.error = Some("Capture a noise print first (Shift+P)".into());
