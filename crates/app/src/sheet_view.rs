@@ -428,11 +428,6 @@ pub fn checkbox(key: &str, label: &str, on: bool, toggle: impl Fn(&mut State) + 
     check_row(key, label, on, toggle, text(label.to_string()).font(theme::LABEL).color(theme::INK)).items_center()
 }
 
-pub fn wrapped_checkbox(key: &str, label: &str, on: bool, w: f32, toggle: impl Fn(&mut State) + 'static) -> El {
-    let label_w = w - theme::CHECK - theme::SPACE_M;
-    check_row(key, label, on, toggle, text(label.to_string()).font(theme::LABEL).color(theme::INK).wrap().w(label_w)).w(w).items_start()
-}
-
 fn check_row(key: &str, label: &str, on: bool, toggle: impl Fn(&mut State) + 'static, caption: El) -> El {
     let check = el().w(theme::CHECK).h(theme::CHECK).radius(theme::RADIUS_SM);
     let check = if on {
