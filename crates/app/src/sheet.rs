@@ -293,7 +293,12 @@ impl Target {
         if !folder.is_dir() {
             return Err(format!("{} is not a folder", folder.display()));
         }
-        Ok(with_extension(folder.join(name), extension))
+        let audio = Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| AUDIO_EXTENSIONS.iter().any(|a| a.eq_ignore_ascii_case(e)));
+        let file = if audio { with_extension(PathBuf::from(name), extension) } else { PathBuf::from(format!("{name}.{extension}")) };
+        Ok(folder.join(file))
     }
 
     fn set(&mut self, name: String, folder: &Path) {
@@ -642,10 +647,9 @@ pub fn browse_export(s: &mut State, tx: &mut Tx) {
     };
     tx.save_file(options, move |s: &mut State, picked, _| match picked {
         Ok(Some(path)) => {
-            let path = with_extension(path, extension);
             let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
             s.sheets.target.set(file_name(&path), &folder);
-            s.sheets.target.picked = Some(path);
+            s.sheets.target.picked = s.sheets.target.path(extension).ok();
         }
         Ok(None) => {}
         Err(e) => s.sheets.target.error = Some(format!("The file dialog failed: {e}")),

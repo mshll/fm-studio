@@ -329,6 +329,16 @@ fn export_writes_the_typed_name_in_the_typed_folder_with_the_formats_extension()
 }
 
 #[test]
+fn a_dot_in_the_name_is_kept_and_an_audio_extension_follows_the_format() {
+    let dir = temp_dir("target-dots");
+    let mut target = Target { location: TextEdit::new(dir.path().display().to_string()), ..Target::default() };
+    for (typed, want) in [("Show 12.10", "Show 12.10.mp3"), ("Show.WAV", "Show.mp3"), ("Show.mp3", "Show.mp3"), ("Show", "Show.mp3")] {
+        target.name = TextEdit::new(typed);
+        assert_eq!(target.path("mp3"), Ok(dir.path().join(want)), "{typed}");
+    }
+}
+
+#[test]
 fn an_existing_file_is_kept_unless_replacing_is_confirmed() {
     let dir = temp_dir("target-exists");
     let (mut s, _rx) = simulated();
