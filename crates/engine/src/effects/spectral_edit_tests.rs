@@ -257,3 +257,30 @@ fn undo_after_a_spectral_edit_restores_the_samples_bit_for_bit() {
 
     assert_eq!(channel(doc.session(), 0), before);
 }
+
+#[test]
+fn a_box_narrower_than_the_analysis_bins_still_removes_its_band() {
+    let input = session(vec![add(&tone(55.0, 0.25, 96_000), &tone(1_000.0, 0.25, 96_000))]);
+
+    let (out, _) = spectral_delete(&input, Span::between(24_000, 72_000), Band { low_hz: 50.0, high_hz: 60.0 }).unwrap();
+
+    let (x, y) = (channel(&input, 0), channel(&out, 0));
+    let inner = 30_000..66_000;
+    let removed = db(level_at(&y[inner.clone()], 55.0) / level_at(&x[inner.clone()], 55.0));
+    let kept = db(level_at(&y[inner.clone()], 1_000.0) / level_at(&x[inner], 1_000.0));
+    assert!(removed < -20.0, "55 Hz changed by {removed:.1} dB");
+    assert!(kept.abs() < 0.01, "1 kHz changed by {kept:.3} dB");
+}
+
+#[test]
+fn heal_near_the_file_start_matches_the_level_around_it() {
+    let clean = noise(0.1, 96_000, 11);
+    let input = session(vec![add(&clean, &click(96_000, 2_700))]);
+    let span = Span::between(2_600, 2_900);
+
+    let (out, _) = spectral_heal(&input, span, Band::FULL).unwrap();
+
+    let y = channel(&out, 0);
+    let level = db(rms(&y[2_600..2_900]) / rms(&clean[..20_000]));
+    assert!(level.abs() < 2.0, "healed level {level:.1} dB re the bed");
+}

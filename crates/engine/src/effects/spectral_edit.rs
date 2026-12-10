@@ -100,14 +100,14 @@ pub fn spectral_heal(session: &Session, span: Span, band: Band) -> io::Result<(S
         start >= 0 && start + n as i64 <= session.frames() as i64
     };
     let count = stft.count(len);
-    let left: Vec<usize> = (0..count).filter(|&m| m * hop + n <= s && inside(m)).rev().take(REFS).collect();
-    let right: Vec<usize> = (0..count).filter(|&m| m * hop >= e && inside(m)).take(REFS).collect();
+    let left_refs: Vec<usize> = (0..count).filter(|&m| m * hop + n <= s && inside(m)).rev().take(REFS).collect();
+    let right_refs: Vec<usize> = (0..count).filter(|&m| m * hop >= e && inside(m)).take(REFS).collect();
     let touched: Vec<usize> = (0..count).filter(|&m| m * hop < e && m * hop + n > s).collect();
     let mut out = vec![0.0; span.len() as usize * channels];
     for c in 0..channels {
         let frames = stft.analyze(&x[c]);
-        let left = Side::of(&frames, &left, hop, n, true);
-        let right = Side::of(&frames, &right, hop, n, false);
+        let left = Side::of(&frames, &left_refs, hop, n, true);
+        let right = Side::of(&frames, &right_refs, hop, n, false);
         let (forward, backward) = match (&left, &right) {
             (Some(l), Some(r)) => (fill(&frames, &touched, l, Some(r), hop), fill(&frames, &touched, r, Some(l), hop)),
             (Some(only), None) | (None, Some(only)) => {
@@ -124,7 +124,8 @@ pub fn spectral_heal(session: &Session, span: Span, band: Band) -> io::Result<(S
         let behind = stft.synthesize(&backward, &mask, len);
         let original = if full { x[c].clone() } else { stft.synthesize(&frames, &mask, len) };
         let healed = blend(&ahead[s..e], &behind[s..e]);
-        let around = [left.as_ref().map(|_| &original[s - 2 * n..s - n]), right.as_ref().map(|_| &original[e + n..e + 2 * n])];
+        let covered = |refs: &[usize]| &original[refs.iter().min().map_or(0, |m| m * hop)..refs.iter().max().map_or(0, |m| m * hop + n)];
+        let around = [left.as_ref().map(|_| covered(&left_refs)), right.as_ref().map(|_| covered(&right_refs))];
         let level = matched(&healed, &around);
         for (i, frame) in out.chunks_exact_mut(channels).enumerate() {
             let at = s + i;
@@ -216,16 +217,18 @@ fn read(session: &Session, from: i64, len: usize) -> Vec<Vec<f32>> {
 fn mask(band: Band, rate: u32, n: usize) -> Vec<f32> {
     let bin_hz = f64::from(rate) / n as f64;
     let nyquist = f64::from(rate) / 2.0;
-    let taper = (TAPER_BINS * bin_hz).min((band.high_hz - band.low_hz) / 2.0).max(f64::MIN_POSITIVE);
+    let taper = TAPER_BINS * bin_hz;
+    let (outer_low, inner_low, inner_high, outer_high) = if band.high_hz - band.low_hz >= 4.0 * taper {
+        (band.low_hz, band.low_hz + taper, band.high_hz - taper, band.high_hz)
+    } else {
+        (band.low_hz - taper, band.low_hz, band.high_hz, band.high_hz + taper)
+    };
     (0..=n / 2)
         .map(|k| {
             let hz = k as f64 * bin_hz;
-            if hz < band.low_hz || hz > band.high_hz {
-                return 0.0;
-            }
-            let rise = if band.low_hz <= 0.0 { 1.0 } else { (hz - band.low_hz) / taper };
-            let fall = if band.high_hz >= nyquist { 1.0 } else { (band.high_hz - hz) / taper };
-            let w = rise.min(fall).min(1.0);
+            let rise = if band.low_hz <= 0.0 { 1.0 } else { (hz - outer_low) / (inner_low - outer_low) };
+            let fall = if band.high_hz >= nyquist { 1.0 } else { (outer_high - hz) / (outer_high - inner_high) };
+            let w = rise.min(fall).clamp(0.0, 1.0);
             (0.5 - 0.5 * (std::f64::consts::PI * w).cos()) as f32
         })
         .collect()
