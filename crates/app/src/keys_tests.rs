@@ -34,9 +34,29 @@ fn shift_turns_undo_into_redo_and_save_into_save_as() {
 
 #[test]
 fn other_shifted_chords_do_nothing() {
-    for c in ['x', 'c', 'v', 'o', 'a'] {
+    for c in ['x', 'c', 'v', 'o', 'q'] {
         assert_eq!(command(&chord(c, true)), None);
     }
+}
+
+#[test]
+fn shift_a_deselects_and_shift_e_exports_as_in_audition() {
+    assert_eq!(command(&chord('a', true)), Some(Command::DeselectAll));
+    assert_eq!(command(&chord('e', true)), Some(Command::Export));
+    assert_eq!(command(&chord('e', false)), None);
+}
+
+#[test]
+fn q_quits_except_on_macos_where_the_app_menu_owns_it() {
+    let want = if cfg!(target_os = "macos") { None } else { Some(Command::Quit) };
+    assert_eq!(command(&chord('q', false)), want);
+}
+
+#[test]
+fn nine_shows_the_waveform_and_zero_the_multitrack_as_in_audition() {
+    assert_eq!(view(&plain(Key::Text("9".into()))), Some(Mode::Waveform));
+    assert_eq!(view(&plain(Key::Text("0".into()))), Some(Mode::Multitrack));
+    assert_eq!(view(&plain(Key::Text("8".into()))), None);
 }
 
 #[test]
@@ -65,9 +85,9 @@ fn mac_control_letters_are_not_commands() {
 }
 
 #[test]
-fn shift_n_starts_a_new_file_and_plain_n_does_nothing() {
+fn n_starts_a_new_session_and_shift_n_a_new_audio_file() {
+    assert_eq!(command(&chord('n', false)), Some(Command::NewSession));
     assert_eq!(command(&chord('n', true)), Some(Command::NewFile));
-    assert_eq!(command(&chord('n', false)), None);
 }
 
 #[test]

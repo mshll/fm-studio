@@ -3,10 +3,8 @@ use fm_studio_engine::Band;
 
 #[test]
 fn every_menu_id_maps_back_to_its_effect() {
-    for (_, kinds) in GROUPS {
-        for k in kinds {
-            assert_eq!(Kind::from_id(k.id()), Some(*k));
-        }
+    for k in TOP.iter().chain(GROUPS.iter().flat_map(|(_, kinds)| kinds.iter())) {
+        assert_eq!(Kind::from_id(k.id()), Some(*k));
     }
     assert_eq!(Kind::from_id("in:Simulated input"), None);
 }
@@ -135,7 +133,7 @@ fn a_configured_dialog_shows_the_values_it_was_given() {
 #[test]
 fn values_build_a_fresh_edit_for_every_effect_a_batch_can_run() {
     let session = tone();
-    let kinds = GROUPS.iter().flat_map(|(_, kinds)| kinds.iter().copied());
+    let kinds = TOP.into_iter().chain(GROUPS.iter().flat_map(|(_, kinds)| kinds.iter().copied()));
     for kind in kinds.filter(|k| !matches!(k, Kind::CapturePrint | Kind::Silence | Kind::NoiseReduction)) {
         let values = Values::of(kind);
         assert_eq!(edited(&values, &session).frames(), session.frames(), "{kind:?}");

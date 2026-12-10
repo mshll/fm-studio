@@ -159,12 +159,15 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match command {
         Command::Open => view::open_dialog(tx),
-        Command::NewFile if s.mode == Mode::Multitrack => s.request(Pending::NewSession, tx),
         Command::NewFile => s.request(Pending::NewFile, tx),
+        Command::NewSession => s.request(Pending::NewSession, tx),
+        Command::Quit => s.exit(tx),
         Command::Split => return false,
         _ if s.rec.is_recording() => return false,
+        Command::Export => sheet::open_export(s),
         Command::Loop => s.toggle_loop(),
         Command::SelectAll => s.select_all(),
+        Command::DeselectAll => s.deselect_all(),
         _ if s.doc.is_none() => return false,
         Command::Crop if s.mode == Mode::Waveform => s.crop(),
         Command::Crop => return false,
@@ -189,8 +192,7 @@ fn handle_plain_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         _ if e.mods.cmd || e.mods.ctrl || e.mods.alt => return false,
         _ if space && (e.mods.shift || s.rec.is_recording()) => s.toggle_record(tx),
         _ if s.rec.is_recording() => return false,
-        Key::Text(t) if t == "8" => s.set_mode(Mode::Waveform),
-        Key::Text(t) if t == "9" => s.set_mode(Mode::Multitrack),
+        _ if let Some(mode) = keys::view(e) => s.set_mode(mode),
         _ if s.mode == Mode::Multitrack && multi::on_key(s, e) => {}
         Key::Text(t) if t.eq_ignore_ascii_case("d") && e.mods.shift && s.mode == Mode::Waveform => s.spectral.toggle(),
         _ if s.doc.is_none() && s.mode == Mode::Waveform => return false,

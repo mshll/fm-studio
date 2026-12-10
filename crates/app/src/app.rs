@@ -987,6 +987,12 @@ impl State {
         if self.may_leave(Pending::Quit, tx) { QuitResponse::Quit } else { QuitResponse::Defer }
     }
 
+    pub fn exit(&mut self, tx: &mut Tx) {
+        if self.may_leave(Pending::Quit, tx) {
+            tx.quit();
+        }
+    }
+
     fn may_leave(&mut self, action: Pending, tx: &mut Tx) -> bool {
         self.finish_record();
         if !self.confirm_stop_work(&action) {
@@ -1849,6 +1855,10 @@ impl State {
             self.stop();
             return;
         }
+        self.deselect_all();
+    }
+
+    pub fn deselect_all(&mut self) {
         match self.mode {
             Mode::Waveform => {
                 self.selection = None;

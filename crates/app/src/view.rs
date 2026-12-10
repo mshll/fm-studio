@@ -342,28 +342,24 @@ fn shortcut(item: PopupItem, keys: &str) -> PopupItem {
 
 pub fn file_menu(s: &State) -> PopupMenu {
     let recording = s.rec.is_recording();
-    let wave = s.mode == Mode::Waveform;
     let session = s.multi.session().is_some() && !s.saving;
     let (save, save_as) = match s.mode {
         Mode::Waveform => (s.can_save(), s.can_save_as()),
         Mode::Multitrack => (session && (s.multi.is_dirty() || s.multi.path().is_none()), session),
     };
-    let new_file = PopupItem::new("new-file", "New File").enabled(!recording);
-    let new_session = PopupItem::new("new-session", "New Session").enabled(!recording);
-    let (new_file, new_session) =
-        if wave { (shortcut(new_file, "mod+shift+n"), new_session) } else { (new_file, shortcut(new_session, "mod+shift+n")) };
-    PopupMenu::new()
-        .item(new_file)
-        .item(new_session)
+    let menu = PopupMenu::new()
+        .item(shortcut(PopupItem::new("new-session", "New Multitrack Session").enabled(!recording), "mod+n"))
+        .item(shortcut(PopupItem::new("new-file", "New Audio File").enabled(!recording), "mod+shift+n"))
         .item(shortcut(PopupItem::new("open", "Open…").enabled(!recording), "mod+o"))
         .separator()
         .item(shortcut(PopupItem::new("save", "Save").enabled(save), "mod+s"))
         .item(shortcut(PopupItem::new("save-as", "Save As…").enabled(save_as), "mod+shift+s"))
         .separator()
-        .item(PopupItem::new("export", "Export…").enabled(sheet::can_export(s)))
+        .item(shortcut(PopupItem::new("export", "Export…").enabled(sheet::can_export(s)), "mod+shift+e"))
         .item(PopupItem::new("batch", "Batch Process…").enabled(!recording))
         .separator()
-        .item(PopupItem::new("preferences", "Preferences…").enabled(!recording))
+        .item(PopupItem::new("preferences", "Preferences…").enabled(!recording));
+    if cfg!(target_os = "macos") { menu } else { menu.separator().item(shortcut(PopupItem::new("exit", "Exit"), "mod+q")) }
 }
 
 fn file_command(s: &mut State, id: &str, tx: &mut Tx) {
@@ -378,6 +374,7 @@ fn file_command(s: &mut State, id: &str, tx: &mut Tx) {
         ("export", _) => sheet::open_export(s),
         ("batch", _) => sheet::open_batch(s),
         ("preferences", _) => sheet::open_preferences(s),
+        ("exit", _) => s.exit(tx),
         _ => {}
     }
 }
@@ -396,6 +393,11 @@ pub fn edit_menu(s: &State) -> PopupMenu {
         .separator()
         .item(item("crop", "Crop", s.can_crop(), "mod+t"))
         .item(item("select-all", "Select All", can_select_all(s), "mod+a"))
+        .item(item("deselect-all", "Deselect All", can_deselect(s), "mod+shift+a"))
+}
+
+fn can_deselect(s: &State) -> bool {
+    s.doc.is_some() && !s.rec.is_recording() && (s.selection.is_some() || s.spectral.marquee.is_some())
 }
 
 fn can_select_all(s: &State) -> bool {
@@ -413,6 +415,7 @@ fn edit_command(s: &mut State, id: &str) {
         "delete" if selected => s.delete(),
         "crop" if s.can_crop() => s.crop(),
         "select-all" if can_select_all(s) => s.select_all(),
+        "deselect-all" if can_deselect(s) => s.deselect_all(),
         _ => {}
     }
 }
@@ -469,8 +472,8 @@ fn views(s: &State) -> El {
         .items_center()
         .radius(theme::RADIUS)
         .fill(theme::CONTROL)
-        .child(segment("view-wave", "Waveform", Mode::Waveform, "8"))
-        .child(segment("view-multi", "Multitrack", Mode::Multitrack, "9"))
+        .child(segment("view-wave", "Waveform", Mode::Waveform, "9"))
+        .child(segment("view-multi", "Multitrack", Mode::Multitrack, "0"))
 }
 
 fn transport(s: &State, time: bool) -> El {
@@ -643,8 +646,7 @@ pub fn effects_menu(s: &State) -> PopupMenu {
         Ok(shortcut) => heal.key_equivalent(shortcut),
         Err(_) => heal,
     };
-    let menu = PopupMenu::new().item(heal).separator();
-    dialog::menu(menu, s.noise_print.is_some(), s.can_apply_effect()).submenu("Favorites", favorites::menu(s))
+    dialog::menu(heal, s.noise_print.is_some(), s.can_apply_effect()).submenu("Favorites", favorites::menu(s))
 }
 
 fn effects_command(s: &mut State, id: &str) {

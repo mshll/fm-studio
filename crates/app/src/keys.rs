@@ -15,6 +15,10 @@ pub enum Command {
     Save,
     SaveAs,
     NewFile,
+    NewSession,
+    Export,
+    Quit,
+    DeselectAll,
     Split,
     Crop,
     Loop,
@@ -22,12 +26,17 @@ pub enum Command {
 }
 
 pub fn command(e: &KeyEvent) -> Option<Command> {
-    let c = ['o', 'a', 'x', 'c', 'v', 'z', 's', 'n', 'k', 't', 'l', 'u'].into_iter().find(|c| e.is_command(*c))?;
+    let c = ['o', 'a', 'x', 'c', 'v', 'z', 's', 'n', 'e', 'q', 'k', 't', 'l', 'u'].into_iter().find(|c| e.is_command(*c))?;
     match (c, e.mods.shift) {
         ('z', true) => Some(Command::Redo),
         ('s', true) => Some(Command::SaveAs),
         ('n', true) => Some(Command::NewFile),
-        (_, true) | ('n', false) => None,
+        ('e', true) => Some(Command::Export),
+        ('a', true) => Some(Command::DeselectAll),
+        (_, true) | ('e', false) => None,
+        ('q', false) if cfg!(target_os = "macos") => None,
+        ('q', false) => Some(Command::Quit),
+        ('n', false) => Some(Command::NewSession),
         ('o', false) => Some(Command::Open),
         ('a', false) => Some(Command::SelectAll),
         ('x', false) => Some(Command::Cut),
@@ -39,6 +48,14 @@ pub fn command(e: &KeyEvent) -> Option<Command> {
         ('l', false) => Some(Command::Loop),
         ('u', false) => Some(Command::AutoHeal),
         (_, false) => Some(Command::Save),
+    }
+}
+
+pub fn view(e: &KeyEvent) -> Option<Mode> {
+    match &e.key {
+        Key::Text(t) if t == "9" => Some(Mode::Waveform),
+        Key::Text(t) if t == "0" => Some(Mode::Multitrack),
+        _ => None,
     }
 }
 

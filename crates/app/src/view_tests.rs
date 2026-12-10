@@ -144,9 +144,25 @@ fn the_status_bar_names_the_version_with_nothing_open() {
 
 #[test]
 fn every_menu_and_tooltip_shortcut_parses() {
-    let menus =
-        ["mod+shift+n", "mod+o", "mod+s", "mod+shift+s", "mod+z", "mod+shift+z", "mod+x", "mod+c", "mod+v", "delete", "mod+t", "mod+a"];
-    let tips = ["home", "space", "shift+space", "mod+l", "-", "=", "backslash", "shift+d", "8", "9", "mod+k", "enter", "escape", "alt+1"];
+    let menus = [
+        "mod+n",
+        "mod+shift+n",
+        "mod+o",
+        "mod+s",
+        "mod+shift+s",
+        "mod+shift+e",
+        "mod+q",
+        "mod+z",
+        "mod+shift+z",
+        "mod+x",
+        "mod+c",
+        "mod+v",
+        "delete",
+        "mod+t",
+        "mod+a",
+        "mod+shift+a",
+    ];
+    let tips = ["home", "space", "shift+space", "mod+l", "-", "=", "backslash", "shift+d", "9", "0", "mod+k", "enter", "escape", "alt+1"];
     for keys in menus.into_iter().chain(tips) {
         assert!(keys.parse::<rune::Shortcut>().is_ok(), "{keys}");
         assert!(!keycaps(keys).is_empty(), "{keys}");
@@ -174,6 +190,65 @@ fn the_edit_menu_offers_select_all_on_a_file_and_selection_edits_once_a_range_is
     assert_eq!(enabled(&edit_menu(&s)), ["select-all"]);
     s.selection = Some(crate::editor::Selection::between(0, 4_800));
     assert_eq!(enabled(&edit_menu(&s)), ["cut", "copy", "delete", "crop", "select-all"]);
+}
+
+#[test]
+fn deselect_all_needs_a_selection_and_clears_it() {
+    let mut s = loaded(1);
+    assert!(!edit_menu(&s).find("deselect-all").expect("item").is_enabled());
+    s.selection = Some(fm_studio_engine::Span::between(10, 400));
+    assert!(edit_menu(&s).find("deselect-all").expect("item").is_enabled());
+
+    s.deselect_all();
+
+    assert_eq!(s.selection, None);
+}
+
+fn ids(menu: &PopupMenu) -> Vec<String> {
+    menu.entries()
+        .iter()
+        .map(|e| match e {
+            rune::PopupEntry::Item(item) => item.id().to_string(),
+            rune::PopupEntry::Separator => "-".to_string(),
+            rune::PopupEntry::Submenu { title, .. } => title.clone(),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn the_file_menu_starts_like_auditions_new_submenu_and_ends_with_exit() {
+    let menu = file_menu(&loaded(1));
+    let ids = ids(&menu);
+
+    assert_eq!(ids[..3], ["new-session", "new-file", "open"]);
+    let n: rune::Shortcut = "mod+n".parse().expect("mod+n");
+    assert_eq!(menu.find("new-session").and_then(PopupItem::key_equivalent_shortcut), Some(&n));
+    let e: rune::Shortcut = "mod+shift+e".parse().expect("mod+shift+e");
+    assert_eq!(menu.find("export").and_then(PopupItem::key_equivalent_shortcut), Some(&e));
+    assert_eq!(ids.last().map(String::as_str) == Some("exit"), !cfg!(target_os = "macos"));
+}
+
+#[test]
+fn the_effects_menu_follows_auditions_order() {
+    let ids = ids(&effects_menu(&loaded(1)));
+
+    let want = [
+        Kind::Invert.id(),
+        Kind::Reverse.id(),
+        Kind::Silence.id(),
+        "-",
+        AUTO_HEAL,
+        "-",
+        "Amplitude and Compression",
+        "Delay and Echo",
+        "Filter and EQ",
+        "Noise Reduction / Restoration",
+        "Reverb",
+        "Special",
+        "Favorites",
+    ];
+    assert_eq!(ids, want);
 }
 
 #[test]
@@ -421,7 +496,7 @@ fn with_no_file_the_effects_menu_turns_off_every_effect_and_favorite_but_not_the
     let s = with_favorites(State::new(), &["Voice"]);
     let menu = effects_menu(&s);
 
-    for kind in dialog::GROUPS.iter().flat_map(|(_, kinds)| kinds.iter()) {
+    for kind in dialog::TOP.iter().chain(dialog::GROUPS.iter().flat_map(|(_, kinds)| kinds.iter())) {
         assert!(menu.find(kind.id()).is_some_and(|i| !i.is_enabled()), "{}", kind.id());
     }
     assert!(menu.find("favorite-0").is_some_and(|i| !i.is_enabled()));
