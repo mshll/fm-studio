@@ -322,7 +322,7 @@ fn measure(effect: DeReverb, rt60: f32) -> Measured {
 }
 
 fn dereverb(amount: f32, focus: DeReverbFocus) -> DeReverb {
-    DeReverb { amount, focus, ..DeReverb::default() }
+    DeReverb { amount, focus, auto_gain: false, ..DeReverb::default() }
 }
 
 fn check(amount: f32, focus: DeReverbFocus, tail_db: f64) {

@@ -130,7 +130,7 @@ pub struct DeReverb {
 
 impl Default for DeReverb {
     fn default() -> DeReverb {
-        DeReverb { amount: 50.0, focus: DeReverbFocus::None, gain_db: 0.0, auto_gain: false, engine: None }
+        DeReverb { amount: 40.0, focus: DeReverbFocus::None, gain_db: 0.0, auto_gain: true, engine: None }
     }
 }
 

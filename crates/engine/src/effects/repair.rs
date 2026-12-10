@@ -37,7 +37,7 @@ pub struct HumRemoval {
 
 impl Default for HumRemoval {
     fn default() -> HumRemoval {
-        HumRemoval { mains: Mains::Hz50, harmonics: 5, q: 30.0, notches: Vec::new(), active: 0 }
+        HumRemoval { mains: Mains::Hz60, harmonics: 8, q: 30.0, notches: Vec::new(), active: 0 }
     }
 }
 
