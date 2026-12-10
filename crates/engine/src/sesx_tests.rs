@@ -1055,7 +1055,7 @@ fn a_rack_output_level_imports_as_its_gain_and_input_or_mix_levels_are_reported(
     voice.effects = levelled_rack([("rackMix", 0.0), ("rackInput", 1.0), ("rackOutput", 0.5)]);
     let mut s = S::new(vec![voice], vec![]);
     s.extra_tracks = bus_xml(10003, "Reverb", 1.0, 10000, "", &levelled_rack([("rackMix", 0.0), ("rackInput", 2.0), ("rackOutput", 1.0)]));
-    s.master_effects = levelled_rack([("rackMix", 0.5), ("rackInput", 1.0), ("rackOutput", 1e-9)]);
+    s.master_effects = levelled_rack([("rackMix", 0.5), ("rackInput", 1.0), ("rackOutput", -0.5)]);
 
     let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
 
