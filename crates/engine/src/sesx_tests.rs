@@ -1038,3 +1038,34 @@ fn a_mapped_slot_keeps_its_audition_preset_name_and_a_kept_slot_has_none() {
         [(crate::EffectKind::Reverb, Some("Great Hall")), (crate::EffectKind::Delay, None), (crate::EffectKind::Imported, None)]
     );
 }
+
+fn levelled_rack(levels: [(&str, f64); 3]) -> String {
+    let parts = levels.map(|(id, v)| {
+        format!(
+            r#"<component componentID="Audition.Fader" id="{id}" powered="true"><parameter index="0" parameterValue="{v}"/><parameter index="1" parameterValue="0"/></component>"#
+        )
+    });
+    format!(r#"<effectsRack preFader="true">{}</effectsRack>"#, parts.concat())
+}
+
+#[test]
+fn a_rack_output_level_imports_as_its_gain_and_input_or_mix_levels_are_reported() {
+    let dir = Dir::new("rack-levels");
+    let mut voice = T::new(10001, "Voice Over");
+    voice.effects = levelled_rack([("rackMix", 0.0), ("rackInput", 1.0), ("rackOutput", 0.5)]);
+    let mut s = S::new(vec![voice], vec![]);
+    s.extra_tracks = bus_xml(10003, "Reverb", 1.0, 10000, "", &levelled_rack([("rackMix", 0.0), ("rackInput", 2.0), ("rackOutput", 1.0)]));
+    s.master_effects = levelled_rack([("rackMix", 0.5), ("rackInput", 1.0), ("rackOutput", 1e-9)]);
+
+    let imported = import_sesx(&dir.sesx(&s.xml())).unwrap();
+
+    let note = |feature: &str, place: &str| ImportNote::Unsupported { feature: feature.into(), place: place.into() };
+    let session = &imported.session;
+    assert!((session.tracks[0].rack.output_db + 6.0206).abs() < 1e-3, "{}", session.tracks[0].rack.output_db);
+    assert_eq!(session.buses[0].rack.output_db, 0.0);
+    assert_eq!(session.master_rack.output_db, crate::RACK_OUTPUT_MIN_DB);
+    assert_eq!(imported.notes.len(), 3, "{:?}", imported.notes);
+    assert!(imported.notes.contains(&note("Rack input gain", "Reverb")));
+    assert!(imported.notes.contains(&note("Rack mix", "Master")));
+    assert!(imported.notes.iter().any(|n| n.to_string().starts_with("Rack output gain on Master set to")), "{:?}", imported.notes);
+}

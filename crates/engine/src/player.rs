@@ -115,6 +115,7 @@ struct Params {
     master: f32,
     frames: u64,
     slots: Vec<SlotState>,
+    outputs: Vec<f32>,
     racks: Option<Racks>,
 }
 
@@ -126,6 +127,7 @@ impl Params {
             master: session.master,
             frames: session.frames(),
             slots: Vec::new(),
+            outputs: session.rack_outputs(),
             racks: None,
         }
     }
@@ -314,7 +316,7 @@ impl Callback {
         {
             std::mem::swap(&mut self.mixer.racks, racks);
         }
-        self.mixer.racks.update(&params.slots);
+        self.mixer.racks.update(&params.slots, &params.outputs);
         if let Some(mut old) = self.params.replace(params) {
             if let Some(new) = &mut self.params {
                 std::mem::swap(&mut old.racks, &mut new.racks);
@@ -363,7 +365,7 @@ impl Callback {
             }
         }
         if swapped && let Some(params) = &self.params {
-            self.mixer.racks.update(&params.slots);
+            self.mixer.racks.update(&params.slots, &params.outputs);
         }
     }
 
@@ -544,7 +546,7 @@ impl Streamer {
             Some(plugins.swap_remove(at).1)
         };
         let mut racks = Racks::new(&session, used, channels, MAX_BLOCK, &mut claim);
-        racks.update(&slots);
+        racks.update(&slots, &session.rack_outputs());
         let routing = mix::routing(&session);
         let demand = usize::try_from(self.shared.demand.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
         let latency = usize::try_from(latency.max(racks.warm_up_frames())).unwrap_or(usize::MAX);

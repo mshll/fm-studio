@@ -55,6 +55,8 @@ struct SessionJson {
     master_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     master_rack: Vec<SlotJson>,
+    #[serde(default, skip_serializing_if = "is_unity")]
+    master_rack_output_db: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     master_height: Option<f32>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -84,6 +86,8 @@ struct TrackJson {
     armed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rack: Vec<SlotJson>,
+    #[serde(default, skip_serializing_if = "is_unity")]
+    rack_output_db: f32,
     clips: Vec<ClipJson>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     output: Option<usize>,
@@ -103,6 +107,8 @@ struct BusJson {
     mute: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rack: Vec<SlotJson>,
+    #[serde(default, skip_serializing_if = "is_unity")]
+    rack_output_db: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     height: Option<f32>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -229,6 +235,10 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+fn is_unity(db: &f32) -> bool {
+    *db == 0.0
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -293,7 +303,10 @@ fn envelope(points: Vec<PointJson>, track: &str) -> Result<Envelope, SessionErro
     Ok(Envelope { points: points.into_iter().map(|p| Point { pos: p.pos, value: p.value }).collect() })
 }
 
-pub(crate) fn rack(slots: Vec<SlotJson>, owner: &str) -> Result<Rack, SessionError> {
+pub(crate) fn rack(slots: Vec<SlotJson>, output_db: f32, owner: &str) -> Result<Rack, SessionError> {
+    if !output_db.is_finite() {
+        return Err(SessionError::Parse(format!("the rack output gain on {owner} is not a number")));
+    }
     let slots = slots
         .into_iter()
         .map(|s| {
@@ -312,7 +325,7 @@ pub(crate) fn rack(slots: Vec<SlotJson>, owner: &str) -> Result<Rack, SessionErr
             Ok(Slot { id: s.id, settings: s.effect, bypass: s.bypass, print, plugin, imported: s.imported.map(Arc::new), preset: s.preset })
         })
         .collect::<Result<_, _>>()?;
-    Ok(Rack { slots })
+    Ok(Rack { slots, output_db })
 }
 
 fn markers(markers: Vec<MarkerJson>) -> Result<Vec<Marker>, SessionError> {
@@ -384,6 +397,7 @@ pub fn write_session(
             solo: track.solo,
             armed: track.armed,
             rack: rack_json(&track.rack),
+            rack_output_db: track.rack.output_db,
             clips,
             output: match track.output {
                 Route::Master => None,
@@ -405,6 +419,7 @@ pub fn write_session(
         channels: session.channels,
         master_db: to_db(session.master),
         master_rack: rack_json(&session.master_rack),
+        master_rack_output_db: session.master_rack.output_db,
         master_height: sized(session.master_height.px),
         master_collapsed: session.master_height.collapsed,
         sources: paths.into_iter().map(|path| SourceJson { path }).collect(),
@@ -418,6 +433,7 @@ pub fn write_session(
                 pan: finite_pan(b.pan),
                 mute: b.mute,
                 rack: rack_json(&b.rack),
+                rack_output_db: b.rack.output_db,
                 height: sized(b.height.px),
                 collapsed: b.height.collapsed,
             })
@@ -541,7 +557,7 @@ fn read_session(path: &Path) -> Result<Session, SessionError> {
     let count = file.buses.len();
     let tracks: Vec<Track> = file.tracks.into_iter().map(|t| track(t, &sources, count)).collect::<Result<_, _>>()?;
     let buses: Vec<Bus> = file.buses.into_iter().map(bus).collect::<Result<_, _>>()?;
-    let master_rack = rack(file.master_rack, "the master")?;
+    let master_rack = rack(file.master_rack, file.master_rack_output_db, "the master")?;
     let master_height = height(file.master_height, file.master_collapsed, "the master")?;
     let racks = tracks.iter().map(|t| &t.rack).chain(buses.iter().map(|b| &b.rack)).chain([&master_rack]);
     let mut ids: Vec<u64> = racks.flat_map(|r| r.slots.iter().map(|s| s.id)).collect();
@@ -563,7 +579,7 @@ fn read_session(path: &Path) -> Result<Session, SessionError> {
 
 fn bus(b: BusJson) -> Result<Bus, SessionError> {
     let owner = format!("\"{}\"", b.name);
-    let rack = rack(b.rack, &owner)?;
+    let rack = rack(b.rack, b.rack_output_db, &owner)?;
     let height = height(b.height, b.collapsed, &owner)?;
     Ok(Bus { gain: from_db(b.gain_db), pan: b.pan.clamp(-1.0, 1.0), mute: b.mute, rack, name: b.name, height })
 }
@@ -606,7 +622,7 @@ fn track(t: TrackJson, sources: &[Arc<Peaks>], buses: usize) -> Result<Track, Se
         return Err(SessionError::Parse(format!("clips on \"{}\" overlap", t.name)));
     }
     let owner = format!("\"{}\"", t.name);
-    let rack = rack(t.rack, &owner)?;
+    let rack = rack(t.rack, t.rack_output_db, &owner)?;
     let height = height(t.height, t.collapsed, &owner)?;
     let missing = || SessionError::Parse(format!("\"{}\" feeds a bus that is not in the session", t.name));
     let output = match t.output {

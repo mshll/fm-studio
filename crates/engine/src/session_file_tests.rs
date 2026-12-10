@@ -579,6 +579,8 @@ fn racks_envelopes_and_markers_round_trip() {
     s.insert_slot(RackTarget::Track(1), 0, eq, None);
     s.insert_slot(RackTarget::Master, 0, EffectSettings::of(EffectKind::Limiter), None);
     s.slot_mut(RackTarget::Track(0), comp).unwrap().bypass = true;
+    s.tracks[1].rack.output_db = -3.0;
+    s.master_rack.output_db = 2.5;
     let intro = s.add_marker(30, 0);
     s.rename_marker(intro, "Intro");
     s.add_marker(10, 90);
@@ -595,6 +597,9 @@ fn racks_envelopes_and_markers_round_trip() {
     assert_eq!(v["tracks"][0]["clips"][0]["pan"][0]["pos"], 120);
     assert!(v["tracks"][0]["clips"][1].get("volume").is_none());
     assert_eq!(v["master_rack"][0]["effect"]["kind"], "limiter");
+    assert_eq!((v["tracks"][1]["rack_output_db"].as_f64(), v["master_rack_output_db"].as_f64()), (Some(-3.0), Some(2.5)));
+    assert!(v["tracks"][0].get("rack_output_db").is_none());
+    assert_eq!((loaded.tracks[1].rack.output_db, loaded.master_rack.output_db), (-3.0, 2.5));
     assert_eq!(v["markers"][1], serde_json::json!({"id": 1, "name": "Intro", "at": 30, "len": 0}));
 }
 
