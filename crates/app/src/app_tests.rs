@@ -574,7 +574,19 @@ fn crashed(data: &Path, want: Want) -> PathBuf {
     r.soon();
     r.tick(want, move || tx.send(()).expect("test is waiting"));
     rx.recv().expect("autosaved");
-    folder(&r)
+    let dir = folder(&r);
+    drop(r);
+    wait_unlocked(&dir);
+    dir
+}
+
+/// A child process another test forks can hold the lock until it execs, so a crashed folder can look alive for a moment.
+fn wait_unlocked(dir: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !std::fs::File::open(dir.join("lock")).is_ok_and(|lock| lock.try_lock().is_ok()) {
+        assert!(std::time::Instant::now() < deadline, "{} stayed locked", dir.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn wave_want() -> Want {
