@@ -154,3 +154,18 @@ fn the_96_db_range_draws_a_gain_closer_to_the_middle() {
 
     assert!(handle(&rt, PEAK_3).expect("handle").1 > narrow);
 }
+
+#[test]
+fn a_batch_step_draws_the_graph_at_the_rate_it_will_run_at() {
+    let at = |rate: u32| {
+        let mut s = State::new();
+        let mut d = Dialog::configure(&Values::of(Kind::Eq), crate::dialog::Configure::Step(0));
+        d.set_rate(rate);
+        s.dialog = Some(d);
+        let mut rt = Runtime::new(s, crate::view::view, (1280.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        handle(&rt, PEAK_3).expect("handle").0
+    };
+
+    assert!(at(22_050) > at(48_000) + 1.0, "{} vs {}", at(22_050), at(48_000));
+}

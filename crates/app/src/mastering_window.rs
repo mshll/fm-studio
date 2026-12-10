@@ -1,5 +1,5 @@
 use crate::app::State;
-use crate::dialog::{Configure, Dialog, format_number};
+use crate::dialog::{Dialog, format_number};
 use crate::dialog_view::{changed, dialog_param};
 use crate::effect_window::{self, segmented};
 use crate::eq_graph::{self, Axes, Grab, Handle};
@@ -34,7 +34,6 @@ const LEFT_W: f32 = 200.0;
 const VALUE_SCRUB_W: f32 = 200.0;
 const AMOUNT_W: f32 = 52.0;
 const RIGHT_W: f32 = INNER_W - ENABLE_W - 3.0 * FIELD_W - 2.0 * STRIP_GAP - LEFT_W;
-const DEFAULT_RATE: u32 = 48_000;
 const BANDS: [(&str, &str, BandKind); 3] = [
     ("Low Shelf Enable", "L", BandKind::LowShelf),
     ("Peaking Enable", "P", BandKind::Peak),
@@ -58,12 +57,6 @@ fn q(b: usize) -> usize {
 
 fn bands(m: &Mastering) -> [MasteringBand; 3] {
     [m.low_shelf, m.peak, m.high_shelf]
-}
-
-fn rate(s: &State, d: &Dialog) -> u32 {
-    let rack = matches!(d.configure, Some(Configure::Insert { .. } | Configure::Slot { .. }));
-    let session = if rack { s.multi.session().map(|x| x.rate) } else { None };
-    session.or_else(|| s.doc.as_ref().map(|doc| doc.rate())).unwrap_or(DEFAULT_RATE)
 }
 
 fn axes(w: f32) -> Axes {
@@ -112,7 +105,7 @@ pub fn body(s: &State, d: &Dialog) -> El {
             col().gap(SECTION_GAP).child(equalizer).child(sections)
         }
     };
-    col().gap(SECTION_GAP).child(graph(&m, rate(s, d), d, graph_w(s.window_w))).child(strip)
+    col().gap(SECTION_GAP).child(graph(&m, crate::effect_presets::rate(s), d, graph_w(s.window_w))).child(strip)
 }
 
 fn titled(title: &'static str) -> El {
