@@ -181,3 +181,17 @@ fn the_exciter_mode_sits_above_its_amount_slider() {
     let y = |key: &str| rt.find(key).unwrap_or_else(|| panic!("{key}")).1;
     assert!(y("choice-0") < y("slider-10"));
 }
+
+#[test]
+fn each_section_shows_an_amount_label_left_of_its_slider() {
+    let rt = runtime();
+    let elements = rt.elements();
+    let rect = |key: String| elements.iter().find(|e| e.key.as_deref() == Some(&key)).unwrap_or_else(|| panic!("{key}")).rect;
+    let amounts: Vec<[f32; 4]> = elements.iter().filter(|e| e.text.as_deref() == Some("Amount")).map(|e| e.rect).collect();
+
+    for i in 9..=13 {
+        let slider = rect(format!("slider-{i}"));
+        let on_row = amounts.iter().any(|a| a[0] + a[2] <= slider[0] && a[1] >= slider[1] && a[1] + a[3] <= slider[1] + slider[3]);
+        assert!(on_row, "no Amount label left of slider-{i} {slider:?}: {amounts:?}");
+    }
+}

@@ -32,6 +32,7 @@ const CELL_GAP: f32 = 16.0;
 const SECTION_GAP: f32 = 20.0;
 const LEFT_W: f32 = 200.0;
 const VALUE_SCRUB_W: f32 = 200.0;
+const AMOUNT_W: f32 = 52.0;
 const RIGHT_W: f32 = INNER_W - ENABLE_W - 3.0 * FIELD_W - 2.0 * STRIP_GAP - LEFT_W;
 const DEFAULT_RATE: u32 = 48_000;
 const BANDS: [(&str, &str, BandKind); 3] = [
@@ -279,12 +280,11 @@ fn column(d: &Dialog, cells: &[(&'static str, usize)], w: f32) -> El {
 }
 
 fn cell(d: &Dialog, title: &'static str, i: usize, w: f32) -> El {
-    let a = Access { slider_w: w, ..DIALOG };
+    let a = Access { slider_w: w - AMOUNT_W - theme::SPACE_M, ..DIALOG };
     let field = Access { slider_w: VALUE_SCRUB_W, ..DIALOG };
     let group = col().role("group").label(title).w(w).gap(2.0);
     let Some(p) = d.params.get(i) else { return group };
     let head = row()
-        .key(format!("row-{i}"))
         .gap(6.0)
         .items_center()
         .child(el().grow(1.0).min_w(0.0).child(text(title).font(theme::LABEL).color(theme::INK).truncate()))
@@ -292,7 +292,13 @@ fn cell(d: &Dialog, title: &'static str, i: usize, w: f32) -> El {
         .child(text(p.unit).font(theme::NUM).color(theme::INK_DIM));
     let mode =
         d.choice.as_ref().filter(|_| i == EXCITER).map(|c| row().my(theme::SPACE_S).child(segmented(c.options, c.index).label(c.label)));
-    group.child(head).children(mode).child(slider(a, i, p))
+    let amount = row()
+        .key(format!("row-{i}"))
+        .gap(theme::SPACE_M)
+        .items_end()
+        .child(el().w(AMOUNT_W).h(theme::FIELD_H).items_center().child(text(p.label).font(theme::LABEL).color(theme::INK_DIM)))
+        .child(slider(a, i, p));
+    group.child(head).children(mode).child(amount)
 }
 
 #[cfg(test)]
