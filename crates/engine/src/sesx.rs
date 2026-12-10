@@ -1,7 +1,9 @@
+use crate::rack::{RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB};
 use crate::session_file::{MAX_FRAMES, MAX_RATE};
 use crate::sesx_effects::{RackEntry, SlotImport, Unmapped, entry, mapped_effect, named_preset, param};
 use crate::{
-    Bus, BusSend, Clip, EffectSettings, Fade, FadeShape, Height, Peaks, RackTarget, Route, Session, SessionError, Slot, Track, load,
+    Bus, BusSend, Clip, EffectSettings, Fade, FadeShape, Height, Peaks, RackTarget, Route, Session, SessionError, Slot, Track, gain_to_db,
+    load,
 };
 use roxmltree::{Document, Node, ParsingOptions};
 use std::fmt;
@@ -89,7 +91,13 @@ struct Raw {
 struct RawTrack {
     track: Track,
     clips: Vec<Raw>,
-    effects: Vec<RackEntry>,
+    effects: RackImport,
+}
+
+#[derive(Default)]
+struct RackImport {
+    entries: Vec<RackEntry>,
+    output_db: f32,
 }
 
 pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
@@ -122,7 +130,7 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
     let master = elements().find(|t| t.has_tag_name("masterTrack"));
     let master_id = master.and_then(|m| m.attribute("id"));
     let mut out = Session::multitrack(rate, channels);
-    let mut master_effects = Vec::new();
+    let mut master_effects = RackImport::default();
     if let Some(m) = master {
         let mix = levels(m, "Master", "", &mut notes);
         out.master = if mix.mute { 0.0 } else { mix.gain };
@@ -318,8 +326,8 @@ impl Routes<'_> {
     }
 }
 
-fn effects(t: Node, place: &str, rate: u32, notes: &mut Vec<ImportNote>) -> Vec<RackEntry> {
-    let Some(rack) = child(t, "effectsRack") else { return Vec::new() };
+fn effects(t: Node, place: &str, rate: u32, notes: &mut Vec<ImportNote>) -> RackImport {
+    let Some(rack) = child(t, "effectsRack") else { return RackImport::default() };
     let slots: Vec<Node> = rack.children().filter(|s| s.has_tag_name("slot")).collect();
     if rack.attribute("preFader") == Some("false") && !slots.is_empty() {
         unsupported(notes, "Post-fader effects rack", place);
@@ -333,7 +341,28 @@ fn effects(t: Node, place: &str, rate: u32, notes: &mut Vec<ImportNote>) -> Vec<
             SlotImport::Mapped { settings, unmapped } => mapped_notes(settings, unmapped, place, notes),
         }
     }
-    entries
+    RackImport { entries, output_db: rack_output_db(rack, place, notes) }
+}
+
+fn rack_level(rack: Node, id: &str) -> Option<f32> {
+    rack.children().find(|c| c.has_tag_name("component") && c.attribute("id") == Some(id)).and_then(|c| param(c, 0))
+}
+
+fn rack_output_db(rack: Node, place: &str, notes: &mut Vec<ImportNote>) -> f32 {
+    if rack_level(rack, "rackInput").is_some_and(|g| g != 1.0) {
+        unsupported(notes, "Rack input gain", place);
+    }
+    if rack_level(rack, "rackMix").is_some_and(|m| m != 0.0) {
+        unsupported(notes, "Rack mix", place);
+    }
+    let Some(gain) = rack_level(rack, "rackOutput") else { return 0.0 };
+    let value = gain_to_db(gain);
+    let used = value.clamp(RACK_OUTPUT_MIN_DB, RACK_OUTPUT_MAX_DB);
+    if used != value {
+        let setting = "output gain".into();
+        notes.push(ImportNote::Clamped { effect: "Rack".into(), setting, place: place.into(), value, used, unit: " dB".into() });
+    }
+    used
 }
 
 fn mapped_notes(settings: &EffectSettings, unmapped: &[Unmapped], place: &str, notes: &mut Vec<ImportNote>) {
@@ -377,8 +406,11 @@ fn resolve(slot: &mut Slot, place: &str, rate: u32, notes: &mut Vec<ImportNote>)
     true
 }
 
-fn fill(session: &mut Session, target: RackTarget, entries: &[RackEntry]) {
-    for e in entries {
+fn fill(session: &mut Session, target: RackTarget, rack: &RackImport) {
+    if let Some(r) = session.rack_mut(target) {
+        r.output_db = rack.output_db;
+    }
+    for e in &rack.entries {
         let index = session.rack(target).map_or(0, |r| r.slots.len());
         let id = match &e.effect {
             SlotImport::Mapped { settings, .. } => session.insert_slot(target, index, settings.clone(), None),
@@ -391,7 +423,7 @@ fn fill(session: &mut Session, target: RackTarget, entries: &[RackEntry]) {
     }
 }
 
-fn bus_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>) -> (Bus, Vec<RackEntry>) {
+fn bus_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>) -> (Bus, RackImport) {
     let mix = levels(t, name, "", notes);
     if routes.output(t, name, notes) != Route::Master {
         unsupported(notes, "Routing a bus to a bus", name);

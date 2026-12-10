@@ -152,7 +152,7 @@ fn rack(name: &str, rate: u32) -> Vec<EffectSettings> {
 fn rack_presets_whose_effects_we_have_ship_in_audition_order() {
     let names: Vec<String> = factory_rack_presets(48_000).into_iter().map(|p| p.name).collect();
 
-    assert_eq!(names, ["(Default)", "Compressor-EQ (flat)", "EQ-Compressor (flat)", "Radio Announcer Voice"]);
+    assert_eq!(names, ["(Default)", "Compressor-EQ (flat)", "EQ-Compressor (flat)", "Radio Announcer Voice", "Smashed Dynamics"]);
 }
 
 #[test]
@@ -180,8 +180,26 @@ fn rack_preset_eq_bands_sit_where_the_preset_was_saved_at_every_session_rate() {
 }
 
 #[test]
-fn a_rack_preset_with_a_rack_output_gain_we_lack_is_left_out() {
-    assert!(factory_rack_presets(48_000).iter().all(|p| p.name != "Smashed Dynamics"));
+fn smashed_dynamics_ships_with_its_rack_output_gain_and_a_brickwall_multiband() {
+    let presets = factory_rack_presets(48_000);
+    let smashed = &presets.iter().find(|p| p.name == "Smashed Dynamics").expect("Smashed Dynamics").rack;
+    let kinds: Vec<EffectKind> = smashed.slots.iter().map(|s| s.settings.kind).collect();
+    let doc = Document::parse(RACKS).expect("parses");
+    let node = doc.root_element().children().find(|r| r.attribute("name") == Some("Smashed Dynamics")).expect("rack");
+    let unmapped: Vec<Unmapped> = node
+        .children()
+        .filter(|c| c.has_tag_name("component"))
+        .flat_map(|c| match mapped_effect(c, 48_000) {
+            Some(SlotImport::Mapped { unmapped, .. }) => unmapped,
+            _ => panic!("an unmapped component"),
+        })
+        .collect();
+
+    assert!((smashed.output_db + 3.0).abs() < 1e-4, "{}", smashed.output_db);
+    assert_eq!(kinds, [EffectKind::DynamicsProcessing, EffectKind::Multiband]);
+    assert_eq!(smashed.slots[1].settings.values[28], 1.0);
+    assert!(unmapped.is_empty(), "{unmapped:?}");
+    assert!(presets.iter().filter(|p| p.name != "Smashed Dynamics").all(|p| p.rack.output_db == 0.0));
 }
 
 #[test]
