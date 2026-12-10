@@ -2179,3 +2179,28 @@ fn naming_a_slot_with_unchanged_values_is_its_own_undo_step() {
     s.multi.undo();
     assert_eq!(slot_preset(&s, t), None);
 }
+
+#[test]
+fn a_noise_reduction_slot_takes_the_current_print_on_request_as_one_undo_step() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+    let earlier = print(NEW_RATE);
+    s.multi.insert_effect(t, 0, Values::of(Kind::NoiseReduction), earlier.clone());
+    let id = s.multi.session().map(|x| x.tracks[0].rack.slots[0].id).expect("slot");
+    s.noise_print = print(NEW_RATE);
+    s.noise_from = Some("Room tone 0:01.000–0:02.000".into());
+    let slot_print = |s: &State| s.multi.session().and_then(|x| x.tracks[0].rack.slots[0].print.clone());
+    let note = |s: &State| s.dialog.as_ref().and_then(|d| d.note.clone());
+
+    edit_effect(&mut s, t, id);
+    assert_eq!(note(&s).as_deref(), Some(EARLIER_PRINT));
+    assert!(can_take_print(&s));
+
+    take_current_print(&mut s);
+
+    assert!(slot_print(&s).zip(s.noise_print.clone()).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
+    assert_eq!(note(&s), s.noise_from);
+    assert!(!can_take_print(&s));
+    s.multi.undo();
+    assert!(slot_print(&s).zip(earlier).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
+}

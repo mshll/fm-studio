@@ -265,3 +265,37 @@ fn a_delay_slider_reports_its_value_in_the_shown_units() {
 
     assert_eq!((slider.numeric_value(), slider.max_numeric_value()), (Some(5760.0), Some(24_000.0)));
 }
+
+#[test]
+fn a_noise_reduction_slot_on_an_earlier_print_offers_the_current_one() {
+    let mut s = State::new();
+    s.audio = crate::app::AudioMode::Simulated;
+    crate::multi::new_session(&mut s);
+    s.multi.add_track();
+    let rate = s.multi.session().map(|x| x.rate).expect("session");
+    let print = || {
+        let noise = fm_studio_engine::Session::single(
+            std::sync::Arc::new(fm_studio_engine::Peaks::build(std::sync::Arc::new(fm_studio_engine::AudioData::from_vecs(
+                rate,
+                vec![vec![0.5; rate as usize]],
+            )))),
+            "Noise",
+        );
+        fm_studio_engine::NoisePrint::capture(&noise, fm_studio_engine::Span::between(0, u64::from(rate))).map(std::sync::Arc::new)
+    };
+    s.multi.insert_effect(RackTarget::Track(0), 0, Values::of(Kind::NoiseReduction), print());
+    s.noise_print = print();
+    s.noise_from = Some("Room tone".into());
+    let id = s.multi.session().map(|x| x.tracks[0].rack.slots[0].id).expect("slot");
+    crate::multi::edit_effect(&mut s, RackTarget::Track(0), id);
+    let mut rt = Runtime::new(s, crate::view::view, (1280.0, 760.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let (x, y) = rt.find("take-print").expect("Use Current Print");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0);
+
+    assert!(rt.find("take-print").is_none());
+    assert_eq!(rt.state.dialog.as_ref().and_then(|d| d.note.as_deref()), Some("Room tone"));
+}
