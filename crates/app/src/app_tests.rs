@@ -1659,6 +1659,52 @@ fn landed_before_any_autosave(data: &Path, target: TakeTarget, tracks: Vec<usize
     old
 }
 
+fn holds_frames(session: &Session, frames: usize) -> bool {
+    session.tracks.iter().flat_map(|t| &t.clips).any(|c| c.source.as_ref().is_some_and(|p| p.data().frames() == frames))
+}
+
+#[test]
+fn a_take_recorded_into_another_file_waits_for_that_file() {
+    let data = temp_data("two-files");
+    std::fs::create_dir_all(&data).expect("data");
+    let (a, b) = (data.join("A.wav"), data.join("B.wav"));
+    for (path, frames) in [(&a, 9_600), (&b, 14_400)] {
+        fm_studio_engine::save_wav(&Session::single(generated(48_000, frames), ""), WavFormat::Int24, path).expect("file");
+    }
+    let mut r = Recovery::claim(&data).expect("claim");
+    for (document, frames) in [(&a, 4_800), (&b, 2_400)] {
+        let take = generated(48_000, frames);
+        fm_studio_engine::save_wav(&Session::single(take.clone(), ""), WavFormat::Float32, &r.take_path()).expect("backup");
+        let meta = TakeMeta {
+            target: TakeTarget::Waveform,
+            at: 2_400,
+            tracks: Vec::new(),
+            rate: 48_000,
+            latency_ms: 0.0,
+            file: None,
+            limit: None,
+            document: Some(document.clone()),
+        };
+        r.start_take(&meta).expect("describe");
+        r.adopt_take(&take);
+    }
+    let old = folder(&r);
+    drop(r);
+    let mut s = simulated();
+
+    s.recover(&old);
+
+    let doc = s.doc.as_ref().expect("recovered doc");
+    assert_eq!(doc.path, a);
+    assert!(holds_frames(doc.session(), 4_800) && !holds_frames(doc.session(), 2_400));
+    assert!(s.error.as_deref().is_some_and(|e| e.contains("B.wav")), "{:?}", s.error);
+    s.end_recovery();
+    let again = recovery::read(&old);
+    let left: Vec<_> = again.takes.iter().map(|(p, meta)| (p.data().frames(), meta.document.clone())).collect();
+    assert_eq!(left, vec![(2_400, Some(b.clone()))]);
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
 fn holds_take(session: &Session) -> bool {
     session.tracks.iter().flat_map(|t| &t.clips).any(|c| c.source.as_ref().is_some_and(|p| p.data().frames() == 4_800))
 }
