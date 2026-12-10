@@ -374,7 +374,7 @@ fn a_bypassed_plugin_is_not_loaded_and_renders_as_a_delay_of_its_stored_latency(
 #[test]
 fn an_exported_plugin_slot_that_is_on_plays_wet_when_its_stored_state_has_its_bypass_on() {
     let dir = crate::plugin::tests::Dir::new("mix-bypassed-state");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let tone: Vec<f32> = (0..2_000).map(|i| ((i * 7919) % 2003) as f32 / 2003.0 - 0.5).collect();
     let dry = one_clip(multi(vec![tone.clone(), tone]), 2);
     let plugged = |component: Vec<u8>| {

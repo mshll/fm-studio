@@ -147,24 +147,11 @@ pub(crate) fn counted(control: &mut PluginControl) -> Arc<AtomicUsize> {
     woken
 }
 
-pub(crate) struct Dir(pub(crate) PathBuf);
+pub(crate) struct Dir(pub(crate) tempfile::TempDir);
 
 impl Dir {
     pub(crate) fn new(name: &str) -> Dir {
-        let path = std::env::temp_dir().join(format!("fm-studio-plugin-{name}-{}", std::process::id()));
-        if path.exists() {
-            fs::remove_dir_all(&path).expect("stale folder removed");
-        }
-        fs::create_dir_all(&path).expect("folder created");
-        Dir(path)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.0) {
-            eprintln!("could not remove {}: {e}", self.0.display());
-        }
+        Dir(tempfile::Builder::new().prefix(&format!("fm-studio-plugin-{name}-")).tempdir().expect("temp dir"))
     }
 }
 
@@ -213,25 +200,25 @@ fn amount_state(amount: f64) -> PluginState {
 #[test]
 fn find_bundles_lists_bundle_folders_and_windows_libraries_without_entering_bundles() {
     let dir = Dir::new("find");
-    let nested = dir.0.join("Vendor").join("Effect.vst3");
+    let nested = dir.0.path().join("Vendor").join("Effect.vst3");
     fs::create_dir_all(nested.join("Contents").join("x86_64-win")).unwrap();
     fs::write(nested.join("Contents").join("x86_64-win").join("Effect.vst3"), b"").unwrap();
-    let top = dir.0.join("Another.VST3");
+    let top = dir.0.path().join("Another.VST3");
     fs::create_dir_all(&top).unwrap();
-    fs::write(dir.0.join("notes.txt"), b"").unwrap();
-    fs::write(dir.0.join("Effect.dll"), b"").unwrap();
-    fs::create_dir_all(dir.0.join("Empty")).unwrap();
+    fs::write(dir.0.path().join("notes.txt"), b"").unwrap();
+    fs::write(dir.0.path().join("Effect.dll"), b"").unwrap();
+    fs::create_dir_all(dir.0.path().join("Empty")).unwrap();
 
-    let found = find_bundles(&[dir.0.clone(), dir.0.join("missing"), dir.0.clone()]);
+    let found = find_bundles(&[dir.0.path().to_path_buf(), dir.0.path().join("missing"), dir.0.path().to_path_buf()]);
 
-    let library = cfg!(target_os = "windows").then(|| dir.0.join("Effect.dll"));
+    let library = cfg!(target_os = "windows").then(|| dir.0.path().join("Effect.dll"));
     assert_eq!(found, [Some(top), library, Some(nested)].into_iter().flatten().collect::<Vec<_>>());
 }
 
 #[test]
 fn scan_lists_the_test_filter() {
     let dir = Dir::new("scan");
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
 
     let infos = scan_bundle(&bundle).expect("scans");
 
@@ -250,7 +237,7 @@ fn scan_lists_the_test_filter() {
 #[test]
 fn a_bundle_name_with_dots_loads() {
     let dir = Dir::new("dots");
-    let bundle = install_as(&dir.0, "Test Filter 1.5");
+    let bundle = install_as(dir.0.path(), "Test Filter 1.5");
 
     let plugin = Plugin::load(&bundle, CLASS_ID, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
 
@@ -260,8 +247,8 @@ fn a_bundle_name_with_dots_loads() {
 #[test]
 fn a_renamed_bundle_loads() {
     let dir = Dir::new("renamed");
-    let renamed = dir.0.join("Renamed.vst3");
-    fs::rename(install_as(&dir.0, "Original"), &renamed).expect("bundle renamed");
+    let renamed = dir.0.path().join("Renamed.vst3");
+    fs::rename(install_as(dir.0.path(), "Original"), &renamed).expect("bundle renamed");
 
     let plugin = Plugin::load(&renamed, CLASS_ID, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
 
@@ -271,7 +258,7 @@ fn a_renamed_bundle_loads() {
 #[test]
 fn stereo_output_matches_a_one_pole_filter() {
     let dir = Dir::new("stereo");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, _control) = plugin.split();
     let input = signal(2, 1000);
 
@@ -284,7 +271,7 @@ fn stereo_output_matches_a_one_pole_filter() {
 #[test]
 fn mono_output_matches_a_one_pole_filter() {
     let dir = Dir::new("mono");
-    let plugin = load(&install(&dir.0), 1);
+    let plugin = load(&install(dir.0.path()), 1);
     let (mut fx, _control) = plugin.split();
     let input = signal(1, 1000);
 
@@ -296,7 +283,7 @@ fn mono_output_matches_a_one_pole_filter() {
 #[test]
 fn blocks_longer_than_the_maximum_are_processed_in_pieces() {
     let dir = Dir::new("long");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, _control) = plugin.split();
     let input = signal(2, 1500);
 
@@ -309,7 +296,7 @@ fn blocks_longer_than_the_maximum_are_processed_in_pieces() {
 #[test]
 fn state_round_trips_and_moves_to_a_second_instance() {
     let dir = Dir::new("state");
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
     let mut first = load(&bundle, 2);
     let mut second = load(&bundle, 2);
     assert_eq!(first.state().unwrap(), amount_state(0.25));
@@ -352,7 +339,7 @@ pub(crate) fn shown_bypass(control: &PluginControl) -> f64 {
 #[test]
 fn a_latency_change_the_plugin_reports_reaches_the_control() {
     let dir = Dir::new("restart-latency");
-    let (_fx, control) = load(&install(&dir.0), 2).split();
+    let (_fx, control) = load(&install(dir.0.path()), 2).split();
 
     report_latency(&control, 64);
 
@@ -362,7 +349,7 @@ fn a_latency_change_the_plugin_reports_reaches_the_control() {
 #[test]
 fn a_reported_latency_change_is_read_after_the_plugin_restarts() {
     let dir = Dir::new("settling-latency");
-    let plugin = Plugin::load(&install(&dir.0), SETTLING, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
+    let plugin = Plugin::load(&install(dir.0.path()), SETTLING, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
     let (mut fx, control) = plugin.expect("the test plugin loads").split();
     let input = signal(2, 300);
 
@@ -375,7 +362,7 @@ fn a_reported_latency_change_is_read_after_the_plugin_restarts() {
 #[test]
 fn restoring_a_state_updates_the_latency() {
     let dir = Dir::new("latency");
-    let mut plugin = load(&install(&dir.0), 2);
+    let mut plugin = load(&install(dir.0.path()), 2);
 
     plugin.set_state(&delayed_state(0.5, 64)).unwrap();
 
@@ -387,7 +374,7 @@ fn restoring_a_state_updates_the_latency() {
 #[test]
 fn reset_clears_the_filter_memory() {
     let dir = Dir::new("reset");
-    let plugin = load(&install(&dir.0), 1);
+    let plugin = load(&install(dir.0.path()), 1);
     let (mut fx, _control) = plugin.split();
     let input = signal(1, 400);
     run(&mut fx, &input, 200);
@@ -400,7 +387,7 @@ fn reset_clears_the_filter_memory() {
 #[test]
 fn set_parameter_reaches_the_processor() {
     let dir = Dir::new("parameter");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, mut control) = plugin.split();
     let input = signal(2, 300);
 
@@ -414,7 +401,7 @@ fn set_parameter_reaches_the_processor() {
 #[test]
 fn set_parameter_reaches_the_state_without_processing() {
     let dir = Dir::new("parameter-state");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (_fx, mut control) = plugin.split();
 
     control.set_parameter(0, 0.9);
@@ -425,7 +412,7 @@ fn set_parameter_reaches_the_state_without_processing() {
 #[test]
 fn a_plugin_edit_reaches_the_state_without_processing() {
     let dir = Dir::new("edit-state");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (_fx, mut control) = plugin.split();
     let ControlKind::Vst3(vst3) = &*control.kind else { panic!("the test filter is a VST3 plugin") };
     let handler = vst3.instance.handler.to_com_ptr::<IComponentHandler>().unwrap();
@@ -438,7 +425,7 @@ fn a_plugin_edit_reaches_the_state_without_processing() {
 #[test]
 fn restoring_a_state_drops_parameter_changes_queued_before_it() {
     let dir = Dir::new("parameter-restore");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, mut control) = plugin.split();
     let input = signal(2, 300);
     control.set_parameter(0, 0.9);
@@ -452,7 +439,7 @@ fn restoring_a_state_drops_parameter_changes_queued_before_it() {
 #[test]
 fn edits_past_a_full_queue_still_reach_the_processor() {
     let dir = Dir::new("parameter-flood");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, mut control) = plugin.split();
     let input = signal(2, 300);
     let last = 3000;
@@ -468,8 +455,8 @@ fn edits_past_a_full_queue_still_reach_the_processor() {
 #[test]
 fn a_missing_bundle_or_unknown_class_is_reported() {
     let dir = Dir::new("errors");
-    let bundle = install(&dir.0);
-    let missing = dir.0.join("Gone.vst3");
+    let bundle = install(dir.0.path());
+    let missing = dir.0.path().join("Gone.vst3");
     let unknown = "00000000000000000000000000000000";
 
     let gone = Plugin::load(&missing, CLASS_ID, ProcessMode::Realtime, RATE, 2, MAX_BLOCK).err();
@@ -484,7 +471,7 @@ fn a_missing_bundle_or_unknown_class_is_reported() {
 #[test]
 fn instances_never_start_or_stop_at_the_same_time() {
     let dir = Dir::new("lifecycle");
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
     let probe = Probe::open(&bundle);
     let cycle = |bundle: PathBuf| {
         move || {
@@ -513,7 +500,7 @@ fn heard_in_mono(input: &[Vec<f32>]) -> Vec<f32> {
 #[test]
 fn plugins_with_fixed_or_mismatched_widths_run_in_mono_and_stereo_sessions() {
     let dir = Dir::new("widths");
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
     for channels in [1, 2] {
         let input = signal(channels, 600);
         let cases = [
@@ -537,7 +524,7 @@ fn plugins_with_fixed_or_mismatched_widths_run_in_mono_and_stereo_sessions() {
 #[test]
 fn plugins_hear_a_playing_transport_and_get_event_lists() {
     let dir = Dir::new("transport");
-    let plugin = Plugin::load(&install(&dir.0), TIMED, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
+    let plugin = Plugin::load(&install(dir.0.path()), TIMED, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
     let (mut fx, _control) = plugin.expect("the test plugin loads").split();
     let input = signal(2, 300);
 
@@ -560,7 +547,7 @@ fn filtered_wide(input: &[f32], amount: f64) -> Vec<f32> {
 #[test]
 fn a_plugin_that_takes_only_64_bit_audio_runs() {
     let dir = Dir::new("double");
-    let plugin = Plugin::load(&install(&dir.0), DOUBLE, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
+    let plugin = Plugin::load(&install(dir.0.path()), DOUBLE, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
     let (mut fx, _control) = plugin.expect("the test plugin loads").split();
     let input = signal(2, 600);
 
@@ -572,7 +559,7 @@ fn a_plugin_that_takes_only_64_bit_audio_runs() {
 #[test]
 fn a_plugin_with_a_sidechain_and_an_aux_output_gets_silent_buffers_for_both() {
     let dir = Dir::new("sidechain");
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
     for channels in [1, 2] {
         let plugin = Plugin::load(&bundle, SIDECHAIN, ProcessMode::Offline, RATE, channels, MAX_BLOCK);
         let (mut fx, _control) = plugin.expect("the test plugin loads").split();
@@ -588,7 +575,7 @@ fn a_plugin_with_a_sidechain_and_an_aux_output_gets_silent_buffers_for_both() {
 #[test]
 fn teardown_releases_the_connection_and_controller_before_the_component_stops() {
     let dir = Dir::new("teardown");
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
     let probe = Probe::open(&bundle);
 
     drop(load(&bundle, 2));
@@ -599,7 +586,7 @@ fn teardown_releases_the_connection_and_controller_before_the_component_stops() 
 #[test]
 fn a_plugin_without_a_window_refuses_to_open_one() {
     let dir = Dir::new("editor");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (_fx, mut control) = plugin.split();
 
     let opened = control.open_editor(EditorParent { handle: 0, top: 0 });
@@ -610,7 +597,7 @@ fn a_plugin_without_a_window_refuses_to_open_one() {
 
 #[cfg(target_os = "windows")]
 fn windowed(dir: &Dir) -> (PluginProcessor, PluginControl, Probe) {
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
     let probe = Probe::open(&bundle);
     let plugin = Plugin::load(&bundle, WINDOWED, ProcessMode::Realtime, RATE, 2, MAX_BLOCK);
     let (fx, control) = plugin.expect("the test plugin loads").split();
@@ -762,7 +749,7 @@ fn closing_the_plugin_window_leaves_the_host_window() {
 #[test]
 fn bypass_passes_the_input_through_unchanged_without_marking_an_edit() {
     let dir = Dir::new("bypass");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, mut control) = plugin.split();
     let input = signal(2, 600);
 
@@ -780,7 +767,7 @@ fn bypass_passes_the_input_through_unchanged_without_marking_an_edit() {
 #[test]
 fn a_bypass_set_outside_the_rack_never_reaches_the_processor() {
     let dir = Dir::new("window-bypass");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, mut control) = plugin.split();
     let ControlKind::Vst3(vst3) = &*control.kind else { panic!("the test filter is a VST3 plugin") };
     let handler = vst3.instance.handler.to_com_ptr::<IComponentHandler>().unwrap();
@@ -799,7 +786,7 @@ fn a_bypass_set_outside_the_rack_never_reaches_the_processor() {
 #[test]
 fn each_factory_preset_changes_the_output_and_marks_an_edit() {
     let dir = Dir::new("factory");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, mut control) = plugin.split();
     let woken = counted(&mut control);
     let input = signal(2, 300);
@@ -820,7 +807,7 @@ fn each_factory_preset_changes_the_output_and_marks_an_edit() {
 #[test]
 fn programs_on_a_unit_below_the_root_are_listed_and_load() {
     let dir = Dir::new("factory-unit");
-    let plugin = Plugin::load(&install(&dir.0), UNITS, ProcessMode::Offline, RATE, 2, MAX_BLOCK).expect("the test plugin loads");
+    let plugin = Plugin::load(&install(dir.0.path()), UNITS, ProcessMode::Offline, RATE, 2, MAX_BLOCK).expect("the test plugin loads");
     let (mut fx, mut control) = plugin.split();
     let input = signal(2, 300);
 
@@ -833,7 +820,7 @@ fn programs_on_a_unit_below_the_root_are_listed_and_load() {
 #[test]
 fn preset_files_shipped_for_the_plugin_follow_its_programs_and_load_like_saved_presets() {
     let dir = Dir::new("factory-files");
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
     let plugin = load(&bundle, 2);
     let (mut fx, mut control) = plugin.split();
     let input = signal(2, 300);
@@ -861,7 +848,7 @@ fn preset_files_shipped_for_the_plugin_follow_its_programs_and_load_like_saved_p
 #[test]
 fn each_listing_reads_the_folders_again_and_loading_follows_the_last_listing() {
     let dir = Dir::new("factory-relist");
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
     let plugin = load(&bundle, 2);
     let (_fx, mut control) = plugin.split();
     let shelf = bundle.join("Contents").join("Resources").join("Presets");
@@ -881,7 +868,7 @@ fn each_listing_reads_the_folders_again_and_loading_follows_the_last_listing() {
 #[test]
 fn a_shipped_preset_file_removed_after_listing_is_reported() {
     let dir = Dir::new("factory-gone");
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
     let plugin = load(&bundle, 2);
     let (_fx, mut control) = plugin.split();
     let file = bundle.join("Contents").join("Resources").join("Presets").join("Warm.vstpreset");
@@ -897,7 +884,7 @@ fn a_shipped_preset_file_removed_after_listing_is_reported() {
 #[test]
 fn a_saved_preset_brings_back_the_settings() {
     let dir = Dir::new("preset");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, mut control) = plugin.split();
     let input = signal(2, 300);
     control.set_parameter(0, 0.6);
@@ -921,7 +908,7 @@ fn a_saved_preset_brings_back_the_settings() {
 #[test]
 fn a_preset_keeps_the_bypass_the_host_set() {
     let dir = Dir::new("preset-bypass");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, mut control) = plugin.split();
     let saved = control.save_preset().expect("the preset saves");
     let input = signal(2, 300);
@@ -937,7 +924,7 @@ fn a_preset_keeps_the_bypass_the_host_set() {
 #[test]
 fn a_preset_whose_controller_settings_are_refused_still_marks_the_applied_sound_as_an_edit() {
     let dir = Dir::new("preset-partial");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, mut control) = plugin.split();
     let input = signal(2, 300);
     let partial = PluginState { controller: b"refused".to_vec(), ..amount_state(0.6) };
@@ -953,7 +940,7 @@ fn a_preset_whose_controller_settings_are_refused_still_marks_the_applied_sound_
 #[test]
 fn a_damaged_or_foreign_preset_is_refused() {
     let dir = Dir::new("preset-refused");
-    let plugin = load(&install(&dir.0), 2);
+    let plugin = load(&install(dir.0.path()), 2);
     let (mut fx, mut control) = plugin.split();
     let foreign = vstpreset::encode("00000000000000000000000000000000", &amount_state(0.9));
 
@@ -967,7 +954,7 @@ fn a_damaged_or_foreign_preset_is_refused() {
 #[test]
 fn processing_does_not_allocate_on_the_calling_thread() {
     let dir = Dir::new("alloc");
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
     for class in [CLASS_ID, MONO_ONLY, NO_INPUT, DOUBLE, SIDECHAIN] {
         let plugin = Plugin::load(&bundle, class, ProcessMode::Offline, RATE, 2, MAX_BLOCK).expect("the test plugin loads");
         let (mut fx, mut control) = plugin.split();
@@ -990,7 +977,7 @@ fn processing_does_not_allocate_on_the_calling_thread() {
 #[ignore = "timing, run in release with --ignored --nocapture"]
 fn process_timing() {
     let dir = Dir::new("timing");
-    let plugin = Plugin::load(&install(&dir.0), CLASS_ID, ProcessMode::Realtime, RATE, 2, 1024).unwrap();
+    let plugin = Plugin::load(&install(dir.0.path()), CLASS_ID, ProcessMode::Realtime, RATE, 2, 1024).unwrap();
     let (mut fx, _control) = plugin.split();
     let mut planar = Planar::new(2, 1024);
     let input = signal(2, 1024);
@@ -1013,7 +1000,7 @@ fn loading_a_plugin_enters_com_on_the_loading_thread() {
     use windows_sys::Win32::Foundation::S_FALSE;
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     let dir = Dir::new("com");
-    let bundle = install(&dir.0);
+    let bundle = install(dir.0.path());
 
     let entered = std::thread::spawn(move || {
         let _plugin = load(&bundle, 2);

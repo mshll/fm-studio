@@ -738,24 +738,11 @@ fn a_full_parameter_ring_keeps_the_old_session_playing_until_the_next_update() {
     assert_eq!(player.generation, 2);
 }
 
-struct Dir(std::path::PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let path = std::env::temp_dir().join(format!("fm-studio-player-{name}-{}", std::process::id()));
-        if path.exists() {
-            fs::remove_dir_all(&path).expect("stale folder removed");
-        }
-        fs::create_dir_all(&path).expect("folder created");
-        Dir(path)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.0) {
-            eprintln!("could not remove {}: {e}", self.0.display());
-        }
+        Dir(tempfile::Builder::new().prefix(&format!("fm-studio-player-{name}-")).tempdir().expect("temp dir"))
     }
 }
 
@@ -825,7 +812,7 @@ fn rendered(session: &Session, channels: usize) -> Vec<f32> {
 #[test]
 fn a_track_plugin_plays_exactly_like_its_offline_render() {
     let dir = Dir::new("track");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, _) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let mut dry = session.clone();
     dry.tracks[0].rack.slots.clear();
@@ -839,9 +826,9 @@ fn a_track_plugin_plays_exactly_like_its_offline_render() {
 #[test]
 fn a_master_plugin_plays_exactly_like_its_export() {
     let dir = Dir::new("master");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, _) = plugged(2, crate::RackTarget::Master, test_plugin(&bundle, amount(0.3)));
-    let path = dir.0.join("out.wav");
+    let path = dir.0.path().join("out.wav");
     let settings = crate::ExportSettings { format: crate::ExportFormat::Wav(crate::WavFormat::Float32), loudness: None };
 
     crate::export(&session, Span::between(0, session.frames()), &settings, &path, &mut |_| true).expect("exports");
@@ -855,7 +842,7 @@ fn a_master_plugin_plays_exactly_like_its_export() {
 #[test]
 fn a_mono_session_runs_its_plugin_on_one_channel_live_and_offline() {
     let dir = Dir::new("mono");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, _) = plugged(1, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
 
     let live = played_plugged(&session);
@@ -870,7 +857,7 @@ fn a_mono_session_runs_its_plugin_on_one_channel_live_and_offline() {
 #[test]
 fn a_missing_plugin_reports_once_and_passes_audio_through() {
     let dir = Dir::new("missing");
-    let gone = dir.0.join("Gone.vst3");
+    let gone = dir.0.path().join("Gone.vst3");
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&gone, amount(0.6)));
     let mut dry = session.clone();
     dry.tracks[0].rack.slots.clear();
@@ -888,9 +875,9 @@ fn a_missing_plugin_reports_once_and_passes_audio_through() {
 #[test]
 fn a_blocked_bundle_is_never_loaded() {
     let dir = Dir::new("blocked");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
-    let marker = dir.0.join("loading.txt");
+    let marker = dir.0.path().join("loading.txt");
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
     player.set_load_marker(Some(marker.clone()));
     player.set_blocked(vec![bundle]);
@@ -907,8 +894,8 @@ fn a_blocked_bundle_is_never_loaded() {
 #[test]
 fn the_load_marker_names_the_bundle_only_while_it_loads() {
     let dir = Dir::new("marker");
-    let marker = dir.0.join("loading.txt");
-    let bundle = dir.0.join("Some Plugin.vst3");
+    let marker = dir.0.path().join("loading.txt");
+    let bundle = dir.0.path().join("Some Plugin.vst3");
 
     let during = marked(Some(&marker), &bundle, || fs::read_to_string(&marker).expect("marker written"));
 
@@ -919,9 +906,9 @@ fn the_load_marker_names_the_bundle_only_while_it_loads() {
 #[test]
 fn a_live_load_leaves_no_marker_behind() {
     let dir = Dir::new("live-marker");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
-    let marker = dir.0.join("loading.txt");
+    let marker = dir.0.path().join("loading.txt");
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
     player.set_load_marker(Some(marker.clone()));
 
@@ -946,7 +933,7 @@ fn read_state(player: &mut Player, id: u64) -> crate::PluginState {
 #[test]
 fn a_live_plugin_survives_adding_another_slot() {
     let dir = Dir::new("survives");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
     player.set_session(Arc::new(session.clone()));
@@ -967,7 +954,7 @@ fn a_live_plugin_survives_adding_another_slot() {
 #[test]
 fn reordering_a_live_plugin_beside_a_built_in_keeps_the_loaded_plugin() {
     let dir = Dir::new("reordered");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, plugin) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let session = limited(&session, false);
     let limiter = session.tracks[0].rack.slots[0].id;
@@ -1017,7 +1004,7 @@ fn shown_bypass(player: &mut Player, id: u64) -> f64 {
 #[test]
 fn a_plugin_loaded_into_a_slot_with_power_off_shows_its_bypass_on() {
     let dir = Dir::new("loaded-bypass");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
 
@@ -1029,7 +1016,7 @@ fn a_plugin_loaded_into_a_slot_with_power_off_shows_its_bypass_on() {
 #[test]
 fn a_restored_state_keeps_showing_the_bypass_of_the_slot() {
     let dir = Dir::new("restored-bypass");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let off = with_bypass(&session, id, true);
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
@@ -1044,7 +1031,7 @@ fn a_restored_state_keeps_showing_the_bypass_of_the_slot() {
 #[test]
 fn toggling_the_slot_power_shows_on_the_plugin() {
     let dir = Dir::new("toggled-bypass");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
     player.set_session(Arc::new(session.clone()));
@@ -1060,7 +1047,7 @@ fn toggling_the_slot_power_shows_on_the_plugin() {
 #[test]
 fn a_new_slot_state_reaches_the_live_plugin() {
     let dir = Dir::new("state");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
     player.set_session(Arc::new(session.clone()));
@@ -1073,7 +1060,7 @@ fn a_new_slot_state_reaches_the_live_plugin() {
 #[test]
 fn committing_state_read_from_the_plugin_does_not_apply_it_again() {
     let dir = Dir::new("commit");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
     player.set_session(Arc::new(session.clone()));
@@ -1093,7 +1080,7 @@ fn committing_state_read_from_the_plugin_does_not_apply_it_again() {
 #[test]
 fn returning_to_the_default_state_reloads_the_plugin() {
     let dir = Dir::new("defaults");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, crate::PluginState::default()));
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
     player.set_session(Arc::new(session.clone()));
@@ -1109,7 +1096,7 @@ fn returning_to_the_default_state_reloads_the_plugin() {
 #[test]
 fn a_removed_plugin_is_kept_until_the_racks_let_go_of_it() {
     let dir = Dir::new("removed");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
     player.set_session(Arc::new(session.clone()));
@@ -1131,7 +1118,7 @@ fn a_removed_plugin_is_kept_until_the_racks_let_go_of_it() {
 #[test]
 fn playing_a_plugin_does_not_allocate_in_the_callback() {
     let dir = Dir::new("alloc");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
     player.set_session(Arc::new(session));
@@ -1152,7 +1139,7 @@ fn playing_a_plugin_does_not_allocate_in_the_callback() {
 #[test]
 fn a_reload_that_missed_a_full_parameter_ring_reaches_the_racks_with_the_next_update() {
     let dir = Dir::new("reload-ring");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, crate::PluginState::default()));
     let tuned = Arc::new(with_state(&session, id, amount(0.6)));
     let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
@@ -1172,7 +1159,7 @@ fn a_reload_that_missed_a_full_parameter_ring_reaches_the_racks_with_the_next_up
 #[test]
 fn unblocking_a_bundle_loads_its_slot_on_the_next_update() {
     let dir = Dir::new("unblock");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let session = Arc::new(session);
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
@@ -1189,7 +1176,7 @@ fn unblocking_a_bundle_loads_its_slot_on_the_next_update() {
 #[test]
 fn a_slot_that_failed_in_one_session_loads_when_another_session_reuses_its_id() {
     let dir = Dir::new("reused-id");
-    let later = dir.0.join("later");
+    let later = dir.0.path().join("later");
     let bundle = later.join("FMStudioTestFilter.vst3");
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let mut other = session.clone();
@@ -1208,13 +1195,13 @@ fn a_slot_that_failed_in_one_session_loads_when_another_session_reuses_its_id() 
 #[test]
 fn a_missing_plugin_loads_once_its_bundle_appears() {
     let dir = Dir::new("appears");
-    let bundle = dir.0.join("FMStudioTestFilter.vst3");
+    let bundle = dir.0.path().join("FMStudioTestFilter.vst3");
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let session = Arc::new(session);
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
     player.set_session(session.clone());
     player.take_plugin_events();
-    assert_eq!(crate::plugin::test_plugin::install(&dir.0), bundle);
+    assert_eq!(crate::plugin::test_plugin::install(dir.0.path()), bundle);
 
     player.set_session(session);
 
@@ -1228,7 +1215,7 @@ fn corrupt() -> crate::PluginState {
 #[test]
 fn a_state_the_plugin_refuses_fails_the_load_and_passes_audio_through() {
     let dir = Dir::new("refused");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, corrupt()));
     let mut dry = session.clone();
     dry.tracks[0].rack.slots.clear();
@@ -1245,7 +1232,7 @@ fn a_state_the_plugin_refuses_fails_the_load_and_passes_audio_through() {
 #[test]
 fn a_state_a_live_plugin_refuses_unloads_it() {
     let dir = Dir::new("refused-live");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
     player.set_session(Arc::new(session.clone()));
@@ -1261,7 +1248,7 @@ fn a_state_a_live_plugin_refuses_unloads_it() {
 #[test]
 fn a_plugin_reports_the_latency_of_its_restored_state() {
     let dir = Dir::new("loaded-latency");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let state = crate::plugin::tests::delayed_state(0.6, 64);
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, state));
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
@@ -1277,7 +1264,7 @@ fn a_plugin_reports_the_latency_of_its_restored_state() {
 #[test]
 fn a_latency_the_plugin_reports_reaches_the_rack_when_its_state_is_committed() {
     let dir = Dir::new("reported-latency");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.25)));
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
     player.set_session(Arc::new(session.clone()));
@@ -1293,7 +1280,7 @@ fn a_latency_the_plugin_reports_reaches_the_rack_when_its_state_is_committed() {
 #[test]
 fn an_offline_render_compensates_the_latency_of_the_restored_state() {
     let dir = Dir::new("render-latency");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let delayed = crate::plugin::tests::delayed_state(0.6, 64);
     let (session, _) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let (late, _) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, delayed));
@@ -1308,7 +1295,7 @@ fn an_offline_render_compensates_the_latency_of_the_restored_state() {
 #[test]
 fn a_latent_plugin_plays_like_its_export_after_a_seek() {
     let dir = Dir::new("latent-seek");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let delayed = PluginSlot { latency: 64, ..test_plugin(&bundle, crate::plugin::tests::delayed_state(0.6, 64)) };
     let (session, _) = plugged(2, crate::RackTarget::Track(0), delayed);
     let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
@@ -1329,7 +1316,7 @@ fn a_latent_plugin_plays_like_its_export_after_a_seek() {
 #[test]
 fn an_edit_while_stopped_reaches_the_state_read_for_saving() {
     let dir = Dir::new("stopped-edit");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let (mut player, _pull) = Player::manual(48_000, CHANNELS);
     player.set_session(Arc::new(session));
@@ -1453,7 +1440,7 @@ fn a_callback_that_panics_still_clears_its_rendering_flag() {
 #[test]
 fn a_plugin_removed_while_stopped_is_released_once_the_callback_takes_the_update() {
     let dir = Dir::new("removed-stopped");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (session, id) = plugged(2, crate::RackTarget::Track(0), test_plugin(&bundle, amount(0.6)));
     let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
     player.set_session(Arc::new(session.clone()));
@@ -1644,7 +1631,7 @@ fn a_seek_into_a_session_with_a_bus_dereverb_plays_on_as_if_played_from_3_s_earl
 #[test]
 fn a_seek_into_a_track_with_a_plugin_and_a_dereverb_plays_on_as_if_played_from_3_s_earlier() {
     let dir = Dir::new("plugin-dereverb");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let plugged = |offset| {
         let mut session = two_dereverbed(offset);
         session.insert_plugin(crate::RackTarget::Track(0), 0, test_plugin(&bundle, amount(0.6))).expect("plugin slot");
@@ -1664,7 +1651,7 @@ fn a_seek_into_a_track_with_a_vst2_effect_and_a_dereverb_plays_on_as_if_played_f
     use crate::plugin::test_effect::{GAIN_ID, install};
     let dir = Dir::new("vst2-dereverb");
     let info = PluginInfo {
-        path: install(&dir.0, "Gain"),
+        path: install(dir.0.path(), "Gain"),
         class_id: GAIN_ID.into(),
         name: "FM Studio Test Gain".into(),
         vendor: "FM Studio".into(),

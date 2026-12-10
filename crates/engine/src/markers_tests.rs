@@ -1,23 +1,10 @@
 use super::*;
 
-struct Dir(PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let dir = std::env::temp_dir().join(format!("fm-studio-markers-{name}-{}", std::process::id()));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).unwrap();
-        }
-        std::fs::create_dir_all(&dir).unwrap();
-        Dir(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.0) {
-            eprintln!("could not remove {}: {e}", self.0.display());
-        }
+        Dir(tempfile::Builder::new().prefix(&format!("fm-studio-markers-{name}-")).tempdir().expect("temp dir"))
     }
 }
 
@@ -118,21 +105,21 @@ fn the_sidecar_sits_beside_the_audio_file_with_the_full_name() {
 #[test]
 fn sidecar_round_trips_names_and_positions() {
     let dir = Dir::new("round-trip");
-    let audio = dir.0.join("show.wav");
+    let audio = dir.0.path().join("show.wav");
     let markers = [marker(1, "Intro", 0, 0), marker(7, "Ad break", 48_000, 96_000)];
 
     write_markers(&audio, 48_000, &markers).unwrap();
     let read = read_markers(&audio, 48_000).unwrap();
 
     assert_eq!(read, [marker(1, "Intro", 0, 0), marker(2, "Ad break", 48_000, 96_000)]);
-    let bytes = std::fs::read(dir.0.join("show.wav.fmmarkers")).unwrap();
+    let bytes = std::fs::read(dir.0.path().join("show.wav.fmmarkers")).unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         v,
         serde_json::json!({"format": "fm-studio-markers", "version": 1, "rate": 48000, "markers": [
             {"name": "Intro", "at": 0, "len": 0}, {"name": "Ad break", "at": 48000, "len": 96000}]})
     );
-    let files: Vec<_> = std::fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let files: Vec<_> = std::fs::read_dir(dir.0.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(files, ["show.wav.fmmarkers"]);
 }
 
@@ -140,13 +127,13 @@ fn sidecar_round_trips_names_and_positions() {
 fn a_missing_sidecar_reads_as_no_markers() {
     let dir = Dir::new("missing");
 
-    assert_eq!(read_markers(&dir.0.join("show.wav"), 48_000).unwrap(), []);
+    assert_eq!(read_markers(&dir.0.path().join("show.wav"), 48_000).unwrap(), []);
 }
 
 #[test]
 fn markers_saved_at_another_rate_are_rescaled() {
     let dir = Dir::new("rescale");
-    let audio = dir.0.join("show.wav");
+    let audio = dir.0.path().join("show.wav");
     write_markers(&audio, 44_100, &[marker(1, "a", 44_100, 22_050), marker(2, "b", 1, 0)]).unwrap();
 
     let read = read_markers(&audio, 48_000).unwrap();
@@ -157,7 +144,7 @@ fn markers_saved_at_another_rate_are_rescaled() {
 #[test]
 fn writing_no_markers_deletes_the_sidecar() {
     let dir = Dir::new("delete");
-    let audio = dir.0.join("show.wav");
+    let audio = dir.0.path().join("show.wav");
     write_markers(&audio, 48_000, &[marker(1, "a", 0, 0)]).unwrap();
 
     write_markers(&audio, 48_000, &[]).unwrap();
@@ -169,7 +156,7 @@ fn writing_no_markers_deletes_the_sidecar() {
 #[test]
 fn a_damaged_sidecar_is_invalid_data() {
     let dir = Dir::new("damaged");
-    let audio = dir.0.join("show.wav");
+    let audio = dir.0.path().join("show.wav");
     let bodies = [
         "{",
         r#"{"format":"other","version":1,"rate":48000,"markers":[]}"#,
