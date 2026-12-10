@@ -615,6 +615,7 @@ fn a_take_with_nowhere_to_go_stays_in_the_folder() {
         latency_ms: 0.0,
         file: None,
         limit: None,
+        document: None,
     })
     .expect("describe");
     let (tx, rx) = std::sync::mpsc::channel();
@@ -662,6 +663,7 @@ fn a_crashed_take_too_short_for_the_shift_is_dropped_without_keeping_the_folder(
         latency_ms: 25.0,
         file: None,
         limit: None,
+        document: None,
     })
     .expect("describe");
     let (tx, rx) = std::sync::mpsc::channel();
@@ -694,6 +696,7 @@ fn a_recovered_take_keeps_to_the_selection_it_was_recording_over() {
         latency_ms: 0.0,
         file: None,
         limit: Some(1_000),
+        document: None,
     };
     r.start_take(&meta).expect("describe");
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1633,4 +1636,72 @@ fn a_plugin_window_leaves_the_main_window_title_alone() {
 #[test]
 fn native_file_dialogs_are_compiled_in() {
     let _ = rune::FileDialogs::native();
+}
+
+fn landed_before_any_autosave(data: &Path, target: TakeTarget, tracks: Vec<usize>, document: &Path) -> PathBuf {
+    let mut r = Recovery::claim(data).expect("claim");
+    let take = generated(48_000, 4_800);
+    fm_studio_engine::save_wav(&Session::single(take.clone(), ""), WavFormat::Float32, &r.take_path()).expect("backup");
+    let meta = TakeMeta {
+        target,
+        at: 2_400,
+        tracks,
+        rate: 48_000,
+        latency_ms: 0.0,
+        file: None,
+        limit: None,
+        document: Some(document.to_path_buf()),
+    };
+    r.start_take(&meta).expect("describe");
+    r.adopt_take(&take);
+    let old = folder(&r);
+    drop(r);
+    old
+}
+
+fn holds_take(session: &Session) -> bool {
+    session.tracks.iter().flat_map(|t| &t.clips).any(|c| c.source.as_ref().is_some_and(|p| p.data().frames() == 4_800))
+}
+
+#[test]
+fn a_take_that_landed_before_its_files_first_autosave_comes_back_in_that_file() {
+    let data = temp_data("take-in-file");
+    std::fs::create_dir_all(&data).expect("data");
+    let file = data.join("Interview.wav");
+    fm_studio_engine::save_wav(&Session::single(generated(48_000, 9_600), ""), WavFormat::Int24, &file).expect("file");
+    let old = landed_before_any_autosave(&data, TakeTarget::Waveform, Vec::new(), &file);
+    let mut s = simulated();
+
+    s.recover(&old);
+
+    let doc = s.doc.as_ref().expect("recovered doc");
+    assert_eq!(
+        (doc.name.as_str(), doc.path.as_path(), doc.format, doc.frames()),
+        ("Interview.wav", file.as_path(), Some(WavFormat::Int24), 9_600)
+    );
+    assert!(doc.document.is_dirty() && holds_take(doc.session()), "the take is in the file");
+    assert_eq!(s.error, None);
+    s.end_recovery();
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_take_that_landed_before_its_sessions_first_autosave_comes_back_in_that_session() {
+    let data = temp_data("take-in-session");
+    std::fs::create_dir_all(&data).expect("data");
+    let path = data.join("Show.fmsession");
+    let mut session = Session::multitrack(48_000, 2);
+    session.tracks.push(fm_studio_engine::Track::new("Voice"));
+    fm_studio_engine::save_session(&session, &path).expect("session");
+    let old = landed_before_any_autosave(&data, TakeTarget::Multitrack, vec![0], &path);
+    let mut s = simulated();
+
+    s.recover(&old);
+
+    assert!(s.doc.is_none(), "no file of its own");
+    assert_eq!(s.multi.path(), Some(path.as_path()));
+    assert!(s.multi.session().is_some_and(|x| holds_take(x)), "the take is on the track");
+    assert_eq!(s.error, None);
+    s.end_recovery();
+    std::fs::remove_dir_all(&data).expect("clean up");
 }
