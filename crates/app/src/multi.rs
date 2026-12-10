@@ -1065,6 +1065,7 @@ pub fn rack_print(s: &State) -> Option<Arc<NoisePrint>> {
 }
 
 pub const EARLIER_PRINT: &str = "an earlier capture";
+pub const NO_PRINT: &str = "none";
 
 fn slot_print(s: &State, configure: Configure) -> Option<(RackTarget, u64, Option<Arc<NoisePrint>>)> {
     let Configure::Slot { target, id } = configure else { return None };
@@ -1191,8 +1192,11 @@ fn open_rack_dialog(s: &mut State, values: &Values, configure: Configure, on: bo
         dialog.hold_preset(Named::ReadOnly(name));
     }
     if values.kind == Kind::NoiseReduction {
-        let earlier = slot_print(s, configure).is_some_and(|(_, _, own)| !runs_current_print(s, own.as_ref()));
-        dialog.note = if earlier { Some(EARLIER_PRINT.to_string()) } else { s.noise_from.clone() };
+        dialog.note = match slot_print(s, configure) {
+            Some((_, _, None)) => Some(NO_PRINT.to_string()),
+            Some((_, _, own)) if !runs_current_print(s, own.as_ref()) => Some(EARLIER_PRINT.to_string()),
+            _ => s.noise_from.clone(),
+        };
     }
     s.dialog = Some(dialog);
     rack_dialog_changed(s);
