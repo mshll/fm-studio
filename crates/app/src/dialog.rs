@@ -249,6 +249,7 @@ pub struct Dialog {
     pub tab: usize,
     rate: u32,
     defaults: Values,
+    followed: Vec<f32>,
 }
 
 const MAX_HZ: f32 = 96_000.0;
@@ -277,6 +278,7 @@ impl Dialog {
             tab: 0,
             rate: NO_FILE_RATE,
             defaults: Values::of(kind),
+            followed: Vec::new(),
         };
         match kind {
             Kind::Amplify => {
@@ -441,6 +443,17 @@ impl Dialog {
         }
         self.bands_on = values.bands_on;
         self.show_units();
+        self.followed = self.params.iter().map(Param::current).collect();
+    }
+
+    pub fn follow(&mut self, from: usize, to: usize, linked: bool) {
+        let was = |i: usize| self.followed.get(i).copied().unwrap_or_default();
+        let moved = self.params.get(from).map_or(0.0, |p| p.current() - was(from));
+        let target = was(to) + moved;
+        if linked && let Some(p) = self.params.get_mut(to) {
+            p.set(target);
+        }
+        self.followed = self.params.iter().map(Param::current).collect();
     }
 
     pub fn choose(&mut self, index: usize) {

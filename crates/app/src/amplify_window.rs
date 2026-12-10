@@ -1,6 +1,6 @@
 use crate::app::State;
 use crate::dialog::Dialog;
-use crate::dialog_view::{changed, dialog_param, flip};
+use crate::dialog_view::{changed, flip};
 use crate::param_control::{Access, DIALOG, control};
 use crate::sheet_view::checkbox;
 use crate::theme;
@@ -27,11 +27,9 @@ pub fn body(d: &Dialog) -> El {
 }
 
 fn linked(s: &mut State, from: usize, to: usize) {
-    let on = dialog_param(s, LINK).is_some_and(|p| p.current() >= 0.5);
-    if let Some(value) = dialog_param(s, from).map(|p| p.current()).filter(|_| on)
-        && let Some(other) = dialog_param(s, to)
-    {
-        other.set(value);
+    if let Some(d) = &mut s.dialog {
+        let on = d.params.get(LINK).is_some_and(|p| p.current() >= 0.5);
+        d.follow(from, to, on);
     }
     changed(s);
 }

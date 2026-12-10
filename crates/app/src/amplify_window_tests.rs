@@ -48,3 +48,38 @@ fn linked_sliders_move_together_and_unlinked_ones_alone() {
 
     assert_eq!(values(&rt).values, [1.0, 0.5, 0.0]);
 }
+
+#[test]
+fn turning_link_on_keeps_the_offset_and_a_linked_nudge_moves_both_by_one_step() {
+    let mut rt = runtime();
+    click(&mut rt, "amplify-link");
+    for _ in 0..6 {
+        nudge(&mut rt, "slider-0");
+    }
+    nudge(&mut rt, "slider-1");
+    nudge(&mut rt, "slider-1");
+
+    click(&mut rt, "amplify-link");
+    assert_eq!(values(&rt).values, [3.0, 1.0, 1.0]);
+    nudge(&mut rt, "slider-0");
+
+    assert_eq!(values(&rt).values, [3.5, 1.5, 1.0]);
+}
+
+#[test]
+fn typing_a_linked_value_moves_the_other_by_the_same_amount() {
+    let mut rt = runtime();
+    click(&mut rt, "amplify-link");
+    nudge(&mut rt, "slider-1");
+    nudge(&mut rt, "slider-1");
+    click(&mut rt, "amplify-link");
+
+    rt.update(|s, _| {
+        if let Some(d) = &mut s.dialog {
+            d.params[0].edit.replace_text("4");
+        }
+        super::linked(s, 0, 1);
+    });
+
+    assert_eq!(values(&rt).values, [4.0, 5.0, 1.0]);
+}
