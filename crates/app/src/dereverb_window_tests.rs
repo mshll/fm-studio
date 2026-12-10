@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::State;
 use crate::dialog::Kind;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 

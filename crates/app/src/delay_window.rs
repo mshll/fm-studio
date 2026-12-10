@@ -1,6 +1,6 @@
 use crate::app::State;
 use crate::dialog::Dialog;
-use crate::dialog_view::changed;
+use crate::dialog_view::flip;
 use crate::effect_window::choice;
 use crate::param_control::{DIALOG, control};
 use crate::sheet_view::checkbox;
@@ -32,11 +32,4 @@ fn channel(d: &Dialog, title: &'static str, base: usize) -> El {
         .children(slider(base))
         .children(slider(base + 2))
         .child(toggle)
-}
-
-fn flip(s: &mut State, i: usize) {
-    if let Some(p) = s.dialog.as_mut().and_then(|d| d.params.get_mut(i)) {
-        p.set(if p.current() >= 0.5 { 0.0 } else { 1.0 });
-    }
-    changed(s);
 }
