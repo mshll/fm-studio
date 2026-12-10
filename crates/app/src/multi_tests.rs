@@ -597,6 +597,20 @@ fn nudge_stops_at_the_next_clip_and_at_the_session_start() {
 }
 
 #[test]
+fn nudge_passes_over_silence_left_by_a_take() {
+    let mut m = multi(session(1));
+    m.viewport.frames_per_point = 30.0;
+    m.record(peaks(NEW_RATE, 100), 50, &[0], 0.0).expect("placed");
+    let clips = m.session().map(|s| s.tracks[0].clips.iter().map(|c| (c.at, c.source.is_some())).collect::<Vec<_>>());
+    let take = m.session().and_then(|s| s.tracks[0].clips.iter().position(|c| c.source.is_some()));
+    m.selected = take.map(|c| (0, c));
+
+    assert!(m.nudge_clip(false), "{clips:?}");
+
+    assert_eq!(audio(&m, 0), vec![(20, 100)]);
+}
+
+#[test]
 fn nudge_without_a_selected_clip_does_nothing() {
     let mut m = two_clips();
     assert!(!m.nudge_clip(true));
