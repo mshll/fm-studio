@@ -22,6 +22,7 @@ jobs:
   check:
     name: check (${{ matrix.id }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -106,6 +107,7 @@ jobs:
     name: check (macos)
     if: ${{ !inputs.mac }}
     runs-on: macos-latest
+    timeout-minutes: 40
     outputs:
       started: ${{ steps.started.outputs.started }}
     env:
@@ -117,6 +119,7 @@ jobs:
     needs: check-macos
     if: ${{ !cancelled() && needs.check-macos.outputs.started != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, macOS, ARM64, fm-mac]
+    timeout-minutes: 40
     env:
       CHECK_ID: macos
     steps: *check-steps
