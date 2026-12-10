@@ -51,7 +51,10 @@ struct Probe(libloading::Library);
 
 impl Probe {
     fn open(bundle: &Path) -> Probe {
-        Probe(unsafe { libloading::Library::new(module::binary(bundle).expect("the test plugin has a binary")) }.expect("the test plugin opens"))
+        Probe(
+            unsafe { libloading::Library::new(module::binary(bundle).expect("the test plugin has a binary")) }
+                .expect("the test plugin opens"),
+        )
     }
 
     fn overlaps(&self) -> u32 {
@@ -1030,7 +1033,9 @@ fn class(name: &str, effect: bool, instrument: bool) -> Found {
 
 #[test]
 fn a_bundle_of_instruments_only_is_refused_as_an_instrument() {
-    let names = |r: Result<Vec<PluginInfo>, PluginError>| r.map(|infos| infos.into_iter().map(|i| i.name).collect::<Vec<_>>()).map_err(|e| e.to_string());
+    let names = |r: Result<Vec<PluginInfo>, PluginError>| {
+        r.map(|infos| infos.into_iter().map(|i| i.name).collect::<Vec<_>>()).map_err(|e| e.to_string())
+    };
 
     assert_eq!(names(effects(vec![class("Synth", false, true)])), Err("it is an instrument".into()));
     assert_eq!(names(effects(vec![class("Synth", false, true), class("Chorus", true, false)])), Ok(vec!["Chorus".into()]));

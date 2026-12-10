@@ -30,27 +30,31 @@ pub(in super::super) fn scan(path: &Path) -> Result<Vec<PluginInfo>, PluginError
         return Ok(vec![effect.info(path, "")]);
     }
     let mut instruments = false;
-    let found: Vec<PluginInfo> = effect.shell_plugins().into_iter().filter_map(|(id, name)| match scan_effect(path, id) {
-        Ok(sub) if sub.unique_id() != id => {
-            log::warn!("{}: the plugin did not open its effect {name}", path.display());
-            None
-        }
-        Ok(sub) if sub.is_instrument() => {
-            instruments = true;
-            None
-        }
-        Ok(sub) => match usable(&sub) {
-            Ok(_) => Some(sub.info(path, &name)),
-            Err(e) => {
-                log::warn!("{}: the effect {name} is unusable: {e}", path.display());
+    let found: Vec<PluginInfo> = effect
+        .shell_plugins()
+        .into_iter()
+        .filter_map(|(id, name)| match scan_effect(path, id) {
+            Ok(sub) if sub.unique_id() != id => {
+                log::warn!("{}: the plugin did not open its effect {name}", path.display());
                 None
             }
-        },
-        Err(e) => {
-            log::warn!("{}: the effect {name} could not be opened: {e}", path.display());
-            None
-        }
-    }).collect();
+            Ok(sub) if sub.is_instrument() => {
+                instruments = true;
+                None
+            }
+            Ok(sub) => match usable(&sub) {
+                Ok(_) => Some(sub.info(path, &name)),
+                Err(e) => {
+                    log::warn!("{}: the effect {name} is unusable: {e}", path.display());
+                    None
+                }
+            },
+            Err(e) => {
+                log::warn!("{}: the effect {name} could not be opened: {e}", path.display());
+                None
+            }
+        })
+        .collect();
     if found.is_empty() && instruments {
         return Err(instrument());
     }

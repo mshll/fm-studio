@@ -40,14 +40,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let spec: Value = serde_json::from_str(&std::fs::read_to_string(&args[1]).expect("conds json")).expect("json");
     let rate = spec["rate"].as_u64().expect("rate") as u32;
-    let signals: HashMap<String, Vec<Vec<f32>>> = spec["files"]
-        .as_object()
-        .expect("files")
-        .iter()
-        .map(|(k, v)| (k.clone(), read(v.as_str().expect("path"))))
-        .collect();
+    let signals: HashMap<String, Vec<Vec<f32>>> =
+        spec["files"].as_object().expect("files").iter().map(|(k, v)| (k.clone(), read(v.as_str().expect("path")))).collect();
     let conds = spec["conds"].as_array().expect("conds");
-    let total = conds.iter().map(|c| (c["start"].as_u64().unwrap() + c["len"].as_u64().unwrap()) as usize).max().unwrap_or(0) + rate as usize;
+    let total =
+        conds.iter().map(|c| (c["start"].as_u64().unwrap() + c["len"].as_u64().unwrap()) as usize).max().unwrap_or(0) + rate as usize;
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let rendered: Vec<(usize, Vec<Vec<f32>>)> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)

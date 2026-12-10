@@ -1,9 +1,9 @@
-use crate::{
-    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, Height, ImportNote, ImportedEffect, LoadError, Marker, NoisePrint,
-    Peaks, PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db, load,
-    resample, save_wav,
-};
 use crate::sesx::resolve_kept;
+use crate::{
+    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, Height, ImportNote, ImportedEffect, LoadError, Marker,
+    NoisePrint, Peaks, PluginInfo, PluginSlot, PluginState, Point, Rack, Route, Session, Slot, Track, WavFormat, db_to_gain, gain_to_db,
+    load, resample, save_wav,
+};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
@@ -186,17 +186,8 @@ impl PluginJson {
         if self.format != PLUGIN_FORMAT {
             return None;
         }
-        let state = PluginState {
-            component: STANDARD.decode(&self.component).ok()?,
-            controller: STANDARD.decode(&self.controller).ok()?,
-        };
-        let info = PluginInfo {
-            path: self.path,
-            class_id: self.class_id,
-            name: self.name,
-            vendor: self.vendor,
-            version: self.version,
-        };
+        let state = PluginState { component: STANDARD.decode(&self.component).ok()?, controller: STANDARD.decode(&self.controller).ok()? };
+        let info = PluginInfo { path: self.path, class_id: self.class_id, name: self.name, vendor: self.vendor, version: self.version };
         Some(PluginSlot { info, state, latency: self.latency })
     }
 }
@@ -431,11 +422,7 @@ pub fn write_session(
                 collapsed: b.height.collapsed,
             })
             .collect(),
-        markers: session
-            .markers
-            .iter()
-            .map(|m| MarkerJson { id: m.id, name: m.name.clone(), at: m.at, len: m.len })
-            .collect(),
+        markers: session.markers.iter().map(|m| MarkerJson { id: m.id, name: m.name.clone(), at: m.at, len: m.len }).collect(),
         last_slot_id: session.last_slot_id,
     };
     let json = serde_json::to_vec_pretty(&file).map_err(|e| SessionError::Io(io::Error::other(e)))?;
@@ -464,8 +451,7 @@ fn origin(peaks: &Arc<Peaks>, dir: &Path, stem: &str, track: &str) -> io::Result
     }
     let folder = dir.join(format!("{stem} Recorded"));
     std::fs::create_dir_all(&folder)?;
-    let name: String =
-        track.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
+    let name: String = track.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
     let target = (1..)
         .map(|n| folder.join(format!("{name}_{n}.wav")))
         .find(|p| !p.exists())
@@ -487,9 +473,8 @@ fn stored(origin: &Path, dir: &Path) -> String {
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{name}.fm-studio-tmp"));
-    let result = File::create(&tmp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| std::fs::rename(&tmp, path));
+    let result =
+        File::create(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err() {
         match std::fs::remove_file(&tmp) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
@@ -590,9 +575,7 @@ fn track(t: TrackJson, sources: &[Arc<Peaks>], buses: usize) -> Result<Track, Se
         .map(|c| {
             let source = c
                 .source
-                .map(|i| {
-                    sources.get(i).cloned().ok_or_else(|| SessionError::Parse(format!("clip uses missing source {i}")))
-                })
+                .map(|i| sources.get(i).cloned().ok_or_else(|| SessionError::Parse(format!("clip uses missing source {i}"))))
                 .transpose()?;
             let frames = source.as_ref().map_or(u64::MAX, |s| s.data().frames() as u64);
             if c.len == 0

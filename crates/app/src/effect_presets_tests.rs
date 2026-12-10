@@ -95,7 +95,10 @@ fn saving_over_a_preset_asks_first() {
         false
     });
 
-    assert_eq!(load(&folder(&data, Kind::Limiter).join("Loud.json"), Kind::Limiter).map(|v| v.values[0]).ok(), Some(Values::of(Kind::Limiter).values[0]));
+    assert_eq!(
+        load(&folder(&data, Kind::Limiter).join("Loud.json"), Kind::Limiter).map(|v| v.values[0]).ok(),
+        Some(Values::of(Kind::Limiter).values[0])
+    );
     assert_eq!(s.dialog.as_ref().and_then(|d| d.naming.as_ref()).map(|e| e.text.as_str()), Some("Loud"), "the typed name stays");
 }
 
@@ -156,7 +159,8 @@ fn id_of(menu: &PopupMenu, title: &str) -> String {
     found.unwrap_or_else(|| panic!("no {title} in the menu"))
 }
 
-const AMPLIFY_FACTORY: [&str; 8] = ["+10dB Boost", "+1dB Boost", "+3dB Boost", "+6dB Boost", "-10dB Cut", "-1dB Cut", "-3dB Cut", "-6dB Cut"];
+const AMPLIFY_FACTORY: [&str; 8] =
+    ["+10dB Boost", "+1dB Boost", "+3dB Boost", "+6dB Boost", "-10dB Cut", "-1dB Cut", "-3dB Cut", "-6dB Cut"];
 
 #[test]
 fn the_menu_lists_default_then_factory_presets_then_user_presets() {
@@ -168,7 +172,8 @@ fn the_menu_lists_default_then_factory_presets_then_user_presets() {
 
     let want: Vec<&str> = ["(Default)"].into_iter().chain(AMPLIFY_FACTORY).chain(["-", "+3dB Boost"]).collect();
     assert_eq!(entries(&menu), want);
-    let ids: Vec<&str> = menu.entries().iter().filter_map(|e| if let rune::PopupEntry::Item(i) = e { Some(i.id()) } else { None }).collect();
+    let ids: Vec<&str> =
+        menu.entries().iter().filter_map(|e| if let rune::PopupEntry::Item(i) = e { Some(i.id()) } else { None }).collect();
     assert!(ids.iter().enumerate().all(|(i, id)| !ids[..i].contains(id)), "{ids:?}");
 }
 

@@ -32,9 +32,7 @@ fn taps(input: &Session, effect: &mut Delay) -> Vec<Vec<(usize, f32)>> {
     let channels = input.channels;
     let mut samples = vec![0.0; FRAMES * channels];
     render_all(&out, 0, &mut samples, channels);
-    (0..channels)
-        .map(|c| (0..FRAMES).map(|i| (i, samples[i * channels + c])).filter(|(_, v)| v.abs() > 1e-6).collect())
-        .collect()
+    (0..channels).map(|c| (0..FRAMES).map(|i| (i, samples[i * channels + c])).filter(|(_, v)| v.abs() > 1e-6).collect()).collect()
 }
 
 fn assert_taps(got: &[(usize, f32)], want: &[(usize, f32)]) {

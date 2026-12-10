@@ -60,7 +60,10 @@ fn a_window_without_the_override_uses_the_platform_dir() {
 }
 
 fn amplify(name: &str) -> Favorite {
-    Favorite { name: name.into(), chain: Chain { steps: vec![fm_studio_engine::EffectSettings::of(fm_studio_engine::EffectKind::Amplify)] } }
+    Favorite {
+        name: name.into(),
+        chain: Chain { steps: vec![fm_studio_engine::EffectSettings::of(fm_studio_engine::EffectKind::Amplify)] },
+    }
 }
 
 #[test]

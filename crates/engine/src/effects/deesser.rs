@@ -244,7 +244,8 @@ impl Effect for DeEsser {
     fn preroll(&self, rate: u32) -> u64 {
         let mut design = self.design(rate);
         let filters = design.parts().iter().map(|c| c.settle()).max().unwrap_or(0);
-        let detector = settle(f64::from(coefficient(self.decay_ms(), rate))) + settle(f64::from(coefficient(ATTACK_MS.max(RELEASE_MS), rate)));
+        let detector =
+            settle(f64::from(coefficient(self.decay_ms(), rate))) + settle(f64::from(coefficient(ATTACK_MS.max(RELEASE_MS), rate)));
         filters + (HOLD_MS * 0.001 * rate as f32).round() as u64 + detector
     }
 

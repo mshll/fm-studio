@@ -53,10 +53,7 @@ impl Control {
         let saved = if effect.has(flag::CHUNKS) {
             Saved::Chunk(effect.chunk(false).ok_or_else(|| state_error("read"))?)
         } else {
-            Saved::Parameters {
-                program: effect.program(),
-                values: (0..effect.parameters()).map(|i| effect.parameter(i)).collect(),
-            }
+            Saved::Parameters { program: effect.program(), values: (0..effect.parameters()).map(|i| effect.parameter(i)).collect() }
         };
         Ok(PluginState { component: encode(&saved), controller: Vec::new() })
     }

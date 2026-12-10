@@ -409,9 +409,7 @@ pub fn can_export(s: &State) -> bool {
     let idle = !s.rec.is_recording() && s.sheets.exporting.is_none() && !s.fx.busy();
     idle && match s.mode {
         Mode::Waveform => s.opening.is_none() && s.doc.as_ref().is_some_and(|d| d.frames() > 0),
-        Mode::Multitrack => {
-            s.multi.opening.is_none() && s.multi.adding == 0 && s.multi.session().is_some_and(|x| x.frames() > 0)
-        }
+        Mode::Multitrack => s.multi.opening.is_none() && s.multi.adding == 0 && s.multi.session().is_some_and(|x| x.frames() > 0),
     }
 }
 
@@ -715,7 +713,9 @@ pub fn confirm_configure(s: &mut State) {
     let Some(configure) = dialog.configure else { return };
     dialog.params.iter_mut().for_each(Param::commit_text);
     match configure {
-        Configure::Insert { .. } | Configure::Slot { .. } => multi::rack_dialog_applied(s, configure, dialog.values(), dialog.on, dialog.named_preset()),
+        Configure::Insert { .. } | Configure::Slot { .. } => {
+            multi::rack_dialog_applied(s, configure, dialog.values(), dialog.on, dialog.named_preset())
+        }
         Configure::Add | Configure::Step(_) => configured(s.sheets.steps_mut(), configure, dialog.values()),
     }
 }
@@ -742,11 +742,9 @@ pub fn run_batch_sheet(s: &mut State) {
             }
             reporting.report(p.fraction, &shared);
         };
-        let report = catch_unwind(AssertUnwindSafe(|| run_batch(&settings, &mut process, &mut moved, &cancelled)))
-            .unwrap_or_else(|_| BatchReport {
-                failed: vec![(PathBuf::new(), "the batch stopped unexpectedly".to_string())],
-                ..BatchReport::default()
-            });
+        let report = catch_unwind(AssertUnwindSafe(|| run_batch(&settings, &mut process, &mut moved, &cancelled))).unwrap_or_else(|_| {
+            BatchReport { failed: vec![(PathBuf::new(), "the batch stopped unexpectedly".to_string())], ..BatchReport::default() }
+        });
         reporting.finish(report, &shared);
     });
     s.sheets.batch.run = Some(Running { progress, cancel, at: None, percent: 0, worker: Some(worker) });

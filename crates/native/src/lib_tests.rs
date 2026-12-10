@@ -16,12 +16,8 @@ fn text_stops_at_its_capacity_on_a_char_boundary() {
 fn header_names_the_version_and_platform() {
     let mut text = Text::new();
     text.header(format_args!("signal {}", 11));
-    let expected = format!(
-        "Crash: signal 11\n\nVersion: {}\nOS: {} {}\n",
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    );
+    let expected =
+        format!("Crash: signal 11\n\nVersion: {}\nOS: {} {}\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
     assert_eq!(text.as_str(), expected);
 }
 

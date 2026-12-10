@@ -1,8 +1,6 @@
 use crate::effects::{LoudnessMeter, TruePeakMeter};
 use crate::wav::{Dither, WavSink, quantise, wav_spec};
-use crate::{
-    Effect, Planar, PluginError, Renderer, Resampler, Session, Span, TruePeakLimiter, WavFormat, db_to_gain,
-};
+use crate::{Effect, Planar, PluginError, Renderer, Resampler, Session, Span, TruePeakLimiter, WavFormat, db_to_gain};
 use flacenc::component::{BitRepr, Stream, StreamInfo};
 use flacenc::error::{Verified, Verify};
 use flacenc::source::{Context, Fill, FrameBuf};
@@ -160,16 +158,15 @@ pub fn export(
         None => None,
     };
     let tmp = temp_path(path);
-    let written = write(session, span, settings.format, stage, &tmp, &mut passes)
-        .and_then(|()| std::fs::rename(&tmp, path).map_err(ExportError::Io));
+    let written =
+        write(session, span, settings.format, stage, &tmp, &mut passes).and_then(|()| std::fs::rename(&tmp, path).map_err(ExportError::Io));
     match written {
         Ok(()) => Ok(()),
         Err(e) => match std::fs::remove_file(&tmp) {
             Err(r) if r.kind() != io::ErrorKind::NotFound => match e {
-                ExportError::Io(e) => Err(ExportError::Io(io::Error::new(
-                    e.kind(),
-                    format!("{e}; the temporary file {} remains: {r}", tmp.display()),
-                ))),
+                ExportError::Io(e) => {
+                    Err(ExportError::Io(io::Error::new(e.kind(), format!("{e}; the temporary file {} remains: {r}", tmp.display()))))
+                }
                 e => {
                     log::warn!("could not remove {}: {r}", tmp.display());
                     Err(e)
@@ -191,21 +188,15 @@ fn check(format: ExportFormat, rate: u32, channels: usize, frames: u64) -> Resul
         _ if frames == 0 => unsupported("there is no audio to export"),
         ExportFormat::Wav(format) => wav_spec(format, rate, channels, frames).map(drop).map_err(ExportError::Io),
         ExportFormat::Mp3(_) if !(1..=2).contains(&channels) => unsupported("MP3 holds mono or stereo only"),
-        ExportFormat::Mp3(Mp3Mode::Cbr(kbps)) if !(64..=320).contains(&kbps) => {
-            unsupported("MP3 bitrate must be 64 to 320 kbps")
-        }
+        ExportFormat::Mp3(Mp3Mode::Cbr(kbps)) if !(64..=320).contains(&kbps) => unsupported("MP3 bitrate must be 64 to 320 kbps"),
         ExportFormat::Mp3(Mp3Mode::Cbr(kbps)) if buffers_whole_stream(rate, kbps) => {
             unsupported("MP3 constant bitrate needs 320 kbps; use VBR for smaller files")
         }
         ExportFormat::Mp3(Mp3Mode::Vbr(q)) if q > 9 => unsupported("MP3 VBR quality must be V0 to V9"),
         ExportFormat::Flac { bits } if bits != 16 && bits != 24 => unsupported("FLAC export is 16-bit or 24-bit"),
-        ExportFormat::Flac { .. } if !(1..=FLAC_MAX_CHANNELS).contains(&channels) => {
-            unsupported("FLAC holds 1 to 8 channels")
-        }
+        ExportFormat::Flac { .. } if !(1..=FLAC_MAX_CHANNELS).contains(&channels) => unsupported("FLAC holds 1 to 8 channels"),
         ExportFormat::Flac { .. } if rate > FLAC_MAX_RATE => unsupported("FLAC export goes up to 96 kHz"),
-        ExportFormat::Vorbis { quality } if !(0.0..=10.0).contains(&quality) => {
-            unsupported("Vorbis quality must be 0 to 10")
-        }
+        ExportFormat::Vorbis { quality } if !(0.0..=10.0).contains(&quality) => unsupported("Vorbis quality must be 0 to 10"),
         ExportFormat::Vorbis { .. } if !(1..=255).contains(&channels) => unsupported("Vorbis holds 1 to 255 channels"),
         _ if rate == 0 => unsupported("the audio has no sample rate"),
         _ => Ok(()),
@@ -294,12 +285,7 @@ fn pass(
     Ok(())
 }
 
-fn measure(
-    session: &Session,
-    span: Span,
-    stage: Option<Stage>,
-    passes: &mut Passes,
-) -> Result<(f64, f32), ExportError> {
+fn measure(session: &Session, span: Span, stage: Option<Stage>, passes: &mut Passes) -> Result<(f64, f32), ExportError> {
     let mut loudness = LoudnessMeter::new(session.rate, session.channels);
     let mut peak = TruePeakMeter::new(session.channels);
     pass(session, span, stage, passes, &mut |block| {
@@ -318,13 +304,7 @@ struct Trial {
     lufs: f64,
 }
 
-fn level(
-    session: &Session,
-    span: Span,
-    target: LoudnessTarget,
-    margin_db: f32,
-    passes: &mut Passes,
-) -> Result<Stage, ExportError> {
+fn level(session: &Session, span: Span, target: LoudnessTarget, margin_db: f32, passes: &mut Passes) -> Result<Stage, ExportError> {
     if (span.len() as f64) < MIN_MEASURED_SECONDS * f64::from(session.rate) {
         return Err(ExportError::Unmeasurable);
     }
@@ -363,9 +343,7 @@ fn next_gain(trials: &[Trial], last: Trial, goal: f64) -> f32 {
     }
     let base = below.or(above).copied().unwrap_or(last);
     let slope = match trials.iter().rev().nth(1) {
-        Some(prev) if prev.pre_db != last.pre_db => {
-            (last.lufs - prev.lufs) / f64::from(last.pre_db - prev.pre_db)
-        }
+        Some(prev) if prev.pre_db != last.pre_db => (last.lufs - prev.lufs) / f64::from(last.pre_db - prev.pre_db),
         _ => 1.0,
     };
     let step = ((goal - base.lufs) / slope.clamp(MIN_SLOPE, MAX_SLOPE)).clamp(-MAX_STEP_DB, MAX_STEP_DB);
@@ -393,13 +371,7 @@ trait Encode {
     fn finish(self: Box<Self>) -> Result<(), ExportError>;
 }
 
-fn encoder<'f>(
-    format: ExportFormat,
-    rate: u32,
-    channels: usize,
-    frames: u64,
-    file: &'f File,
-) -> Result<Box<dyn Encode + 'f>, ExportError> {
+fn encoder<'f>(format: ExportFormat, rate: u32, channels: usize, frames: u64, file: &'f File) -> Result<Box<dyn Encode + 'f>, ExportError> {
     let out = BufWriter::new(file);
     Ok(match format {
         ExportFormat::Wav(format) => Box::new(WavSink::new(out, wav_spec(format, rate, channels, frames)?, format)?),
@@ -445,10 +417,9 @@ impl<'f> Mp3<'f> {
     fn new(out: BufWriter<&'f File>, mode: Mp3Mode, rate: u32, channels: usize) -> Result<Mp3<'f>, ExportError> {
         let config = match mode {
             Mp3Mode::Cbr(kbps) => rusty_mp3::Mp3EncoderConfig { bitrate_kbps: kbps, vbr_quality: None },
-            Mp3Mode::Vbr(q) => rusty_mp3::Mp3EncoderConfig {
-                bitrate_kbps: 0,
-                vbr_quality: Some(rusty_mp3::vbr_quality_index(f32::from(q))),
-            },
+            Mp3Mode::Vbr(q) => {
+                rusty_mp3::Mp3EncoderConfig { bitrate_kbps: 0, vbr_quality: Some(rusty_mp3::vbr_quality_index(f32::from(q))) }
+            }
         };
         let to = mp3_rate(rate);
         let resampler = if to == rate { None } else { Some(Resampler::new(rate, to, channels)?) };
@@ -605,9 +576,7 @@ impl<'f> Vorbis<'f> {
         let count = u8::try_from(channels).ok().and_then(NonZeroU8::new).ok_or_else(|| other("too many channels"))?;
         let encoder = vorbis_rs::VorbisEncoderBuilder::new(rate, count, out)
             .map_err(other)?
-            .bitrate_management_strategy(vorbis_rs::VorbisBitrateManagementStrategy::QualityVbr {
-                target_quality: quality / 10.0,
-            })
+            .bitrate_management_strategy(vorbis_rs::VorbisBitrateManagementStrategy::QualityVbr { target_quality: quality / 10.0 })
             .build()
             .map_err(other)?;
         Ok(Vorbis { encoder, planar: vec![Vec::new(); channels] })

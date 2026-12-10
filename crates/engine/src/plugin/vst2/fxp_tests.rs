@@ -3,13 +3,7 @@ use super::*;
 const ID: i32 = i32::from_be_bytes(*b"FMsG");
 
 fn parameters() -> Program {
-    Program {
-        id: ID,
-        version: 0x0001_0203,
-        parameters: 2,
-        name: "Init".into(),
-        content: Content::Parameters(vec![0.5, 0.25]),
-    }
+    Program { id: ID, version: 0x0001_0203, parameters: 2, name: "Init".into(), content: Content::Parameters(vec![0.5, 0.25]) }
 }
 
 fn chunk() -> Program {

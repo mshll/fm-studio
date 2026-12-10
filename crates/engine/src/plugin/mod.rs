@@ -14,6 +14,7 @@ pub(crate) use vst2::test_effect;
 #[cfg(target_os = "windows")]
 mod window;
 
+use crate::{EffectSettings, Planar, RackEffect};
 use host::{Handler, HostApp, Stream, Waker, raw};
 use module::Module;
 use processor::Feed;
@@ -27,7 +28,6 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use crate::{EffectSettings, Planar, RackEffect};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper, Interface};
@@ -117,11 +117,9 @@ impl fmt::Display for PluginError {
             PluginError::Missing(_) => f.write_str("the plugin file is missing"),
             PluginError::NoClass(_) => f.write_str("the plugin no longer has this effect"),
             PluginError::NoEditor => f.write_str("the effect has no window of its own"),
-            PluginError::Load(e)
-            | PluginError::Setup(e)
-            | PluginError::State(e)
-            | PluginError::Editor(e)
-            | PluginError::Unsupported(e) => f.write_str(e),
+            PluginError::Load(e) | PluginError::Setup(e) | PluginError::State(e) | PluginError::Editor(e) | PluginError::Unsupported(e) => {
+                f.write_str(e)
+            }
         }
     }
 }
@@ -262,11 +260,7 @@ fn parse_class_id(hex: &str) -> Option<TUID> {
 fn audio_classes(factory: &ComPtr<IPluginFactory>, bundle: &Path) -> Vec<Found> {
     // SAFETY: PFactoryInfo, PClassInfo and PClassInfo2 are plain C structs of integers and char arrays.
     let mut factory_info: PFactoryInfo = unsafe { std::mem::zeroed() };
-    let vendor = if unsafe { factory.getFactoryInfo(&mut factory_info) } == kResultOk {
-        text(&factory_info.vendor)
-    } else {
-        String::new()
-    };
+    let vendor = if unsafe { factory.getFactoryInfo(&mut factory_info) } == kResultOk { text(&factory_info.vendor) } else { String::new() };
     let factory2 = factory.cast::<IPluginFactory2>();
     (0..unsafe { factory.countClasses() })
         .filter_map(|i| {
@@ -367,11 +361,8 @@ impl Instance {
         let cid = parse_class_id(class_id).ok_or_else(|| PluginError::NoClass(class_id.into()))?;
         let module = Module::open(bundle)?;
         let factory = module.factory()?;
-        let info = audio_classes(&factory, bundle)
-            .into_iter()
-            .find(|c| c.cid == cid)
-            .ok_or_else(|| PluginError::NoClass(class_id.into()))?
-            .info;
+        let info =
+            audio_classes(&factory, bundle).into_iter().find(|c| c.cid == cid).ok_or_else(|| PluginError::NoClass(class_id.into()))?.info;
         let host = ComWrapper::new(HostApp);
         if let Some(factory3) = factory.cast::<IPluginFactory3>() {
             logged("setHostContext", unsafe { factory3.setHostContext(raw::<_, FUnknown>(&host)) });
@@ -421,12 +412,9 @@ impl Instance {
             Some(controller)
         });
         let Some(controller) = controller else { return };
-        logged("setComponentHandler", unsafe {
-            controller.setComponentHandler(raw::<_, IComponentHandler>(&self.handler))
-        });
+        logged("setComponentHandler", unsafe { controller.setComponentHandler(raw::<_, IComponentHandler>(&self.handler)) });
         if self.separate
-            && let (Some(a), Some(b)) =
-                (self.component.cast::<IConnectionPoint>(), controller.cast::<IConnectionPoint>())
+            && let (Some(a), Some(b)) = (self.component.cast::<IConnectionPoint>(), controller.cast::<IConnectionPoint>())
         {
             logged("connect", unsafe { a.connect(b.as_ptr()) });
             logged("connect", unsafe { b.connect(a.as_ptr()) });

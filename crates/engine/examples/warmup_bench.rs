@@ -1,6 +1,4 @@
-use fm_studio_engine::{
-    AudioData, Bus, BusSend, Clip, EffectKind, EffectSettings, Peaks, Player, Pull, RackTarget, Session, Slot, build,
-};
+use fm_studio_engine::{AudioData, Bus, BusSend, Clip, EffectKind, EffectSettings, Peaks, Player, Pull, RackTarget, Session, Slot, build};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -70,10 +68,7 @@ fn dads_chain() -> Session {
 
 fn rack_latency(session: &Session, target: RackTarget) -> u64 {
     let rack = session.rack(target).expect("rack");
-    rack.slots
-        .iter()
-        .map(|slot: &Slot| build(slot, session.rate, 2, 2, BLOCK).map_or(0, |e| e.latency()))
-        .sum()
+    rack.slots.iter().map(|slot: &Slot| build(slot, session.rate, 2, 2, BLOCK).map_or(0, |e| e.latency())).sum()
 }
 
 fn read_ahead(session: &Session) -> u64 {

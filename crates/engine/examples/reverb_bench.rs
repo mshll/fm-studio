@@ -62,7 +62,8 @@ fn main() {
     for rate in [44_100, 48_000, 96_000] {
         let frames = SECONDS * rate as usize;
         let loud: Vec<Vec<f32>> = (0..2).map(|c| channel(c + 1, frames, 0.5)).collect();
-        let silent: Vec<Vec<f32>> = loud.iter().map(|c| c.iter().take(rate as usize / 2).copied().chain(std::iter::repeat(0.0)).take(frames).collect()).collect();
+        let silent: Vec<Vec<f32>> =
+            loud.iter().map(|c| c.iter().take(rate as usize / 2).copied().chain(std::iter::repeat(0.0)).take(frames).collect()).collect();
         let budget = BLOCK as f64 / f64::from(rate) * 1e6;
         for (name, input) in [("dad's preset, steady noise", &loud), ("dad's preset, then silence", &silent)] {
             let us = per_block_us(rate, input);

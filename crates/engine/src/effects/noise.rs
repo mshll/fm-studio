@@ -69,9 +69,7 @@ impl NoisePrint {
     }
 
     pub fn from_parts(rate: u32, power: Vec<Vec<f32>>) -> Option<NoisePrint> {
-        let valid = rate > 0
-            && !power.is_empty()
-            && power.iter().all(|p| p.len() == BINS && p.iter().all(|v| v.is_finite() && *v >= 0.0));
+        let valid = rate > 0 && !power.is_empty() && power.iter().all(|p| p.len() == BINS && p.iter().all(|v| v.is_finite() && *v >= 0.0));
         valid.then_some(NoisePrint { rate, power })
     }
 

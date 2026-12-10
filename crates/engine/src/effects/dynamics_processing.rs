@@ -149,7 +149,8 @@ impl Curve {
                 let [a, b, c, d] = [0, 1, 2, 3].map(|k| control(j + k));
                 for s in 0..SPLINE_STEPS {
                     let t = s as f64 / SPLINE_STEPS as f64;
-                    let w = [(1.0 - t).powi(3), 3.0 * t.powi(3) - 6.0 * t * t + 4.0, -3.0 * t.powi(3) + 3.0 * t * t + 3.0 * t + 1.0, t.powi(3)];
+                    let w =
+                        [(1.0 - t).powi(3), 3.0 * t.powi(3) - 6.0 * t * t + 4.0, -3.0 * t.powi(3) + 3.0 * t * t + 3.0 * t + 1.0, t.powi(3)];
                     let blend = |f: fn((f64, f64)) -> f64| (w[0] * f(a) + w[1] * f(b) + w[2] * f(c) + w[3] * f(d)) / 6.0;
                     push((blend(|p| p.0), blend(|p| p.1)));
                 }

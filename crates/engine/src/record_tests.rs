@@ -242,11 +242,8 @@ fn a_take_removes_its_cache_files_when_dropped() {
     push.push(&noise(5, 2 * FRAMES));
     let take = recorder.stop().unwrap().unwrap();
     let size = (FRAMES * size_of::<f32>()) as u64;
-    let ours: Vec<PathBuf> = cache_files()
-        .difference(&before)
-        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == size))
-        .cloned()
-        .collect();
+    let ours: Vec<PathBuf> =
+        cache_files().difference(&before).filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == size)).cloned().collect();
     assert_eq!(ours.len(), 2);
 
     drop(take);

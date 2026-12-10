@@ -1,7 +1,7 @@
 use super::*;
 use rtrb::RingBuffer;
-use std::sync::atomic::AtomicUsize;
 use std::ffi::c_char;
+use std::sync::atomic::AtomicUsize;
 use vst3::{ComPtr, ComRef};
 
 fn handler() -> (ComWrapper<Handler>, Consumer<Change>, Arc<AtomicUsize>) {
@@ -32,10 +32,9 @@ fn end_edit_dirty_and_restart_each_mark_one_edit_and_wake() {
     let (handler, _consumer, wakes) = handler();
     let com: ComPtr<IComponentHandler> = handler.to_com_ptr().unwrap();
     let com2: ComPtr<IComponentHandler2> = handler.to_com_ptr().unwrap();
-    let reports: [&dyn Fn() -> tresult; 3] =
-        [&|| unsafe { com.endEdit(0) }, &|| unsafe { com2.setDirty(1) }, &|| unsafe {
-            com.restartComponent(RestartFlags_::kLatencyChanged)
-        }];
+    let reports: [&dyn Fn() -> tresult; 3] = [&|| unsafe { com.endEdit(0) }, &|| unsafe { com2.setDirty(1) }, &|| unsafe {
+        com.restartComponent(RestartFlags_::kLatencyChanged)
+    }];
 
     for (i, report) in reports.iter().enumerate() {
         assert_eq!(report(), kResultOk);

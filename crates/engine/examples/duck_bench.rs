@@ -36,8 +36,7 @@ fn track(name: &str, channels: Vec<Vec<f32>>, pieces: u64) -> Track {
     let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(RATE, channels))));
     let frames = source.data().frames() as u64;
     let len = frames / pieces;
-    let clips =
-        (0..pieces).map(|i| Clip { offset: i * len, len, at: i * len, ..Clip::whole(source.clone(), 0) }).collect();
+    let clips = (0..pieces).map(|i| Clip { offset: i * len, len, at: i * len, ..Clip::whole(source.clone(), 0) }).collect();
     Track { clips, ..Track::new(name) }
 }
 

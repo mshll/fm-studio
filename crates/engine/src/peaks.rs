@@ -36,11 +36,7 @@ impl Peaks {
         let base: Vec<Vec<Peak>> = data
             .channels
             .iter()
-            .map(|ch| {
-                ch.chunks(BASE_BLOCK)
-                    .map(|c| c.iter().fold(Peak::EMPTY, |p, &v| p.merge(Peak::of(v))))
-                    .collect()
-            })
+            .map(|ch| ch.chunks(BASE_BLOCK).map(|c| c.iter().fold(Peak::EMPTY, |p, &v| p.merge(Peak::of(v)))).collect())
             .collect();
         Peaks::from_base(data, base)
     }
@@ -49,10 +45,7 @@ impl Peaks {
         let mut levels = vec![base];
         while levels.last().is_some_and(|l| l.first().is_some_and(|c| c.len() > 1)) {
             let prev = levels.last().map_or(&[][..], |l| &l[..]);
-            let next = prev
-                .iter()
-                .map(|ch| ch.chunks(2).map(|c| c.iter().fold(Peak::EMPTY, |p, &q| p.merge(q))).collect())
-                .collect();
+            let next = prev.iter().map(|ch| ch.chunks(2).map(|c| c.iter().fold(Peak::EMPTY, |p, &q| p.merge(q))).collect()).collect();
             levels.push(next);
         }
         Peaks { data, levels }

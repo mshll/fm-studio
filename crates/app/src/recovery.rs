@@ -261,11 +261,7 @@ impl Recovery {
         self.wave = Seen::of(want.wave.as_ref());
         self.multi = Seen::of(want.multi.as_ref());
         self.busy.store(true, Ordering::Release);
-        let job = Job {
-            dir: self.dir.clone(),
-            sources: self.sources.clone(),
-            next: self.next.clone(),
-        };
+        let job = Job { dir: self.dir.clone(), sources: self.sources.clone(), next: self.next.clone() };
         let landing = self.landing.clone();
         let landed: Vec<u64> = landing.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(n, _)| *n).collect();
         let (busy, writing, failed) = (self.busy.clone(), self.writing.clone(), self.failed.clone());
@@ -422,8 +418,9 @@ fn abandoned(dir: &Path) -> bool {
 
 pub fn names(dir: &Path) -> Vec<String> {
     let wave = meta::<WaveMeta>(&dir.join(WAVE_META)).map(|m| m.name);
-    let multi = meta::<MultiMeta>(&dir.join(MULTI_META))
-        .map(|m| m.path.as_deref().and_then(Path::file_name).map_or_else(|| "an untitled session".to_string(), |n| n.to_string_lossy().into_owned()));
+    let multi = meta::<MultiMeta>(&dir.join(MULTI_META)).map(|m| {
+        m.path.as_deref().and_then(Path::file_name).map_or_else(|| "an untitled session".to_string(), |n| n.to_string_lossy().into_owned())
+    });
     wave.into_iter().chain(multi).collect()
 }
 

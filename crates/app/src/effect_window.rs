@@ -1,10 +1,13 @@
 use crate::app::State;
 use crate::dialog::{Choice, Configure, Dialog, Kind};
 use crate::dialog_view::{button, changed, primary_button};
-use crate::param_control::{DIALOG, control};
 use crate::icons::{self, Glyph};
+use crate::param_control::{DIALOG, control};
 use crate::preset_bar::{self, Actions, Bar};
-use crate::{deesser_window, delay_window, dereverb_window, dynamics_processing_window, dynamics_window, effect_presets, eq_window, mastering_window, multi, multiband_window, reverb_window, sheet, theme};
+use crate::{
+    deesser_window, delay_window, dereverb_window, dynamics_processing_window, dynamics_window, effect_presets, eq_window,
+    mastering_window, multi, multiband_window, reverb_window, sheet, theme,
+};
 use rune::{El, Tx, canvas, col, el, row, text};
 
 const WIDTH: f32 = 560.0;
@@ -38,7 +41,15 @@ pub fn view(s: &State, d: &Dialog) -> El {
         .modal(false, |s: &mut State| s.close_dialog())
         .child(header(s, d).px(theme::SPACE_XL).pt(theme::SPACE_XL).pb(theme::SPACE_L))
         .child(separator())
-        .child(col().key("effect-body").w_full().shrink().min_h(0.0).scroll_xy().child(col().w(content_w(d.kind, width, s.window_w)).px(theme::SPACE_XL).py(theme::SPACE_L).child(body)))
+        .child(
+            col()
+                .key("effect-body")
+                .w_full()
+                .shrink()
+                .min_h(0.0)
+                .scroll_xy()
+                .child(col().w(content_w(d.kind, width, s.window_w)).px(theme::SPACE_XL).py(theme::SPACE_L).child(body)),
+        )
         .child(separator())
         .child(footer(s, d).px(theme::SPACE_XL).pt(theme::SPACE_L).pb(theme::SPACE_XL));
     col()
@@ -194,7 +205,14 @@ fn power(d: &Dialog) -> El {
 
 pub(crate) fn segmented(options: &'static [&'static str], index: usize) -> El {
     options.iter().enumerate().fold(
-        row().role("radiogroup").h(theme::CONTROL_H).padding(theme::SEGMENT_PAD).gap(theme::SEGMENT_PAD).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
+        row()
+            .role("radiogroup")
+            .h(theme::CONTROL_H)
+            .padding(theme::SEGMENT_PAD)
+            .gap(theme::SEGMENT_PAD)
+            .items_center()
+            .radius(theme::RADIUS)
+            .fill(theme::CONTROL),
         |r, (i, label)| {
             let on = i == index;
             let b = el()

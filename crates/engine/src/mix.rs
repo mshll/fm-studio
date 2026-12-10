@@ -89,10 +89,11 @@ pub(crate) fn routing(session: &Session) -> Routing {
         },
     });
     let sends = session.tracks.iter().enumerate().flat_map(|(i, t)| {
-        t.sends
-            .iter()
-            .filter(|s| s.bus < count)
-            .map(move |s| SendGains { track: i, bus: s.bus, gains: send_gains(s, t, session.audible(i), stereo) })
+        t.sends.iter().filter(|s| s.bus < count).map(move |s| SendGains {
+            track: i,
+            bus: s.bus,
+            gains: send_gains(s, t, session.audible(i), stereo),
+        })
     });
     let buses = session.buses.iter().map(|b| TrackGains { audible: !b.mute, gain: b.gain, pan: law.bus(b.pan, stereo), bus: None });
     Routing { tracks: tracks.collect(), sends: sends.collect(), buses: buses.collect() }
@@ -307,13 +308,7 @@ impl Mixer {
         full
     }
 
-    fn sum_tracks(
-        &mut self,
-        tracks: usize,
-        pull: &mut impl FnMut(usize, &mut [f32]) -> bool,
-        routing: &Routing,
-        out: &mut [f32],
-    ) -> bool {
+    fn sum_tracks(&mut self, tracks: usize, pull: &mut impl FnMut(usize, &mut [f32]) -> bool, routing: &Routing, out: &mut [f32]) -> bool {
         let (channels, used) = (self.channels, self.used);
         let Racks { tracks: racks, buses, direct, .. } = &mut self.racks;
         clear_sums(buses, out);
@@ -480,11 +475,7 @@ fn offline_plugin(slot: &Slot, rate: u32, width: usize) -> Result<Option<Box<dyn
     Ok(Some(Box::new(Fitted::new(processor, width, RENDER_BLOCK))))
 }
 
-fn puller<'a>(
-    session: &'a Session,
-    positions: &'a mut [u64],
-    channels: usize,
-) -> impl FnMut(usize, &mut [f32]) -> bool + 'a {
+fn puller<'a>(session: &'a Session, positions: &'a mut [u64], channels: usize) -> impl FnMut(usize, &mut [f32]) -> bool + 'a {
     let stereo = session.channels >= 2;
     move |t, out| pull(&session.tracks[t], &mut positions[t], out, channels, stereo)
 }

@@ -15,8 +15,7 @@ use rune::{
 use std::sync::Arc;
 
 const TICK_STEPS: [f64; 22] = [
-    0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,
-    600.0, 900.0, 1800.0, 3600.0,
+    0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0,
 ];
 const MIN_TICK_GAP: f64 = 90.0;
 const EDGE_HIT: f32 = 8.0;
@@ -115,14 +114,12 @@ fn pressable(b: El, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -
     if !enabled {
         return b.disabled(true);
     }
-    b.focusable(true)
-        .keyboard_focus_only()
-        .hover_fill(theme::CONTROL_HOVER)
-        .press_fill(theme::CONTROL_PRESS)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+    b.focusable(true).keyboard_focus_only().hover_fill(theme::CONTROL_HOVER).press_fill(theme::CONTROL_PRESS).on_press_tx(
+        move |s: &mut State, tx: &mut Tx| {
             on(s, tx);
             s.sync_title(tx);
-        })
+        },
+    )
 }
 
 fn icon_button(key: &str, label: &str, glyph: Glyph, color: Color, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
@@ -238,7 +235,10 @@ fn toolbar(s: &State) -> El {
                 bar = bar.child(
                     strip([
                         shortcut_tip(segment_button("undo", "Undo", s.multi.can_undo() && !recording, |s, _| multi::undo(s)), "mod+z"),
-                        shortcut_tip(segment_button("redo", "Redo", s.multi.can_redo() && !recording, |s, _| multi::redo(s)), "mod+shift+z"),
+                        shortcut_tip(
+                            segment_button("redo", "Redo", s.multi.can_redo() && !recording, |s, _| multi::redo(s)),
+                            "mod+shift+z",
+                        ),
                     ])
                     .key("history"),
                 );
@@ -258,7 +258,8 @@ fn toolbar(s: &State) -> El {
 
 fn spectral_toggle(s: &State) -> El {
     let color = if s.spectral.shown { theme::WAVE } else { theme::INK };
-    let spectral = icon_button("spectral-toggle", "Spectral display", Glyph::Spectral, color, true, |s, _| s.spectral.toggle()).fill(theme::CONTROL);
+    let spectral =
+        icon_button("spectral-toggle", "Spectral display", Glyph::Spectral, color, true, |s, _| s.spectral.toggle()).fill(theme::CONTROL);
     tip(toggle(spectral, s.spectral.shown, true), "Spectral display", Some("shift+d"))
 }
 
@@ -267,11 +268,7 @@ fn view_tools(s: &State) -> El {
     let zoom = strip([
         tip(icon_button("zoom-out", "Zoom out", Glyph::ZoomOut, theme::INK, true, |s, _| zoom(s, 2.0)), "Zoom out", Some("-")),
         tip(icon_button("zoom-in", "Zoom in", Glyph::ZoomIn, theme::INK, true, |s, _| zoom(s, 0.5)), "Zoom in", Some("=")),
-        tip(
-            icon_button("zoom-fit", "Zoom to fit", Glyph::Fit, theme::INK, true, |s, _| s.fit()),
-            "Zoom to fit",
-            Some("backslash"),
-        ),
+        tip(icon_button("zoom-fit", "Zoom to fit", Glyph::Fit, theme::INK, true, |s, _| s.fit()), "Zoom to fit", Some("backslash")),
     ])
     .key("zoom");
     if !wave {
@@ -303,7 +300,9 @@ pub const VERTICAL_ZOOM: [(&str, &str, &str, VerticalZoom); 3] = [
 
 pub fn view_menu(s: &State) -> PopupMenu {
     let on = s.multi.session().is_some() && !s.rec.is_recording();
-    VERTICAL_ZOOM.iter().fold(PopupMenu::new(), |menu, (id, label, keys, _)| menu.item(shortcut(PopupItem::new(*id, *label).enabled(on), keys)))
+    VERTICAL_ZOOM
+        .iter()
+        .fold(PopupMenu::new(), |menu, (id, label, keys, _)| menu.item(shortcut(PopupItem::new(*id, *label).enabled(on), keys)))
 }
 
 fn view_button(s: &State) -> El {
@@ -435,19 +434,23 @@ fn views(s: &State) -> El {
             .px(theme::BUTTON_PX)
             .items_center()
             .radius(theme::RADIUS_SEGMENT)
-            .child(text(label.to_string()).font(theme::LABEL).color(if on { theme::INK } else if recording { theme::INK_DISABLED } else { theme::INK_DIM }));
+            .child(text(label.to_string()).font(theme::LABEL).color(if on {
+                theme::INK
+            } else if recording {
+                theme::INK_DISABLED
+            } else {
+                theme::INK_DIM
+            }));
         let b = shortcut_tip(b, keys);
         match (on, recording) {
             (true, _) => b.fill(theme::CONTROL_PRESS),
             (false, true) => b.disabled(true),
-            (false, false) => b
-                .focusable(true)
-                .keyboard_focus_only()
-                .hover_fill(theme::CONTROL_HOVER)
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            (false, false) => {
+                b.focusable(true).keyboard_focus_only().hover_fill(theme::CONTROL_HOVER).on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     s.set_mode(mode);
                     s.sync_title(tx);
-                }),
+                })
+            }
         }
     };
     row()
@@ -540,9 +543,12 @@ fn input_meter(s: &State) -> El {
             });
         });
     let bars = col().gap(2.0).child(meter_bar(s, 0)).child(meter_bar(s, 1));
-    let clip = el().w(6.0).h(8.0).radius(1.0).fill(theme::METER_TRACK).child(
-        el().w(6.0).h(8.0).radius(1.0).fill(theme::RECORD).live_opacity(&s.rec.clip),
-    );
+    let clip = el()
+        .w(6.0)
+        .h(8.0)
+        .radius(1.0)
+        .fill(theme::METER_TRACK)
+        .child(el().w(6.0).h(8.0).radius(1.0).fill(theme::RECORD).live_opacity(&s.rec.clip));
     col()
         .key("input-meter")
         .label("Input level")
@@ -574,10 +580,7 @@ fn input_menu(s: &State) -> PopupMenu {
         let id = record::item_id(&name);
         PopupItem::new(id.clone(), name).checked(id == current).enabled(!recording)
     });
-    PopupMenu::new()
-        .items(items)
-        .separator()
-        .item(PopupItem::new("meter", "Meter input").checked(s.rec.is_open()).enabled(!recording))
+    PopupMenu::new().items(items).separator().item(PopupItem::new("meter", "Meter input").checked(s.rec.is_open()).enabled(!recording))
 }
 
 fn meter_bar(s: &State, c: usize) -> El {
@@ -648,11 +651,7 @@ fn ruler(s: &State, doc: &Doc) -> El {
         .on_drag(|s: &mut State, d: &mut rune::Drag, _| s.scrub(d.x, d.phase));
     let rate = f64::from(doc.rate());
     let v = &s.viewport;
-    let step = TICK_STEPS
-        .iter()
-        .copied()
-        .find(|t| t * rate / v.frames_per_point >= MIN_TICK_GAP)
-        .unwrap_or(3600.0);
+    let step = TICK_STEPS.iter().copied().find(|t| t * rate / v.frames_per_point >= MIN_TICK_GAP).unwrap_or(3600.0);
     let step_frames = step * rate;
     let first = (v.start / step_frames).floor() as u64;
     let last = ((v.start + v.visible()) / step_frames).ceil() as u64;
@@ -661,12 +660,7 @@ fn ruler(s: &State, doc: &Doc) -> El {
         let frame = i as f64 * step_frames;
         let x = v.x_of(frame);
         ticks = ticks.line([x, 14.0], [x, theme::RULER_H], 1.0, LineCap::Butt, theme::HAIRLINE);
-        r = r.child(
-            text(ruler_label(frame / rate, step))
-                .font(theme::SMALL)
-                .color(theme::INK_DIM)
-                .absolute(x + 4.0, 4.0),
-        );
+        r = r.child(text(ruler_label(frame / rate, step)).font(theme::SMALL).color(theme::INK_DIM).absolute(x + 4.0, 4.0));
     }
     r.child(canvas(ticks.view_box(v.width, theme::RULER_H)).absolute(0.0, 0.0).w_full().h(theme::RULER_H))
         .child(marker_view::ruler_marks(s, Mode::Waveform))
@@ -675,7 +669,15 @@ fn ruler(s: &State, doc: &Doc) -> El {
 fn ruler_label(seconds: f64, step: f64) -> String {
     let m = (seconds / 60.0).floor();
     let sec = seconds - m * 60.0;
-    let decimals = if step >= 1.0 { 0 } else if step >= 0.1 { 1 } else if step >= 0.01 { 2 } else { 3 };
+    let decimals = if step >= 1.0 {
+        0
+    } else if step >= 0.1 {
+        1
+    } else if step >= 0.01 {
+        2
+    } else {
+        3
+    };
     if decimals == 0 { format!("{m}:{:02}", sec.round()) } else { format!("{m}:{sec:0w$.d$}", w = decimals + 3, d = decimals) }
 }
 
@@ -695,9 +697,7 @@ fn body(s: &State) -> El {
     match (&s.doc, &s.opening, &s.error) {
         (_, Some(path), _) => area.center().child(text(format!("Opening {}…", file_name(path))).font(theme::BODY).color(theme::INK_DIM)),
         (None, None, Some(e)) => area.center().child(text(e.clone()).font(theme::BODY).color(theme::DANGER)),
-        (None, None, None) => area
-            .center()
-            .child(text(empty_hint(KeyPlatform::current())).font(theme::BODY).color(theme::INK_DIM)),
+        (None, None, None) => area.center().child(text(empty_hint(KeyPlatform::current())).font(theme::BODY).color(theme::INK_DIM)),
         (Some(doc), None, _) => {
             let column = col()
                 .key("wave-column")
@@ -717,9 +717,8 @@ fn overview(s: &State, doc: &Doc) -> El {
     let v = &s.viewport;
     let session = doc.session().clone();
     let version = (Arc::as_ptr(&session) as usize, v.width.to_bits());
-    let shape = memo("overview-shape", version, move || {
-        canvas_with(move |size, scale| wave::overview(&session, size, scale)).w_full().h_full()
-    });
+    let shape =
+        memo("overview-shape", version, move || canvas_with(move |size, scale| wave::overview(&session, size, scale)).w_full().h_full());
     let mut strip = el()
         .key("overview")
         .w_full()
@@ -739,9 +738,8 @@ fn overview(s: &State, doc: &Doc) -> El {
         let a = x(v.start).min(v.width - w);
         strip = strip.child(el().key("overview-window").absolute(a, 0.0).w(w).h(theme::OVERVIEW_H).fill(theme::SELECTION));
     }
-    strip.child(
-        el().key("overview-head").w(1.0).h(theme::OVERVIEW_H).fill(theme::PLAYHEAD).absolute(0.0, 0.0).live_offset(&s.live_overview),
-    )
+    strip
+        .child(el().key("overview-head").w(1.0).h(theme::OVERVIEW_H).fill(theme::PLAYHEAD).absolute(0.0, 0.0).live_offset(&s.live_overview))
 }
 
 // Adapted from Howl (MIT, Copyright (c) 2026 Ryan Vogel): apps/howl/src/view.rs
@@ -764,13 +762,7 @@ fn gutter(s: &State, doc: &Doc) -> El {
             );
         }
     }
-    col()
-        .key("gutter")
-        .w(theme::GUTTER_W)
-        .h_full()
-        .clip_soft(0.0)
-        .child(el().h(theme::OVERVIEW_H + theme::RULER_H))
-        .child(scale)
+    col().key("gutter").w(theme::GUTTER_W).h_full().clip_soft(0.0).child(el().h(theme::OVERVIEW_H + theme::RULER_H)).child(scale)
 }
 
 const WAVE_SHARE: f32 = 0.4;
@@ -778,17 +770,9 @@ const WAVE_SHARE: f32 = 0.4;
 fn waveform(s: &State, doc: &Doc) -> El {
     let v = &s.viewport;
     let session = doc.session();
-    let version = (
-        Arc::as_ptr(session) as usize,
-        v.start.to_bits(),
-        v.frames_per_point.to_bits(),
-        v.width.to_bits(),
-        s.spectral.shown,
-    );
+    let version = (Arc::as_ptr(session) as usize, v.start.to_bits(), v.frames_per_point.to_bits(), v.width.to_bits(), s.spectral.shown);
     let wave = WaveView { session: session.clone(), viewport: v.clone() };
-    let lanes = memo("wave-lanes", version, move || {
-        canvas_with(move |size, scale| wave::shape(&wave, size, scale)).w_full().h_full()
-    });
+    let lanes = memo("wave-lanes", version, move || canvas_with(move |size, scale| wave::shape(&wave, size, scale)).w_full().h_full());
     let measure = |s: &mut State, rect: [f32; 4]| s.spectral.wave_h = rect[3];
     let marker = el().key("marker").w(1.0).h_full().fill(theme::PLAYHEAD).absolute(0.0, 0.0).live_offset(&s.live_marker);
     let pane = el().key("wave-pane").w_full().on_layout(measure).child(lanes);
@@ -870,17 +854,13 @@ fn wave_overlays(s: &State, doc: &Doc, mut area: El) -> El {
         let columns = wave::live_columns(&s.rec.live, *at, v, v.width.ceil().max(1.0) as usize);
         let (at, viewport, channels) = (*at, v.clone(), doc.session().channels);
         area = area.child(
-            canvas_with(move |size, _| wave::live_shape(&columns, at, &viewport, channels, size))
-                .w_full()
-                .h_full()
-                .absolute(0.0, 0.0),
+            canvas_with(move |size, _| wave::live_shape(&columns, at, &viewport, channels, size)).w_full().h_full().absolute(0.0, 0.0),
         );
     }
     if let Some(drag) = s.fade_drag {
         let (frames, viewport) = (doc.frames(), v.clone());
-        area = area.child(
-            canvas_with(move |size, _| wave::fade_shape(&drag, frames, &viewport, size)).w_full().h_full().absolute(0.0, 0.0),
-        );
+        area =
+            area.child(canvas_with(move |size, _| wave::fade_shape(&drag, frames, &viewport, size)).w_full().h_full().absolute(0.0, 0.0));
     }
     area = area.child(marker_view::lane_marks(s, Mode::Waveform));
     area
@@ -889,9 +869,11 @@ fn wave_overlays(s: &State, doc: &Doc, mut area: El) -> El {
 fn play_meter(s: &State, doc: &Doc) -> El {
     let width = (s.viewport.width - 24.0).max(0.0);
     let bar = |c: usize| {
-        el().w(width).h(5.0).radius(1.0).fill(theme::METER_TRACK).child(
-            el().w_full().h_full().radius(1.0).fill(theme::WAVE).origin(0.0, 0.5).live_w_frac(&s.play_meter[c]),
-        )
+        el().w(width)
+            .h(5.0)
+            .radius(1.0)
+            .fill(theme::METER_TRACK)
+            .child(el().w_full().h_full().radius(1.0).fill(theme::WAVE).origin(0.0, 0.5).live_w_frac(&s.play_meter[c]))
     };
     let bars = (0..doc.session().channels.clamp(1, 2)).fold(col().gap(3.0), |bars, c| bars.child(bar(c)));
     row()
@@ -935,7 +917,10 @@ fn fade_handle(s: &State, edge: Edge) -> El {
 fn status(s: &State) -> El {
     let mut bar = row().key("status").w_full().h(theme::STATUS_H).px(12.0).gap(20.0).items_center();
     let fact = |label: &str, value: String| {
-        row().gap(6.0).child(text(label.to_string()).font(theme::NUM).color(theme::INK_DIM)).child(text(value).font(theme::NUM).color(theme::INK))
+        row()
+            .gap(6.0)
+            .child(text(label.to_string()).font(theme::NUM).color(theme::INK_DIM))
+            .child(text(value).font(theme::NUM).color(theme::INK))
     };
     let (name, session, selection) = match s.mode {
         Mode::Waveform => (s.doc.as_ref().map(|d| d.name.clone()), s.doc.as_ref().map(Doc::session), s.selection),

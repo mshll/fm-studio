@@ -46,9 +46,7 @@ pub fn input_devices(host: AudioHost) -> Vec<InputInfo> {
     let host = host.cpal();
     let default = host.default_input_device().and_then(|d| d.id().ok());
     let Ok(devices) = host.input_devices() else { return Vec::new() };
-    devices
-        .map(|d| InputInfo { name: device_name(&d), is_default: default.is_some() && d.id().ok() == default })
-        .collect()
+    devices.map(|d| InputInfo { name: device_name(&d), is_default: default.is_some() && d.id().ok() == default }).collect()
 }
 
 fn device_name(device: &cpal::Device) -> String {
@@ -393,17 +391,8 @@ impl Recorder {
         let shared = Arc::new(Shared::default());
         let (producer, consumer) = rtrb::RingBuffer::new(device_rate.max(1) as usize * RING_SECONDS * channels);
         let push = Push { ring: producer, shared: shared.clone(), channels };
-        let recorder = Recorder {
-            name,
-            rate,
-            device_rate,
-            channels,
-            shared,
-            ring: Some(consumer),
-            writer: None,
-            generator: None,
-            _stream: None,
-        };
+        let recorder =
+            Recorder { name, rate, device_rate, channels, shared, ring: Some(consumer), writer: None, generator: None, _stream: None };
         (recorder, push)
     }
 
@@ -411,10 +400,8 @@ impl Recorder {
         let (mut recorder, push) = Recorder::parts(SIM_RATE, rate, SIM_CHANNELS, SIMULATED.into());
         let alive = Arc::new(AtomicBool::new(true));
         let running = alive.clone();
-        let generator = std::thread::Builder::new()
-            .name("fm-studio simulated input".into())
-            .spawn(move || simulate(push, SIM_RATE, &running))
-            .ok();
+        let generator =
+            std::thread::Builder::new().name("fm-studio simulated input".into()).spawn(move || simulate(push, SIM_RATE, &running)).ok();
         recorder.generator = generator.map(|g| (g, alive));
         recorder
     }
@@ -447,8 +434,7 @@ impl Recorder {
         };
         let format = supported.sample_format();
         let config: StreamConfig = supported.into();
-        let (mut recorder, push) =
-            Recorder::parts(config.sample_rate, target, usize::from(config.channels).max(1), device_name(&device));
+        let (mut recorder, push) = Recorder::parts(config.sample_rate, target, usize::from(config.channels).max(1), device_name(&device));
         let stream = match format {
             SampleFormat::F32 => build::<f32>(&device, config, push)?,
             SampleFormat::I32 => build::<i32>(&device, config, push)?,
@@ -492,8 +478,7 @@ impl Recorder {
             return Err(io::Error::other(DEVICE_LOST));
         }
         let out = SampleWriter::new(self.rate, self.channels)?;
-        let resampler =
-            (self.device_rate != self.rate).then(|| Resampler::new(self.device_rate, self.rate, self.channels)).transpose()?;
+        let resampler = (self.device_rate != self.rate).then(|| Resampler::new(self.device_rate, self.rate, self.channels)).transpose()?;
         let backup = backup.and_then(|path| {
             Backup::create(path.clone(), self.rate, self.channels)
                 .inspect_err(|e| log::warn!("recorder: could not create the backup {}: {e}", path.display()))

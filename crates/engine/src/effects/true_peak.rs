@@ -61,9 +61,7 @@ impl Detector {
         self.history[self.at + TAPS] = x;
         self.at = (self.at + 1) % TAPS;
         let window = &self.history[self.at..self.at + TAPS];
-        kernel.iter().fold(window[HALF].abs(), |peak, phase| {
-            peak.max(window.iter().zip(phase).map(|(x, k)| x * k).sum::<f32>().abs())
-        })
+        kernel.iter().fold(window[HALF].abs(), |peak, phase| peak.max(window.iter().zip(phase).map(|(x, k)| x * k).sum::<f32>().abs()))
     }
 }
 
@@ -113,7 +111,13 @@ pub(super) struct InterSample {
 
 impl InterSample {
     pub(super) fn new(channels: usize) -> InterSample {
-        InterSample { kernel: kernel(), detectors: vec![Detector::default(); channels], delay: vec![[0.0; HALF]; channels], at: 0, last: 0.0 }
+        InterSample {
+            kernel: kernel(),
+            detectors: vec![Detector::default(); channels],
+            delay: vec![[0.0; HALF]; channels],
+            at: 0,
+            last: 0.0,
+        }
     }
 
     pub(super) fn clear(&mut self) {
@@ -164,8 +168,11 @@ impl Effect for TruePeakLimiter {
         limiter.ceiling_db = self.ceiling_dbtp;
         limiter.lookahead_ms = LOOKAHEAD_MS;
         limiter.release_ms = RELEASE_MS;
-        self.state =
-            State { ceiling: db_to_gain(self.ceiling_dbtp), inter: InterSample::new(channels), lookahead: Lookahead::new(&limiter, rate, channels) };
+        self.state = State {
+            ceiling: db_to_gain(self.ceiling_dbtp),
+            inter: InterSample::new(channels),
+            lookahead: Lookahead::new(&limiter, rate, channels),
+        };
     }
 
     fn latency(&self) -> u64 {

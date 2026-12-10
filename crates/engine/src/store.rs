@@ -282,8 +282,7 @@ impl SampleWriter {
             file.set_len(bytes)?;
         }
         let frames = usize::try_from(frames).map_err(io::Error::other)?;
-        let channels =
-            files.into_iter().zip(&mut self.files).map(|(file, p)| p.map(file, frames)).collect::<io::Result<_>>()?;
+        let channels = files.into_iter().zip(&mut self.files).map(|(file, p)| p.map(file, frames)).collect::<io::Result<_>>()?;
         Ok(AudioData::new(self.rate, channels))
     }
 }

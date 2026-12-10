@@ -173,10 +173,8 @@ impl Plugins {
             log::warn!("plugins: could not remove {}: {e}", marker.display());
         }
         let Some(bundle) = crashed else { return };
-        self.notice = Some(format!(
-            "{} closed FM Studio while loading, so it is turned off. Click it in the rack to try again.",
-            self.name(&bundle)
-        ));
+        self.notice =
+            Some(format!("{} closed FM Studio while loading, so it is turned off. Click it in the rack to try again.", self.name(&bundle)));
         if !self.blocked.contains(&bundle) {
             self.blocked.push(bundle);
         }
@@ -499,7 +497,8 @@ pub fn insert(s: &mut State, target: RackTarget, info: PluginInfo) {
 
 pub fn open_window(s: &mut State, target: RackTarget, id: u64, report: bool) {
     let Some(session) = s.multi.session().cloned() else { return };
-    let Some(info) = session.rack(target).and_then(|r| r.slots.iter().find(|x| x.id == id)).and_then(|x| x.plugin.as_ref()).map(|p| p.info.clone())
+    let Some(info) =
+        session.rack(target).and_then(|r| r.slots.iter().find(|x| x.id == id)).and_then(|x| x.plugin.as_ref()).map(|p| p.info.clone())
     else {
         return;
     };
@@ -534,7 +533,11 @@ fn take_events(s: &mut State, session: &Session) -> (Vec<Loaded>, bool) {
             PluginEvent::Loaded { slot, latency } => {
                 let Some(control) = s.player.as_mut().and_then(|p| p.plugin(slot)) else { continue };
                 control.set_edit_waker(wake.clone());
-                let empty = session.slots().find(|(_, x)| x.id == slot).and_then(|(_, x)| x.plugin.as_ref()).is_some_and(|p| p.state == PluginState::default());
+                let empty = session
+                    .slots()
+                    .find(|(_, x)| x.id == slot)
+                    .and_then(|(_, x)| x.plugin.as_ref())
+                    .is_some_and(|p| p.state == PluginState::default());
                 let state = if empty { read_state(control) } else { None };
                 control.take_edited();
                 let bundle = control.info().path.clone();

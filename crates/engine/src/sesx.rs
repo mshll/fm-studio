@@ -1,6 +1,8 @@
 use crate::session_file::{MAX_FRAMES, MAX_RATE};
 use crate::sesx_effects::{RackEntry, SlotImport, Unmapped, entry, mapped_effect, named_preset, param};
-use crate::{Bus, BusSend, Clip, EffectSettings, Fade, FadeShape, Height, Peaks, RackTarget, Route, Session, SessionError, Slot, Track, load};
+use crate::{
+    Bus, BusSend, Clip, EffectSettings, Fade, FadeShape, Height, Peaks, RackTarget, Route, Session, SessionError, Slot, Track, load,
+};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::fmt;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
@@ -130,8 +132,7 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
         master_effects = effects(m, "Master", rate, &mut notes);
         out.master_height = height(m);
     }
-    let bus_ids: Vec<&str> =
-        elements().filter(|t| t.has_tag_name("busTrack")).map(|t| t.attribute("id").unwrap_or_default()).collect();
+    let bus_ids: Vec<&str> = elements().filter(|t| t.has_tag_name("busTrack")).map(|t| t.attribute("id").unwrap_or_default()).collect();
     let routes = Routes { master: master_id, buses: &bus_ids, rate };
     let mut raw = Vec::new();
     for t in elements() {
@@ -189,9 +190,7 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
         }
     }
     fill(&mut out, RackTarget::Master, &master_effects);
-    notes.extend(
-        sources.into_iter().filter(|s| s.shortened > 0).map(|s| ImportNote::Shortened { path: s.path, clips: s.shortened }),
-    );
+    notes.extend(sources.into_iter().filter(|s| s.shortened > 0).map(|s| ImportNote::Shortened { path: s.path, clips: s.shortened }));
     Ok(Imported { session: out, notes })
 }
 
@@ -238,7 +237,9 @@ fn levels(owner: Node, place: &str, scope: &str, notes: &mut Vec<ImportNote>) ->
     let mut mix = Mix { gain: 1.0, mute: false, pan: 0.0 };
     let components = owner.descendants().filter(|n| {
         n.has_tag_name("component")
-            && n.ancestors().take_while(|a| *a != owner).all(|a| !["audioClip", "sendList", "effectsRack"].iter().any(|tag| a.has_tag_name(*tag)))
+            && n.ancestors()
+                .take_while(|a| *a != owner)
+                .all(|a| !["audioClip", "sendList", "effectsRack"].iter().any(|tag| a.has_tag_name(*tag)))
     });
     for c in components {
         let kind = c.attribute("componentID").unwrap_or_default();

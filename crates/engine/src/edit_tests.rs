@@ -176,11 +176,10 @@ fn paste_fills_tracks_the_clipboard_does_not_cover_with_silence() {
     assert_eq!(pasted, Span::between(8, 11));
     assert_invariant(&session);
     let second = &session.tracks[1].clips;
-    assert_eq!(second.iter().map(|c| (c.at, c.len, c.source.is_some())).collect::<Vec<_>>(), vec![
-        (0, 4, true),
-        (4, 4, false),
-        (8, 3, false)
-    ]);
+    assert_eq!(
+        second.iter().map(|c| (c.at, c.len, c.source.is_some())).collect::<Vec<_>>(),
+        vec![(0, 4, true), (4, 4, false), (8, 3, false)]
+    );
 }
 
 #[test]

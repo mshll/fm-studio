@@ -1,4 +1,7 @@
-use crate::{CURVE_MAX_DB, CURVE_MIN_DB, DEREVERB_AMOUNT, DeReverbFocus, EQ_BANDS, EffectKind, ExciterMode, EffectSettings, FIRST_ORDER, ImportedEffect, MAX_DELAY_MS, MAX_POINTS, MAX_SLOPE, MIN_POINTS, SECOND_ORDER};
+use crate::{
+    CURVE_MAX_DB, CURVE_MIN_DB, DEREVERB_AMOUNT, DeReverbFocus, EQ_BANDS, EffectKind, EffectSettings, ExciterMode, FIRST_ORDER,
+    ImportedEffect, MAX_DELAY_MS, MAX_POINTS, MAX_SLOPE, MIN_POINTS, SECOND_ORDER,
+};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use roxmltree::Node;
@@ -67,7 +70,8 @@ const REVERB_CONTROLS: [Control; 11] = [
 
 const MULTIBAND_HEADER: [u8; 8] = [0x02, 0x20, b'n', b'a', b'f', b'e', b't', b'S'];
 const MULTIBAND_FLOATS: usize = 58;
-const MULTIBAND_SOURCES: [usize; 28] = [0, 33, 34, 35, 1, 5, 9, 13, 17, 2, 6, 10, 14, 18, 3, 7, 11, 15, 19, 4, 8, 12, 16, 20, 47, 48, 50, 51];
+const MULTIBAND_SOURCES: [usize; 28] =
+    [0, 33, 34, 35, 1, 5, 9, 13, 17, 2, 6, 10, 14, 18, 3, 7, 11, 15, 19, 4, 8, 12, 16, 20, 47, 48, 50, 51];
 const MULTIBAND_SECTIONS: [usize; 6] = [4, 5, 5, 5, 5, 4];
 const MULTIBAND_BYPASS: usize = 24;
 const MULTIBAND_SOLO: usize = 28;
@@ -447,7 +451,11 @@ fn mastering(component: Node) -> Option<SlotImport> {
 }
 
 fn reverb(component: Node) -> Option<SlotImport> {
-    let values = REVERB_CONTROLS.iter().enumerate().map(|(i, c)| Some(c.min + param(component, i)? * (c.max - c.min))).collect::<Option<Vec<f32>>>()?;
+    let values = REVERB_CONTROLS
+        .iter()
+        .enumerate()
+        .map(|(i, c)| Some(c.min + param(component, i)? * (c.max - c.min)))
+        .collect::<Option<Vec<f32>>>()?;
     Some(fitted(EffectKind::Reverb, &values, &REVERB_CONTROLS, Vec::new()))
 }
 

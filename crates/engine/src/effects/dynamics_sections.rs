@@ -81,7 +81,8 @@ pub(crate) fn compressor_latency(rate: u32) -> u64 {
 }
 
 pub(crate) fn dynamics_latency(rate: u32) -> u64 {
-    [GATE_LOOKAHEAD_MS, LIMITER_LOOKAHEAD_MS].into_iter().map(|ms| lookahead_frames(ms, rate) as u64).sum::<u64>() + compressor_latency(rate)
+    [GATE_LOOKAHEAD_MS, LIMITER_LOOKAHEAD_MS].into_iter().map(|ms| lookahead_frames(ms, rate) as u64).sum::<u64>()
+        + compressor_latency(rate)
 }
 
 fn level(block: &Planar, i: usize) -> f32 {
@@ -89,7 +90,8 @@ fn level(block: &Planar, i: usize) -> f32 {
 }
 
 fn mean_power(block: &Planar, i: usize) -> f32 {
-    let sum = (0..block.channels()).map(|c| block.channel(c)[i]).filter(|v| v.is_finite()).map(|v| f64::from(v) * f64::from(v)).sum::<f64>();
+    let sum =
+        (0..block.channels()).map(|c| block.channel(c)[i]).filter(|v| v.is_finite()).map(|v| f64::from(v) * f64::from(v)).sum::<f64>();
     (sum / block.channels().max(1) as f64) as f32
 }
 
@@ -510,7 +512,9 @@ impl Effect for Dynamics {
 
     fn preroll(&self, rate: u32) -> u64 {
         let time = |ms: f32| settle(f64::from(coefficient(ms, rate)));
-        time(self.compressor.release_ms / 2.0).max(time(self.gate.release_ms / 2.0)).max(time(self.limiter.release_ms * LIMITER_RELEASE_SCALE))
+        time(self.compressor.release_ms / 2.0)
+            .max(time(self.gate.release_ms / 2.0))
+            .max(time(self.limiter.release_ms * LIMITER_RELEASE_SCALE))
     }
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {

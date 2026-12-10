@@ -35,8 +35,14 @@ struct Group {
 }
 
 const ROWS: [[Group; 2]; 2] = [
-    [Group { title: "General", sliders: &[4], toggle: Some(12) }, Group { title: "Level Detector", sliders: &[5, 0, 1], toggle: Some(RMS) }],
-    [Group { title: "Gain Processor", sliders: &[6, 2, 3], toggle: Some(9) }, Group { title: "Frequency Range", sliders: &[7, 8], toggle: None }],
+    [
+        Group { title: "General", sliders: &[4], toggle: Some(12) },
+        Group { title: "Level Detector", sliders: &[5, 0, 1], toggle: Some(RMS) },
+    ],
+    [
+        Group { title: "Gain Processor", sliders: &[6, 2, 3], toggle: Some(9) },
+        Group { title: "Frequency Range", sliders: &[7, 8], toggle: None },
+    ],
 ];
 
 pub fn body(d: &Dialog) -> El {
@@ -55,7 +61,13 @@ fn group(d: &Dialog, g: &Group) -> El {
     });
     match g.toggle {
         Some(RMS) => c.child(detection(on(d, RMS))),
-        Some(i) => c.child(wrapped_checkbox(&format!("dp-flag-{i}"), d.params.get(i).map_or("", |p| p.label), on(d, i), COLUMN_W, move |s: &mut State| flip(s, i))),
+        Some(i) => c.child(wrapped_checkbox(
+            &format!("dp-flag-{i}"),
+            d.params.get(i).map_or("", |p| p.label),
+            on(d, i),
+            COLUMN_W,
+            move |s: &mut State| flip(s, i),
+        )),
         None => c,
     }
 }
@@ -77,7 +89,16 @@ fn control(i: usize, p: &Param, typing: bool) -> El {
 
 fn detection(rms: bool) -> El {
     DETECTION.iter().enumerate().fold(
-        row().role("radiogroup").label("Peak/RMS").self_start().h(theme::CONTROL_H).padding(theme::SEGMENT_PAD).gap(theme::SEGMENT_PAD).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
+        row()
+            .role("radiogroup")
+            .label("Peak/RMS")
+            .self_start()
+            .h(theme::CONTROL_H)
+            .padding(theme::SEGMENT_PAD)
+            .gap(theme::SEGMENT_PAD)
+            .items_center()
+            .radius(theme::RADIUS)
+            .fill(theme::CONTROL),
         |r, (i, label)| {
             let picked = usize::from(rms) == i;
             let b = el()
@@ -185,7 +206,13 @@ fn graph(d: &Dialog, points: &[Point]) -> El {
     let mut shape = Shape::new();
     for db in curve_graph::grid() {
         let (x, y) = (AXES.x(db), AXES.y(db));
-        shape = shape.line([x, 0.0], [x, AXES.h], 1.0, LineCap::Butt, theme::GUIDE).line([0.0, y], [AXES.w, y], 1.0, LineCap::Butt, theme::GUIDE);
+        shape = shape.line([x, 0.0], [x, AXES.h], 1.0, LineCap::Butt, theme::GUIDE).line(
+            [0.0, y],
+            [AXES.w, y],
+            1.0,
+            LineCap::Butt,
+            theme::GUIDE,
+        );
     }
     shape = shape.line([0.0, AXES.h], [AXES.w, 0.0], 1.0, LineCap::Butt, theme::GUIDE.alpha(0.18));
     shape = shape.stroke(curve_graph::curve(points, on(d, SPLINE), &AXES, CURVE_SAMPLES), 1.5, theme::WAVE);
@@ -244,7 +271,13 @@ fn out_labels() -> El {
 
 fn in_labels() -> El {
     curve_graph::grid().fold(el().w(AXES.w).h(IN_LABEL_H), |c, db| {
-        c.child(el().absolute(AXES.x(db) - 20.0, 2.0).w(40.0).h(DB_LABEL_H).center().child(text(format_number(db, 0)).font(theme::SMALL).color(theme::INK_DIM)))
+        c.child(
+            el().absolute(AXES.x(db) - 20.0, 2.0)
+                .w(40.0)
+                .h(DB_LABEL_H)
+                .center()
+                .child(text(format_number(db, 0)).font(theme::SMALL).color(theme::INK_DIM)),
+        )
     })
 }
 

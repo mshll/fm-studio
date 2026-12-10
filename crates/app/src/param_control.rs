@@ -71,7 +71,12 @@ pub fn control_off(a: Access, i: usize, p: &Param) -> El {
         .key(format!("{}row-{i}", a.prefix))
         .gap(12.0)
         .items_end()
-        .child(el().w(a.label_w).h(theme::FIELD_H).items_center().child(text(p.label).font(theme::LABEL).color(theme::INK_DISABLED).truncate()))
+        .child(
+            el().w(a.label_w)
+                .h(theme::FIELD_H)
+                .items_center()
+                .child(text(p.label).font(theme::LABEL).color(theme::INK_DISABLED).truncate()),
+        )
         .child(track(a, i, p).disabled(true).opacity(0.4))
         .child(value)
         .child(el().h(theme::FIELD_H).items_center().child(text(p.unit).font(theme::NUM).color(theme::INK_DISABLED)))

@@ -362,7 +362,10 @@ fn a_native_report_is_redacted_and_gets_the_log() {
     std::fs::write(&log, r"[INFO] loading C:\Users\Dana\VST3\Echo.vst3").expect("log");
     std::fs::write(dir.join("native-1.txt"), "Crash: exception 0xC0000005 in Echo.vst3\n\nModule: Echo.vst3 +0x10\n").expect("write");
     let found = pending(&dir, Some(&log), &windows_user()).expect("pending");
-    assert_eq!(found.report, format!("Crash: exception 0xC0000005 in Echo.vst3\n\nModule: Echo.vst3 +0x10\n\n{LOG}\n[INFO] loading <path>\n"));
+    assert_eq!(
+        found.report,
+        format!("Crash: exception 0xC0000005 in Echo.vst3\n\nModule: Echo.vst3 +0x10\n\n{LOG}\n[INFO] loading <path>\n")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -374,13 +377,10 @@ fn no_reports_means_nothing_to_offer() {
 }
 
 fn sample(backtrace_frames: usize, log_lines: usize) -> String {
-    let frames: Vec<String> = (0..backtrace_frames).map(|i| format!("  {i}: fm_studio::frame_{i}\n             at crates/app/src/x.rs:{i}")).collect();
+    let frames: Vec<String> =
+        (0..backtrace_frames).map(|i| format!("  {i}: fm_studio::frame_{i}\n             at crates/app/src/x.rs:{i}")).collect();
     let log: Vec<String> = (0..log_lines).map(|i| format!("[INFO] log line {i} with ümlaut & = ? # signs")).collect();
-    format!(
-        "Crash: boom\n\nVersion: 1\nThread: main\n\n{BACKTRACE}\n{}\n\n{LOG}\n{}\n",
-        frames.join("\n"),
-        log.join("\n")
-    )
+    format!("Crash: boom\n\nVersion: 1\nThread: main\n\n{BACKTRACE}\n{}\n\n{LOG}\n{}\n", frames.join("\n"), log.join("\n"))
 }
 
 #[test]

@@ -17,8 +17,7 @@ const SHELL: i32 = i32::from_be_bytes(*b"FMsH");
 const SILENT: i32 = i32::from_be_bytes(*b"FMsO");
 const IDLE: i32 = i32::from_be_bytes(*b"FMsP");
 const WINDOWED: i32 = i32::from_be_bytes(*b"FMsE");
-const SHELL_PLUGINS: [(i32, &str); 3] =
-    [(GAIN, "FM Studio Test Gain"), (SYNTH, "FM Studio Test Synth"), (SILENT, "FM Studio Test Silent")];
+const SHELL_PLUGINS: [(i32, &str); 3] = [(GAIN, "FM Studio Test Gain"), (SYNTH, "FM Studio Test Synth"), (SILENT, "FM Studio Test Silent")];
 const DEFAULT_GAIN: f32 = 0.25;
 const PROGRAMS: [(&str, f32); 3] = [("Default", DEFAULT_GAIN), ("Quiet", 0.1), ("Loud", 0.75)];
 const EDITOR_RECT: Rect = Rect { top: 0, left: 0, bottom: 120, right: 240 };
@@ -123,8 +122,8 @@ impl Kind {
             ("Window", Kind::Windowed),
         ]
         .into_iter()
-            .find(|(word, _)| name.contains(word))
-            .map_or(Kind::Gain, |(_, kind)| kind)
+        .find(|(word, _)| name.contains(word))
+        .map_or(Kind::Gain, |(_, kind)| kind)
     }
 }
 
@@ -168,14 +167,7 @@ fn write_text(data: *mut c_void, text: &str) -> isize {
     1
 }
 
-unsafe extern "C" fn dispatcher(
-    effect: *mut AEffect,
-    opcode: i32,
-    index: i32,
-    value: isize,
-    data: *mut c_void,
-    _opt: f32,
-) -> isize {
+unsafe extern "C" fn dispatcher(effect: *mut AEffect, opcode: i32, index: i32, value: isize, data: *mut c_void, _opt: f32) -> isize {
     let plugin = plugin(effect);
     match opcode {
         op::CLOSE => {
@@ -265,12 +257,7 @@ fn factor(plugin: &Plugin) -> f32 {
     if plugin.powered { plugin.gain * 2.0 } else { 0.0 }
 }
 
-unsafe extern "C" fn process_replacing(
-    effect: *mut AEffect,
-    inputs: *mut *mut f32,
-    outputs: *mut *mut f32,
-    frames: i32,
-) {
+unsafe extern "C" fn process_replacing(effect: *mut AEffect, inputs: *mut *mut f32, outputs: *mut *mut f32, frames: i32) {
     let plugin = plugin(effect);
     let gain = factor(plugin);
     let inputs = channels(inputs, plugin.effect.inputs, frames);
@@ -281,12 +268,7 @@ unsafe extern "C" fn process_replacing(
     }
 }
 
-unsafe extern "C" fn process_accumulating(
-    effect: *mut AEffect,
-    inputs: *mut *mut f32,
-    outputs: *mut *mut f32,
-    frames: i32,
-) {
+unsafe extern "C" fn process_accumulating(effect: *mut AEffect, inputs: *mut *mut f32, outputs: *mut *mut f32, frames: i32) {
     let plugin = plugin(effect);
     let gain = factor(plugin);
     let inputs = channels(inputs, plugin.effect.inputs, frames);

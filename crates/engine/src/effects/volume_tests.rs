@@ -24,9 +24,8 @@ fn music(rate: u32, seconds: f64) -> Session {
             .map(|i| {
                 let t = i as f64 / f64::from(rate);
                 let envelope = 0.15 + 0.85 * (TAU * 0.37 * t).sin().abs();
-                let tones = 0.5 * (TAU * 220.0 * detune * t).sin()
-                    + 0.3 * (TAU * 1_370.0 * t).sin()
-                    + 0.15 * (TAU * 5_100.0 * t + 0.4).sin();
+                let tones =
+                    0.5 * (TAU * 220.0 * detune * t).sin() + 0.3 * (TAU * 1_370.0 * t).sin() + 0.15 * (TAU * 5_100.0 * t + 0.4).sin();
                 let noise = ((i * 7919 + 13) % 2003) as f64 / 2003.0 - 0.5;
                 (0.3 * envelope * tones + 0.02 * noise) as f32
             })

@@ -3,8 +3,7 @@ use crate::EffectSettings;
 use std::f32::consts::FRAC_1_SQRT_2;
 
 const LINES: usize = 16;
-const LINE_MS: [f32; LINES] =
-    [23.1, 25.7, 30.3, 31.9, 37.6, 41.3, 42.9, 48.4, 50.1, 56.3, 57.9, 64.2, 67.1, 70.9, 77.4, 79.1];
+const LINE_MS: [f32; LINES] = [23.1, 25.7, 30.3, 31.9, 37.6, 41.3, 42.9, 48.4, 50.1, 56.3, 57.9, 64.2, 67.1, 70.9, 77.4, 79.1];
 const OUT_A: usize = 3;
 const OUT_B: usize = 12;
 const INTO: usize = 15;
@@ -427,7 +426,9 @@ impl Reverb {
         }
         let ramp_db = clamped(&SIZE_RAMP_DB, p.size()) + clamped(&EARLY_RAMP_DB, p.early);
         t.ramp = RAMP_LEVEL * 10f32.powf(ramp_db / 20.0) * p.diffusion_gain();
-        let late_db = clamped(&SIZE_LEVEL_DB, p.size()) + clamped_log(&LATE_DECAY_DB, p.decay()) + clamped(&EARLY_LATE_DB, p.early) * clamped_log(&EARLY_LATE_DECAY, p.decay());
+        let late_db = clamped(&SIZE_LEVEL_DB, p.size())
+            + clamped_log(&LATE_DECAY_DB, p.decay())
+            + clamped(&EARLY_LATE_DB, p.early) * clamped_log(&EARLY_LATE_DECAY, p.decay());
         t.late = LATE_LEVEL * 10f32.powf(late_db / 20.0) * p.diffusion_gain();
         t.width = if self.mono || self.channels < 2 { 0.0 } else { p.width.clamp(0.0, 100.0) / 100.0 };
         t.dry = p.dry / 100.0;

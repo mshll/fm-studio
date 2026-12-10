@@ -1,22 +1,20 @@
 use crate::app::{AfterSave, Mode, Pending, State, after_save, file_name};
 use crate::dialog::{CUSTOM_PRESET, Configure, DEFAULT_PRESET, Dialog, GROUPS, Kind, Named, Param as Field, Values};
-use crate::effect_presets;
 use crate::editor::{Selection, Viewport};
+use crate::effect_presets;
 use crate::keys::{Command, VerticalZoom};
 use crate::plugins;
 use crate::settings::Favorite;
 use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
-use track_height::Row;
 use fm_studio_engine::{
     CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, Height, ImportNote, Imported, Marker, NoisePrint, Opened, Peaks,
-    PluginSlot, Rack, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx, load_session_with_notes,
-    resample, save_session,
+    PluginSlot, Rack, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx,
+    load_session_with_notes, resample, save_session,
 };
-use rune::{
-    Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, PopupItem, PopupMenu, TextEdit, Tx,
-};
+use rune::{Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, PopupItem, PopupMenu, TextEdit, Tx};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use track_height::Row;
 
 pub const NEW_RATE: u32 = 48_000;
 pub const NEW_CHANNELS: usize = 2;
@@ -864,9 +862,7 @@ impl Multi {
     }
 
     pub fn toggle_bypass(&mut self, target: RackTarget, id: u64) -> bool {
-        self.rack_edit(|s| {
-            s.slot_mut(target, id).map(|slot| slot.bypass = !slot.bypass).is_some()
-        })
+        self.rack_edit(|s| s.slot_mut(target, id).map(|slot| slot.bypass = !slot.bypass).is_some())
     }
 
     pub fn remove_effect(&mut self, target: RackTarget, id: u64) -> bool {
@@ -926,7 +922,14 @@ impl Multi {
         left.iter().map(|v| v.kind).collect()
     }
 
-    pub fn audition_slot(&mut self, configure: Configure, values: Values, on: bool, print: Option<Arc<NoisePrint>>, preset: Option<String>) {
+    pub fn audition_slot(
+        &mut self,
+        configure: Configure,
+        values: Values,
+        on: bool,
+        print: Option<Arc<NoisePrint>>,
+        preset: Option<String>,
+    ) {
         let Some(mut next) = self.edited() else { return };
         let slot = match configure {
             Configure::Slot { target, id } => next.slot_mut(target, id),
@@ -997,7 +1000,10 @@ impl Multi {
 }
 
 pub fn rack_dialog_changed(s: &mut State) {
-    let Some((configure, values, on, preset)) = s.dialog.as_ref().and_then(|d| Some((d.configure?, d.values(), d.on, d.named_preset()))) else { return };
+    let Some((configure, values, on, preset)) = s.dialog.as_ref().and_then(|d| Some((d.configure?, d.values(), d.on, d.named_preset())))
+    else {
+        return;
+    };
     let print = rack_print(s);
     s.multi.audition_slot(configure, values, on, print, preset);
     sync_player(s);
@@ -1313,7 +1319,10 @@ fn locate(session: &Session, track: usize, key: ClipKey) -> Option<(usize, usize
 
 fn same_clips(a: &Session, b: &Session) -> bool {
     a.tracks.len() == b.tracks.len()
-        && a.tracks.iter().zip(&b.tracks).all(|(x, y)| x.clips.len() == y.clips.len() && x.clips.iter().zip(&y.clips).all(|(p, q)| same_clip(p, q)))
+        && a.tracks
+            .iter()
+            .zip(&b.tracks)
+            .all(|(x, y)| x.clips.len() == y.clips.len() && x.clips.iter().zip(&y.clips).all(|(p, q)| same_clip(p, q)))
 }
 
 fn same_clip(a: &Clip, b: &Clip) -> bool {
@@ -1322,7 +1331,13 @@ fn same_clip(a: &Clip, b: &Clip) -> bool {
         (None, None) => true,
         _ => false,
     };
-    source && a.at == b.at && a.len == b.len && a.offset == b.offset && a.fade_in == b.fade_in && a.fade_out == b.fade_out && a.gain == b.gain
+    source
+        && a.at == b.at
+        && a.len == b.len
+        && a.offset == b.offset
+        && a.fade_in == b.fade_in
+        && a.fade_out == b.fade_out
+        && a.gain == b.gain
 }
 
 fn held_at(clip: &Clip, part: Part) -> u64 {
@@ -1392,7 +1407,7 @@ pub fn step(param: Param) -> f32 {
 fn clamp_param(param: Param, value: f32) -> f32 {
     match param {
         Param::Pan(_) | Param::BusPan(_) => value.round().clamp(-100.0, 100.0),
-        Param::Volume(_) | Param::BusVolume(_) | Param::Master =>((value * 10.0).round() / 10.0).clamp(MIN_DB, MAX_DB),
+        Param::Volume(_) | Param::BusVolume(_) | Param::Master => ((value * 10.0).round() / 10.0).clamp(MIN_DB, MAX_DB),
     }
 }
 
@@ -1440,7 +1455,13 @@ pub fn set_param(session: &mut Session, param: Param, value: f32) {
 
 pub fn db_label(db: f32) -> String {
     let db = (db * 10.0).round() / 10.0;
-    if db > 0.0 { format!("+{db:.1} dB") } else if db == 0.0 { "0.0 dB".to_string() } else { format!("{db:.1} dB") }
+    if db > 0.0 {
+        format!("+{db:.1} dB")
+    } else if db == 0.0 {
+        "0.0 dB".to_string()
+    } else {
+        format!("{db:.1} dB")
+    }
 }
 
 pub fn pan_label(pan: f32) -> String {
@@ -1650,10 +1671,7 @@ fn resample_files(s: &mut State, generation: u64, at: u64, track: Option<usize>,
 pub fn add_dialog(tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Add files".into(),
-        filters: vec![(
-            "Audio".into(),
-            ["wav", "mp3", "flac", "ogg", "m4a", "aac", "aif", "aiff"].map(String::from).to_vec(),
-        )],
+        filters: vec![("Audio".into(), ["wav", "mp3", "flac", "ogg", "m4a", "aac", "aif", "aiff"].map(String::from).to_vec())],
         ..FileDialogOptions::default()
     };
     tx.open_files(options, |s: &mut State, picked, _| match picked {

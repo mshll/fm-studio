@@ -1,8 +1,8 @@
 use super::*;
 use crate::effects::apply;
 use crate::{AudioData, EffectKind, Peaks, Session, Span, gain_to_db, render_all};
-use std::sync::Arc;
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 1_000;
@@ -140,7 +140,10 @@ fn the_settings_layout_fills_every_band_and_the_limiter() {
     let m = s.multiband();
 
     assert_eq!((m.output_db, m.crossovers_hz), (4.5, [120.0, 2_000.0, 10_000.0]));
-    assert_eq!(m.bands[3], MultibandBand { on: true, solo: true, threshold_db: -30.0, ratio: 3.0, attack_ms: 3.0, release_ms: 100.0, gain_db: 0.0 });
+    assert_eq!(
+        m.bands[3],
+        MultibandBand { on: true, solo: true, threshold_db: -30.0, ratio: 3.0, attack_ms: 3.0, release_ms: 100.0, gain_db: 0.0 }
+    );
     assert!(!m.bands[2].on && !m.bands[2].solo);
     assert_eq!(m.limiter, MultibandLimiter { on: false, threshold_db: -6.0, margin_db: -1.0, attack_ms: 2.0, release_ms: 500.0 });
 }
@@ -202,7 +205,10 @@ fn the_limiter_raises_by_margin_minus_threshold_and_holds_peaks_at_the_margin() 
 
     for (level, got) in levels.iter().zip(settled_peaks_db(&output, levels.len(), step)) {
         let want = (level + 5.0).min(-1.0);
-        assert!((got - want).abs() <= PEAK_TOLERANCE_DB, "{level} dBFS in: got {got:.3} dB, want {want:.2} dB within {PEAK_TOLERANCE_DB} dB");
+        assert!(
+            (got - want).abs() <= PEAK_TOLERANCE_DB,
+            "{level} dBFS in: got {got:.3} dB, want {want:.2} dB within {PEAK_TOLERANCE_DB} dB"
+        );
     }
     let got = settled_peaks_db(&single, 1, step)[0];
     assert!((got + 1.0).abs() <= PEAK_TOLERANCE_DB, "-3 dBFS in: got {got:.3} dB, want -1.00 dB within {PEAK_TOLERANCE_DB} dB");
@@ -230,7 +236,10 @@ fn output_gain_comes_before_the_limiter() {
     let output = mono(m, RATE, &sine(100.0, &levels, step));
 
     for (level, (got, want)) in levels.iter().zip(settled_peaks_db(&output, 2, step).into_iter().zip([-6.0, 0.0])) {
-        assert!((got - want).abs() <= PEAK_TOLERANCE_DB, "{level} dBFS in: got {got:.3} dB, want {want:.2} dB within {PEAK_TOLERANCE_DB} dB");
+        assert!(
+            (got - want).abs() <= PEAK_TOLERANCE_DB,
+            "{level} dBFS in: got {got:.3} dB, want {want:.2} dB within {PEAK_TOLERANCE_DB} dB"
+        );
     }
 }
 
@@ -264,9 +273,7 @@ fn crossovers_are_sorted_and_clamped_to_the_audible_range() {
 
 fn tones(level_db: f32, frames: usize) -> Vec<f32> {
     let amplitude = db_to_gain(level_db);
-    (0..frames)
-        .map(|i| TONES.iter().map(|hz| amplitude * (std::f32::consts::TAU * hz * i as f32 / RATE as f32).sin()).sum())
-        .collect()
+    (0..frames).map(|i| TONES.iter().map(|hz| amplitude * (std::f32::consts::TAU * hz * i as f32 / RATE as f32).sin()).sum()).collect()
 }
 
 fn tone_db(samples: &[f32], hz: f32) -> f64 {
@@ -312,7 +319,9 @@ fn pink(rms_db: f32, frames: usize) -> Vec<f32> {
 #[test]
 fn a_low_band_at_minus_40_and_4_to_1_compresses_its_tone_like_audition() {
     let mut s = EffectSettings::of(EffectKind::Multiband);
-    for (b, (threshold_db, ratio, attack_ms)) in [(-40.0, 4.0, 2.0), (0.0, 2.6, 3.0), (0.0, 2.6, 2.5), (0.0, 3.0, 3.0)].into_iter().enumerate() {
+    for (b, (threshold_db, ratio, attack_ms)) in
+        [(-40.0, 4.0, 2.0), (0.0, 2.6, 3.0), (0.0, 2.6, 2.5), (0.0, 3.0, 3.0)].into_iter().enumerate()
+    {
         s.values[4 + 5 * b..4 + 5 * b + 3].copy_from_slice(&[threshold_db, ratio, attack_ms]);
     }
     let m = s.multiband();
@@ -321,7 +330,10 @@ fn a_low_band_at_minus_40_and_4_to_1_compresses_its_tone_like_audition() {
     for (level, want) in audition {
         let got = tone_gains_db(&m, level)[0];
         println!("{level} dBFS @60: got {got:+.2} dB, Audition {want:+.2} dB");
-        assert!((got - want).abs() <= B1_TOLERANCE_DB, "{level} dBFS @60 Hz: got {got:+.2} dB, want {want:+.2} dB within {B1_TOLERANCE_DB} dB");
+        assert!(
+            (got - want).abs() <= B1_TOLERANCE_DB,
+            "{level} dBFS @60 Hz: got {got:+.2} dB, want {want:+.2} dB within {B1_TOLERANCE_DB} dB"
+        );
     }
 }
 
@@ -354,7 +366,10 @@ fn dads_preset_changes_pink_noise_loudness_like_audition() {
 
         let got = rms_db(&output[settle..]) - rms_db(&input[settle..]);
         println!("pink at {level} dBFS RMS: got {got:+.2} dB, Audition {want:+.2} dB");
-        assert!((got - want).abs() <= PINK_TOLERANCE_DB, "pink at {level} dBFS RMS: got {got:+.2} dB, want {want:+.2} dB within {PINK_TOLERANCE_DB} dB");
+        assert!(
+            (got - want).abs() <= PINK_TOLERANCE_DB,
+            "pink at {level} dBFS RMS: got {got:+.2} dB, want {want:+.2} dB within {PINK_TOLERANCE_DB} dB"
+        );
     }
 }
 
@@ -603,7 +618,11 @@ fn band_attack_follows_auditions_attack_traces() {
         (2.0, &[(1.0, -9.10), (2.0, -13.65), (3.0, -16.40)], ATTACK_2_MS_TOLERANCE_DB),
         (10.0, &[(2.0, -1.69), (5.0, -4.82), (10.0, -10.04), (15.0, -13.89), (20.0, -15.96)], ATTACK_10_MS_TOLERANCE_DB),
         (50.0, &[(10.0, -1.01), (20.0, -2.85), (30.0, -4.99), (50.0, -9.24), (75.0, -13.33), (100.0, -15.66)], ATTACK_50_MS_TOLERANCE_DB),
-        (500.0, &[(50.0, -0.85), (100.0, -2.21), (200.0, -4.96), (300.0, -7.47), (500.0, -11.55), (700.0, -14.28), (1_000.0, -16.33)], ATTACK_500_MS_TOLERANCE_DB),
+        (
+            500.0,
+            &[(50.0, -0.85), (100.0, -2.21), (200.0, -4.96), (300.0, -7.47), (500.0, -11.55), (700.0, -14.28), (1_000.0, -16.33)],
+            ATTACK_500_MS_TOLERANCE_DB,
+        ),
     ];
 
     for (attack_ms, points, tolerance) in audition {
@@ -611,7 +630,10 @@ fn band_attack_follows_auditions_attack_traces() {
         let (got, _) = band_trace_db(attack_ms, 100.0, &times, &[]);
         for ((ms, want), got) in points.iter().zip(got) {
             println!("attack {attack_ms} ms, {ms} ms after the rise: got {got:.2} dB, Audition {want:.2} dB");
-            assert!((got - want).abs() <= tolerance, "attack {attack_ms} ms, {ms} ms after the rise: got {got:.2} dB, want {want:.2} dB within {tolerance} dB");
+            assert!(
+                (got - want).abs() <= tolerance,
+                "attack {attack_ms} ms, {ms} ms after the rise: got {got:.2} dB, want {want:.2} dB within {tolerance} dB"
+            );
         }
     }
 }
@@ -631,7 +653,10 @@ fn band_release_follows_auditions_linear_gain_recovery() {
         let (_, got) = band_trace_db(attack_ms, release_ms, &[], &times);
         for ((ms, want), got) in points.iter().zip(got) {
             println!("attack {attack_ms} release {release_ms} ms, {ms} ms after the fall: got {got:.2} dB, Audition {want:.2} dB");
-            assert!((got - want).abs() <= RELEASE_TOLERANCE_DB, "attack {attack_ms} release {release_ms} ms, {ms} ms after the fall: got {got:.2} dB, want {want:.2} dB within {RELEASE_TOLERANCE_DB} dB");
+            assert!(
+                (got - want).abs() <= RELEASE_TOLERANCE_DB,
+                "attack {attack_ms} release {release_ms} ms, {ms} ms after the fall: got {got:.2} dB, want {want:.2} dB within {RELEASE_TOLERANCE_DB} dB"
+            );
         }
     }
 }
@@ -650,7 +675,10 @@ fn a_band_at_minus_40_and_4_to_1_reduces_its_own_peak_like_audition() {
     for ((level, want), got) in audition.iter().zip(settled_peaks_db(&output, levels.len(), step)) {
         let got = got - level;
         println!("{level} dBFS band peak: got {got:.2} dB, Audition {want:.2} dB");
-        assert!((got - want).abs() <= STATIC_TOLERANCE_DB, "{level} dBFS band peak: got {got:.2} dB, want {want:.2} dB within {STATIC_TOLERANCE_DB} dB");
+        assert!(
+            (got - want).abs() <= STATIC_TOLERANCE_DB,
+            "{level} dBFS band peak: got {got:.2} dB, want {want:.2} dB within {STATIC_TOLERANCE_DB} dB"
+        );
     }
 }
 
@@ -671,7 +699,12 @@ fn the_limiter_looks_ahead_194_frames_whatever_its_attack() {
 
         let over = reference.iter().position(|v| v.abs() > db_to_gain(-1.0)).expect("the burst passes the margin");
         let first = got.iter().zip(&reference).position(|(a, b)| a != b).expect("the limiter reduces");
-        assert_eq!((over - first) as u64, LIMITER_LOOKAHEAD_FRAMES, "attack {attack_ms} ms: reduction starts {} frames before the first peak over the margin", over - first);
+        assert_eq!(
+            (over - first) as u64,
+            LIMITER_LOOKAHEAD_FRAMES,
+            "attack {attack_ms} ms: reduction starts {} frames before the first peak over the margin",
+            over - first
+        );
     }
 }
 
@@ -680,8 +713,16 @@ fn the_limiter_releases_like_audition() {
     let step = RATE as usize;
     let audition: [(f32, Points, f32); 3] = [
         (50.0, &[(10.0, -3.49), (20.0, -2.18), (50.0, -0.60), (100.0, -0.08)], LIMITER_RELEASE_TOLERANCE_DB),
-        (500.0, &[(10.0, -5.66), (20.0, -5.35), (50.0, -4.55), (100.0, -3.53), (200.0, -2.20), (500.0, -0.61), (1_000.0, -0.08)], LIMITER_RELEASE_TOLERANCE_DB),
-        (2_000.0, &[(20.0, -5.83), (50.0, -5.59), (100.0, -5.21), (200.0, -4.56), (500.0, -3.13), (1_000.0, -1.76)], LIMITER_SLOW_RELEASE_TOLERANCE_DB),
+        (
+            500.0,
+            &[(10.0, -5.66), (20.0, -5.35), (50.0, -4.55), (100.0, -3.53), (200.0, -2.20), (500.0, -0.61), (1_000.0, -0.08)],
+            LIMITER_RELEASE_TOLERANCE_DB,
+        ),
+        (
+            2_000.0,
+            &[(20.0, -5.83), (50.0, -5.59), (100.0, -5.21), (200.0, -4.56), (500.0, -3.13), (1_000.0, -1.76)],
+            LIMITER_SLOW_RELEASE_TOLERANCE_DB,
+        ),
     ];
 
     for (release_ms, points, tolerance) in audition {
@@ -694,7 +735,10 @@ fn the_limiter_releases_like_audition() {
             let centre = 2 * step + (ms * RATE as f32 / 1_000.0).round() as usize;
             let got = peak_db(&output[centre - 24..centre + 24]) + 15.0;
             println!("release {release_ms} ms, {ms} ms after the burst: got {got:.2} dB, Audition {want:.2} dB");
-            assert!((got - want).abs() <= tolerance, "release {release_ms} ms, {ms} ms after the burst: got {got:.2} dB, want {want:.2} dB within {tolerance} dB");
+            assert!(
+                (got - want).abs() <= tolerance,
+                "release {release_ms} ms, {ms} ms after the burst: got {got:.2} dB, want {want:.2} dB within {tolerance} dB"
+            );
         }
     }
 }

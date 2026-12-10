@@ -33,10 +33,7 @@ impl Instance {
     }
 
     pub(super) fn claim(&self) -> Option<Claim<'_>> {
-        self.busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-            .then_some(Claim(&self.busy))
+        self.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok().then_some(Claim(&self.busy))
     }
 
     pub(super) fn wait(&self) -> Claim<'_> {

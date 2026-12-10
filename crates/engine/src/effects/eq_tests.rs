@@ -1,15 +1,13 @@
 use super::*;
 use crate::effects::apply;
-use crate::{AudioData, EffectSettings, Peaks, Session, Span, render_all};
 use crate::effects::{Biquad, Live, Planar};
+use crate::{AudioData, EffectSettings, Peaks, Session, Span, render_all};
 use std::sync::Arc;
 
 const RATE: u32 = 48_000;
 
 fn sine(freq: f32) -> Session {
-    let wave: Vec<f32> = (0..RATE as usize * 2)
-        .map(|i| 0.5 * (std::f32::consts::TAU * freq * i as f32 / RATE as f32).sin())
-        .collect();
+    let wave: Vec<f32> = (0..RATE as usize * 2).map(|i| 0.5 * (std::f32::consts::TAU * freq * i as f32 / RATE as f32).sin()).collect();
     let data = AudioData::from_vecs(RATE, vec![wave.clone(), wave]);
     Session::single(Arc::new(Peaks::build(Arc::new(data))), "sine")
 }
@@ -45,10 +43,7 @@ fn a_peak_band_changes_its_own_frequency_by_its_gain() {
             let mut eq = with_band(band, gain);
             let freq = eq.bands[band].freq;
             let measured = change_db(&mut eq, freq);
-            assert!(
-                (measured - f64::from(gain)).abs() < 0.2,
-                "band {band} {gain} dB: {measured} dB"
-            );
+            assert!((measured - f64::from(gain)).abs() < 0.2, "band {band} {gain} dB: {measured} dB");
         }
     }
 }
@@ -60,10 +55,7 @@ fn a_shelf_band_reaches_half_its_gain_at_its_frequency() {
             let mut eq = with_band(band, gain);
             let freq = eq.bands[band].freq;
             let measured = change_db(&mut eq, freq);
-            assert!(
-                (measured - f64::from(gain) / 2.0).abs() < 0.2,
-                "band {band} {gain} dB: {measured} dB"
-            );
+            assert!((measured - f64::from(gain) / 2.0).abs() < 0.2, "band {band} {gain} dB: {measured} dB");
         }
     }
 }
@@ -76,10 +68,7 @@ fn a_shelf_band_reaches_its_full_gain_inside_the_shelf() {
             eq.bands[band].freq = corner;
             eq.bands[band].q = std::f32::consts::FRAC_1_SQRT_2;
             let measured = change_db(&mut eq, freq);
-            assert!(
-                (measured - f64::from(gain)).abs() < 0.2,
-                "band {band} {gain} dB at {freq} Hz: {measured} dB"
-            );
+            assert!((measured - f64::from(gain)).abs() < 0.2, "band {band} {gain} dB at {freq} Hz: {measured} dB");
         }
     }
 }
@@ -92,10 +81,7 @@ fn a_peak_band_barely_touches_two_octaves_away() {
             let freq = eq.bands[band].freq;
             for away in [freq / 4.0, freq * 4.0] {
                 let measured = change_db(&mut eq, away);
-                assert!(
-                    measured.abs() < 1.0,
-                    "band {band} {gain} dB at {away} Hz: {measured} dB"
-                );
+                assert!(measured.abs() < 1.0, "band {band} {gain} dB at {away} Hz: {measured} dB");
             }
         }
     }
@@ -107,11 +93,7 @@ fn flat_bands_leave_the_signal_unchanged() {
 
     let (out, _) = apply(&session, Span::at(0), &mut Eq::default()).unwrap();
 
-    let error = rendered(&out)
-        .iter()
-        .zip(rendered(&session))
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f32::max);
+    let error = rendered(&out).iter().zip(rendered(&session)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(error < 1e-5, "{error}");
 }
 
@@ -122,10 +104,7 @@ fn a_band_at_or_above_nyquist_stays_stable() {
 
     let measured = change_db(&mut eq, 1_000.0);
 
-    assert!(
-        measured.is_finite() && measured.abs() < 0.2,
-        "{measured} dB"
-    );
+    assert!(measured.is_finite() && measured.abs() < 0.2, "{measured} dB");
 }
 
 #[test]

@@ -61,8 +61,7 @@ fn main() {
     let frames = RATE as usize * 60 * MINUTES;
     let path = std::env::temp_dir().join(format!("fm-studio-cancel-bench-{}.wav", std::process::id()));
     let generated = AudioData::from_vecs(RATE, vec![channel(1, frames), channel(2, frames)]);
-    save_wav(&Session::single(Arc::new(Peaks::build(Arc::new(generated))), "bench"), WavFormat::Int16, &path)
-        .expect("write wav");
+    save_wav(&Session::single(Arc::new(Peaks::build(Arc::new(generated))), "bench"), WavFormat::Int16, &path).expect("write wav");
 
     let started = Instant::now();
     let loaded = Arc::new(load(&path).expect("load"));
@@ -80,11 +79,7 @@ fn main() {
     println!("{:<24} {:>10} {:>16}", "step", "full run", "worst cancel wait");
     for (name, step) in steps() {
         let full = run(&session, &step, &print, None);
-        let worst = CANCEL_AT
-            .iter()
-            .map(|f| run(&session, &step, &print, Some(full.mul_f64(*f))))
-            .max()
-            .unwrap_or_default();
+        let worst = CANCEL_AT.iter().map(|f| run(&session, &step, &print, Some(full.mul_f64(*f)))).max().unwrap_or_default();
         println!("{name:<24} {:>8.2} s {:>13.1} ms", full.as_secs_f64(), worst.as_secs_f64() * 1e3);
     }
 }

@@ -20,14 +20,7 @@ fn session(wave: Vec<f32>) -> Session {
 }
 
 fn tone(frames: usize, peak_db: impl Fn(usize) -> f32) -> Session {
-    session(
-        (0..frames)
-            .map(|i| {
-                db_to_gain(peak_db(i))
-                    * (std::f32::consts::TAU * FREQ * i as f32 / RATE as f32).sin()
-            })
-            .collect(),
-    )
+    session((0..frames).map(|i| db_to_gain(peak_db(i)) * (std::f32::consts::TAU * FREQ * i as f32 / RATE as f32).sin()).collect())
 }
 
 fn rendered(session: &Session) -> Vec<f32> {
@@ -68,17 +61,8 @@ fn a_compressor_passes_a_tone_below_threshold() {
 #[test]
 fn makeup_gain_raises_the_compressed_output() {
     let plain = settled_peak_db(&mut compressor(), -8.0);
-    let boosted = settled_peak_db(
-        &mut Compressor {
-            makeup_db: 3.0,
-            ..compressor()
-        },
-        -8.0,
-    );
-    assert!(
-        (boosted - plain - 3.0).abs() < 0.1,
-        "{plain} -> {boosted} dBFS"
-    );
+    let boosted = settled_peak_db(&mut Compressor { makeup_db: 3.0, ..compressor() }, -8.0);
+    assert!((boosted - plain - 3.0).abs() < 0.1, "{plain} -> {boosted} dBFS");
 }
 
 #[test]
@@ -86,24 +70,15 @@ fn a_compressor_attack_settles_within_five_time_constants() {
     let step = RATE as usize;
     let cycle = (RATE as f32 / FREQ) as usize;
     let attack = RATE as usize * 10 / 1_000;
-    let out = processed(
-        &tone(RATE as usize * 3, |i| if i < step { -40.0 } else { -8.0 }),
-        &mut compressor(),
-    );
+    let out = processed(&tone(RATE as usize * 3, |i| if i < step { -40.0 } else { -8.0 }), &mut compressor());
     let gain_at = |from: usize| peak_db(frames(&out, from, from + cycle)) + 8.0;
 
     let settled = gain_at(RATE as usize * 3 - cycle);
     let early = gain_at(step);
     let later = gain_at(step + 5 * attack);
 
-    assert!(
-        early - settled > 1.0,
-        "first cycle {early} dB, settled {settled} dB"
-    );
-    assert!(
-        (later - settled).abs() < 1.0,
-        "after 5 attack constants {later} dB, settled {settled} dB"
-    );
+    assert!(early - settled > 1.0, "first cycle {early} dB, settled {settled} dB");
+    assert!((later - settled).abs() < 1.0, "after 5 attack constants {later} dB, settled {settled} dB");
 }
 
 fn noise(frames: usize, peak_db: f32, seed: u32) -> Vec<f32> {
@@ -125,13 +100,7 @@ fn a_limiter_keeps_every_sample_under_the_ceiling() {
     let data = AudioData::from_vecs(RATE, vec![left, right]);
     let input = Session::single(Arc::new(Peaks::build(Arc::new(data))), "noise");
 
-    let out = processed(
-        &input,
-        &mut Limiter {
-            input_gain_db: 12.0,
-            ..limiter()
-        },
-    );
+    let out = processed(&input, &mut Limiter { input_gain_db: 12.0, ..limiter() });
 
     let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     assert!(peak <= db_to_gain(-1.0) * 1.0001, "{peak}");
@@ -143,11 +112,7 @@ fn a_limiter_passes_a_signal_under_the_ceiling_time_aligned() {
 
     let out = processed(&input, &mut limiter());
 
-    let error = out
-        .iter()
-        .zip(rendered(&input))
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f32::max);
+    let error = out.iter().zip(rendered(&input)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(error < 1e-5, "{error}");
 }
 
@@ -178,9 +143,7 @@ fn the_lookahead_minimum_covers_a_long_rising_run() {
     for (n, &need) in needs.iter().enumerate() {
         let minimum = lookahead.minimum(need);
         lookahead.frame += 1;
-        let want = needs[n.saturating_sub(len)..=n]
-            .iter()
-            .fold(1.0f32, |m, v| m.min(*v));
+        let want = needs[n.saturating_sub(len)..=n].iter().fold(1.0f32, |m, v| m.min(*v));
         assert_eq!(minimum, want, "frame {n}");
     }
 }

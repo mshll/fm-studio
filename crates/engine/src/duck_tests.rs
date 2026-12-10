@@ -65,8 +65,7 @@ fn two_bursts_duck_the_music_with_exactly_these_points() {
     let ducked = auto_duck(&s, 0, 1, &duck(500.0));
 
     let g = low();
-    let expected =
-        [(1_400, 1.0), (1_500, g), (1_800, g), (2_000, 1.0), (2_900, 1.0), (3_000, g), (3_300, g), (3_500, 1.0)];
+    let expected = [(1_400, 1.0), (1_500, g), (1_800, g), (2_000, 1.0), (2_900, 1.0), (3_000, g), (3_300, g), (3_500, 1.0)];
     assert_eq!(spots(&ducked.tracks[0].clips[0].volume), expected);
     assert!(ducked.tracks[1].clips[0].volume.is_empty());
 }

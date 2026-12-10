@@ -34,8 +34,11 @@ const LEFT_W: f32 = 200.0;
 const VALUE_SCRUB_W: f32 = 200.0;
 const RIGHT_W: f32 = INNER_W - ENABLE_W - 3.0 * FIELD_W - 2.0 * STRIP_GAP - LEFT_W;
 const DEFAULT_RATE: u32 = 48_000;
-const BANDS: [(&str, &str, BandKind); 3] =
-    [("Low Shelf Enable", "L", BandKind::LowShelf), ("Peaking Enable", "P", BandKind::Peak), ("High Shelf Enable", "H", BandKind::HighShelf)];
+const BANDS: [(&str, &str, BandKind); 3] = [
+    ("Low Shelf Enable", "L", BandKind::LowShelf),
+    ("Peaking Enable", "P", BandKind::Peak),
+    ("High Shelf Enable", "H", BandKind::HighShelf),
+];
 const LEFT: [(&str, usize); 2] = [("Reverb", 9), ("Exciter", EXCITER)];
 const RIGHT: [(&str, usize); 3] = [("Widener", 11), ("Loudness Maximizer", 12), ("Output Gain", 13)];
 const EXCITER: usize = 10;
@@ -112,7 +115,11 @@ pub fn body(s: &State, d: &Dialog) -> El {
 }
 
 fn titled(title: &'static str) -> El {
-    col().role("group").label(title).gap(theme::SPACE_S).child(el().h(theme::FIELD_H).items_center().child(text(title).font(theme::LABEL).color(theme::INK)))
+    col()
+        .role("group")
+        .label(title)
+        .gap(theme::SPACE_S)
+        .child(el().h(theme::FIELD_H).items_center().child(text(title).font(theme::LABEL).color(theme::INK)))
 }
 
 fn graph(m: &Mastering, rate: u32, d: &Dialog, w: f32) -> El {
@@ -176,7 +183,12 @@ fn handle(area: El, h: Handle, grabbed: bool, axes: Axes) -> El {
         .fill(color)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| graph_drag(s, d, tx, axes, origin))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| graph_wheel(s, &e, axes, origin));
-    let name = el().absolute(x - 12.0, (y - HANDLE / 2.0 - 15.0).max(0.0)).w(24.0).h(13.0).center().child(text(short).font(theme::SMALL).color(color));
+    let name = el()
+        .absolute(x - 12.0, (y - HANDLE / 2.0 - 15.0).max(0.0))
+        .w(24.0)
+        .h(13.0)
+        .center()
+        .child(text(short).font(theme::SMALL).color(color));
     area.child(name).child(square)
 }
 
@@ -243,7 +255,9 @@ fn table(d: &Dialog) -> El {
     let field = |i: usize| {
         let cell = row().w(FIELD_W).gap(4.0).items_center();
         match d.params.get(i) {
-            Some(p) => cell.child(value_control(DIALOG, i, p, d.typing == Some(i))).child(text(p.unit).font(theme::NUM).color(theme::INK_DIM)),
+            Some(p) => {
+                cell.child(value_control(DIALOG, i, p, d.typing == Some(i))).child(text(p.unit).font(theme::NUM).color(theme::INK_DIM))
+            }
             None => cell,
         }
     };
@@ -276,7 +290,8 @@ fn cell(d: &Dialog, title: &'static str, i: usize, w: f32) -> El {
         .child(el().grow(1.0).min_w(0.0).child(text(title).font(theme::LABEL).color(theme::INK).truncate()))
         .child(value_control(field, i, p, d.typing == Some(i)))
         .child(text(p.unit).font(theme::NUM).color(theme::INK_DIM));
-    let mode = d.choice.as_ref().filter(|_| i == EXCITER).map(|c| row().my(theme::SPACE_S).child(segmented(c.options, c.index).label(c.label)));
+    let mode =
+        d.choice.as_ref().filter(|_| i == EXCITER).map(|c| row().my(theme::SPACE_S).child(segmented(c.options, c.index).label(c.label)));
     group.child(head).children(mode).child(slider(a, i, p))
 }
 

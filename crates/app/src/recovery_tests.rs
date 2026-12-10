@@ -200,8 +200,7 @@ fn an_adopted_take_becomes_a_source_and_its_description_goes() {
     let take = tone(4_800);
     let backup = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.25; 4_800]]))));
     save_wav(&Session::single(backup, ""), WavFormat::Float32, &r.take_path()).expect("backup");
-    r.start_take(&take_meta())
-        .expect("describe");
+    r.start_take(&take_meta()).expect("describe");
 
     r.adopt_take(&take);
     autosave(&mut r, wave(&take));
@@ -439,7 +438,13 @@ fn a_folder_names_the_work_it_holds() {
     let data = temp("names");
     let mut r = Recovery::claim(&data).expect("claim");
     let session = Arc::new(Session::single(tone(480), "a"));
-    autosave(&mut r, Want { wave: Some((session.clone(), meta())), multi: Some((session, MultiMeta { path: Some(PathBuf::from("C:/shows/Show.fmsession")) })) });
+    autosave(
+        &mut r,
+        Want {
+            wave: Some((session.clone(), meta())),
+            multi: Some((session, MultiMeta { path: Some(PathBuf::from("C:/shows/Show.fmsession")) })),
+        },
+    );
 
     assert_eq!(names(&r.dir), vec!["take.wav".to_string(), "Show.fmsession".to_string()]);
     r.close();

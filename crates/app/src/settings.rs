@@ -60,7 +60,9 @@ impl Settings {
             })
         });
         let plugin_folders = stored.plugin_folders.and_then(|raw| {
-            Vec::<PathBuf>::deserialize(&raw).map_err(|e| log::warn!("settings: the plugin folders could not be read ({e}); using the defaults")).ok()
+            Vec::<PathBuf>::deserialize(&raw)
+                .map_err(|e| log::warn!("settings: the plugin folders could not be read ({e}); using the defaults"))
+                .ok()
         });
         let mut settings = Settings { latency_ms: clamp_latency(stored.latency_ms), audio_host, plugin_folders, ..Settings::default() };
         for raw in stored.favorites {
@@ -134,9 +136,8 @@ pub fn data_home() -> Option<PathBuf> {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{name}.fm-studio-tmp"));
-    let result = File::create(&tmp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| std::fs::rename(&tmp, path));
+    let result =
+        File::create(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err()
         && let Err(e) = std::fs::remove_file(&tmp)
         && e.kind() != io::ErrorKind::NotFound

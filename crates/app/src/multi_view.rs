@@ -8,8 +8,8 @@ use crate::view::{Shown, segment_button, shortcut_tip, strip, tip};
 use crate::{marker_view, sheet, theme};
 use fm_studio_engine::{Bus, Clip, Envelope, Fade, Peaks, RackTarget, Route, Session, Track, fade_in_gain, fade_out_gain};
 use rune::{
-    Color, Cursor, Drag, El, LineCap, Phase, PopupItem, PopupMenu, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col,
-    el, memo, row, text, text_input,
+    Color, Cursor, Drag, El, LineCap, Phase, PopupItem, PopupMenu, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo,
+    row, text, text_input,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,8 +37,7 @@ const METER_TICKS: [f32; 6] = [-48.0, -36.0, -24.0, -12.0, -6.0, 0.0];
 const METER_CHAR_W: f32 = 7.0;
 const METER_LABEL_GAP: f32 = 6.0;
 const TICK_STEPS: [f64; 22] = [
-    0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,
-    600.0, 900.0, 1800.0, 3600.0,
+    0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0,
 ];
 const MIN_TICK_GAP: f64 = 90.0;
 
@@ -187,13 +186,7 @@ pub fn body(s: &State) -> El {
         .child(hairline())
         .child(master(s, session));
     let content = match s.multi.rack {
-        Some(target) => row()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(main)
-            .child(vline())
-            .child(rack_view::panel(s, session, target)),
+        Some(target) => row().w_full().grow(1.0).min_h(0.0).child(main).child(vline()).child(rack_view::panel(s, session, target)),
         None => row().w_full().grow(1.0).min_h(0.0).child(main),
     };
     let area = area.child(content);
@@ -247,19 +240,21 @@ fn ruler(s: &State, session: &Session) -> El {
         .child(canvas(ticks.view_box(v.width.max(1.0), theme::RULER_H)).absolute(0.0, 0.0).w_full().h(theme::RULER_H))
         .child(marker_view::ruler_marks(s, Mode::Multitrack))
         .child(marker(s));
-    row()
-        .w_full()
-        .h(theme::RULER_H)
-        .fill(theme::GROUND)
-        .child(el().w(HEADER_W).h_full())
-        .child(vline())
-        .child(lane)
+    row().w_full().h(theme::RULER_H).fill(theme::GROUND).child(el().w(HEADER_W).h_full()).child(vline()).child(lane)
 }
 
 fn ruler_label(seconds: f64, step: f64) -> String {
     let m = (seconds / 60.0).floor();
     let sec = seconds - m * 60.0;
-    let decimals = if step >= 1.0 { 0 } else if step >= 0.1 { 1 } else if step >= 0.01 { 2 } else { 3 };
+    let decimals = if step >= 1.0 {
+        0
+    } else if step >= 0.1 {
+        1
+    } else if step >= 0.01 {
+        2
+    } else {
+        3
+    };
     if decimals == 0 { format!("{m}:{:02}", sec.round()) } else { format!("{m}:{sec:0w$.d$}", w = decimals + 3, d = decimals) }
 }
 
@@ -362,10 +357,11 @@ fn header(s: &State, session: &Session, t: usize, track: &Track, lane: Lane) -> 
 
 fn collapse(key: String, row: Row, collapsed: bool) -> El {
     let label = if collapsed { "Expand" } else { "Minimize" };
-    let glyph = canvas(icons::glyph(Glyph::Chevron, theme::INK_DIM))
-        .w(icons::SIZE)
-        .h(icons::SIZE)
-        .rotate(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 });
+    let glyph = canvas(icons::glyph(Glyph::Chevron, theme::INK_DIM)).w(icons::SIZE).h(icons::SIZE).rotate(if collapsed {
+        -std::f32::consts::FRAC_PI_2
+    } else {
+        0.0
+    });
     el().key(key)
         .role("button")
         .label(label)
@@ -388,12 +384,8 @@ fn collapse(key: String, row: Row, collapsed: bool) -> El {
 fn resize_handle(key: String, row: Row) -> El {
     let top = row == Row::Master;
     let grow = move |d: &Drag| if top { -d.dy } else { d.dy };
-    let handle = el()
-        .key(key)
-        .h(EDGE)
-        .cursor(Cursor::ResizeNs)
-        .hover_fill(theme::CONTROL_HOVER)
-        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+    let handle = el().key(key).h(EDGE).cursor(Cursor::ResizeNs).hover_fill(theme::CONTROL_HOVER).on_drag(
+        move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
             Phase::Down => s.multi.begin_resize(row),
             Phase::Move => s.multi.resize_by(grow(d)),
             Phase::Up => {
@@ -401,7 +393,8 @@ fn resize_handle(key: String, row: Row) -> El {
                 s.multi.end_resize(d.cancelled());
                 s.sync_title(tx);
             }
-        });
+        },
+    );
     if top { handle.pin(Some(0.0), Some(0.0), Some(0.0), None) } else { handle.pin(Some(0.0), None, Some(0.0), Some(0.0)) }
 }
 
@@ -428,22 +421,15 @@ fn bus_row(s: &State, session: &Session, b: usize, bus: &Bus) -> El {
         multi::toggle_bus_mute(s, b);
         s.sync_title(tx);
     });
-    let head = col()
-        .w(HEADER_W)
-        .h_full()
-        .px(theme::SPACE_M)
-        .py(5.0)
-        .gap(4.0)
-        .fill(theme::GROUND)
-        .child(
-            row()
-                .w_full()
-                .gap(4.0)
-                .items_center()
-                .child(collapse(format!("collapse-bus-{b}"), Row::Bus(b), collapsed))
-                .child(text(bus.name.clone()).font(theme::LABEL).color(theme::INK).truncate().grow(1.0))
-                .child(mute.ml(4.0)),
-        );
+    let head = col().w(HEADER_W).h_full().px(theme::SPACE_M).py(5.0).gap(4.0).fill(theme::GROUND).child(
+        row()
+            .w_full()
+            .gap(4.0)
+            .items_center()
+            .child(collapse(format!("collapse-bus-{b}"), Row::Bus(b), collapsed))
+            .child(text(bus.name.clone()).font(theme::LABEL).color(theme::INK).truncate().grow(1.0))
+            .child(mute.ml(4.0)),
+    );
     let head = if row_h >= CONTROLS_MIN_H {
         head.child(
             row()
@@ -789,7 +775,8 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
     let x0 = v.x_of(c.at as f64) - c.left;
     let x1 = v.x_of((c.at + c.len) as f64) - c.left;
     let step = 1.0 / scale;
-    let mut s = Shape::new().rounded_rect([x0, 0.0, x1 - x0, h], theme::RADIUS_SM, if c.selected { theme::CLIP_SELECTED } else { theme::CLIP });
+    let mut s =
+        Shape::new().rounded_rect([x0, 0.0, x1 - x0, h], theme::RADIUS_SM, if c.selected { theme::CLIP_SELECTED } else { theme::CLIP });
     if c.lane.collapsed {
         return s;
     }
@@ -896,20 +883,16 @@ fn master(s: &State, session: &Session) -> El {
         .child(fx_button(s, RackTarget::Master, session.master_rack.slots.len()))
         .child(value(s, Param::Master, VOLUME_W, multi::db_label(db), [0.0, volume_frac(db)]))
         .child(resize_handle("resize-master".to_string(), Row::Master));
-    row()
-        .w_full()
-        .h(h)
-        .fill(theme::GROUND)
-        .child(head)
-        .child(vline())
-        .child(meter(s, h))
+    row().w_full().h(h).fill(theme::GROUND).child(head).child(vline()).child(meter(s, h))
 }
 
 fn meter(s: &State, h: f32) -> El {
     let bar = |c: usize| {
-        el().w_full().h(5.0).radius(1.0).fill(theme::CONTROL).child(
-            el().w_full().h_full().radius(1.0).fill(theme::WAVE).origin(0.0, 0.5).live_w_frac(&s.multi.meter[c]),
-        )
+        el().w_full()
+            .h(5.0)
+            .radius(1.0)
+            .fill(theme::CONTROL)
+            .child(el().w_full().h_full().radius(1.0).fill(theme::WAVE).origin(0.0, 0.5).live_w_frac(&s.multi.meter[c]))
     };
     let scale = meter_labels(s.multi.viewport.width - 24.0)
         .into_iter()

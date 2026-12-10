@@ -1,18 +1,18 @@
 mod biquad;
 mod deesser;
-mod dereverb;
 mod delay;
+mod dereverb;
 mod dynamics;
 mod dynamics_processing;
 mod dynamics_sections;
 mod eq;
 mod fade;
+mod loudness;
 mod mastering;
 mod mastering_exciter;
 mod mastering_fir;
 mod mastering_reverb;
 mod multiband;
-mod loudness;
 mod noise;
 mod repair;
 mod reverb;
@@ -21,35 +21,35 @@ mod volume;
 
 pub use biquad::Biquad;
 pub use deesser::{DeEssMode, DeEsser};
+pub use delay::{Delay, MAX_DELAY_MS, Tap};
 pub use dereverb::{DEREVERB_AMOUNT, DEREVERB_GAIN_DB, DeReverb, DeReverbFocus};
 pub(crate) use dereverb::{dereverb_latency, dereverb_preroll};
-pub use delay::{Delay, MAX_DELAY_MS, Tap};
 pub use dynamics::{Compressor, Limiter};
-pub use dynamics_processing::{
-    CURVE_MAX_DB, CURVE_MIN_DB, Curve, DYNAMICS_PROCESSING_VALUES, DynamicsProcessing, DynamicsProcessingParams, FIRST_POINT, MAX_POINTS, MIN_POINTS,
-    POINT_COUNT,
-};
+pub(crate) use dynamics::{MAX_LOOKAHEAD_MS, lookahead_frames};
 pub(crate) use dynamics_processing::dynamics_processing_latency;
+pub use dynamics_processing::{
+    CURVE_MAX_DB, CURVE_MIN_DB, Curve, DYNAMICS_PROCESSING_VALUES, DynamicsProcessing, DynamicsProcessingParams, FIRST_POINT, MAX_POINTS,
+    MIN_POINTS, POINT_COUNT,
+};
 pub use dynamics_sections::{CompressorSection, Dynamics, ExpanderSection, GateSection, LimiterSection};
 pub(crate) use dynamics_sections::{compressor_latency, dynamics_latency};
-pub(crate) use dynamics::{MAX_LOOKAHEAD_MS, lookahead_frames};
 pub use eq::{BandKind, Eq, EqBand, FIRST_ORDER, MAX_SLOPE, SECOND_ORDER};
 pub use fade::{FadeIn, FadeOut};
-pub use mastering::{ExciterMode, Mastering, MasteringBand};
-pub(crate) use mastering::mastering_latency;
-pub use multiband::{Multiband, MultibandBand, MultibandLimiter};
-pub(crate) use multiband::multiband_latency;
-pub use loudness::loudness;
 pub(crate) use loudness::LoudnessMeter;
-pub use noise::{NoisePrint, NoiseReduction};
+pub use loudness::loudness;
+pub(crate) use mastering::mastering_latency;
+pub use mastering::{ExciterMode, Mastering, MasteringBand};
+pub(crate) use multiband::multiband_latency;
+pub use multiband::{Multiband, MultibandBand, MultibandLimiter};
 pub(crate) use noise::NOISE_LATENCY;
+pub use noise::{NoisePrint, NoiseReduction};
+pub(crate) use repair::dc_offset_cancellable;
 pub use repair::{DcRemove, HumRemoval, Mains, dc_offset};
 pub use reverb::{Reverb, ReverbParams};
-pub(crate) use repair::dc_offset_cancellable;
-pub use true_peak::{TruePeakLimiter, true_peak_db};
 pub(crate) use true_peak::{INTER_SAMPLE_DELAY, TruePeakMeter};
-pub use volume::{Amplify, NormalizeTarget, normalize, peak_db};
+pub use true_peak::{TruePeakLimiter, true_peak_db};
 pub(crate) use volume::normalize_cancellable;
+pub use volume::{Amplify, NormalizeTarget, normalize, peak_db};
 
 use crate::chain::cancelled;
 use crate::{Clip, EffectSettings, PeakBuilder, Peaks, SampleWriter, Session, Span, Track, render_all};
@@ -177,12 +177,7 @@ pub fn apply(session: &Session, span: Span, effect: &mut dyn Effect) -> io::Resu
     apply_cancellable(session, span, effect, &AtomicBool::new(false))
 }
 
-pub fn apply_cancellable(
-    session: &Session,
-    span: Span,
-    effect: &mut dyn Effect,
-    cancel: &AtomicBool,
-) -> io::Result<(Session, Span)> {
+pub fn apply_cancellable(session: &Session, span: Span, effect: &mut dyn Effect, cancel: &AtomicBool) -> io::Result<(Session, Span)> {
     let span = target(session, span);
     if span.is_empty() {
         return Ok((session.clone(), span));

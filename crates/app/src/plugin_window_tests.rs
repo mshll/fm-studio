@@ -167,7 +167,8 @@ fn a_shipped_preset_loads_as_the_menu_listed_it_and_cannot_be_deleted() {
     s.data_dir = Some(temp("shipped-data"));
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     let bytes = control(&mut s, slot).expect("live").save_preset().expect("preset bytes");
-    let file = control(&mut s, slot).expect("live").info().path.join("Contents").join("Resources").join("Presets").join("Warm Pad.vstpreset");
+    let file =
+        control(&mut s, slot).expect("live").info().path.join("Contents").join("Resources").join("Presets").join("Warm Pad.vstpreset");
     std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
     std::fs::write(&file, &bytes).expect("write");
     assert!(menu(&mut s, slot).expect("a menu").find("factory:3").is_some());

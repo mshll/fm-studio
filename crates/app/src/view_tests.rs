@@ -144,7 +144,8 @@ fn the_status_bar_names_the_version_with_nothing_open() {
 
 #[test]
 fn every_menu_and_tooltip_shortcut_parses() {
-    let menus = ["mod+shift+n", "mod+o", "mod+s", "mod+shift+s", "mod+z", "mod+shift+z", "mod+x", "mod+c", "mod+v", "delete", "mod+t", "mod+a"];
+    let menus =
+        ["mod+shift+n", "mod+o", "mod+s", "mod+shift+s", "mod+z", "mod+shift+z", "mod+x", "mod+c", "mod+v", "delete", "mod+t", "mod+a"];
     let tips = ["home", "space", "shift+space", "mod+l", "-", "=", "backslash", "shift+d", "8", "9", "mod+k", "enter", "escape", "alt+1"];
     for keys in menus.into_iter().chain(tips) {
         assert!(keys.parse::<rune::Shortcut>().is_ok(), "{keys}");
@@ -377,7 +378,10 @@ fn the_default_window_shows_the_clipboard_and_no_favorites_button() {
 fn with_favorites(mut s: State, names: &[&str]) -> State {
     s.settings.favorites = names
         .iter()
-        .map(|name| crate::settings::Favorite { name: (*name).into(), chain: fm_studio_engine::Chain { steps: vec![crate::dialog::Values::of(Kind::Amplify)] } })
+        .map(|name| crate::settings::Favorite {
+            name: (*name).into(),
+            chain: fm_studio_engine::Chain { steps: vec![crate::dialog::Values::of(Kind::Amplify)] },
+        })
         .collect();
     s
 }

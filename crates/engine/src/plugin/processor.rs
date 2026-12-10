@@ -34,8 +34,7 @@ pub(super) struct Feed {
 
 impl Feed {
     pub(super) fn new(consumer: Consumer<Change>) -> Feed {
-        let inbox =
-            Inbox { consumer, changes: Changes::new(), outgoing: Changes::new(), events: ComWrapper::new(Events) };
+        let inbox = Inbox { consumer, changes: Changes::new(), outgoing: Changes::new(), events: ComWrapper::new(Events) };
         Feed { busy: AtomicBool::new(false), inbox: UnsafeCell::new(inbox) }
     }
 
@@ -207,11 +206,7 @@ pub(super) struct Vst3Processor {
 unsafe impl Send for Vst3Processor {}
 
 fn buses(count: usize) -> Vec<AudioBusBuffers> {
-    let empty = AudioBusBuffers {
-        numChannels: 0,
-        silenceFlags: 0,
-        __field0: AudioBusBuffers__type0 { channelBuffers32: ptr::null_mut() },
-    };
+    let empty = AudioBusBuffers { numChannels: 0, silenceFlags: 0, __field0: AudioBusBuffers__type0 { channelBuffers32: ptr::null_mut() } };
     vec![empty; count]
 }
 
@@ -270,8 +265,7 @@ impl Vst3Processor {
         changes.drain(consumer, self.instance.handler.epoch());
         let restores = self.instance.restores.load(Ordering::Acquire);
         let stale = self.injected != Some(self.bypassed) || restores != self.restores;
-        let injected = stale
-            && self.bypass.is_some_and(|id| changes.set(id, if self.bypassed { 1.0 } else { 0.0 }));
+        let injected = stale && self.bypass.is_some_and(|id| changes.set(id, if self.bypassed { 1.0 } else { 0.0 }));
         channels::feed(block, start, frames, &mut self.inputs.buffers);
         convert(&self.inputs, &mut self.wide_inputs, frames, f64::from);
         let double = self.instance.double();

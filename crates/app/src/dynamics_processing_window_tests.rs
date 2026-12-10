@@ -70,7 +70,8 @@ fn the_four_groups_show_their_controls_in_audition_order() {
         .filter_map(|e| e.label.as_deref())
         .collect();
     let rows: Vec<_> = elements.iter().filter_map(|e| e.key.as_deref()?.strip_prefix("row-")).collect();
-    let toggles: Vec<_> = elements.iter().filter_map(|e| e.key.as_deref()).filter(|k| k.starts_with("dp-detect-") || k.starts_with("dp-flag-")).collect();
+    let toggles: Vec<_> =
+        elements.iter().filter_map(|e| e.key.as_deref()).filter(|k| k.starts_with("dp-detect-") || k.starts_with("dp-flag-")).collect();
 
     assert_eq!(groups, ["General", "Level Detector", "Gain Processor", "Frequency Range"]);
     assert_eq!(rows, ["13", "4", "5", "0", "1", "6", "2", "3", "7", "8"]);

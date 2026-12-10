@@ -1,9 +1,9 @@
 use crate::effects::{dc_offset_cancellable, normalize_cancellable};
 use crate::{
-    Amplify, BandKind, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, DeReverb, DeReverbFocus, Delay, Dynamics, DynamicsProcessing, DynamicsProcessingParams, Effect, Eq, ExpanderSection, FadeIn, FadeOut, FadeShape,
-    ExciterMode, FIRST_ORDER, GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Mastering, MasteringBand, Multiband, MultibandBand, MultibandLimiter, NoisePrint, NoiseReduction,
-    NormalizeTarget, Reverb, ReverbParams, Session, Span, Tap,
-    apply_cancellable, reverse_cancellable,
+    Amplify, BandKind, Compressor, CompressorSection, DcRemove, DeEssMode, DeEsser, DeReverb, DeReverbFocus, Delay, Dynamics,
+    DynamicsProcessing, DynamicsProcessingParams, Effect, Eq, ExciterMode, ExpanderSection, FIRST_ORDER, FadeIn, FadeOut, FadeShape,
+    GateSection, HumRemoval, Invert, Limiter, LimiterSection, Mains, Mastering, MasteringBand, Multiband, MultibandBand, MultibandLimiter,
+    NoisePrint, NoiseReduction, NormalizeTarget, Reverb, ReverbParams, Session, Span, Tap, apply_cancellable, reverse_cancellable,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::io;
@@ -325,11 +325,7 @@ impl EffectSettings {
     }
 
     pub(crate) fn delay(&self) -> Delay {
-        let tap = |base: usize| Tap {
-            time_ms: self.value(base),
-            invert: self.value(base + 1) >= 0.5,
-            mix: self.value(base + 2) / 100.0,
-        };
+        let tap = |base: usize| Tap { time_ms: self.value(base), invert: self.value(base + 1) >= 0.5, mix: self.value(base + 2) / 100.0 };
         let mut d = Delay::default();
         (d.left, d.right) = (tap(0), tap(3));
         d
@@ -450,16 +446,9 @@ impl EffectSettings {
         })
     }
 
-    pub fn apply(
-        &self,
-        session: &Session,
-        span: Span,
-        print: Option<Arc<NoisePrint>>,
-        cancel: &AtomicBool,
-    ) -> io::Result<(Session, Span)> {
+    pub fn apply(&self, session: &Session, span: Span, print: Option<Arc<NoisePrint>>, cancel: &AtomicBool) -> io::Result<(Session, Span)> {
         if let Some(target) = self.target() {
-            let mut amp =
-                normalize_cancellable(session, span, target, cancel)?.ok_or_else(|| io::Error::other(UNMEASURABLE))?;
+            let mut amp = normalize_cancellable(session, span, target, cancel)?.ok_or_else(|| io::Error::other(UNMEASURABLE))?;
             return apply_cancellable(session, span, &mut amp, cancel);
         }
         match self.kind {
@@ -471,19 +460,14 @@ impl EffectSettings {
             EffectKind::NoiseReduction => {
                 let print = print.ok_or_else(|| io::Error::other(format!("{} needs a noise print", self.kind.name())))?;
                 if print.rate() != session.rate {
-                    return Err(io::Error::other(format!(
-                        "the noise print is {} Hz and this file is {} Hz",
-                        print.rate(),
-                        session.rate
-                    )));
+                    return Err(io::Error::other(format!("the noise print is {} Hz and this file is {} Hz", print.rate(), session.rate)));
                 }
                 let mut effect = self.effect(Some(print)).ok_or_else(|| io::Error::other("noise reduction failed"))?;
                 apply_cancellable(session, span, effect.as_mut(), cancel)
             }
             _ => {
-                let mut effect = self
-                    .effect(None)
-                    .ok_or_else(|| io::Error::other(format!("{} cannot run in an effect chain", self.kind.name())))?;
+                let mut effect =
+                    self.effect(None).ok_or_else(|| io::Error::other(format!("{} cannot run in an effect chain", self.kind.name())))?;
                 apply_cancellable(session, span, effect.as_mut(), cancel)
             }
         }

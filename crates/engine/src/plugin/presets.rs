@@ -80,8 +80,7 @@ impl Special {
             }
             if special.programs.is_none() && flags(&info, ParameterInfo_::ParameterFlags_::kIsProgramChange) {
                 let names = program_names(controller, info.unitId);
-                special.programs =
-                    (names.len() >= 2).then_some(Programs { parameter: info.id, steps: info.stepCount, names });
+                special.programs = (names.len() >= 2).then_some(Programs { parameter: info.id, steps: info.stepCount, names });
             }
         }
         special

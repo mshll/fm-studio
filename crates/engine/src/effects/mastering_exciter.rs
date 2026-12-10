@@ -1,6 +1,6 @@
 use super::mastering_fir::ZeroPhaseHighpass;
-use std::f64::consts::FRAC_1_SQRT_2;
 use super::{ExciterMode, Planar};
+use std::f64::consts::FRAC_1_SQRT_2;
 
 const CUTOFF_HZ: f64 = 5_000.0;
 const TAPS: usize = 255;
@@ -54,13 +54,7 @@ fn excite(mode: ExciterMode, high: f32, envelope: f32) -> f32 {
 
 impl Exciter {
     pub(super) fn new() -> Exciter {
-        Exciter {
-            mode: ExciterMode::Tube,
-            gain: 0.0,
-            filter: ZeroPhaseHighpass::default(),
-            envelopes: Vec::new(),
-            release: 0.0,
-        }
+        Exciter { mode: ExciterMode::Tube, gain: 0.0, filter: ZeroPhaseHighpass::default(), envelopes: Vec::new(), release: 0.0 }
     }
 
     pub(super) fn prepare(&mut self, rate: u32, channels: usize) {

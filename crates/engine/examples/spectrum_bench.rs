@@ -1,7 +1,7 @@
+use fm_studio_engine::{PeakBuilder, SampleWriter, Session, Spectrogram};
 use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
-use fm_studio_engine::{PeakBuilder, SampleWriter, Session, Spectrogram};
 
 const RATE: u32 = 48_000;
 const COLUMNS: usize = 2560;

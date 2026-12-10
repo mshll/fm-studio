@@ -16,10 +16,12 @@ fn channel(d: &Dialog, title: &'static str, base: usize) -> El {
     let slider = |i: usize| d.params.get(i).map(|p| control(DIALOG, i, p, d.typing == Some(i)));
     let invert = base + 1;
     let on = d.params.get(invert).is_some_and(|p| p.current() >= 0.5);
-    let toggle = row()
-        .gap(12.0)
-        .child(el().w(DIALOG.label_w))
-        .child(checkbox(&format!("delay-invert-{base}"), "Invert", on, move |s: &mut State| flip(s, invert)));
+    let toggle = row().gap(12.0).child(el().w(DIALOG.label_w)).child(checkbox(
+        &format!("delay-invert-{base}"),
+        "Invert",
+        on,
+        move |s: &mut State| flip(s, invert),
+    ));
     col()
         .role("group")
         .label(title)

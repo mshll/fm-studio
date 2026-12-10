@@ -1,6 +1,4 @@
-use crate::{
-    AudioData, Clip, EffectKind, EffectSettings, Fade, FadeShape, Peaks, RackTarget, Session, Span, WavFormat, save_wav_span,
-};
+use crate::{AudioData, Clip, EffectKind, EffectSettings, Fade, FadeShape, Peaks, RackTarget, Session, Span, WavFormat, save_wav_span};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -55,18 +53,8 @@ fn assert_samples(got: &[f32], want: &[f32]) {
     }
 }
 
-const MIX: [[f32; 2]; 10] = [
-    [0.2, 0.0],
-    [0.2, 0.0],
-    [0.25, 0.1],
-    [0.3, 0.2],
-    [0.35, 0.3],
-    [0.4, 0.4],
-    [0.45, 0.5],
-    [0.5, 0.6],
-    [0.35, 0.7],
-    [0.4, 0.8],
-];
+const MIX: [[f32; 2]; 10] =
+    [[0.2, 0.0], [0.2, 0.0], [0.25, 0.1], [0.3, 0.2], [0.35, 0.3], [0.4, 0.4], [0.45, 0.5], [0.5, 0.6], [0.35, 0.7], [0.4, 0.8]];
 
 const SOLO: [[f32; 2]; 11] = [
     [0.0, 0.0],
@@ -115,11 +103,7 @@ fn mixdown_runs_track_and_master_racks() {
     let mut s = base();
     s.insert_slot(RackTarget::Track(1), 0, amplify(20.0 * 2f32.log10()), None).expect("slot");
     s.insert_slot(RackTarget::Master, 0, amplify(-20.0 * 2f32.log10()), None).expect("slot");
-    let want: Vec<[f32; 2]> = MIX
-        .iter()
-        .enumerate()
-        .map(|(i, [l, r])| [if i < 8 { l - 0.1 } else { *l }, *r])
-        .collect();
+    let want: Vec<[f32; 2]> = MIX.iter().enumerate().map(|(i, [l, r])| [if i < 8 { l - 0.1 } else { *l }, *r]).collect();
 
     assert_samples(&mixdown(&s, Span::between(0, s.frames()), "racks"), want.as_flattened());
 }
@@ -129,11 +113,8 @@ fn mixdown_applies_a_clip_volume_envelope() {
     let mut s = base();
     s.tracks[0].clips[0].volume.insert(0, 0.0);
     s.tracks[0].clips[0].volume.insert(4, 1.0);
-    let want: Vec<[f32; 2]> = MIX
-        .iter()
-        .enumerate()
-        .map(|(i, [l, r])| [if i < 8 { l - 0.2 + 0.2 * (i.min(4) as f32 / 4.0) } else { *l }, *r])
-        .collect();
+    let want: Vec<[f32; 2]> =
+        MIX.iter().enumerate().map(|(i, [l, r])| [if i < 8 { l - 0.2 + 0.2 * (i.min(4) as f32 / 4.0) } else { *l }, *r]).collect();
 
     assert_samples(&mixdown(&s, Span::between(0, s.frames()), "envelope"), want.as_flattened());
 }

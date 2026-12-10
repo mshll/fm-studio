@@ -568,7 +568,16 @@ fn a_bus_plays_on_a_six_channel_device_like_the_player_builds_it() {
     let mut mixer = Mixer::new(racks, device, device.min(2), block);
     let mut out = vec![0.0; block * device];
 
-    mixer.render(1, &mut |_, layer| { layer.fill(0.5); true }, &routing(&session), 1.0, &mut out);
+    mixer.render(
+        1,
+        &mut |_, layer| {
+            layer.fill(0.5);
+            true
+        },
+        &routing(&session),
+        1.0,
+        &mut out,
+    );
 
     assert!(close(&out[..2], &[0.5 * FRAC_1_SQRT_2; 2]), "{:?}", &out[..2]);
 }
@@ -606,7 +615,9 @@ fn the_constant_power_law_matches_audition_track_pans() {
 
 #[test]
 fn under_the_constant_power_law_a_pre_fader_send_plays_6_db_above_a_post_fader_send() {
-    for (pre_fader, pan, want) in [(true, 0.0, [3.01, 3.01]), (true, -1.0, [6.02, f32::NEG_INFINITY]), (false, -1.0, [0.0, f32::NEG_INFINITY])] {
+    for (pre_fader, pan, want) in
+        [(true, 0.0, [3.01, 3.01]), (true, -1.0, [6.02, f32::NEG_INFINITY]), (false, -1.0, [0.0, f32::NEG_INFINITY])]
+    {
         let mut track = flat(1.0);
         track.output = crate::Route::Bus(1);
         track.sends.push(crate::BusSend { pan, ..send(1.0, pre_fader) });
@@ -704,7 +715,14 @@ fn warming_threads(preroll: usize) -> std::collections::HashSet<std::thread::Thr
     let racks = Racks::new(&session, 2, 2, 512, &mut |_| Some(Box::new(Witness(threads.clone()))));
     let mut mixer = Mixer::new(racks, 2, 2, 512);
 
-    let mut pulls: Vec<_> = (0..4).map(|_| |layer: &mut [f32]| { layer.fill(0.5); true }).collect();
+    let mut pulls: Vec<_> = (0..4)
+        .map(|_| {
+            |layer: &mut [f32]| {
+                layer.fill(0.5);
+                true
+            }
+        })
+        .collect();
     mixer.warm_up(&mut pulls, &routing(&session), preroll);
 
     let seen = threads.lock().expect("witness");

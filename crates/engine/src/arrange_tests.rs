@@ -263,13 +263,7 @@ fn bits(session: &Session) -> Vec<u32> {
 
 #[test]
 fn splitting_never_changes_the_rendered_audio() {
-    let cases: [(u64, u64, &[u64]); 5] = [
-        (8, 0, &[5]),
-        (0, 9, &[15]),
-        (0, 9, &[17]),
-        (12, 12, &[11]),
-        (12, 12, &[6, 9, 14, 16]),
-    ];
+    let cases: [(u64, u64, &[u64]); 5] = [(8, 0, &[5]), (0, 9, &[15]), (0, 9, &[17]), (12, 12, &[11]), (12, 12, &[6, 9, 14, 16])];
     for (fade_in, fade_out, frames) in cases {
         let mut s = faded(fade_in, fade_out);
         let before = bits(&s);

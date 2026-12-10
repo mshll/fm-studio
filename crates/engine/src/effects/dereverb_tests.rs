@@ -179,7 +179,8 @@ fn rir(rt60: f32, seed: u64) -> Vec<f32> {
     let first = (0.0025 * rate).round() as usize;
     let len = (4.0 / 3.0 * rt60 * rate).ceil() as usize;
     let mut rng = Rng(seed);
-    let mut h: Vec<f64> = (0..len).map(|n| if n < first { 0.0 } else { rng.gauss() * (-6.9078 * n as f64 / (rt60 * rate)).exp() }).collect();
+    let mut h: Vec<f64> =
+        (0..len).map(|n| if n < first { 0.0 } else { rng.gauss() * (-6.9078 * n as f64 / (rt60 * rate)).exp() }).collect();
     let energy: f64 = h.iter().map(|v| v * v).sum();
     let scale = (rt60 / 0.6 / energy).sqrt();
     h.iter_mut().for_each(|v| *v *= scale);
@@ -216,11 +217,7 @@ fn reverberant_from(rt60: f32, from: usize) -> Vec<f32> {
 
 fn tails(syllables: &[Syllable], len: usize) -> Vec<(usize, usize)> {
     let guard = (TAIL_GUARD * f64::from(RATE)) as usize;
-    syllables
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.end + guard, syllables.get(i + 1).map_or(len, |n| n.start)))
-        .collect()
+    syllables.iter().enumerate().map(|(i, s)| (s.end + guard, syllables.get(i + 1).map_or(len, |n| n.start))).collect()
 }
 
 fn decayed(syllables: &[Syllable], len: usize, rt60: f32) -> Vec<(usize, usize)> {
@@ -447,7 +444,9 @@ fn gain_scales_the_output_and_zero_db_is_exact() {
 #[test]
 fn auto_gain_replaces_the_manual_gain_as_auditions_dimmed_gain_field_shows() {
     let wet = reverberant(0.6);
-    let run = |gain_db| processed(DeReverb { amount: 60.0, gain_db, auto_gain: true, ..DeReverb::default() }, std::slice::from_ref(&wet), BLOCK).0;
+    let run = |gain_db| {
+        processed(DeReverb { amount: 60.0, gain_db, auto_gain: true, ..DeReverb::default() }, std::slice::from_ref(&wet), BLOCK).0
+    };
 
     assert!(run(6.0)[0].iter().zip(&run(0.0)[0]).all(|(a, b)| a.to_bits() == b.to_bits()));
 }
@@ -607,7 +606,8 @@ fn room_after_silence(effect: DeReverb, rt60: f32, dbfs: f64, gap: Option<usize>
     let (out, _) = processed(effect, &inputs, BLOCK);
     let shadow = |pair: &[Vec<f32>]| -> Vec<f32> { pair[0].iter().zip(&pair[1]).map(|(a, b)| (a - b) / (2.0 * SHADOW)).collect() };
     let (noise_out, wet_out) = (shadow(&out[..2]), shadow(&out[2..]));
-    let change = |after: &[f32], before: &[f32], windows: &[(usize, usize)]| 10.0 * (energy(after, windows) / energy(before, windows)).log10();
+    let change =
+        |after: &[f32], before: &[f32], windows: &[(usize, usize)]| 10.0 * (energy(after, windows) / energy(before, windows)).log10();
     let settled = |windows: Vec<(usize, usize)>| -> Vec<(usize, usize)> { windows.into_iter().filter(|(a, _)| *a >= from).collect() };
     let (tail, late) = (settled(tails(&syllables, wet.len())), settled(decayed(&syllables, wet.len(), rt60)));
     Room { tail_db: change(&noise_out, &noise, &tail), late_db: change(&noise_out, &noise, &late), cut_db: -change(&wet_out, &wet, &tail) }
@@ -618,7 +618,10 @@ fn steady_room_tone_passes_within_1_db_while_the_reverb_over_it_drops_6_db() {
     for rt60 in RT60S {
         for dbfs in ROOM_DBFS {
             let m = room(dereverb(DAD, DeReverbFocus::Low), rt60, dbfs);
-            println!("RT60 {rt60} s, room tone {dbfs} dBFS: tail {:.2} dB, decayed {:.2} dB, reverb cut {:.2} dB", m.tail_db, m.late_db, m.cut_db);
+            println!(
+                "RT60 {rt60} s, room tone {dbfs} dBFS: tail {:.2} dB, decayed {:.2} dB, reverb cut {:.2} dB",
+                m.tail_db, m.late_db, m.cut_db
+            );
 
             assert!(m.cut_db >= 6.0, "RT60 {rt60} s, {dbfs} dBFS: the reverb dropped {} dB", m.cut_db);
             assert!(m.late_db.abs() < MAX_ROOM_CHANGE_DB, "RT60 {rt60} s, {dbfs} dBFS: the decayed gaps changed {} dB", m.late_db);
@@ -636,7 +639,10 @@ fn room_tone_after_digital_silence_is_protected_again_within_2_s() {
     for (place, at) in [("at the start", 0), ("mid-file", syllables[5].start)] {
         for rt60 in [0.6, 1.0] {
             let m = room_after_silence(dereverb(DAD, DeReverbFocus::Low), rt60, -50.0, Some(at));
-            println!("silence {place}, RT60 {rt60} s: tail {:.2} dB, decayed {:.2} dB, reverb cut {:.2} dB", m.tail_db, m.late_db, m.cut_db);
+            println!(
+                "silence {place}, RT60 {rt60} s: tail {:.2} dB, decayed {:.2} dB, reverb cut {:.2} dB",
+                m.tail_db, m.late_db, m.cut_db
+            );
 
             assert!(m.tail_db.abs() < MAX_ROOM_CHANGE_DB, "silence {place}, RT60 {rt60} s: the room tone changed {} dB", m.tail_db);
             assert!(m.late_db.abs() < MAX_ROOM_CHANGE_DB, "silence {place}, RT60 {rt60} s: the decayed gaps changed {} dB", m.late_db);
@@ -676,7 +682,8 @@ fn seeks<R: FnMut(Range<usize>) -> Vec<Vec<f32>>>(rt60: f32, dbfs: f64, runner: 
         .flat_map(|part| [SHADOW, -SHADOW].map(|e| noisy.iter().zip(part).map(|(x, d)| x + e * d).collect()))
         .collect();
     let shadow = |pair: &[Vec<f32>]| -> Vec<f32> { pair[0].iter().zip(&pair[1]).map(|(a, b)| (a - b) / (2.0 * SHADOW)).collect() };
-    let change = |after: &[f32], before: &[f32], window: (usize, usize)| 10.0 * (energy(after, &[window]) / energy(before, &[window])).log10();
+    let change =
+        |after: &[f32], before: &[f32], window: (usize, usize)| 10.0 * (energy(after, &[window]) / energy(before, &[window])).log10();
     let measured = |out: &[Vec<f32>], from: usize, at: usize, window: (usize, usize)| {
         let (noise_out, wet_out) = (shadow(&out[..2]), shadow(&out[2..]));
         Seek { tone_db: change(&noise_out[from..], &noise[at..], window), cut_db: -change(&wet_out[from..], &wet[at..], window) }
@@ -686,7 +693,8 @@ fn seeks<R: FnMut(Range<usize>) -> Vec<Vec<f32>>>(rt60: f32, dbfs: f64, runner: 
     seek_points(&syllables, len + RATE as usize, rt60)
         .into_iter()
         .map(|at| {
-            let (a, b) = tails(&syllables, wet.len()).into_iter().find(|(a, b)| *b > (*a).max(at) + ANALYSIS).expect("a gap after the seek");
+            let (a, b) =
+                tails(&syllables, wet.len()).into_iter().find(|(a, b)| *b > (*a).max(at) + ANALYSIS).expect("a gap after the seek");
             let window = (a.max(at) - at, b - at);
             let out = run(at..(at + SEEK_FEED).min(wet.len()));
             (measured(&whole, at, at, window), measured(&out, 0, at, window))
@@ -797,12 +805,14 @@ fn room_after_cold_seeks(rt60: f32, dbfs: f64) -> Vec<Seeked> {
         .flat_map(|part| [SHADOW, -SHADOW].map(|e| noisy.iter().zip(part).map(|(x, d)| x + e * d).collect()))
         .collect();
     let shadow = |pair: &[Vec<f32>]| -> Vec<f32> { pair[0].iter().zip(&pair[1]).map(|(a, b)| (a - b) / (2.0 * SHADOW)).collect() };
-    let change = |after: &[f32], before: &[f32], window: (usize, usize)| 10.0 * (energy(after, &[window]) / energy(before, &[window])).log10();
+    let change =
+        |after: &[f32], before: &[f32], window: (usize, usize)| 10.0 * (energy(after, &[window]) / energy(before, &[window])).log10();
     let (whole, _) = processed(dereverb(DAD, DeReverbFocus::Low), &inputs, BLOCK);
     cold_seek_points(rt60)
         .into_iter()
         .map(|(place, at)| {
-            let after: Vec<(usize, usize)> = tails(&syllables, wet.len()).into_iter().filter(|(a, b)| *b > (*a).max(at) + ANALYSIS).collect();
+            let after: Vec<(usize, usize)> =
+                tails(&syllables, wet.len()).into_iter().filter(|(a, b)| *b > (*a).max(at) + ANALYSIS).collect();
             let gaps: Vec<(usize, usize)> = after.iter().map(|&(a, b)| (a.max(at) - at, b - at)).collect();
             let measured = |out: &[Vec<f32>], from: usize| {
                 let (noise_out, wet_out) = (shadow(&out[..2]), shadow(&out[2..]));
@@ -849,7 +859,9 @@ fn room_tone_after_a_cold_start_mid_file_stays_within_2_db_of_unseeked_playback_
                 }
                 let (cut, unseeked) = (seeked.cut_db[0], continuous.cut_db[0]);
                 if whole_first_gap && unseeked - cut >= MAX_COLD_SEEK_CUT_LOSS_DB {
-                    pumped.push(format!("seek {place}, RT60 {rt60} s, {dbfs} dBFS, gap 0: the reverb dropped {cut:.2} dB against {unseeked:.2} dB unseeked"));
+                    pumped.push(format!(
+                        "seek {place}, RT60 {rt60} s, {dbfs} dBFS, gap 0: the reverb dropped {cut:.2} dB against {unseeked:.2} dB unseeked"
+                    ));
                 }
             }
         }
@@ -949,4 +961,3 @@ fn zero_amount_is_bit_exact_once_a_live_ramp_finishes() {
     let after = at - latency + CHANGE_WINDOW;
     assert!(run.out[after..].iter().zip(&wet[after..]).all(|(y, x)| y.to_bits() == x.to_bits()));
 }
-

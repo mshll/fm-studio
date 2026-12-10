@@ -1,8 +1,8 @@
 use crate::app::State;
 use crate::dialog::{Configure, Dialog, EQ_BANDS, Param, Values, format_number, ticks};
 use crate::dialog_view::{changed, dialog_param};
-use crate::param_control::{DIALOG, fine_key, nudge, to_limit, value_control, value_control_in};
 use crate::eq_graph::{self, Axes, Grab, RANGES, freq, gain, q};
+use crate::param_control::{DIALOG, fine_key, nudge, to_limit, value_control, value_control_in};
 use crate::theme;
 use fm_studio_engine::{BandKind, Eq, FIRST_ORDER, SECOND_ORDER};
 use rune::{Color, Drag, El, Key, KeyEvent, LineCap, Phase, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
@@ -58,11 +58,7 @@ pub fn body(s: &State, d: &Dialog) -> El {
     let rate = rate(s, d);
     let axes = axes(rate, d);
     let values = d.values();
-    col()
-        .gap(16.0)
-        .child(row().gap(0.0).child(master_column(d)).child(graph(&values, rate, axes, d)))
-        .child(columns(d))
-        .child(range(d))
+    col().gap(16.0).child(row().gap(0.0).child(master_column(d)).child(graph(&values, rate, axes, d))).child(columns(d)).child(range(d))
 }
 
 fn master_column(d: &Dialog) -> El {
@@ -103,7 +99,13 @@ fn master_slider(p: &Param) -> El {
     }
     let at = y_of(p.value);
     s.child(el().absolute(MASTER_W, MASTER_INSET).w(2.0).h(track).radius(1.0).fill(theme::CONTROL_PRESS))
-        .child(el().absolute(MASTER_W + 1.0 - MASTER_THUMB / 2.0, at - MASTER_THUMB / 2.0).w(MASTER_THUMB).h(MASTER_THUMB).radius(MASTER_THUMB / 2.0).fill(theme::INK))
+        .child(
+            el().absolute(MASTER_W + 1.0 - MASTER_THUMB / 2.0, at - MASTER_THUMB / 2.0)
+                .w(MASTER_THUMB)
+                .h(MASTER_THUMB)
+                .radius(MASTER_THUMB / 2.0)
+                .fill(theme::INK),
+        )
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| master_drag(s, d, tx, track))
         .on_step(move |s: &mut State, steps, _| nudge(DIALOG, s, i, steps, false))
         .on_step_limit(move |s: &mut State, max, _| to_limit(DIALOG, s, i, max))
@@ -191,7 +193,12 @@ fn handle(area: El, h: eq_graph::Handle, grabbed: bool, rate: u32, axes: Axes) -
         .on_key(move |s: &mut State, e: &KeyEvent, _| handle_key(s, band, e))
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| graph_drag(s, d, tx, rate, axes, (x - HANDLE / 2.0, y - HANDLE / 2.0)))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| graph_wheel(s, &e, rate, axes, (x - HANDLE / 2.0, y - HANDLE / 2.0)));
-    let name = el().absolute(x - 12.0, (y - HANDLE / 2.0 - 15.0).max(0.0)).w(24.0).h(13.0).center().child(text(short).font(theme::SMALL).color(color));
+    let name = el()
+        .absolute(x - 12.0, (y - HANDLE / 2.0 - 15.0).max(0.0))
+        .w(24.0)
+        .h(13.0)
+        .center()
+        .child(text(short).font(theme::SMALL).color(color));
     area.child(name).child(square)
 }
 
@@ -312,7 +319,9 @@ fn columns(d: &Dialog) -> El {
     col()
         .gap(4.0)
         .child(line("Frequency", "Hz", &|b| value(b, freq(b))))
-        .child(line("Gain", "dB", &|b| if kinds[b].is_pass() { d.params.get(gain(b)).map(|p| slope(b, p, d.bands_on[b])) } else { value(b, gain(b)) }))
+        .child(line("Gain", "dB", &|b| {
+            if kinds[b].is_pass() { d.params.get(gain(b)).map(|p| slope(b, p, d.bands_on[b])) } else { value(b, gain(b)) }
+        }))
         .child(line("Q", "", &shape))
         .child(line("Band", "", &|b| Some(band_toggle(b, d.bands_on[b]))))
 }
@@ -405,7 +414,15 @@ fn band_toggle(b: usize, on: bool) -> El {
 
 fn range(d: &Dialog) -> El {
     let options = RANGES.iter().enumerate().fold(
-        row().role("radiogroup").label("Range").h(theme::CONTROL_H).padding(theme::SEGMENT_PAD).gap(theme::SEGMENT_PAD).items_center().radius(theme::RADIUS).fill(theme::CONTROL),
+        row()
+            .role("radiogroup")
+            .label("Range")
+            .h(theme::CONTROL_H)
+            .padding(theme::SEGMENT_PAD)
+            .gap(theme::SEGMENT_PAD)
+            .items_center()
+            .radius(theme::RADIUS)
+            .fill(theme::CONTROL),
         |r, (i, db)| {
             let on = d.graph.range == i;
             let b = el()

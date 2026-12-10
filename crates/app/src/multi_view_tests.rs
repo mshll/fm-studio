@@ -884,7 +884,6 @@ fn a_rack_drag_keeps_each_effects_controls_keyed_to_it() {
     assert_eq!(labelled_key(&rt, "Hard Limiter"), held);
 }
 
-
 fn swipe_over(rt: &mut rune::Runtime<State>, key: &str, mods: rune::Mods, dys: &[f32], at: f64) {
     let r = rect(rt, key);
     for &dy in dys {
@@ -912,7 +911,11 @@ fn an_empty_gesture_event_over_the_ruler_or_a_lane_zooms_nothing() {
     let zoom = rt.state.multi.viewport.frames_per_point;
     let height = rect(&rt, "track-0")[3];
 
-    let mods = [rune::Mods::default(), rune::Mods { alt: true, ..rune::Mods::default() }, rune::Mods { cmd: true, ctrl: true, ..rune::Mods::default() }];
+    let mods = [
+        rune::Mods::default(),
+        rune::Mods { alt: true, ..rune::Mods::default() },
+        rune::Mods { cmd: true, ctrl: true, ..rune::Mods::default() },
+    ];
     for (n, (key, mods)) in ["multi-ruler", "lane-1", "lane-1"].into_iter().zip(mods).enumerate() {
         let r = rect(&rt, key);
         for phase in [rune::GesturePhase::Began, rune::GesturePhase::Ended] {

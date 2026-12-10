@@ -1,8 +1,8 @@
 use super::*;
-use fm_studio_engine::{AudioData, ImportedEffect, Track, load_session};
-use crate::multi::envelope_edit::{Hit, Line, y_of};
 use crate::keys::VerticalZoom;
+use crate::multi::envelope_edit::{Hit, Line, y_of};
 use fm_studio_engine::Height;
+use fm_studio_engine::{AudioData, ImportedEffect, Track, load_session};
 
 fn peaks(rate: u32, frames: usize) -> Arc<Peaks> {
     Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(rate, vec![vec![0.5; frames]]))))
@@ -254,7 +254,8 @@ fn a_session_with_audio_refuses_another_rate() {
 fn files_dropped_on_a_track_go_end_to_end_from_the_cursor() {
     let mut s = session(2);
 
-    let (placed, errors) = arrange(&mut s, 100, Some(1), vec![("a.wav".into(), peaks(NEW_RATE, 50)), ("b.wav".into(), peaks(NEW_RATE, 30))]);
+    let (placed, errors) =
+        arrange(&mut s, 100, Some(1), vec![("a.wav".into(), peaks(NEW_RATE, 50)), ("b.wav".into(), peaks(NEW_RATE, 30))]);
 
     assert!(placed);
     assert!(errors.is_empty());
@@ -868,8 +869,9 @@ fn unlinked_limiter() -> ImportedEffect {
         .enumerate()
         .map(|(i, v)| format!(r#"<parameter index="{i}" name="p{i}" parameterValue="{v}"/>"#))
         .collect();
-    let component =
-        format!(r#"<component componentID="57c2006b-d675-40bc-a1aa-f7764ef79959" name="Hard Limiter" presetName="(Custom)">{params}</component>"#);
+    let component = format!(
+        r#"<component componentID="57c2006b-d675-40bc-a1aa-f7764ef79959" name="Hard Limiter" presetName="(Custom)">{params}</component>"#
+    );
     ImportedEffect { name: "Hard Limiter".into(), preset: "(Custom)".into(), component }
 }
 
@@ -908,7 +910,9 @@ fn armed_shell(latency_ms: i32) -> State {
 }
 
 fn take_on(s: &State) -> Vec<(u64, u64, u64)> {
-    s.multi.session().map_or_else(Vec::new, |x| x.tracks[0].clips.iter().filter(|c| c.source.is_some()).map(|c| (c.at, c.offset, c.len)).collect())
+    s.multi
+        .session()
+        .map_or_else(Vec::new, |x| x.tracks[0].clips.iter().filter(|c| c.source.is_some()).map(|c| (c.at, c.offset, c.len)).collect())
 }
 
 #[test]
@@ -1445,7 +1449,10 @@ fn a_noise_reduction_slot_runs_only_with_a_print_at_the_session_rate() {
     assert!(slot_runs(&noise_slot(print(48_000)), 48_000));
     assert!(!slot_runs(&noise_slot(print(44_100)), 48_000));
     assert!(!slot_runs(&noise_slot(None), 48_000));
-    assert!(slot_runs(&Slot { id: 2, settings: Values::of(Kind::Eq), bypass: false, print: None, plugin: None, imported: None, preset: None }, 48_000));
+    assert!(slot_runs(
+        &Slot { id: 2, settings: Values::of(Kind::Eq), bypass: false, print: None, plugin: None, imported: None, preset: None },
+        48_000
+    ));
 }
 
 #[test]

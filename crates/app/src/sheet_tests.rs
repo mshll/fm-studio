@@ -362,8 +362,16 @@ fn the_batch_overwrite_checkbox_toggles_from_anywhere_on_its_line() {
     assert!(rt.state.sheets.batch.overwrite);
 }
 
-const BATCH_SETTINGS: [&str; 8] =
-    ["batch-add-files", "batch-add-folder", "batch-add-effect", "format-1", "format-option-0", "loudness-1", "batch-folder", "batch-overwrite"];
+const BATCH_SETTINGS: [&str; 8] = [
+    "batch-add-files",
+    "batch-add-folder",
+    "batch-add-effect",
+    "format-1",
+    "format-option-0",
+    "loudness-1",
+    "batch-folder",
+    "batch-overwrite",
+];
 
 fn running() -> Running {
     Running { progress: Progress::new(), cancel: Arc::new(AtomicBool::new(false)), at: None, percent: 0, worker: None }

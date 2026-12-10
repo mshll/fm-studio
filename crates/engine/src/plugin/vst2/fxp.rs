@@ -38,9 +38,7 @@ fn slice(bytes: &[u8], start: usize, len: usize) -> Result<&[u8], PluginError> {
 impl Program {
     pub(super) fn encode(&self) -> Vec<u8> {
         let (magic, parameters, body) = match &self.content {
-            Content::Parameters(values) => {
-                (PARAMETERS, count(values.len()), values.iter().flat_map(|v| v.to_be_bytes()).collect())
-            }
+            Content::Parameters(values) => (PARAMETERS, count(values.len()), values.iter().flat_map(|v| v.to_be_bytes()).collect()),
             Content::Chunk(chunk) => (CHUNK, self.parameters.to_be_bytes(), [count(chunk.len()).as_slice(), chunk].concat()),
         };
         let mut name = [0u8; NAME];
@@ -78,13 +76,7 @@ impl Program {
         } else {
             Content::Chunk(slice(bytes, HEADER + 4, size(int(HEADER)?, 1)?)?.to_vec())
         };
-        Ok(Program {
-            id,
-            version: int(20)?,
-            parameters,
-            name: String::from_utf8_lossy(&name[..end]).into_owned(),
-            content,
-        })
+        Ok(Program { id, version: int(20)?, parameters, name: String::from_utf8_lossy(&name[..end]).into_owned(), content })
     }
 }
 

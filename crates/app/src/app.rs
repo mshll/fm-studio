@@ -7,14 +7,17 @@ use crate::multi::{self, Multi};
 use crate::plugin_window;
 use crate::plugins::{self, Plugins};
 use crate::record::{Rec, Target, meter_frac};
-use crate::spectral::Spectral;
-use crate::recovery::{self, MultiMeta, Recovered, Recovery, TakeMeta, TakeTarget, WaveMeta, Want};
+use crate::recovery::{self, MultiMeta, Recovered, Recovery, TakeMeta, TakeTarget, Want, WaveMeta};
 use crate::settings::{self, Settings};
 use crate::sheet::{self, Sheets};
+use crate::spectral::Spectral;
 use crate::update::{self, Update};
+use fm_studio_engine::{
+    AudioHost, Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, PlayerError, Session, Span, Track,
+    WavFormat, apply, read_markers, write_markers,
+};
 use rune::{
-    CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, Phase, QuitResponse, TextEdit, Tx,
-    Waker,
+    CloseResponse, FileDialogOptions, Live, LiveText, MessageButton, MessageDialog, MessageResult, Phase, QuitResponse, TextEdit, Tx, Waker,
 };
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -22,10 +25,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use fm_studio_engine::{
-    AudioHost, Clip, Clipboard, Document, FadeIn, FadeOut, Marker, NoisePrint, Output, Peaks, Player, PlayerError, Session, Span, Track,
-    WavFormat, apply, read_markers, write_markers,
-};
 
 const UPDATE_DELAY: Duration = Duration::from_secs(3);
 pub const NEW_FILE_RATE: u32 = 48_000;
@@ -395,7 +394,8 @@ impl State {
             .as_ref()
             .filter(|d| d.document.is_dirty() || matches!(target, Some(Target::Wave { doc, .. }) if *doc == d.id))
             .map(|d| {
-                let meta = WaveMeta { name: d.name.clone(), path: d.path.clone(), format: d.format.map(recovery::format_name), rate: d.rate() };
+                let meta =
+                    WaveMeta { name: d.name.clone(), path: d.path.clone(), format: d.format.map(recovery::format_name), rate: d.rate() };
                 (d.session().clone(), meta)
             });
         let multi = self
@@ -646,7 +646,8 @@ impl State {
         self.forget_unfinished_skip();
         self.offer_when_idle();
         self.measure_latency();
-        let opened = self.shared.inbox.lock().ok().and_then(|mut i| i.take()).and_then(|(path, opened)| self.latest_open(&path).then_some(opened));
+        let opened =
+            self.shared.inbox.lock().ok().and_then(|mut i| i.take()).and_then(|(path, opened)| self.latest_open(&path).then_some(opened));
         let saved = self.shared.saves.lock().ok().and_then(|mut i| i.take());
         let update = self.shared.update.lock().ok().and_then(|mut i| i.take());
         let mut changed = opened.is_some() || saved.is_some() || update.is_some();
@@ -774,7 +775,9 @@ impl State {
         self.live_time.set(timecode(self.marker(), rate));
         let frames = self.frames();
         let overview = match self.mode {
-            Mode::Waveform if frames > 0 => ((self.marker() as f64 / frames as f64) as f32 * self.viewport.width).min(self.viewport.width - 1.0),
+            Mode::Waveform if frames > 0 => {
+                ((self.marker() as f64 / frames as f64) as f32 * self.viewport.width).min(self.viewport.width - 1.0)
+            }
             _ => -10.0,
         };
         self.live_overview.set([overview, 0.0]);
@@ -1519,14 +1522,7 @@ impl State {
 
     pub fn start_job(&mut self, name: &str, span: Span, work: Work, preview: bool) {
         let Some((id, base)) = self.ready().map(|d| (d.id, d.session().clone())) else { return };
-        let job = Job {
-            generation: self.fx.next(),
-            doc: id,
-            base,
-            span,
-            name: name.to_string(),
-            work,
-        };
+        let job = Job { generation: self.fx.next(), doc: id, base, span, name: name.to_string(), work };
         if preview {
             self.fx.rendering_preview = true;
         } else {

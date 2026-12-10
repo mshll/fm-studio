@@ -325,12 +325,7 @@ fn a_multitrack_session_maps_every_field_and_renders_the_same() {
     t.gain = 0.501_187_2;
     t.solo = true;
     t.clips = vec![
-        Clip {
-            fade_in: faded(40, FadeShape::SCurve),
-            fade_out: faded(30, FadeShape::Logarithmic),
-            gain: 1.5,
-            ..clip(&a, 50, 300, 100)
-        },
+        Clip { fade_in: faded(40, FadeShape::SCurve), fade_out: faded(30, FadeShape::Logarithmic), gain: 1.5, ..clip(&a, 50, 300, 100) },
         Clip { fade_in: faded(20, FadeShape::Linear), ..clip(&b, 0, 200, 500) },
     ];
     expected.tracks.push(t);
@@ -488,8 +483,7 @@ fn a_rate_mismatch_skips_the_file_a_backslash_path_resolves_and_clips_clamp_to_t
     t.clips = vec![C::new(0, 600, 700, 0), long, C::new(1, 800, 900, 300)];
     let backslashed = short.to_string_lossy().replace('/', r"\");
 
-    let imported =
-        import_sesx(&dir.sesx(&S::new(vec![t], vec![(0, slash(&slow), None), (1, backslashed.clone(), None)]).xml())).unwrap();
+    let imported = import_sesx(&dir.sesx(&S::new(vec![t], vec![(0, slash(&slow), None), (1, backslashed.clone(), None)]).xml())).unwrap();
 
     assert_eq!(
         imported.notes,
@@ -616,10 +610,7 @@ fn looped_clips_master_pan_and_direct_hardware_output_are_reported() {
     let imported = import_sesx(&dir.sesx(&xml)).unwrap();
 
     let note = |feature: &str, place: &str| ImportNote::Unsupported { feature: feature.into(), place: place.into() };
-    assert_eq!(
-        imported.notes,
-        vec![note("Pan", "Master"), note("Direct hardware output", "Track 1"), note("Looped clip", "Track 1")]
-    );
+    assert_eq!(imported.notes, vec![note("Pan", "Master"), note("Direct hardware output", "Track 1"), note("Looped clip", "Track 1")]);
 }
 
 #[test]
@@ -653,7 +644,11 @@ fn track_heights_import_from_each_tracks_own_parameters() {
     music.params = r#"trackHeight="40" trackHue="-1" trackMinimized="true""#;
     let mut s = S::new(vec![voice, music], vec![]);
     s.extra_tracks = bus_xml(10003, "Reverb", 1.0, 10000, "", "").replacen(r#"trackMinimized="false""#, r#"trackMinimized="true""#, 1);
-    let xml = s.xml().replacen(r#"trackHeight="234" trackHue="-1" trackMinimized="false""#, r#"trackHeight="48" trackHue="-1" trackMinimized="true""#, 1);
+    let xml = s.xml().replacen(
+        r#"trackHeight="234" trackHue="-1" trackMinimized="false""#,
+        r#"trackHeight="48" trackHue="-1" trackMinimized="true""#,
+        1,
+    );
 
     let imported = import_sesx(&dir.sesx(&xml)).unwrap();
 
@@ -668,11 +663,12 @@ fn track_heights_import_from_each_tracks_own_parameters() {
 #[test]
 fn a_missing_or_unusable_track_height_reads_as_the_default() {
     let dir = Dir::new("no-heights");
-    let tracks = ["", r#"trackHeight="0""#, r#"trackHeight="-20""#, r#"trackHeight="NaN""#, r#"trackHeight="inf""#, r#"trackHeight="tall""#]
-        .into_iter()
-        .zip(10001..)
-        .map(|(params, id)| T { params, ..T::new(id, "Track") })
-        .collect();
+    let tracks =
+        ["", r#"trackHeight="0""#, r#"trackHeight="-20""#, r#"trackHeight="NaN""#, r#"trackHeight="inf""#, r#"trackHeight="tall""#]
+            .into_iter()
+            .zip(10001..)
+            .map(|(params, id)| T { params, ..T::new(id, "Track") })
+            .collect();
     let mut s = S::new(tracks, vec![]);
     s.extra_tracks = r#"<busTrack id="10009"><trackParameters><name>Bus A</name></trackParameters></busTrack>"#.into();
     let xml = s.xml().replacen(r#"trackHeight="234" trackHue="-1" trackMinimized="false""#, "", 1);
@@ -781,10 +777,7 @@ fn rack_slots_import_as_effects_or_placeholders() {
         place: place.into(),
         decoded: decoded.map(Into::into),
     };
-    assert_eq!(
-        imported.notes,
-        vec![held("Studio Reverb", "Reverb", None)]
-    );
+    assert_eq!(imported.notes, vec![held("Studio Reverb", "Reverb", None)]);
     let session = &imported.session;
     let named = |list: &[(&str, bool)]| list.iter().map(|(n, on)| (n.to_string(), *on)).collect::<Vec<_>>();
     assert_eq!(
@@ -1040,5 +1033,8 @@ fn a_mapped_slot_keeps_its_audition_preset_name_and_a_kept_slot_has_none() {
 
     let slots = &imported.session.rack(RackTarget::Track(0)).unwrap().slots;
     let presets: Vec<(crate::EffectKind, Option<&str>)> = slots.iter().map(|s| (s.settings.kind, s.preset.as_deref())).collect();
-    assert_eq!(presets, [(crate::EffectKind::Reverb, Some("Great Hall")), (crate::EffectKind::Delay, None), (crate::EffectKind::Imported, None)]);
+    assert_eq!(
+        presets,
+        [(crate::EffectKind::Reverb, Some("Great Hall")), (crate::EffectKind::Delay, None), (crate::EffectKind::Imported, None)]
+    );
 }

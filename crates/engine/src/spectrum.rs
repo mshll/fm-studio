@@ -255,11 +255,8 @@ impl Spectrogram {
     fn fill(&mut self, session: &Session, level: u32, total: u64, needed: &BTreeSet<u64>) {
         let channels = session.channels;
         let stride = channels * SPECTRUM_ROWS;
-        let mut missing: Vec<(u64, Vec<u8>)> = needed
-            .iter()
-            .filter(|t| !self.tiles.contains_key(&(level, **t)))
-            .map(|t| (*t, vec![0; TILE as usize * stride]))
-            .collect();
+        let mut missing: Vec<(u64, Vec<u8>)> =
+            needed.iter().filter(|t| !self.tiles.contains_key(&(level, **t))).map(|t| (*t, vec![0; TILE as usize * stride])).collect();
         if missing.is_empty() {
             return;
         }

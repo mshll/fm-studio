@@ -110,11 +110,7 @@ impl Biquad {
 
     pub fn radius(&self) -> f64 {
         let disc = self.a1 * self.a1 - 4.0 * self.a2;
-        if disc < 0.0 {
-            self.a2.sqrt()
-        } else {
-            (self.a1.abs() + disc.sqrt()) / 2.0
-        }
+        if disc < 0.0 { self.a2.sqrt() } else { (self.a1.abs() + disc.sqrt()) / 2.0 }
     }
 
     pub fn reset(&mut self) {

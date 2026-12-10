@@ -251,7 +251,9 @@ fn a_dynamics_chunk_of_the_wrong_length_is_kept() {
 pub(crate) fn delay_xml(values: [f32; 8]) -> String {
     let params: String =
         values.iter().enumerate().map(|(i, v)| format!(r#"<parameter index="{i}" name="p{i}" parameterValue="{v}"/>"#)).collect();
-    format!(r#"<slot powered="true" slotIndex="3"><component componentID="{DELAY}" name="Delay" presetName="(Custom)">{params}</component></slot>"#)
+    format!(
+        r#"<slot powered="true" slotIndex="3"><component componentID="{DELAY}" name="Delay" presetName="(Custom)">{params}</component></slot>"#
+    )
 }
 
 #[test]
@@ -279,14 +281,15 @@ fn delay_values_past_audition_scales_are_clamped_and_reported() {
     assert!((value + 10.0).abs() < 1e-3);
 }
 
-pub(crate) const GREAT_HALL: [f32; 13] = [
-    0.070_351_8, 0.199_199, 0.598_451_7, 0.85, 0.7, 1.0, 0.693_125_7, 0.2, 0.5, 0.6, 0.4, 0.251_256_3, 0.0625,
-];
+pub(crate) const GREAT_HALL: [f32; 13] =
+    [0.070_351_8, 0.199_199, 0.598_451_7, 0.85, 0.7, 1.0, 0.693_125_7, 0.2, 0.5, 0.6, 0.4, 0.251_256_3, 0.0625];
 
 pub(crate) fn reverb_xml(values: &[f32]) -> String {
     let params: String =
         values.iter().enumerate().map(|(i, v)| format!(r#"<parameter index="{i}" name="p{i}" parameterValue="{v}"/>"#)).collect();
-    format!(r#"<slot powered="true" slotIndex="0"><component componentID="{STUDIO_REVERB}" name="Studio Reverb" presetName="Great Hall">{params}</component></slot>"#)
+    format!(
+        r#"<slot powered="true" slotIndex="0"><component componentID="{STUDIO_REVERB}" name="Studio Reverb" presetName="Great Hall">{params}</component></slot>"#
+    )
 }
 
 #[test]
@@ -323,8 +326,38 @@ fn a_reverb_missing_a_setting_is_kept() {
 }
 
 pub(crate) const MUSIC_UNDER_VOICE: [f32; 32] = [
-    0.030_155_2, 0.041_946_5, 0.001, 0.045_013, 0.006, 0.5, 0.5, 0.0, 1.0, 1.0, 0.428_571, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.75,
-    0.75, 1.0, 0.75, 0.3, 0.6, 0.2, 0.9, 0.4, 0.1, 0.8, 0.5, 0.0,
+    0.030_155_2,
+    0.041_946_5,
+    0.001,
+    0.045_013,
+    0.006,
+    0.5,
+    0.5,
+    0.0,
+    1.0,
+    1.0,
+    0.428_571,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    2.0,
+    0.0,
+    0.0,
+    0.75,
+    0.75,
+    1.0,
+    0.75,
+    0.3,
+    0.6,
+    0.2,
+    0.9,
+    0.4,
+    0.1,
+    0.8,
+    0.5,
+    0.0,
 ];
 
 pub(crate) fn dynamics_processing_xml(values: &[f32], powered: bool) -> String {
@@ -336,8 +369,8 @@ pub(crate) fn dynamics_processing_xml(values: &[f32], powered: bool) -> String {
 }
 
 pub(crate) const MUSIC_UNDER_VOICE_SETTINGS: [f32; 29] = [
-    15.0776, 83.893, 0.5, 90.026, 3.0, 0.0, 0.0, 20.0, 24_000.0, 0.0, 1.0, 0.0, 0.0, 0.0, 3.0, -100.0, -100.0, -25.0, -25.0, 0.0, -25.0, 0.0,
-    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    15.0776, 83.893, 0.5, 90.026, 3.0, 0.0, 0.0, 20.0, 24_000.0, 0.0, 1.0, 0.0, 0.0, 0.0, 3.0, -100.0, -100.0, -25.0, -25.0, 0.0, -25.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
 ];
 
 #[test]
@@ -480,7 +513,10 @@ fn hard_limiter_values_at_auditions_range_ends_import_whole_and_unlinked_channel
 
 #[test]
 fn a_dynamics_value_past_our_range_is_reported_only_for_a_section_that_is_on() {
-    let entry = parsed(&sections_xml([(true, &[-90.0, 2.0, 120.0, 3.0]), (true, &[-18.0, 50.0, 2.0, 80.0, 2.0]), (false, &[-90.0, 20.0]), (false, &CEILING)], &[]));
+    let entry = parsed(&sections_xml(
+        [(true, &[-90.0, 2.0, 120.0, 3.0]), (true, &[-18.0, 50.0, 2.0, 80.0, 2.0]), (false, &[-90.0, 20.0]), (false, &CEILING)],
+        &[],
+    ));
 
     let (settings, unmapped) = mapped(&entry);
 
@@ -556,8 +592,8 @@ pub(crate) fn fhd_multiband() -> Vec<f32> {
 }
 
 pub(crate) const FHD_SETTINGS: [f32; 28] = [
-    0.0, 120.0, 2000.0, 10_000.0, -22.0, 2.3, 2.0, 100.0, 0.0, -22.0, 2.6, 3.0, 100.0, 0.0, -22.0, 2.6, 2.5, 100.0, 0.0, -30.0, 3.0, 3.0, 100.0,
-    0.0, -6.0, -1.0, 2.0, 500.0,
+    0.0, 120.0, 2000.0, 10_000.0, -22.0, 2.3, 2.0, 100.0, 0.0, -22.0, 2.6, 3.0, 100.0, 0.0, -22.0, 2.6, 2.5, 100.0, 0.0, -30.0, 3.0, 3.0,
+    100.0, 0.0, -6.0, -1.0, 2.0, 500.0,
 ];
 
 fn multiband_chunk_xml(bytes: &[u8]) -> String {
@@ -781,7 +817,8 @@ fn a_deesser_chunk_that_is_not_seven_finite_floats_is_kept() {
     not_finite[3] = f32::NAN;
     let mut foreign = deesser_chunk(&DADS_DEESSER, 7);
     foreign[2..8].copy_from_slice(b"other!");
-    for bytes in [long, foreign, deesser_chunk(&DADS_DEESSER[..6], 6), deesser_chunk(&DADS_DEESSER[..6], 7), deesser_chunk(&not_finite, 7)] {
+    for bytes in [long, foreign, deesser_chunk(&DADS_DEESSER[..6], 6), deesser_chunk(&DADS_DEESSER[..6], 7), deesser_chunk(&not_finite, 7)]
+    {
         let entry = parsed(&deesser_slot(&bytes));
         assert!(matches!(entry.effect, SlotImport::Kept { decoded: None, .. }), "{bytes:?}");
     }
@@ -904,7 +941,8 @@ fn a_malformed_mastering_chunk_is_kept() {
     let mut nan = good.clone();
     nan[33..37].copy_from_slice(&f32::NAN.to_le_bytes());
     let invalid_mode = mastering_bytes(&MasteringChunk { mode: 3, ..FHD_MASTERING });
-    let cases = [("long", long), ("short", good[..78].to_vec()), ("header", foreign), ("count", count), ("nan", nan), ("mode", invalid_mode)];
+    let cases =
+        [("long", long), ("short", good[..78].to_vec()), ("header", foreign), ("count", count), ("nan", nan), ("mode", invalid_mode)];
     for (case, bytes) in cases {
         let entry = parsed(&mastering_slot(&bytes));
         assert!(matches!(entry.effect, SlotImport::Kept { decoded: None, .. }), "{case}");
