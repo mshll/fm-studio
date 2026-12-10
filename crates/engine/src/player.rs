@@ -906,6 +906,7 @@ impl Player {
     }
 
     fn start(&mut self, from: u64) {
+        self.plugins.iter().for_each(|p| p.control.clear_tail());
         self.generation += 1;
         let bounds = self.session.as_ref().map_or(self.bounds, |s| self.bounds.within(s.frames()));
         let from = if bounds.looping && from >= bounds.span.end { bounds.span.start } else { from };

@@ -867,6 +867,12 @@ impl PluginControl {
         }
     }
 
+    pub fn clear_tail(&self) {
+        if let ControlKind::Vst2(c) = &*self.kind {
+            c.clear_tail();
+        }
+    }
+
     pub fn editor_open(&self) -> bool {
         match &*self.kind {
             ControlKind::Vst3(c) => c.editor.as_ref().is_some_and(editor::Editor::is_open),
