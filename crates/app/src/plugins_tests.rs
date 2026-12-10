@@ -6,6 +6,7 @@ use fm_studio_engine::Slot;
 use std::sync::atomic::AtomicUsize;
 
 const NAME: &str = "FM Studio Test Filter";
+const REPORT_LATENCY: u32 = 99;
 
 fn temp(name: &str) -> tempfile::TempDir {
     tempfile::Builder::new().prefix(&format!("fm-studio-plugins-{name}-")).tempdir().expect("temp dir")
@@ -427,6 +428,29 @@ fn flushing_a_clean_session_keeps_it_clean_and_adds_no_undo_step() {
 }
 
 #[test]
+fn a_latency_change_the_plugin_reports_reaches_the_slot_without_an_undo_step() {
+    let root = temp("latency");
+    let data = temp("latency-data");
+    let bundle = test_plugin::install(root.path());
+    let mut s = shell(in_process(), data.path());
+    let info = scan_bundle(&bundle).expect("scanned").remove(0);
+    let mut session = Session::clone(s.multi.session().expect("a session"));
+    session.insert_plugin(RackTarget::Master, 0, PluginSlot { info, state: amount(0.25), latency: 0 }).expect("inserted");
+    s.multi.set_session(session, None);
+    multi::sync_player(&mut s);
+    poll(&mut s);
+
+    let slot = master(&s)[0].id;
+    control(&mut s, slot).set_parameter(REPORT_LATENCY, 0.064);
+    poll(&mut s);
+
+    assert_eq!((plugin(&s, 0).latency, plugin(&s, 0).state), (64, amount(0.25)));
+    assert!(s.multi.shown().is_some_and(|x| Arc::ptr_eq(x, s.multi.session().expect("a session"))));
+    assert!(!s.multi.is_dirty());
+    assert!(!s.multi.can_undo());
+}
+
+#[test]
 fn flushing_keeps_the_redo_steps() {
     let (mut s, _dirs) = ready("flush-redo");
     let slot = master(&s)[0].id;
@@ -454,6 +478,25 @@ fn flushing_during_a_mixer_drag_leaves_the_drag_and_the_session_alone() {
     assert!(s.multi.shown().is_some_and(|x| Arc::ptr_eq(x, &shown)));
     assert_eq!(plugin(&s, 0).state, amount(0.25));
     s.multi.release_param(false);
+    assert!(s.multi.session().is_some_and(|x| x.master != 1.0));
+}
+
+#[test]
+fn a_latency_change_during_a_mixer_drag_waits_for_the_drag_to_end() {
+    let (mut s, _dirs) = ready("latency-drag");
+    let slot = master(&s)[0].id;
+    s.multi.press_param(Param::Master);
+    s.multi.drag_param(10.0);
+    let shown = s.multi.shown().cloned().expect("a preview");
+    control(&mut s, slot).set_parameter(REPORT_LATENCY, 0.064);
+
+    poll(&mut s);
+
+    assert!(s.multi.shown().is_some_and(|x| Arc::ptr_eq(x, &shown)));
+    assert_eq!(plugin(&s, 0).latency, 0);
+    s.multi.release_param(false);
+    poll(&mut s);
+    assert_eq!(plugin(&s, 0).latency, 64);
     assert!(s.multi.session().is_some_and(|x| x.master != 1.0));
 }
 

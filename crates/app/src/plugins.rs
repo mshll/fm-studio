@@ -444,7 +444,34 @@ pub fn poll(s: &mut State) -> bool {
     arrive(s);
     let events = settle(s);
     let edits = take_edits(s);
-    arrived || events || edits
+    let latencies = follow_latencies(s);
+    arrived || events || edits || latencies
+}
+
+fn follow_latencies(s: &mut State) -> bool {
+    if !steady(s) {
+        return false;
+    }
+    let Some(session) = s.multi.session().cloned() else { return false };
+    let Some(player) = s.player.as_mut() else { return false };
+    let changed: Vec<Loaded> = session
+        .slots()
+        .filter_map(|(_, x)| Some((x.id, x.plugin.as_deref()?.latency)))
+        .filter_map(|(slot, known)| {
+            let latency = player.plugin(slot)?.latency();
+            (latency != known).then_some(Loaded { slot, latency, state: None })
+        })
+        .collect();
+    if changed.is_empty() {
+        return false;
+    }
+    let mut next = Session::clone(&session);
+    changed.iter().for_each(|l| {
+        apply(&mut next, l);
+    });
+    s.multi.amend(next);
+    show(s);
+    true
 }
 
 pub fn show_notice(s: &mut State) {
