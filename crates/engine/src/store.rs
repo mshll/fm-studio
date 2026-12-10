@@ -7,6 +7,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SAMPLE_BYTES: usize = size_of::<f32>();
@@ -33,10 +34,15 @@ pub(crate) fn process_dir() -> io::Result<PathBuf> {
     if let Some(owned) = owned.as_ref() {
         return Ok(owned.dir.clone());
     }
-    let claimed = claim(&cache_dir())?;
+    let (claimed, _) = claim_and_sweep(cache_dir())?;
     let dir = claimed.dir.clone();
     *owned = Some(claimed);
     Ok(dir)
+}
+
+fn claim_and_sweep(cache: PathBuf) -> io::Result<(Owned, JoinHandle<()>)> {
+    let claimed = claim(&cache)?;
+    Ok((claimed, std::thread::spawn(move || sweep(&cache))))
 }
 
 fn claim(cache: &Path) -> io::Result<Owned> {
