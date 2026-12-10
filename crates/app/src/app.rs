@@ -195,7 +195,7 @@ pub struct State {
     pub measured: Measured,
     pub last_take_ms: Option<f64>,
     pub recovery: Option<Recovery>,
-    recovered_from: Option<PathBuf>,
+    recovered_from: Option<(PathBuf, Option<Vec<PathBuf>>)>,
     unoffered: Vec<PathBuf>,
     offered: usize,
     launch: Option<PathBuf>,
@@ -335,7 +335,8 @@ impl State {
     }
 
     pub fn recover(&mut self, dir: &Path) {
-        let Recovered { mut wave, mut multi, takes, mut problems } = recovery::read(dir);
+        let Recovered { mut wave, mut multi, takes, mut problems, read, take_records } = recovery::read(dir);
+        let mut takes_placed = true;
         for (peaks, meta) in takes {
             let placed = match (meta.target, &mut wave, &mut multi) {
                 (TakeTarget::Waveform, Some((session, _)), _) => place_wave_take(session, peaks, meta.at, meta.limit).map(|_| ()),
@@ -353,6 +354,7 @@ impl State {
                 && e != multi::TOO_SHORT
             {
                 problems.push(e);
+                takes_placed = false;
             }
         }
         let has_wave = wave.is_some();
@@ -379,9 +381,15 @@ impl State {
         if !problems.is_empty() {
             self.error = Some(format!("Some changes could not be recovered: {}", problems.join("; ")));
         }
-        if problems.is_empty() {
-            self.recovered_from = Some(dir.to_path_buf());
+        let mut forget = read;
+        if takes_placed {
+            forget.extend(take_records);
         }
+        self.recovered_from = match (problems.is_empty(), forget.is_empty()) {
+            (true, _) => Some((dir.to_path_buf(), None)),
+            (false, false) => Some((dir.to_path_buf(), Some(forget))),
+            (false, true) => None,
+        };
         if let Some(r) = &mut self.recovery {
             r.soon();
         }
@@ -422,8 +430,8 @@ impl State {
             self.error = Some(format!("Autosave failed: {e}"));
         }
         let settled = settled && problem.is_none();
-        if settled && let Some(dir) = self.recovered_from.take() {
-            recovery::discard(&dir);
+        if settled {
+            let_go(self.recovered_from.take());
         }
         let ready = match self.announce {
             Some(Announce::Autosaved) => settled,
@@ -458,9 +466,7 @@ impl State {
         if let Some(r) = self.recovery.take() {
             r.close();
         }
-        if let Some(dir) = self.recovered_from.take() {
-            recovery::discard(&dir);
-        }
+        let_go(self.recovered_from.take());
     }
 
     fn backup(&self) -> Option<PathBuf> {
@@ -1017,9 +1023,7 @@ impl State {
         if let Some(r) = self.recovery.take() {
             r.close();
         }
-        if let Some(dir) = self.recovered_from.take() {
-            recovery::discard(&dir);
-        }
+        let_go(self.recovered_from.take());
         crate::crash::quit();
         if let Err(e) = update.restart(file) {
             self.error = Some(format!("The update could not start: {e}"));
@@ -1904,6 +1908,14 @@ pub fn place_wave_take(session: &mut Session, take: Arc<Peaks>, at: u64, limit: 
     let len = clip.len;
     session.overwrite(0, clip);
     Ok(Span::between(at, at + len))
+}
+
+fn let_go(recovered: Option<(PathBuf, Option<Vec<PathBuf>>)>) {
+    match recovered {
+        Some((dir, None)) => recovery::discard(&dir),
+        Some((dir, Some(read))) => recovery::forget(&dir, &read),
+        None => {}
+    }
 }
 
 fn ask_recover(dir: &Path, count: Option<String>) -> Offer {
