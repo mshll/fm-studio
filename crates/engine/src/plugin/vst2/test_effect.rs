@@ -7,6 +7,7 @@ pub(crate) const GAIN_ID: &str = "464D7347";
 pub(super) const WIDE_ID: &str = "464D7357";
 pub(super) const LEGACY_ID: &str = "464D734C";
 pub(super) const WINDOWED_ID: &str = "464D7345";
+pub(super) const TAIL_ID: &str = "464D7354";
 
 fn library() -> &'static Path {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();

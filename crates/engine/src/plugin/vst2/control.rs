@@ -144,6 +144,18 @@ impl Control {
         self.editor = None;
     }
 
+    pub(in super::super) fn clear_tail(&self) {
+        let effect = &self.instance.effect;
+        {
+            let _claim = self.instance.wait();
+            restoring(|| {
+                effect.suspend();
+                effect.resume();
+            });
+        }
+        effect.shared().refresh_latency(effect.raw());
+    }
+
     pub(in super::super) fn editor_open(&self) -> bool {
         self.editor.as_ref().is_some_and(Window::is_open)
     }

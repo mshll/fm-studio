@@ -132,6 +132,10 @@ mod unsupported {
             match *self {}
         }
 
+        pub(in super::super) fn clear_tail(&self) {
+            match *self {}
+        }
+
         pub(in super::super) fn editor_open(&self) -> bool {
             match *self {}
         }

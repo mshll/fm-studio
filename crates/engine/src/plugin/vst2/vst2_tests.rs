@@ -1,7 +1,7 @@
 use super::super::presets::{damaged, foreign};
 use super::super::tests::{ALLOCATIONS, Parent};
 use super::super::{EditorParent, Plugin, PluginError, PluginInfo, PluginState, Precheck, ProcessMode};
-use super::test_effect::{GAIN_ID, LEGACY_ID, WIDE_ID, WINDOWED_ID, install};
+use super::test_effect::{GAIN_ID, LEGACY_ID, TAIL_ID, WIDE_ID, WINDOWED_ID, install};
 use super::{Control, Processor, load, precheck, scan};
 use crate::{Planar, RackEffect};
 use std::cell::Cell;
@@ -273,6 +273,33 @@ fn reset_on_the_audio_thread_leaves_the_mains_alone() {
     let switched = unsafe { library.get::<unsafe extern "system" fn() -> u32>(b"FMStudioTestOffThreadPower") };
     assert_eq!(unsafe { switched.expect("the test effect counts mains changes")() }, 0);
     assert_eq!(run(&mut fx, &input, 100)[0], gained(&input[0], 0.25));
+}
+
+#[test]
+fn clearing_the_tail_silences_what_the_last_block_left_behind() {
+    let dir = Dir::new("tail");
+    let (mut fx, control) = open(&install(dir.0.path(), "Tail"), TAIL_ID, 2);
+    let ones = vec![vec![1.0; 64]; 2];
+    let silence = vec![vec![0.0; 64]; 2];
+    run(&mut fx, &ones, 64);
+
+    control.clear_tail();
+    fx.reset();
+
+    assert!(run(&mut fx, &silence, 64).iter().flatten().all(|&x| x == 0.0));
+}
+
+#[test]
+fn the_tail_left_by_the_last_block_plays_without_clearing() {
+    let dir = Dir::new("tail-kept");
+    let (mut fx, _control) = open(&install(dir.0.path(), "Tail"), TAIL_ID, 2);
+    let ones = vec![vec![1.0; 64]; 2];
+    let silence = vec![vec![0.0; 64]; 2];
+    run(&mut fx, &ones, 64);
+
+    fx.reset();
+
+    assert_eq!(run(&mut fx, &silence, 64)[0][0], 1.0);
 }
 
 #[test]

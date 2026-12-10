@@ -17,6 +17,7 @@ const SHELL: i32 = i32::from_be_bytes(*b"FMsH");
 const SILENT: i32 = i32::from_be_bytes(*b"FMsO");
 const IDLE: i32 = i32::from_be_bytes(*b"FMsP");
 const WINDOWED: i32 = i32::from_be_bytes(*b"FMsE");
+const TAIL: i32 = i32::from_be_bytes(*b"FMsT");
 const SHELL_PLUGINS: [(i32, &str); 3] = [(GAIN, "FM Studio Test Gain"), (SYNTH, "FM Studio Test Synth"), (SILENT, "FM Studio Test Silent")];
 const DEFAULT_GAIN: f32 = 0.25;
 const PROGRAMS: [(&str, f32); 3] = [("Default", DEFAULT_GAIN), ("Quiet", 0.1), ("Loud", 0.75)];
@@ -48,6 +49,7 @@ enum Kind {
     Silent,
     Idle,
     Windowed,
+    Tail,
 }
 
 impl Kind {
@@ -61,6 +63,7 @@ impl Kind {
             Kind::Silent => SILENT,
             Kind::Idle => IDLE,
             Kind::Windowed => WINDOWED,
+            Kind::Tail => TAIL,
         }
     }
 
@@ -74,12 +77,13 @@ impl Kind {
             Kind::Silent => "FM Studio Test Silent",
             Kind::Idle => "FM Studio Test Idle",
             Kind::Windowed => "FM Studio Test Windowed",
+            Kind::Tail => "FM Studio Test Tail",
         }
     }
 
     fn channels(self) -> (i32, i32) {
         match self {
-            Kind::Gain | Kind::Wide | Kind::Idle | Kind::Windowed => (2, 2),
+            Kind::Gain | Kind::Wide | Kind::Idle | Kind::Windowed | Kind::Tail => (2, 2),
             Kind::Silent => (2, 0),
             Kind::Legacy => (1, 1),
             Kind::Synth => (0, 2),
@@ -90,7 +94,7 @@ impl Kind {
     fn flags(self) -> i32 {
         match self {
             Kind::Gain => flag::REPLACING | flag::CHUNKS,
-            Kind::Silent => flag::REPLACING,
+            Kind::Silent | Kind::Tail => flag::REPLACING,
             Kind::Wide => flag::WIDE_REPLACING,
             Kind::Legacy | Kind::Shell | Kind::Idle => 0,
             Kind::Synth => flag::REPLACING | flag::INSTRUMENT,
@@ -102,7 +106,7 @@ impl Kind {
         match self {
             Kind::Synth => SYNTH_CATEGORY,
             Kind::Shell => SHELL_CATEGORY,
-            Kind::Gain | Kind::Wide | Kind::Legacy | Kind::Silent | Kind::Idle | Kind::Windowed => EFFECT_CATEGORY,
+            Kind::Gain | Kind::Wide | Kind::Legacy | Kind::Silent | Kind::Idle | Kind::Windowed | Kind::Tail => EFFECT_CATEGORY,
         }
     }
 
@@ -120,6 +124,7 @@ impl Kind {
             ("Silent", Kind::Silent),
             ("Idle", Kind::Idle),
             ("Window", Kind::Windowed),
+            ("Tail", Kind::Tail),
         ]
         .into_iter()
         .find(|(word, _)| name.contains(word))
@@ -152,6 +157,7 @@ struct Plugin {
     rect: Rect,
     shell_next: usize,
     opener: ThreadId,
+    held: [f32; 2],
 }
 
 fn plugin<'a>(effect: *mut AEffect) -> &'a mut Plugin {
@@ -204,6 +210,7 @@ unsafe extern "C" fn dispatcher(effect: *mut AEffect, opcode: i32, index: i32, v
                 OFF_THREAD_POWER.fetch_add(1, Ordering::AcqRel);
             }
             plugin.powered = value != 0;
+            plugin.held = [0.0; 2];
             0
         }
         op::PRECISION => {
@@ -261,6 +268,14 @@ unsafe extern "C" fn process_replacing(effect: *mut AEffect, inputs: *mut *mut f
     let plugin = plugin(effect);
     let gain = factor(plugin);
     let inputs = channels(inputs, plugin.effect.inputs, frames);
+    if plugin.kind == Kind::Tail {
+        for ((output, input), held) in channels(outputs, plugin.effect.outputs, frames).into_iter().zip(inputs).zip(&mut plugin.held) {
+            for (out, x) in output.iter_mut().zip(input.iter()) {
+                *out = std::mem::replace(held, *x);
+            }
+        }
+        return;
+    }
     for (output, input) in channels(outputs, plugin.effect.outputs, frames).into_iter().zip(inputs) {
         for (out, x) in output.iter_mut().zip(input.iter()) {
             *out = x * gain;
@@ -346,6 +361,7 @@ pub extern "C" fn VSTPluginMain(host: HostCallback) -> *mut AEffect {
         rect: EDITOR_RECT,
         shell_next: 0,
         opener: thread::current().id(),
+        held: [0.0; 2],
     });
     Box::into_raw(plugin).cast::<AEffect>()
 }
