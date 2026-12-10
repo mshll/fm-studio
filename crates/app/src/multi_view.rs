@@ -477,10 +477,11 @@ fn param_key(param: Param) -> String {
         Param::BusVolume(b) => format!("bus-volume-{b}"),
         Param::BusPan(b) => format!("bus-pan-{b}"),
         Param::Master => "master-volume".to_string(),
+        Param::RackOutput(_) => "rack-output".to_string(),
     }
 }
 
-fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
+pub(crate) fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
     let key = param_key(param);
     let shell = el().key(key).w(w).h(theme::COMPACT_H).radius(theme::RADIUS_SM).fill(theme::CONTROL).clip_rounded(theme::RADIUS_SM);
     if s.multi.editing == Some(param) {
@@ -504,6 +505,7 @@ fn value(s: &State, param: Param, w: f32, label: String, span: [f32; 2]) -> El {
     let a11y = match param {
         Param::Volume(_) | Param::BusVolume(_) | Param::Master => "Volume",
         Param::Pan(_) | Param::BusPan(_) => "Pan",
+        Param::RackOutput(_) => "Rack output",
     };
     shell
         .role("slider")

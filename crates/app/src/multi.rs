@@ -8,8 +8,8 @@ use crate::settings::Favorite;
 use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
 use fm_studio_engine::{
     CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, Height, ImportNote, Imported, Marker, NoisePrint, Opened, Peaks,
-    PluginSlot, Rack, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions, gain_to_db, import_sesx,
-    load_session_with_notes, resample, save_session,
+    PluginSlot, RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB, Rack, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions,
+    gain_to_db, import_sesx, load_session_with_notes, resample, save_session,
 };
 use rune::{Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, PopupItem, PopupMenu, TextEdit, Tx};
 use std::path::{Path, PathBuf};
@@ -44,6 +44,7 @@ pub enum Param {
     BusVolume(usize),
     BusPan(usize),
     Master,
+    RackOutput(RackTarget),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -715,7 +716,7 @@ impl Multi {
         let Some(value) = self.session().and_then(|s| get_param(s, param)) else { return };
         let text = match param {
             Param::Pan(_) | Param::BusPan(_) => pan_label(value),
-            Param::Volume(_) | Param::BusVolume(_) | Param::Master => format!("{value:.1}"),
+            Param::Volume(_) | Param::BusVolume(_) | Param::Master | Param::RackOutput(_) => format!("{value:.1}"),
         };
         let len = text.len();
         self.edit = TextEdit::new(text);
@@ -729,7 +730,7 @@ impl Multi {
         self.edit.focused = false;
         let parsed = match param {
             Param::Pan(_) | Param::BusPan(_) => parse_pan(&self.edit.text),
-            Param::Volume(_) | Param::BusVolume(_) | Param::Master => parse_db(&self.edit.text),
+            Param::Volume(_) | Param::BusVolume(_) | Param::Master | Param::RackOutput(_) => parse_db(&self.edit.text),
         };
         if let Some(value) = parsed {
             self.set_param(param, value);
@@ -1188,7 +1189,7 @@ pub fn apply_rack(s: &mut State, target: RackTarget, mut rack: Rack) -> bool {
 
 fn same_effects(a: &Rack, b: &Rack) -> bool {
     let same = |x: &Slot, y: &Slot| x.settings == y.settings && x.bypass == y.bypass && x.plugin == y.plugin && x.imported == y.imported;
-    a.slots.len() == b.slots.len() && a.slots.iter().zip(&b.slots).all(|(x, y)| same(x, y))
+    a.output_db == b.output_db && a.slots.len() == b.slots.len() && a.slots.iter().zip(&b.slots).all(|(x, y)| same(x, y))
 }
 
 pub fn rack_edit(s: &mut State, edit: impl FnOnce(&mut Multi) -> bool) {
@@ -1412,7 +1413,7 @@ pub fn fade_shape(dy: f32, shaped: bool, current: FadeShape) -> (FadeShape, bool
 pub fn step(param: Param) -> f32 {
     match param {
         Param::Pan(_) | Param::BusPan(_) => PAN_PER_POINT,
-        Param::Volume(_) | Param::BusVolume(_) | Param::Master => DB_PER_POINT,
+        Param::Volume(_) | Param::BusVolume(_) | Param::Master | Param::RackOutput(_) => DB_PER_POINT,
     }
 }
 
@@ -1420,6 +1421,7 @@ fn clamp_param(param: Param, value: f32) -> f32 {
     match param {
         Param::Pan(_) | Param::BusPan(_) => value.round().clamp(-100.0, 100.0),
         Param::Volume(_) | Param::BusVolume(_) | Param::Master => ((value * 10.0).round() / 10.0).clamp(MIN_DB, MAX_DB),
+        Param::RackOutput(_) => ((value * 10.0).round() / 10.0).clamp(RACK_OUTPUT_MIN_DB, RACK_OUTPUT_MAX_DB),
     }
 }
 
@@ -1435,6 +1437,7 @@ pub fn get_param(session: &Session, param: Param) -> Option<f32> {
         Param::BusVolume(b) => session.buses.get(b).map(|b| db(b.gain)),
         Param::BusPan(b) => session.buses.get(b).map(|b| (b.pan * 100.0).round()),
         Param::Master => Some(db(session.master)),
+        Param::RackOutput(target) => session.rack(target).map(|r| r.output_db),
     }
 }
 
@@ -1462,6 +1465,11 @@ pub fn set_param(session: &mut Session, param: Param, value: f32) {
             }
         }
         Param::Master => session.master = db_to_gain(value),
+        Param::RackOutput(target) => {
+            if let Some(r) = session.rack_mut(target) {
+                r.output_db = value;
+            }
+        }
     }
 }
 
