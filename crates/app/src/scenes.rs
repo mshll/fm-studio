@@ -45,6 +45,7 @@ pub const SCENES: &[Scene] = &[
     ("plugin-window", plugin_window),
     ("plugin-window-save", plugin_window_save),
     ("mixing-envelope", mixing_envelope),
+    ("auto-duck", auto_duck_sheet),
     ("markers-wave", markers_wave),
     ("favorites", favorites_sheet),
     ("preferences-plugins", preferences_plugins),
@@ -429,6 +430,15 @@ fn mixing(s: &mut State) {
     s.multi.cursor = frames(4.0);
     s.multi.stats = Some(Stats(None));
     s.toggle_play();
+}
+
+fn auto_duck_sheet(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    s.multi.set_session(show(), None);
+    s.set_mode(Mode::Multitrack);
+    s.multi.viewport.width = 1068.0;
+    s.multi.fit();
+    crate::multi::open_duck(s, 2);
 }
 
 fn mixing_rack(s: &mut State) {
