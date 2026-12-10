@@ -159,3 +159,15 @@ fn defaults_match_audition_2020() {
     let presets = crate::factory_presets(EffectKind::DeReverb, 48_000);
     assert!(!presets.is_empty() && presets.iter().all(|p| p.settings.values[2] == 1.0), "{presets:?}");
 }
+
+#[test]
+fn a_value_missing_from_a_short_list_reads_as_the_effects_default() {
+    let full = EffectSettings::of(EffectKind::Limiter);
+    let mut short = full.clone();
+    short.values.truncate(4);
+
+    assert!(full.limiter().link);
+    assert!(short.limiter().link);
+    assert_eq!(short.value(4), full.value(4));
+    assert_eq!(short.value(full.values.len()), 0.0);
+}
