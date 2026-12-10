@@ -1,5 +1,5 @@
 use crate::settings::write_atomic;
-use fm_studio_engine::{PanLaw, Peaks, Session, WavFormat, load, load_session, save_wav, write_session};
+use fm_studio_engine::{PanLaw, Peaks, Session, WavFormat, load, load_session, read_markers, save_wav, wav_format, write_session};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -47,6 +47,7 @@ pub struct TakeMeta {
     pub latency_ms: f64,
     pub file: Option<String>,
     pub limit: Option<u64>,
+    pub document: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -450,8 +451,8 @@ pub fn discard(dir: &Path) {
 
 pub fn read(dir: &Path) -> Recovered {
     let mut problems = Vec::new();
-    let wave = part(dir, WAVE, WAVE_META, &mut problems).map(|(session, meta)| (Session { pan_law: PanLaw::Balance, ..session }, meta));
-    let multi = part(dir, MULTI, MULTI_META, &mut problems);
+    let mut wave = part(dir, WAVE, WAVE_META, &mut problems).map(|(session, meta)| (Session { pan_law: PanLaw::Balance, ..session }, meta));
+    let mut multi = part(dir, MULTI, MULTI_META, &mut problems);
     let read: Vec<PathBuf> = [(wave.is_some(), WAVE_META), (multi.is_some(), MULTI_META)]
         .into_iter()
         .filter(|(loaded, _)| *loaded)
@@ -465,6 +466,14 @@ pub fn read(dir: &Path) -> Recovered {
             if meta.file.is_none() || takes.iter().all(|(_, landed)| landed.file != meta.file) {
                 takes.push((peaks, meta));
             }
+        }
+    }
+    for (_, meta) in &takes {
+        let Some(path) = meta.document.as_deref() else { continue };
+        match meta.target {
+            TakeTarget::Waveform if wave.is_none() => wave = file_on_disk(path, &mut problems),
+            TakeTarget::Multitrack if multi.is_none() => multi = session_on_disk(path, &mut problems),
+            _ => {}
         }
     }
     let root = dir.parent().unwrap_or(dir);
@@ -502,6 +511,36 @@ fn part<M: for<'a> Deserialize<'a>>(dir: &Path, name: &str, meta_name: &str, pro
         (Ok(session), Ok(meta)) => Some((session, meta)),
         (Err(e), _) | (_, Err(e)) => {
             problems.push(format!("{name}: {e}"));
+            None
+        }
+    }
+}
+
+fn file_on_disk(path: &Path, problems: &mut Vec<String>) -> Option<(Session, WaveMeta)> {
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    match load(path) {
+        Ok(peaks) => {
+            let rate = peaks.data().rate;
+            let mut session = Session::single(Arc::new(peaks), name.clone());
+            session.markers = read_markers(path, rate).unwrap_or_else(|e| {
+                log::warn!("recovery: could not read the markers of {}: {e}", path.display());
+                Vec::new()
+            });
+            let format = wav_format(path).map(format_name);
+            Some((Session { pan_law: PanLaw::Balance, ..session }, WaveMeta { name, path: path.to_path_buf(), format, rate }))
+        }
+        Err(e) => {
+            problems.push(format!("{name}: {e}"));
+            None
+        }
+    }
+}
+
+fn session_on_disk(path: &Path, problems: &mut Vec<String>) -> Option<(Session, MultiMeta)> {
+    match load_session(path) {
+        Ok(session) => Some((session, MultiMeta { path: Some(path.to_path_buf()) })),
+        Err(e) => {
+            problems.push(format!("{}: {e}", path.display()));
             None
         }
     }

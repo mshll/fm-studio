@@ -476,8 +476,13 @@ impl State {
     fn note_take(&mut self, target: TakeTarget, at: u64, tracks: Vec<usize>, limit: Option<u64>) {
         let rate = self.rec.rate().unwrap_or(1);
         let latency_ms = self.latency_report().total_ms;
+        let document = match target {
+            TakeTarget::Waveform => self.doc.as_ref().map(|d| d.path.clone()),
+            TakeTarget::Multitrack => self.multi.path().map(Path::to_path_buf),
+        }
+        .filter(|p| p.is_file());
         let Some(r) = self.recovery.as_mut().filter(|r| r.take_path().is_file()) else { return };
-        if let Err(e) = r.start_take(&TakeMeta { target, at, tracks, rate, latency_ms, file: None, limit }) {
+        if let Err(e) = r.start_take(&TakeMeta { target, at, tracks, rate, latency_ms, file: None, limit, document }) {
             log::warn!("recovery: could not describe the take: {e}");
         }
     }
