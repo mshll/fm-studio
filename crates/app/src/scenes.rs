@@ -29,6 +29,7 @@ pub const SCENES: &[Scene] = &[
     ("reverb-rack", reverb_rack),
     ("dynamics-rack", dynamics_rack),
     ("dynamics-processing-rack", dynamics_processing_rack),
+    ("dynamics-processing-settings", dynamics_processing_settings),
     ("multiband-rack", multiband_rack),
     ("deesser-rack", deesser_rack),
     ("dereverb-rack", dereverb_rack),
@@ -298,6 +299,13 @@ fn dynamics_rack(s: &mut State) {
 fn dynamics_processing_rack(s: &mut State) {
     let preset = [(0, 15.0776), (1, 83.893), (2, 0.5), (3, 90.026), (17, -25.0), (18, -25.0), (19, 0.0), (20, -25.0)];
     open_slot(s, tuned(Kind::DynamicsProcessing, &preset));
+}
+
+fn dynamics_processing_settings(s: &mut State) {
+    dynamics_processing_rack(s);
+    if let Some(d) = &mut s.dialog {
+        d.tab = 1;
+    }
 }
 
 fn multiband_rack(s: &mut State) {

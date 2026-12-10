@@ -60,24 +60,59 @@ fn changed_indices(before: &[f32], after: &[f32]) -> Vec<usize> {
     before.iter().zip(after).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect()
 }
 
+fn settings_tab(rt: &mut Runtime<State>) {
+    let tab = rt.find("dp-tab-1").expect("settings tab");
+    click(rt, tab);
+}
+
+fn keys(rt: &Runtime<State>) -> Vec<String> {
+    rt.elements().iter().filter_map(|e| e.key.clone()).collect()
+}
+
 #[test]
-fn the_four_groups_show_their_controls_in_audition_order() {
+fn the_dynamics_tab_shows_the_curve_spline_and_make_up_gain_only() {
     let rt = runtime();
-    let elements = rt.elements();
-    let groups: Vec<_> = elements
-        .iter()
-        .filter(|e| e.role == "group" && !e.key.as_deref().is_some_and(|k| k.starts_with("dp-")))
-        .filter_map(|e| e.label.as_deref())
-        .collect();
+    let tabs: Vec<_> = rt.elements().iter().filter(|e| e.role == "tab").filter_map(|e| e.label.clone()).collect();
+    let rows: Vec<_> = keys(&rt).into_iter().filter_map(|k| k.strip_prefix("row-").map(str::to_string)).collect();
+
+    assert_eq!(tabs, ["Dynamics", "Settings"]);
+    assert_eq!(rows, ["13"]);
+    assert!(rt.find("dp-spline").is_some());
+    assert_eq!((0..4).filter(|k| rt.find(&format!("dp-point-{k}")).is_some()).count(), 3);
+    assert_eq!(values(&rt)[SPLINE], 0.0);
+}
+
+#[test]
+fn the_settings_tab_shows_the_four_groups_in_audition_order() {
+    let mut rt = runtime();
+    settings_tab(&mut rt);
+    let elements: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+    let groups: Vec<_> = elements.iter().filter(|e| e.role == "group" && e.key.is_none()).filter_map(|e| e.label.as_deref()).collect();
     let rows: Vec<_> = elements.iter().filter_map(|e| e.key.as_deref()?.strip_prefix("row-")).collect();
     let toggles: Vec<_> =
         elements.iter().filter_map(|e| e.key.as_deref()).filter(|k| k.starts_with("dp-detect-") || k.starts_with("dp-flag-")).collect();
+    let headers: Vec<_> = elements.iter().filter_map(|e| e.text.as_deref()).filter(|t| t.ends_with(':')).collect();
 
     assert_eq!(groups, ["General", "Level Detector", "Gain Processor", "Frequency Range"]);
-    assert_eq!(rows, ["13", "4", "5", "0", "1", "6", "2", "3", "7", "8"]);
+    assert_eq!(rows, ["4", "5", "0", "1", "6", "2", "3", "7", "8"]);
     assert_eq!(toggles, ["dp-flag-12", "dp-detect-0", "dp-detect-1", "dp-flag-9"]);
-    assert!(rt.find("dp-spline").is_some());
-    assert_eq!((0..4).filter(|k| rt.find(&format!("dp-point-{k}")).is_some()).count(), 3);
+    assert_eq!(headers, ["Attack/Release:", "Band Limiting:"]);
+    assert!(rt.find("dp-graph").is_none());
+}
+
+#[test]
+fn the_tab_survives_a_param_change_and_switches_back() {
+    let mut rt = runtime();
+    settings_tab(&mut rt);
+    let rms = rt.find("dp-detect-1").expect("rms");
+    click(&mut rt, rms);
+    assert!(rt.find("row-4").is_some());
+
+    let tab = rt.find("dp-tab-0").expect("dynamics tab");
+    click(&mut rt, tab);
+
+    assert!(rt.find("dp-graph").is_some());
+    assert!(rt.find("row-4").is_none());
 }
 
 #[test]
@@ -239,6 +274,7 @@ fn the_spline_checkbox_toggles_its_param() {
 #[test]
 fn peak_and_rms_write_the_detection_param() {
     let mut rt = runtime();
+    settings_tab(&mut rt);
     let (peak, rms) = (rt.find("dp-detect-0").expect("peak"), rt.find("dp-detect-1").expect("rms"));
 
     click(&mut rt, peak);
@@ -273,7 +309,8 @@ fn the_graph_scale_labels_stay_apart_at_the_corner() {
 
 #[test]
 fn the_peak_rms_switch_is_only_as_wide_as_its_options() {
-    let rt = runtime();
+    let mut rt = runtime();
+    settings_tab(&mut rt);
     let elements = rt.elements();
     let switch = elements.iter().find(|e| e.label.as_deref() == Some("Peak/RMS")).expect("switch").rect;
     let rms = elements.iter().find(|e| e.key.as_deref() == Some("dp-detect-1")).expect("RMS").rect;

@@ -2,22 +2,20 @@ use crate::app::State;
 use crate::curve_graph::{self, Axes, Grab, Point, SLOTS};
 use crate::dialog::{Dialog, Param, format_number};
 use crate::dialog_view::changed;
-use crate::param_control::{Access, DIALOG, slider, value_control};
-use crate::sheet_view::{checkbox, wrapped_checkbox};
+use crate::param_control::{DIALOG, control, value_control};
+use crate::sheet_view::checkbox;
 use crate::theme;
 use fm_studio_engine::{DynamicsProcessingParams, FIRST_POINT, POINT_COUNT};
 use rune::{Drag, El, Key, KeyEvent, LineCap, Phase, PointerEvent, Shape, Tx, canvas, col, el, row, text};
 
-pub const WIDTH: f32 = 896.0;
+pub const WIDTH: f32 = 560.0;
 const GRAPH: f32 = 320.0;
 const AXES: Axes = Axes { w: GRAPH, h: GRAPH };
 const DB_LABEL_W: f32 = 32.0;
 const DB_LABEL_H: f32 = 13.0;
 const IN_LABEL_H: f32 = 16.0;
-const GRAPH_GAP: f32 = 32.0;
-const COLUMN_W: f32 = 224.0;
-const COLUMN_GAP: f32 = 24.0;
-const SECTION: Access = Access { slider_w: COLUMN_W, ..DIALOG };
+const INDENT: f32 = DIALOG.label_w + 12.0;
+const TAB_RULE: f32 = 2.0;
 const CURVE_SAMPLES: usize = 241;
 const HANDLE: f32 = 8.0;
 const HANDLE_HIT: f32 = 18.0;
@@ -27,6 +25,7 @@ const RMS: usize = 10;
 const SPLINE: usize = 11;
 const MAKE_UP: usize = 13;
 const DETECTION: [&str; 2] = ["Peak", "RMS"];
+const TABS: [&str; 2] = ["Dynamics", "Settings"];
 
 struct Group {
     title: &'static str,
@@ -34,57 +33,73 @@ struct Group {
     toggle: Option<usize>,
 }
 
-const ROWS: [[Group; 2]; 2] = [
-    [
-        Group { title: "General", sliders: &[4], toggle: Some(12) },
-        Group { title: "Level Detector", sliders: &[5, 0, 1], toggle: Some(RMS) },
-    ],
-    [
-        Group { title: "Gain Processor", sliders: &[6, 2, 3], toggle: Some(9) },
-        Group { title: "Frequency Range", sliders: &[7, 8], toggle: None },
-    ],
+struct Section {
+    title: &'static str,
+    groups: &'static [Group],
+}
+
+const SECTIONS: [Section; 2] = [
+    Section {
+        title: "Attack/Release:",
+        groups: &[
+            Group { title: "General", sliders: &[4], toggle: Some(12) },
+            Group { title: "Level Detector", sliders: &[5, 0, 1], toggle: Some(RMS) },
+            Group { title: "Gain Processor", sliders: &[6, 2, 3], toggle: Some(9) },
+        ],
+    },
+    Section { title: "Band Limiting:", groups: &[Group { title: "Frequency Range", sliders: &[7, 8], toggle: None }] },
 ];
 
 pub fn body(d: &Dialog) -> El {
-    row().gap(GRAPH_GAP).items_start().child(graph_column(d)).child(groups(d))
+    let page = if d.tab == 0 { graph_column(d).key("dp-dynamics") } else { settings(d).key("dp-settings") };
+    col().gap(theme::SPACE_XL).child(tabs(d.tab)).child(page)
 }
 
-fn groups(d: &Dialog) -> El {
-    ROWS.iter().fold(col().gap(20.0), |c, pair| c.child(pair.iter().fold(row().gap(COLUMN_GAP).items_start(), |r, g| r.child(group(d, g)))))
+fn tabs(picked: usize) -> El {
+    TABS.iter().enumerate().fold(row().role("tablist").label("Dynamics Processing").gap(theme::SPACE_XL), |r, (i, label)| {
+        let on = i == picked;
+        let rule = el().h(TAB_RULE).w_full();
+        let rule = if on { rule.fill(theme::INK) } else { rule };
+        r.child(
+            col()
+                .key(format!("dp-tab-{i}"))
+                .role("tab")
+                .label(*label)
+                .checked(on)
+                .gap(theme::SPACE_S)
+                .focusable(true)
+                .child(text(label.to_string()).font(theme::LABEL).color(if on { theme::INK } else { theme::INK_DIM }))
+                .child(rule)
+                .on_press(move |s: &mut State| {
+                    if let Some(d) = &mut s.dialog {
+                        d.tab = i;
+                    }
+                }),
+        )
+    })
+}
+
+fn settings(d: &Dialog) -> El {
+    SECTIONS.iter().fold(col().gap(theme::SPACE_XL), |c, section| {
+        let head = col().gap(theme::SPACE_XL).child(text(section.title).font(theme::LABEL).color(theme::INK_DIM));
+        c.child(section.groups.iter().fold(head, |c, g| c.child(group(d, g))))
+    })
 }
 
 fn group(d: &Dialog, g: &Group) -> El {
-    let head = col().role("group").label(g.title).w(COLUMN_W).gap(10.0).child(text(g.title).font(theme::LABEL).color(theme::INK));
+    let head = col().role("group").label(g.title).gap(theme::SPACE_M).child(text(g.title).font(theme::LABEL).color(theme::INK));
     let c = g.sliders.iter().fold(head, |c, &i| match d.params.get(i) {
-        Some(p) => c.child(control(i, p, d.typing == Some(i))),
+        Some(p) => c.child(control(DIALOG, i, p, d.typing == Some(i))),
         None => c,
     });
-    match g.toggle {
-        Some(RMS) => c.child(detection(on(d, RMS))),
-        Some(i) => c.child(wrapped_checkbox(
-            &format!("dp-flag-{i}"),
-            d.params.get(i).map_or("", |p| p.label),
-            on(d, i),
-            COLUMN_W,
-            move |s: &mut State| flip(s, i),
-        )),
-        None => c,
-    }
-}
-
-fn control(i: usize, p: &Param, typing: bool) -> El {
-    col()
-        .key(format!("row-{i}"))
-        .gap(2.0)
-        .child(
-            row()
-                .gap(6.0)
-                .items_center()
-                .child(el().grow(1.0).min_w(0.0).child(text(p.label).font(theme::LABEL).color(theme::INK_DIM).truncate()))
-                .child(value_control(SECTION, i, p, typing))
-                .child(el().w(28.0).child(text(p.unit).font(theme::NUM).color(theme::INK_DIM))),
-        )
-        .child(slider(SECTION, i, p))
+    let toggle = match g.toggle {
+        Some(RMS) => Some(detection(on(d, RMS))),
+        Some(i) => {
+            Some(checkbox(&format!("dp-flag-{i}"), d.params.get(i).map_or("", |p| p.label), on(d, i), move |s: &mut State| flip(s, i)))
+        }
+        None => None,
+    };
+    c.children(toggle.map(|t| row().pl(INDENT).child(t)))
 }
 
 fn detection(rms: bool) -> El {
@@ -187,7 +202,7 @@ fn graph_column(d: &Dialog) -> El {
             .gap(6.0)
             .items_center()
             .child(text(p.label).font(theme::LABEL).color(theme::INK_DIM))
-            .child(value_control(SECTION, MAKE_UP, p, d.typing == Some(MAKE_UP)))
+            .child(value_control(DIALOG, MAKE_UP, p, d.typing == Some(MAKE_UP)))
             .child(text(p.unit).font(theme::NUM).color(theme::INK_DIM))
     });
     let options = row()

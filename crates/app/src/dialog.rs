@@ -246,6 +246,7 @@ pub struct Dialog {
     pub preset: Option<(Named, Values)>,
     pub graph: Graph,
     pub curve: CurveEdit,
+    pub tab: usize,
     rate: u32,
     defaults: Values,
 }
@@ -273,6 +274,7 @@ impl Dialog {
             preset: None,
             graph: Graph::default(),
             curve: CurveEdit::default(),
+            tab: 0,
             rate: NO_FILE_RATE,
             defaults: Values::of(kind),
         };
