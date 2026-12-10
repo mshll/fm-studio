@@ -1,5 +1,5 @@
 use crate::app::LatencyReport;
-use crate::app::{Mode, Shared, State, file_name};
+use crate::app::{Doc, Mode, NEW_FILE_RATE, Shared, State, file_name};
 use crate::dialog::{Configure, Dialog, Kind, Param, Values};
 use crate::favorites::{self, Draft};
 use crate::{multi, plugins, sheet_view};
@@ -693,15 +693,22 @@ pub fn add_step(s: &mut State, kind: Kind) {
         return;
     }
     let mut dialog = Dialog::configure(&values, Configure::Add);
+    dialog.set_rate(step_rate(s));
     if kind == Kind::NoiseReduction {
         dialog.note = s.noise_from.clone();
     }
     s.dialog = Some(dialog);
 }
 
+fn step_rate(s: &State) -> u32 {
+    let first_input = || s.sheets.batch.inputs.first().and_then(|p| fm_studio_engine::sample_rate(p).ok());
+    s.doc.as_ref().map(Doc::rate).or_else(first_input).unwrap_or(NEW_FILE_RATE)
+}
+
 pub fn edit_step(s: &mut State, i: usize) {
     let Some(values) = s.sheets.steps().get(i) else { return };
     let mut dialog = Dialog::configure(values, Configure::Step(i));
+    dialog.set_rate(step_rate(s));
     if values.kind == Kind::NoiseReduction {
         dialog.note = s.noise_from.clone();
     }

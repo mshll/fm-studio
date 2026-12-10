@@ -822,3 +822,39 @@ fn the_step_buttons_line_up_in_columns() {
     assert_eq!(x("batch-step-up-1"), x("batch-step-up-2"));
     assert_eq!(x("batch-step-remove-0"), x("batch-step-remove-2"));
 }
+
+fn delay_samples(s: &mut State) -> String {
+    let d = s.dialog.as_mut().expect("delay dialog");
+    d.choose(2);
+    d.params[0].set(500.0);
+    d.params[0].display()
+}
+
+#[test]
+fn a_batch_delay_step_counts_samples_at_the_first_input_rate_with_no_file_open() {
+    let dir = temp_dir("batch-rate");
+    let input = dir.join("Take.wav");
+    fm_studio_engine::save_wav(&tone(44_100, 4_410), WavFormat::Int16, &input).expect("input");
+    let mut s = State::new();
+    open_batch(&mut s);
+    s.sheets.batch.add_inputs([input]);
+
+    add_step(&mut s, Kind::Delay);
+
+    assert_eq!(delay_samples(&mut s), "22050");
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn a_batch_delay_step_counts_samples_at_the_open_file_rate() {
+    let mut s = State::new();
+    let document = fm_studio_engine::Document::new(tone(96_000, 960));
+    s.doc =
+        Some(crate::app::Doc { id: 1, name: "a.wav".into(), path: PathBuf::from("a.wav"), document, format: None, markers_unread: false });
+    open_batch(&mut s);
+    s.sheets.batch.steps.push(Values::of(Kind::Delay));
+
+    edit_step(&mut s, 0);
+
+    assert_eq!(delay_samples(&mut s), "48000");
+}
