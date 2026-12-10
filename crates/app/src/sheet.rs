@@ -720,9 +720,7 @@ pub fn confirm_configure(s: &mut State) {
     let Some(configure) = dialog.configure else { return };
     dialog.params.iter_mut().for_each(Param::commit_text);
     match configure {
-        Configure::Insert { .. } | Configure::Slot { .. } => {
-            multi::rack_dialog_applied(s, configure, dialog.values(), dialog.on, dialog.named_preset())
-        }
+        Configure::Insert { .. } | Configure::Slot { .. } => multi::rack_dialog_applied(s, &dialog),
         Configure::Add | Configure::Step(_) => configured(s.sheets.steps_mut(), configure, dialog.values()),
     }
 }
