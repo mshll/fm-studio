@@ -152,8 +152,12 @@ impl Effect {
     }
 
     fn text(&self, opcode: i32) -> String {
+        self.text_at(opcode, 0)
+    }
+
+    pub(super) fn text_at(&self, opcode: i32, index: i32) -> String {
         let mut buffer = [0u8; TEXT];
-        self.dispatch(opcode, 0, 0, buffer.as_mut_ptr().cast(), 0.0);
+        self.dispatch(opcode, index, 0, buffer.as_mut_ptr().cast(), 0.0);
         text(&buffer)
     }
 

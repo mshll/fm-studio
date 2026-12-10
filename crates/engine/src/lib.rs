@@ -58,8 +58,8 @@ pub use mix::{Renderer, render, render_all};
 pub use peaks::{Peak, PeakBuilder, Peaks};
 pub use player::{CallbackStats, Output, Player, PlayerError, PluginEvent, Pull};
 pub use plugin::{
-    EditorParent, Plugin, PluginControl, PluginError, PluginFormat, PluginInfo, PluginProcessor, PluginState, Precheck, ProcessMode,
-    default_plugin_dirs, find_bundles, precheck, running_plugin, scan_bundle, set_blocked_plugins,
+    EditorParent, Plugin, PluginControl, PluginError, PluginFormat, PluginInfo, PluginParameter, PluginProcessor, PluginState, Precheck,
+    ProcessMode, default_plugin_dirs, find_bundles, precheck, running_plugin, scan_bundle, set_blocked_plugins,
 };
 pub use rack::{ImportedEffect, PluginSlot, RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB, Rack, RackEffect, RackTarget, Slot, build};
 pub use rack_preset::{read_rack_preset, write_rack_preset};

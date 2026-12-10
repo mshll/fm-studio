@@ -3,6 +3,7 @@ mod editor;
 mod host;
 mod lifecycle;
 mod module;
+mod parameters;
 mod preset_folders;
 mod presets;
 mod processor;
@@ -35,6 +36,7 @@ use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper, Interface};
 
+pub use parameters::PluginParameter;
 use processor::Vst3Processor;
 
 const RING: usize = 1024;

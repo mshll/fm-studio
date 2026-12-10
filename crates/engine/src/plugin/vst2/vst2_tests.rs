@@ -1,6 +1,6 @@
 use super::super::presets::{damaged, foreign};
 use super::super::tests::{ALLOCATIONS, Parent};
-use super::super::{EditorParent, Plugin, PluginError, PluginInfo, PluginState, Precheck, ProcessMode};
+use super::super::{EditorParent, Plugin, PluginError, PluginInfo, PluginParameter, PluginState, Precheck, ProcessMode};
 use super::test_effect::{GAIN_ID, LEGACY_ID, TAIL_ID, WIDE_ID, WINDOWED_ID, install};
 use super::{Control, Processor, load, precheck, scan};
 use crate::{Planar, RackEffect};
@@ -506,4 +506,38 @@ fn the_public_plugin_api_loads_a_dll() {
     planar.channel_mut(0).fill(0.5);
     fx.process(&mut planar);
     assert_eq!(planar.channel(0)[0], 0.25);
+}
+
+#[test]
+fn the_parameters_carry_the_name_label_and_display_the_effect_gives() {
+    let dir = Dir::new("parameters");
+    let (_fx, mut control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
+
+    control.set_parameter(0, 0.5);
+
+    let gain = PluginParameter { id: 0, name: "Gain".into(), unit: "x".into(), steps: 0, value: 0.5, text: "0.5".into() };
+    assert_eq!(control.parameters(), vec![gain]);
+}
+
+#[test]
+fn reading_a_parameter_follows_a_set() {
+    let dir = Dir::new("parameter-read");
+    let (_fx, mut control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
+    let mut gain = control.parameters().remove(0);
+
+    control.set_parameter(0, 0.75);
+    control.read_parameter(&mut gain);
+
+    assert_eq!((gain.value, gain.text.as_str()), (0.75, "0.75"));
+}
+
+#[test]
+fn marking_an_edit_is_taken_once_and_wakes_the_host() {
+    let dir = Dir::new("mark-edit");
+    let (_fx, mut control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
+    let woken = counted(&mut control);
+
+    control.mark_edited();
+
+    assert_eq!((control.take_edited(), control.take_edited(), woken.load(Ordering::Relaxed)), (true, false, 1));
 }

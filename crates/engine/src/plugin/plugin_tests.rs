@@ -425,6 +425,52 @@ fn set_parameter_reaches_the_state_without_processing() {
 }
 
 #[test]
+fn the_parameters_leave_out_bypass_program_read_only_and_hidden_ones() {
+    let dir = Dir::new("parameters");
+    let plugin = load(&install(dir.0.path()), 2);
+    let (_fx, control) = plugin.split();
+
+    let amount = PluginParameter { id: 0, name: "Amount".into(), unit: "x".into(), steps: 0, value: 0.25, text: "0.25".into() };
+    assert_eq!(control.parameters(), vec![amount]);
+}
+
+#[test]
+fn parameter_text_drops_trailing_zeros_from_plain_decimals_only() {
+    let tidied = ["80.000000", "0.400000", "16000.0", "-6.50", "1e5", "3.0 dB", "Off", "100"].map(|t| parameters::tidy(t.into()));
+
+    assert_eq!(tidied, ["80", "0.4", "16000", "-6.5", "1e5", "3.0 dB", "Off", "100"]);
+}
+
+#[test]
+fn reading_a_parameter_follows_a_set() {
+    let dir = Dir::new("parameter-read");
+    let plugin = load(&install(dir.0.path()), 2);
+    let (_fx, mut control) = plugin.split();
+    let mut amount = control.parameters().remove(0);
+
+    control.set_parameter(amount.id, 0.9);
+    control.read_parameter(&mut amount);
+
+    assert_eq!((amount.value, amount.text.as_str()), (0.9, "0.9"));
+}
+
+#[test]
+fn marking_an_edit_is_taken_once_and_wakes_the_host() {
+    let dir = Dir::new("mark-edit");
+    let plugin = load(&install(dir.0.path()), 2);
+    let (_fx, mut control) = plugin.split();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let counter = woken.clone();
+    control.set_edit_waker(Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }));
+
+    control.mark_edited();
+
+    assert_eq!((control.take_edited(), control.take_edited(), woken.load(Ordering::Relaxed)), (true, false, 1));
+}
+
+#[test]
 fn a_plugin_edit_reaches_the_state_without_processing() {
     let dir = Dir::new("edit-state");
     let plugin = load(&install(dir.0.path()), 2);
