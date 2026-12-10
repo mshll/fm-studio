@@ -253,3 +253,15 @@ fn a_long_noise_print_note_truncates_inside_the_window_width() {
 
     assert!(note[0] + note[2] <= panel[0] + panel[2] - theme::SPACE_XL + 0.5, "{note:?} in {panel:?}");
 }
+
+#[test]
+fn a_delay_slider_reports_its_value_in_the_shown_units() {
+    let mut dialog = Dialog::new(Kind::Delay);
+    dialog.choose(2);
+    let rt = runtime(dialog);
+
+    let tree = rt.accessibility_tree();
+    let slider = tree.nodes.iter().map(|(_, n)| n).find(|n| n.role() == rune::accesskit::Role::Slider).expect("slider");
+
+    assert_eq!((slider.numeric_value(), slider.max_numeric_value()), (Some(5760.0), Some(24_000.0)));
+}

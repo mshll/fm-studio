@@ -111,8 +111,8 @@ fn track(a: Access, i: usize, p: &Param) -> El {
         .key(format!("{}slider-{i}", a.prefix))
         .role("slider")
         .label(p.label)
-        .range_value(f64::from(p.value), f64::from(p.min), f64::from(p.max))
-        .range_step(f64::from(p.step))
+        .range_value(f64::from(p.value) * p.scale, f64::from(p.min) * p.scale, f64::from(p.max) * p.scale)
+        .range_step(f64::from(p.step) * p.scale)
         .w(a.slider_w)
         .h(SLIDER_H);
     for v in &t.minor {
@@ -191,8 +191,8 @@ fn value(a: Access, i: usize, p: &Param, ink: Color) -> El {
     el().key(format!("{}value-{i}", a.prefix))
         .role("spinbutton")
         .label(p.label)
-        .range_value(f64::from(p.value), f64::from(p.min), f64::from(p.max))
-        .range_step(f64::from(p.step))
+        .range_value(f64::from(p.value) * p.scale, f64::from(p.min) * p.scale, f64::from(p.max) * p.scale)
+        .range_step(f64::from(p.step) * p.scale)
         .w(VALUE_W)
         .h(theme::FIELD_H)
         .px(6.0)
