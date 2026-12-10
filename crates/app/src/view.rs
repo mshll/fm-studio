@@ -35,17 +35,16 @@ const TOOLBAR_MULTI_SAVE_SESSION_MIN_W: f32 = 932.0;
 const TOOLBAR_MULTI_TIME_MIN_W: f32 = 1092.0;
 const TOOLBAR_MULTI_ZOOM_MIN_W: f32 = 1352.0;
 const TOOLBAR_MULTI_INPUT_MIN_W: f32 = 1232.0;
-const STATUS_UPDATE_NOTE_MIN_W: f32 = 760.0;
-const STATUS_UPDATE_SELECTION_BUTTON_MIN_W: f32 = 960.0;
-const STATUS_UPDATE_SELECTION_NOTE_MIN_W: f32 = 1100.0;
-const STATUS_SIZE_MIN_W: f32 = 660.0;
-const STATUS_FREE_MIN_W: f32 = 780.0;
-const STATUS_UPDATE_SIZE_MIN_W: f32 = 940.0;
-const STATUS_UPDATE_FREE_MIN_W: f32 = 1050.0;
-const STATUS_SELECTION_SIZE_MIN_W: f32 = 1020.0;
-const STATUS_SELECTION_FREE_MIN_W: f32 = 1130.0;
-const STATUS_UPDATE_SELECTION_SIZE_MIN_W: f32 = 1290.0;
-const STATUS_UPDATE_SELECTION_FREE_MIN_W: f32 = 1410.0;
+const STATUS_PAD: f32 = 12.0;
+const STATUS_GAP: f32 = 20.0;
+const FACT_GAP: f32 = 6.0;
+const UPDATE_GAP: f32 = 6.0;
+const EXPORT_GAP: f32 = 4.0;
+const STATUS_BUTTON_PAD: f32 = 6.0;
+const NAME_FLOOR: f32 = 120.0;
+const DEVICE_FLOOR: f32 = 96.0;
+const BUSY_FLOOR: f32 = 120.0;
+const ERROR_FLOOR: f32 = 200.0;
 
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     s.sync_live();
@@ -929,28 +928,66 @@ fn status(s: &State) -> El {
     status_bar(s, s.update.as_ref().map(Update::version))
 }
 
-fn status_bar(s: &State, update: Option<&str>) -> El {
-    let mut bar = row().key("status").w_full().h(theme::STATUS_H).px(12.0).gap(20.0).items_center();
+struct Part {
+    el: El,
+    need: Need,
+    min: f32,
+    joins: bool,
+}
+
+impl Part {
+    fn fixed(el: El, w: f32) -> Part {
+        Part { el, need: Need { fixed: w + STATUS_GAP, floor: 0.0, rank: None }, min: 0.0, joins: false }
+    }
+
+    fn cut(el: El, w: f32, floor: f32) -> Part {
+        Part { el, need: Need { fixed: STATUS_GAP, floor: w.min(floor), rank: None }, min: 0.0, joins: false }
+    }
+
+    fn drops(mut self, rank: Rank) -> Part {
+        self.need.rank = Some(rank);
+        self
+    }
+}
+
+fn width(t: &str, style: rune::TextStyle) -> f32 {
+    rune::text::measure(t, &[], style, None).0
+}
+
+fn status_text(t: String, ink: Color) -> (El, f32) {
+    let w = width(&t, theme::NUM);
+    (text(t).font(theme::NUM).color(ink), w)
+}
+
+fn status_parts(s: &State, update: Option<&str>) -> Vec<Part> {
+    let mut parts = Vec::new();
     let fact = |label: &str, value: String| {
-        row()
-            .gap(6.0)
+        let w = width(label, theme::NUM) + FACT_GAP + width(&value, theme::NUM);
+        let el = row()
+            .gap(FACT_GAP)
             .child(text(label.to_string()).font(theme::NUM).color(theme::INK_DIM))
-            .child(text(value).font(theme::NUM).color(theme::INK))
+            .child(text(value).font(theme::NUM).color(theme::INK));
+        (el, w)
     };
+    let dim = |t: String| status_text(t, theme::INK_DIM);
     let (name, session, selection) = match s.mode {
         Mode::Waveform => (s.doc.as_ref().map(|d| d.name.clone()), s.doc.as_ref().map(Doc::session), s.selection),
         Mode::Multitrack => (s.multi.name(), s.multi.session(), s.multi.selection),
     };
+    let spacer = Part::fixed(el().grow(1.0), 0.0);
     if let (Some(name), Some(session)) = (name, session) {
         let rate = session.rate;
-        bar = bar.child(text(name).font(theme::NUM).color(theme::INK).truncate());
+        let (name, w) = status_text(name, theme::INK);
+        parts.push(Part::cut(name.truncate(), w, NAME_FLOOR));
         if let Some(sel) = selection {
-            bar = bar
-                .child(fact("Start", timecode(sel.start, rate)))
-                .child(fact("End", timecode(sel.end, rate)))
-                .child(fact("Duration", timecode(sel.len(), rate)));
+            let (start, w) = fact("Start", timecode(sel.start, rate));
+            parts.push(Part::fixed(start, w).drops(Rank::SelectionEnds));
+            let (end, w) = fact("End", timecode(sel.end, rate));
+            parts.push(Part::fixed(end, w).drops(Rank::SelectionEnds));
+            let (len, w) = fact("Duration", timecode(sel.len(), rate));
+            parts.push(Part::fixed(len, w));
         }
-        bar = bar.child(el().grow(1.0));
+        parts.push(spacer);
         let rate_text = format!("{rate} Hz");
         let (format, bits) = match s.mode {
             Mode::Waveform => {
@@ -965,73 +1002,106 @@ fn status_bar(s: &State, update: Option<&str>) -> El {
             }
             Mode::Multitrack => (format!("{rate_text} • {MIXING}"), session.bit_depth),
         };
-        let shown = status_shown(s.window_w, selection.is_some(), update.is_some());
-        bar = bar.child(text(format).font(theme::NUM).color(theme::INK_DIM));
-        if shown.size {
-            bar = bar.child(text(disk::size_text(disk::size(session, bits))).font(theme::NUM).color(theme::INK_DIM));
-        }
-        bar = bar.child(text(timecode(session.length(), rate)).font(theme::NUM).color(theme::INK_DIM));
-        if let Some(free) = disk::folder(s).and_then(|f| s.free.of(&f)).filter(|_| shown.free) {
-            bar = bar.child(text(format!("{} free", disk::size_text(free))).font(theme::NUM).color(theme::INK_DIM));
+        let (format, w) = dim(format);
+        parts.push(Part::fixed(format, w).drops(Rank::Format));
+        let (size, w) = dim(disk::size_text(disk::size(session, bits)));
+        parts.push(Part::fixed(size, w).drops(Rank::Size));
+        let (length, w) = dim(timecode(session.length(), rate));
+        parts.push(Part::fixed(length, w).drops(Rank::Length));
+        if let Some(free) = disk::folder(s).and_then(|f| s.free.of(&f)) {
+            let (free, w) = dim(format!("{} free", disk::size_text(free)));
+            parts.push(Part::fixed(free, w).drops(Rank::Free));
         }
         if let Some(p) = &s.player {
-            bar = bar.child(text(p.device.clone()).font(theme::NUM).color(theme::INK_DIM).truncate());
+            let (device, w) = dim(p.device.clone());
+            parts.push(Part::cut(device.truncate(), w, DEVICE_FLOOR).drops(Rank::Device));
         }
     } else {
-        bar = bar.child(text(sheet::version()).font(theme::NUM).color(theme::INK_DIM)).child(el().grow(1.0));
+        let (version, w) = dim(sheet::version());
+        parts.push(Part::fixed(version, w));
+        parts.push(spacer);
     }
+    let busy = |t: &str| {
+        let (el, w) = dim(t.to_string());
+        Part::cut(el.truncate(), w, BUSY_FLOOR)
+    };
     if s.mode == Mode::Multitrack && s.multi.adding > 0 {
-        bar = bar.child(text("Adding files…").font(theme::NUM).color(theme::INK_DIM));
+        parts.push(busy("Adding files…"));
     }
     if s.saving {
-        bar = bar.child(text("Saving…").font(theme::NUM).color(theme::INK_DIM));
+        parts.push(busy("Saving…"));
     }
     if let Some(x) = &s.sheets.exporting {
-        bar = bar
-            .child(
-                row()
-                    .gap(4.0)
-                    .shrink()
-                    .child(text(format!("Exporting {}", x.name)).font(theme::NUM).color(theme::INK_DIM).truncate())
-                    .child(text(format!("{}%", x.percent())).font(theme::NUM).color(theme::INK_DIM)),
-            )
-            .child(status_button("cancel-export", "Cancel", |s, _| sheet::cancel_export(s)));
+        let (name, name_w) = dim(format!("Exporting {}", x.name));
+        let (percent, percent_w) = dim(format!("{}%", x.percent()));
+        let fixed = EXPORT_GAP + percent_w;
+        let el = row().gap(EXPORT_GAP).shrink().child(name.truncate()).child(percent);
+        parts.push(Part {
+            el,
+            need: Need { fixed: fixed + STATUS_GAP, floor: name_w.min(BUSY_FLOOR), rank: None },
+            min: fixed,
+            joins: false,
+        });
+        let (cancel, w) = status_button("cancel-export", "Cancel", |s, _| sheet::cancel_export(s));
+        parts.push(Part::fixed(cancel, w));
     }
     if let Some(name) = &s.fx.running {
-        bar = bar.child(text(format!("Applying {name}…")).font(theme::NUM).color(theme::INK_DIM));
+        parts.push(busy(&format!("Applying {name}…")));
     }
     if let Some(e) = s.error.as_ref().filter(|_| s.mode == Mode::Multitrack || s.doc.is_some()) {
-        bar = bar.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).truncate());
+        let (el, w) = status_text(e.clone(), theme::DANGER);
+        parts.push(Part::cut(el.truncate(), w, ERROR_FLOOR));
     }
-    with_update(s, bar, update)
+    if let Some(version) = update {
+        let note = format!("FM Studio {version} is ready");
+        let w = width(&note, theme::SMALL);
+        let el = text(note).font(theme::SMALL).color(theme::INK_DIM);
+        parts.push(Part { el, need: Need { fixed: w + UPDATE_GAP, floor: 0.0, rank: Some(Rank::UpdateNote) }, min: 0.0, joins: true });
+        let (restart, w) = status_button("restart-update", "Restart to update", |s, tx| s.request_update(tx));
+        parts.push(Part::fixed(restart, w).drops(Rank::UpdateButton));
+    }
+    parts
 }
 
-fn with_update(s: &State, bar: El, update: Option<&str>) -> El {
-    let Some(version) = update else { return bar };
-    let selecting = s.doc.is_some() && s.selection.is_some();
-    let note = match update_line(version, s.window_w, selecting) {
-        UpdateLine::Hidden => return bar,
-        UpdateLine::Button => None,
-        UpdateLine::Note(note) => Some(text(note).font(theme::SMALL).color(theme::INK_DIM)),
-    };
-    let restart = status_button("restart-update", "Restart to update", |s, tx| s.request_update(tx));
-    bar.child(note.into_iter().fold(row().gap(6.0).items_center(), El::child).child(restart))
+fn status_bar(s: &State, update: Option<&str>) -> El {
+    let parts = status_parts(s, update);
+    let needs: Vec<Need> = parts.iter().map(|p| p.need).collect();
+    let fit = status_fit(s.window_w - 2.0 * STATUS_PAD + STATUS_GAP, &needs);
+    let mut bar = row().key("status").w_full().h(theme::STATUS_H).px(STATUS_PAD).gap(STATUS_GAP).items_center();
+    let mut held: Option<El> = None;
+    for (part, shown) in parts.into_iter().zip(fit.shown) {
+        if !shown {
+            continue;
+        }
+        let el = if part.need.floor > 0.0 { part.el.min_w(part.min + part.need.floor * fit.scale) } else { part.el };
+        if part.joins {
+            held = Some(el);
+            continue;
+        }
+        bar = match held.take() {
+            Some(note) => bar.child(row().gap(UPDATE_GAP).items_center().child(note).child(el)),
+            None => bar.child(el),
+        };
+    }
+    bar
 }
 
-fn status_button(key: &str, label: &str, on: fn(&mut State, &mut Tx)) -> El {
-    el().key(key)
+fn status_button(key: &str, label: &str, on: fn(&mut State, &mut Tx)) -> (El, f32) {
+    let el = el()
+        .key(key)
         .role("button")
         .label(label)
         .focusable(true)
         .keyboard_focus_only()
         .h(theme::COMPACT_H)
-        .px(6.0)
+        .px(STATUS_BUTTON_PAD)
         .items_center()
         .radius(theme::RADIUS)
         .hover_fill(theme::CONTROL_HOVER)
         .press_fill(theme::CONTROL_PRESS)
         .on_press_tx(on)
-        .child(text(label.to_string()).font(theme::SMALL).color(theme::INK))
+        .child(text(label.to_string()).font(theme::SMALL).color(theme::INK));
+    (el, width(label, theme::SMALL) + 2.0 * STATUS_BUTTON_PAD)
 }
 
 pub fn bit_depth(format: WavFormat) -> &'static str {
@@ -1045,46 +1115,53 @@ pub fn bit_depth(format: WavFormat) -> &'static str {
 
 const MIXING: &str = "32-bit Mixing";
 
-#[derive(Debug, PartialEq)]
-pub struct StatusShown {
-    pub size: bool,
-    pub free: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Free,
+    Size,
+    UpdateNote,
+    Device,
+    UpdateButton,
+    Format,
+    Length,
+    SelectionEnds,
 }
 
-pub fn status_shown(width: f32, selecting: bool, updating: bool) -> StatusShown {
-    let (size_min, free_min) = match (selecting, updating) {
-        (false, false) => (STATUS_SIZE_MIN_W, STATUS_FREE_MIN_W),
-        (false, true) => (STATUS_UPDATE_SIZE_MIN_W, STATUS_UPDATE_FREE_MIN_W),
-        (true, false) => (STATUS_SELECTION_SIZE_MIN_W, STATUS_SELECTION_FREE_MIN_W),
-        (true, true) => (STATUS_UPDATE_SELECTION_SIZE_MIN_W, STATUS_UPDATE_SELECTION_FREE_MIN_W),
-    };
-    StatusShown { size: width >= size_min, free: width >= free_min }
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Need {
+    fixed: f32,
+    floor: f32,
+    rank: Option<Rank>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Fit {
+    shown: Vec<bool>,
+    scale: f32,
+}
+
+fn status_fit(room: f32, needs: &[Need]) -> Fit {
+    let mut shown = vec![true; needs.len()];
+    let total = |shown: &[bool]| needs.iter().zip(shown).filter(|(_, s)| **s).map(|(n, _)| n.fixed + n.floor).sum::<f32>();
+    let mut ranks: Vec<Rank> = needs.iter().filter_map(|n| n.rank).collect();
+    ranks.sort_unstable();
+    ranks.dedup();
+    for rank in ranks {
+        if total(&shown) <= room {
+            break;
+        }
+        for (n, s) in needs.iter().zip(shown.iter_mut()) {
+            *s &= n.rank != Some(rank);
+        }
+    }
+    let kept = needs.iter().zip(&shown).filter(|(_, s)| **s);
+    let (fixed, floor) = kept.fold((0.0, 0.0), |(f, l), (n, _)| (f + n.fixed, l + n.floor));
+    let scale = if fixed + floor <= room || floor == 0.0 { 1.0 } else { ((room - fixed) / floor).clamp(0.0, 1.0) };
+    Fit { shown, scale }
 }
 
 pub fn empty_hint(platform: KeyPlatform) -> String {
     format!("Drop an audio file here, or press {}", Keybind::new("mod+o").label_on(platform))
-}
-
-#[derive(Debug, PartialEq)]
-pub enum UpdateLine {
-    Hidden,
-    Button,
-    Note(String),
-}
-
-pub fn update_line(version: &str, width: f32, selecting: bool) -> UpdateLine {
-    let (button_min, note_min) = if selecting {
-        (STATUS_UPDATE_SELECTION_BUTTON_MIN_W, STATUS_UPDATE_SELECTION_NOTE_MIN_W)
-    } else {
-        (0.0, STATUS_UPDATE_NOTE_MIN_W)
-    };
-    if width >= note_min {
-        UpdateLine::Note(format!("FM Studio {version} is ready"))
-    } else if width >= button_min {
-        UpdateLine::Button
-    } else {
-        UpdateLine::Hidden
-    }
 }
 
 #[cfg(test)]
