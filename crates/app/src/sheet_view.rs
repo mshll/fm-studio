@@ -1,5 +1,5 @@
 use crate::app::{Mode, State, file_name};
-use crate::dialog::{GROUPS, Kind, Values};
+use crate::dialog::{GROUPS, Kind, TOP, Values};
 use crate::dialog_view;
 use crate::editor::timecode;
 use crate::param_control::{self, Access};
@@ -266,12 +266,10 @@ fn locked(e: El, running: bool) -> El {
 }
 
 pub fn effect_menu(has_print: bool) -> PopupMenu {
-    GROUPS.iter().fold(PopupMenu::new(), |menu, (title, kinds)| {
-        let items = kinds
-            .iter()
-            .filter(|k| sheet::is_batch_step(**k))
-            .map(|k| PopupItem::new(k.id(), k.name()).enabled(*k != Kind::NoiseReduction || has_print));
-        menu.submenu(*title, PopupMenu::new().items(items))
+    let item = move |k: &Kind| PopupItem::new(k.id(), k.name()).enabled(*k != Kind::NoiseReduction || has_print);
+    let top = PopupMenu::new().items(TOP.iter().filter(|k| sheet::is_batch_step(**k)).map(item)).separator();
+    GROUPS.iter().fold(top, |menu, (title, kinds)| {
+        menu.submenu(*title, PopupMenu::new().items(kinds.iter().filter(|k| sheet::is_batch_step(**k)).map(item)))
     })
 }
 

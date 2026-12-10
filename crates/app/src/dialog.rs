@@ -11,27 +11,29 @@ use rune::{PopupItem, PopupMenu, TextEdit};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+pub const TOP: [Kind; 3] = [Kind::Invert, Kind::Reverse, Kind::Silence];
+
 pub const GROUPS: [(&str, &[Kind]); 6] = [
     (
         "Amplitude and Compression",
         &[
             Kind::Amplify,
-            Kind::Normalize,
-            Kind::FadeIn,
-            Kind::FadeOut,
-            Kind::Compressor,
-            Kind::Limiter,
+            Kind::DeEsser,
             Kind::Dynamics,
             Kind::DynamicsProcessing,
-            Kind::DeEsser,
+            Kind::FadeIn,
+            Kind::FadeOut,
+            Kind::Limiter,
             Kind::Multiband,
+            Kind::Normalize,
+            Kind::Compressor,
         ],
     ),
-    ("Noise Reduction / Restoration", &[Kind::CapturePrint, Kind::NoiseReduction, Kind::DeReverb, Kind::Hum, Kind::Dc]),
     ("Delay and Echo", &[Kind::Delay]),
     ("Filter and EQ", &[Kind::Eq]),
+    ("Noise Reduction / Restoration", &[Kind::CapturePrint, Kind::NoiseReduction, Kind::Hum, Kind::DeReverb, Kind::Dc]),
     ("Reverb", &[Kind::Reverb]),
-    ("Special", &[Kind::Invert, Kind::Mastering, Kind::Reverse, Kind::Silence]),
+    ("Special", &[Kind::Mastering]),
 ];
 
 fn menu_title(kind: Kind) -> String {
@@ -60,17 +62,16 @@ pub fn work(values: &Values, print: Option<Arc<NoisePrint>>, band: Band) -> Opti
     Some(fx::edit(move |session, span| values.apply_in(session, span, band, print, &AtomicBool::new(false))))
 }
 
-pub fn menu(menu: PopupMenu, has_print: bool, can_apply: bool) -> PopupMenu {
-    GROUPS.iter().fold(menu, |menu, (title, kinds)| {
-        let items = kinds.iter().map(|k| {
-            let item = PopupItem::new(k.id(), menu_title(*k)).enabled(can_apply && (*k != Kind::NoiseReduction || has_print));
-            match (k, "shift+p".parse()) {
-                (Kind::CapturePrint, Ok(shortcut)) => item.key_equivalent(shortcut),
-                _ => item,
-            }
-        });
-        menu.submenu(*title, PopupMenu::new().items(items))
-    })
+pub fn menu(heal: PopupItem, has_print: bool, can_apply: bool) -> PopupMenu {
+    let item = |k: Kind| {
+        let item = PopupItem::new(k.id(), menu_title(k)).enabled(can_apply && (k != Kind::NoiseReduction || has_print));
+        match (k, "shift+p".parse()) {
+            (Kind::CapturePrint, Ok(shortcut)) => item.key_equivalent(shortcut),
+            _ => item,
+        }
+    };
+    let menu = PopupMenu::new().items(TOP.map(item)).separator().item(heal).separator();
+    GROUPS.iter().fold(menu, |menu, (title, kinds)| menu.submenu(*title, PopupMenu::new().items(kinds.iter().map(|k| item(*k)))))
 }
 
 pub struct Param {
