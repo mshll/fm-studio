@@ -34,7 +34,7 @@ pub use arrange::Edge;
 pub use batch::{BatchProgress, BatchReport, BatchSettings, batch_output, run_batch};
 pub use buffer::{AudioData, Origin};
 pub use chain::{Chain, EQ_BANDS, EffectKind, EffectSettings, FADE_SHAPES};
-pub use decode::{LoadError, load};
+pub use decode::{LoadError, load, sample_rate};
 pub use document::Document;
 pub use duck::{Duck, auto_duck, duck_regions};
 pub use edit::{Clipboard, EditError};

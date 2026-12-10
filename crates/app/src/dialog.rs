@@ -463,6 +463,10 @@ impl Dialog {
         self.show_units();
     }
 
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
     pub fn set_rate(&mut self, rate: u32) {
         self.rate = rate;
         self.show_units();

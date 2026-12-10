@@ -76,7 +76,7 @@ pub fn can_save(s: &State) -> bool {
 pub fn rate(s: &State) -> u32 {
     let rate = match s.dialog.as_ref().and_then(|d| d.configure) {
         Some(Configure::Insert { .. } | Configure::Slot { .. }) => s.multi.session().map(|x| x.rate),
-        Some(Configure::Add | Configure::Step(_)) => None,
+        Some(Configure::Add | Configure::Step(_)) => s.dialog.as_ref().map(Dialog::rate),
         None => s.doc.as_ref().map(Doc::rate),
     };
     rate.unwrap_or(NO_FILE_RATE)

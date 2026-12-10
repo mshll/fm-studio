@@ -6,7 +6,7 @@ use std::sync::Arc;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
@@ -31,16 +31,24 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-pub fn load(path: &Path) -> Result<Peaks, LoadError> {
+fn probe(path: &Path) -> Result<Box<dyn FormatReader>, LoadError> {
     let file = File::open(path).map_err(LoadError::Io)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    let mut format = symphonia::default::get_probe()
-        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
-        .map_err(LoadError::Format)?;
+    symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).map_err(LoadError::Format)
+}
+
+pub fn sample_rate(path: &Path) -> Result<u32, LoadError> {
+    let format = probe(path)?;
+    let track = format.default_track(TrackType::Audio).ok_or(LoadError::NoAudioTrack)?;
+    track.codec_params.as_ref().and_then(|p| p.audio()).and_then(|a| a.sample_rate).ok_or(LoadError::NoAudioTrack)
+}
+
+pub fn load(path: &Path) -> Result<Peaks, LoadError> {
+    let mut format = probe(path)?;
     let track = format.default_track(TrackType::Audio).ok_or(LoadError::NoAudioTrack)?;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or(LoadError::NoAudioTrack)?;
     let mut decoder =

@@ -71,3 +71,15 @@ fn a_packet_with_missing_channels_fills_them_with_silence() {
 
     assert_eq!(planes, vec![vec![1.0, 2.0, 3.0], vec![0.0; 3], vec![0.0; 3]]);
 }
+
+#[test]
+fn sample_rate_reads_the_rate_without_decoding() {
+    let dir = std::env::temp_dir().join(format!("fm-rate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("44k.wav");
+    write_wav(&path, 44_100, &[vec![0.0; 10]]);
+
+    assert_eq!(sample_rate(&path).ok(), Some(44_100));
+    assert!(matches!(sample_rate(&dir.join("missing.wav")), Err(LoadError::Io(_))));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
