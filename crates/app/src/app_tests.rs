@@ -1729,3 +1729,137 @@ fn a_take_names_its_file_only_while_the_file_matches_the_disk() {
     }
     std::fs::remove_dir_all(&data).expect("clean up");
 }
+
+fn tone_doc(s: &mut State) {
+    let wave: Vec<f32> = (0..48_000).map(|i| 0.5 * (std::f32::consts::TAU * 1_000.0 * i as f32 / 48_000.0).sin()).collect();
+    s.load_generated("Tone.wav", Arc::new(Peaks::build(Arc::new(fm_studio_engine::AudioData::from_vecs(48_000, vec![wave])))));
+}
+
+fn waking(s: &mut State) -> std::sync::mpsc::Receiver<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let waker: Waker = Arc::new(move || {
+        if let Ok(tx) = tx.lock() {
+            tx.send(()).expect("test is waiting");
+        }
+    });
+    assert!(s.shared.waker.set(waker).is_ok());
+    rx
+}
+
+fn mono(s: &State) -> Vec<f32> {
+    let session = s.doc.as_ref().expect("doc").session().clone();
+    let mut out = vec![0.0; session.frames() as usize];
+    fm_studio_engine::render_all(&session, 0, &mut out, 1);
+    out
+}
+
+fn mark_box(s: &mut State, span: Span, band: fm_studio_engine::Band) {
+    s.selection = Some(span);
+    s.spectral.marquee = Some(crate::spectral::Marquee { span, band });
+}
+
+#[test]
+fn delete_with_a_spectral_box_keeps_the_length_and_is_one_undo_step() {
+    let mut s = simulated();
+    let rx = waking(&mut s);
+    tone_doc(&mut s);
+    let before = mono(&s);
+    mark_box(&mut s, Span::between(12_000, 24_000), fm_studio_engine::Band { low_hz: 500.0, high_hz: 2_000.0 });
+
+    s.delete();
+    wait_for_fx(&mut s, &rx);
+
+    let after = mono(&s);
+    assert_eq!(after.len(), before.len());
+    assert!(after[14_000..22_000].iter().all(|v| v.abs() < 1e-3));
+    assert_eq!(s.selection, Some(Span::between(12_000, 24_000)));
+    assert!(crate::spectral::active(&s).is_some());
+    s.undo();
+    assert_eq!(mono(&s), before);
+    assert!(!s.can_undo());
+}
+
+#[test]
+fn auto_heal_with_a_box_is_one_undo_step() {
+    let mut s = simulated();
+    let rx = waking(&mut s);
+    tone_doc(&mut s);
+    let before = mono(&s);
+    mark_box(&mut s, Span::between(20_000, 20_500), fm_studio_engine::Band::FULL);
+
+    s.auto_heal();
+    assert_eq!(s.fx.running.as_deref(), Some("Auto Heal"));
+    wait_for_fx(&mut s, &rx);
+
+    assert!(s.can_undo());
+    assert_eq!(mono(&s)[..20_000], before[..20_000]);
+    s.undo();
+    assert!(!s.can_undo());
+}
+
+#[test]
+fn auto_heal_without_a_box_heals_the_time_selection() {
+    let mut s = simulated();
+    let rx = waking(&mut s);
+    tone_doc(&mut s);
+    s.selection = Some(Span::between(20_000, 20_500));
+
+    s.auto_heal();
+    wait_for_fx(&mut s, &rx);
+
+    assert!(s.can_undo());
+}
+
+#[test]
+fn an_effect_with_a_box_changes_only_the_boxed_band() {
+    let mut s = simulated();
+    let rx = waking(&mut s);
+    tone_doc(&mut s);
+    let before = mono(&s);
+    mark_box(&mut s, Span::between(12_000, 24_000), fm_studio_engine::Band { low_hz: 4_000.0, high_hz: 6_000.0 });
+
+    s.run_effect(Kind::Invert);
+    wait_for_fx(&mut s, &rx);
+
+    let after = mono(&s);
+    let at_1k = |v: &[f32]| {
+        let (re, im) = v.iter().enumerate().fold((0.0f64, 0.0f64), |(re, im), (i, x)| {
+            let phase = std::f64::consts::TAU * 1_000.0 * i as f64 / 48_000.0;
+            (re + f64::from(*x) * phase.cos(), im + f64::from(*x) * phase.sin())
+        });
+        re.hypot(im)
+    };
+    let moved = 20.0 * (at_1k(&after[12_000..24_000]) / at_1k(&before[12_000..24_000])).log10();
+    assert!(moved.abs() < 0.01, "a 1 kHz tone moved by {moved} dB under a 4-6 kHz box");
+    assert_eq!(after[..12_000], before[..12_000]);
+    assert_eq!(after[24_000..], before[24_000..]);
+    assert!(s.can_undo());
+}
+
+#[test]
+fn a_new_time_selection_drops_the_box() {
+    let mut s = simulated();
+    tone_doc(&mut s);
+    mark_box(&mut s, Span::between(12_000, 24_000), fm_studio_engine::Band::FULL);
+
+    s.select_all();
+
+    assert!(crate::spectral::active(&s).is_none());
+}
+
+#[test]
+fn dragging_a_selection_edge_carries_the_box_with_it() {
+    let mut s = simulated();
+    tone_doc(&mut s);
+    s.viewport.width = 480.0;
+    s.viewport.fit(48_000);
+    let band = fm_studio_engine::Band { low_hz: 100.0, high_hz: 900.0 };
+    mark_box(&mut s, Span::between(12_000, 24_000), band);
+
+    s.grab_edge(Side::End);
+    s.drag_to(360.0);
+    s.release_drag();
+
+    assert_eq!(crate::spectral::active(&s).map(|m| (m.span, m.band)), Some((Span::between(12_000, 36_000), band)));
+}

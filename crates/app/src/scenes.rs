@@ -8,8 +8,9 @@ use crate::plugins::{self, Entry, Status};
 use crate::recovery;
 use crate::settings::Favorite;
 use crate::sheet;
+use crate::spectral::{Marquee, Tool};
 use fm_studio_engine::{
-    BatchProgress, Chain, Clip, Duck, Envelope, Fade, FadeShape, Height, PeakBuilder, Peaks, PluginError, PluginInfo, PluginSlot,
+    Band, BatchProgress, Chain, Clip, Duck, Envelope, Fade, FadeShape, Height, PeakBuilder, Peaks, PluginError, PluginInfo, PluginSlot,
     RackTarget, SampleWriter, Session, Span, Track, auto_duck,
 };
 use std::f32::consts::TAU;
@@ -52,6 +53,7 @@ pub const SCENES: &[Scene] = &[
     ("mixing-envelope", mixing_envelope),
     ("auto-duck", auto_duck_sheet),
     ("markers-wave", markers_wave),
+    ("spectral-marquee", spectral_marquee),
     ("favorites", favorites_sheet),
     ("preferences-plugins", preferences_plugins),
     ("preferences-scanning", preferences_scanning),
@@ -625,6 +627,18 @@ fn markers_wave(s: &mut State) {
     session.rename_marker(intro, "Intro");
     session.add_marker(frames(9.0), 0);
     s.commit_markers(session.markers);
+}
+
+fn spectral_marquee(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let Some(take) = generate(Voice::Speech { pitch: 125.0, seed: 6 }, 12.0, 2) else { return };
+    s.viewport.width = 1280.0;
+    s.load_generated("Interview.wav", take);
+    s.spectral.toggle();
+    s.spectral.tool = Tool::Marquee;
+    let span = Span::between(frames(4.0), frames(6.5));
+    s.selection = Some(span);
+    s.spectral.marquee = Some(Marquee { span, band: Band { low_hz: 1_500.0, high_hz: 6_000.0 } });
 }
 
 fn favorites_sheet(s: &mut State) {

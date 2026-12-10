@@ -1,4 +1,4 @@
-use fm_studio_engine::{NoisePrint, Session, Span};
+use fm_studio_engine::{Band, NoisePrint, Session, Span, spectral_restrict};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -63,4 +63,11 @@ impl Fx {
 
 pub fn edit(f: impl FnOnce(&Session, Span) -> io::Result<(Session, Span)> + Send + 'static) -> Work {
     Box::new(move |session, span| f(session, span).map(|(next, span)| Outcome::Edit(next, span)))
+}
+
+pub fn within(work: Work, band: Band) -> Work {
+    Box::new(move |session, span| match work(session, span)? {
+        Outcome::Edit(next, span) => spectral_restrict(session, &next, span, band).map(|(next, span)| Outcome::Edit(next, span)),
+        other => Ok(other),
+    })
 }

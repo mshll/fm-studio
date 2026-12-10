@@ -60,8 +60,8 @@ pub fn work(values: &Values, print: Option<Arc<NoisePrint>>) -> Option<Work> {
     Some(fx::edit(move |session, span| values.apply(session, span, print, &AtomicBool::new(false))))
 }
 
-pub fn menu(has_print: bool, can_apply: bool) -> PopupMenu {
-    GROUPS.iter().fold(PopupMenu::new(), |menu, (title, kinds)| {
+pub fn menu(menu: PopupMenu, has_print: bool, can_apply: bool) -> PopupMenu {
+    GROUPS.iter().fold(menu, |menu, (title, kinds)| {
         let items = kinds.iter().map(|k| {
             let item = PopupItem::new(k.id(), menu_title(*k)).enabled(can_apply && (*k != Kind::NoiseReduction || has_print));
             match (k, "shift+p".parse()) {

@@ -1,8 +1,10 @@
 use crate::app::{Doc, Shared, State};
 use crate::editor::{Selection, Viewport};
+use crate::icons::Glyph;
+use crate::view::{icon_button, strip, tip, toggle};
 use crate::{theme, wave};
-use fm_studio_engine::{Columns, SPECTRUM_ROWS, Session, Spectrogram, byte_db, row_of_hz};
-use rune::{El, LineCap, Pixels, PopupItem, PopupMenu, Shape, Tx, canvas_with, el, text};
+use fm_studio_engine::{Band, Columns, MIN_HZ, SPECTRUM_ROWS, Session, Spectrogram, byte_db, hz_of_row, row_of_hz};
+use rune::{Drag, El, LineCap, Phase, Pixels, PopupItem, PopupMenu, Shape, Tx, canvas_with, el, row, text};
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -43,9 +45,26 @@ struct Worker {
     sent: RefCell<Option<(Weak<Session>, Cover, u8)>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tool {
+    #[default]
+    Time,
+    Marquee,
+    Heal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Marquee {
+    pub span: Selection,
+    pub band: Band,
+}
+
 pub struct Spectral {
     pub shown: bool,
     pub wave_h: f32,
+    pub tool: Tool,
+    pub marquee: Option<Marquee>,
+    anchor: Option<(f64, usize)>,
     shared: Arc<Shared>,
     range: u8,
     size: [f32; 2],
@@ -60,6 +79,9 @@ impl Spectral {
         Spectral {
             shown: false,
             wave_h: 0.0,
+            tool: Tool::Time,
+            marquee: None,
+            anchor: None,
             shared,
             range: DEFAULT_RANGE,
             size: [0.0, 0.0],
@@ -203,13 +225,95 @@ pub fn labels(lane_h: f32, rate: u32) -> Vec<(f32, String)> {
     out
 }
 
-fn overlay(selection: Option<Selection>, v: &Viewport, channels: usize, [w, h]: [f32; 2], scale: f32) -> Shape {
+pub fn hz_at(y: f32, lane_h: f32, rate: u32) -> f64 {
+    let row = (1.0 - f64::from(y) / f64::from(lane_h)) * SPECTRUM_ROWS as f64 - 0.5;
+    if row <= 0.0 {
+        0.0
+    } else if row >= (SPECTRUM_ROWS - 1) as f64 {
+        f64::INFINITY
+    } else {
+        hz_of_row(row, rate)
+    }
+}
+
+pub fn y_of_hz(hz: f64, lane_h: f32, rate: u32) -> f32 {
+    if hz <= MIN_HZ {
+        lane_h
+    } else if hz >= f64::from(rate) / 2.0 {
+        0.0
+    } else {
+        (y_of_row(row_of_hz(hz, rate), f64::from(lane_h)) as f32).clamp(0.0, lane_h)
+    }
+}
+
+pub fn active(s: &State) -> Option<Marquee> {
+    s.spectral.marquee.filter(|m| Some(m.span) == s.selection)
+}
+
+fn overlay(
+    selection: Option<Selection>,
+    marquee: Option<Marquee>,
+    v: &Viewport,
+    channels: usize,
+    rate: u32,
+    [w, h]: [f32; 2],
+    scale: f32,
+) -> Shape {
     let step = 1.0 / scale;
     let lane_h = h / channels as f32;
-    (1..channels).fold(wave::band(selection, v, [w, h], step), |s, c| {
+    let base = match marquee {
+        None => wave::band(selection, v, [w, h], step),
+        Some(m) => (0..channels).fold(Shape::new(), |s, c| {
+            let a = v.x_of(m.span.start as f64).clamp(0.0, w);
+            let b = v.x_of(m.span.end as f64).clamp(0.0, w);
+            let top = c as f32 * lane_h + y_of_hz(m.band.high_hz, lane_h, rate);
+            let bottom = c as f32 * lane_h + y_of_hz(m.band.low_hz, lane_h, rate);
+            let (bw, bh) = ((b - a).max(step), (bottom - top).max(step));
+            s.rect([a, top, bw, bh], theme::SELECTION)
+                .line([a, top], [a + bw, top], step, LineCap::Butt, theme::SELECTION_EDGE)
+                .line([a, top + bh], [a + bw, top + bh], step, LineCap::Butt, theme::SELECTION_EDGE)
+                .line([a, top], [a, top + bh], step, LineCap::Butt, theme::SELECTION_EDGE)
+                .line([a + bw, top], [a + bw, top + bh], step, LineCap::Butt, theme::SELECTION_EDGE)
+        }),
+    };
+    (1..channels).fold(base, |s, c| {
         let y = c as f32 * lane_h;
         s.line([0.0, y], [w, y], step, LineCap::Butt, theme::HAIRLINE)
     })
+}
+
+fn mark(s: &mut State, d: &Drag) {
+    let Some((anchor_hz, lane)) = s.spectral.anchor else { return };
+    let channels = s.doc.as_ref().map_or(1, |doc| doc.session().channels.max(1));
+    let rate = s.doc.as_ref().map_or(48_000, |doc| doc.rate());
+    let lane_h = d.h / channels as f32;
+    let y = (d.y - lane as f32 * lane_h).clamp(0.0, lane_h);
+    let hz = hz_at(y, lane_h, rate);
+    s.drag_to(d.x);
+    s.spectral.marquee = s.selection.map(|span| Marquee { span, band: Band { low_hz: anchor_hz.min(hz), high_hz: anchor_hz.max(hz) } });
+}
+
+pub fn on_drag(s: &mut State, d: &mut Drag) {
+    let channels = s.doc.as_ref().map_or(1, |doc| doc.session().channels.max(1));
+    let rate = s.doc.as_ref().map_or(48_000, |doc| doc.rate());
+    let lane_h = d.h / channels as f32;
+    match d.phase {
+        Phase::Down => {
+            let lane = ((d.y / lane_h.max(1.0)) as usize).min(channels - 1);
+            s.press_at(d.x, 1, false);
+            s.spectral.marquee = None;
+            s.spectral.anchor = Some((hz_at(d.y - lane as f32 * lane_h, lane_h, rate), lane));
+        }
+        Phase::Move => mark(s, d),
+        Phase::Up => {
+            mark(s, d);
+            s.release_drag();
+            s.spectral.anchor = None;
+            if s.spectral.tool == Tool::Heal && !d.cancelled() && active(s).is_some() {
+                s.auto_heal();
+            }
+        }
+    }
 }
 
 pub fn pane(s: &State, doc: &Doc) -> El {
@@ -226,9 +330,16 @@ pub fn pane(s: &State, doc: &Doc) -> El {
         let w = (c.width_px as f64 * c.frames_per_px / v.frames_per_point) as f32;
         pane = pane.child(el().key("spectral-image").w(w).h(sp.size[1]).absolute(v.x_of(c.start), 0.0).pixels(&sp.pixels));
     }
-    let (selection, viewport, channels) = (s.selection, v.clone(), session.channels.max(1));
-    pane = pane
-        .child(canvas_with(move |size, scale| overlay(selection, &viewport, channels, size, scale)).w_full().h_full().absolute(0.0, 0.0));
+    let (selection, marquee, viewport, channels, rate) = (s.selection, active(s), v.clone(), session.channels.max(1), session.rate);
+    pane = pane.child(
+        canvas_with(move |size, scale| overlay(selection, marquee, &viewport, channels, rate, size, scale))
+            .w_full()
+            .h_full()
+            .absolute(0.0, 0.0),
+    );
+    if sp.tool != Tool::Time {
+        pane = pane.on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| on_drag(s, d));
+    }
     let lane_h = sp.size[1] / channels as f32;
     for c in 0..channels {
         for (y, label) in labels(lane_h, session.rate) {
@@ -241,7 +352,29 @@ pub fn pane(s: &State, doc: &Doc) -> El {
             );
         }
     }
-    pane.child(range_control(sp.range))
+    pane.child(
+        row()
+            .key("spectral-corner")
+            .gap(theme::SPACE_M)
+            .items_center()
+            .pin(None, Some(theme::SPACE_S), Some(theme::SPACE_S), None)
+            .child(tools(sp.tool))
+            .child(range_control(sp.range)),
+    )
+}
+
+const TOOLS: [(&str, &str, Glyph, &str, Tool); 3] = [
+    ("tool-time", "Time Selection", Glyph::TimeSelection, "t", Tool::Time),
+    ("tool-marquee", "Marquee Selection", Glyph::Marquee, "e", Tool::Marquee),
+    ("tool-heal", "Spot Healing Brush", Glyph::Heal, "b", Tool::Heal),
+];
+
+fn tools(current: Tool) -> El {
+    strip(TOOLS.map(|(key, label, glyph, shortcut, tool)| {
+        let button = icon_button(key, label, glyph, theme::INK, true, move |s, _| s.spectral.tool = tool).role("radio");
+        tip(toggle(button, current == tool, true), label, Some(shortcut))
+    }))
+    .key("spectral-tools")
 }
 
 fn range_control(range: u8) -> El {
@@ -258,7 +391,6 @@ fn range_control(range: u8) -> El {
         .hover_fill(theme::CONTROL_HOVER)
         .focusable(true)
         .keyboard_focus_only()
-        .pin(None, Some(4.0), Some(4.0), None)
         .child(text(value).font(theme::SMALL).color(theme::INK).text_shadow(0.0, 1.0, 2.0, theme::LABEL_SHADOW))
         .child(text("▾").font(theme::SMALL).color(theme::INK).text_shadow(0.0, 1.0, 2.0, theme::LABEL_SHADOW))
         .on_press_tx(move |_: &mut State, tx: &mut Tx| {

@@ -1,4 +1,5 @@
 use crate::app::{Mode, State};
+use crate::spectral::Tool;
 use crate::{favorites, markers_ui, multi, sheet};
 use rune::{Key, KeyEvent};
 
@@ -17,10 +18,11 @@ pub enum Command {
     Split,
     Crop,
     Loop,
+    AutoHeal,
 }
 
 pub fn command(e: &KeyEvent) -> Option<Command> {
-    let c = ['o', 'a', 'x', 'c', 'v', 'z', 's', 'n', 'k', 't', 'l'].into_iter().find(|c| e.is_command(*c))?;
+    let c = ['o', 'a', 'x', 'c', 'v', 'z', 's', 'n', 'k', 't', 'l', 'u'].into_iter().find(|c| e.is_command(*c))?;
     match (c, e.mods.shift) {
         ('z', true) => Some(Command::Redo),
         ('s', true) => Some(Command::SaveAs),
@@ -35,6 +37,7 @@ pub fn command(e: &KeyEvent) -> Option<Command> {
         ('k', false) => Some(Command::Split),
         ('t', false) => Some(Command::Crop),
         ('l', false) => Some(Command::Loop),
+        ('u', false) => Some(Command::AutoHeal),
         (_, false) => Some(Command::Save),
     }
 }
@@ -54,6 +57,18 @@ pub fn ignores_repeat(e: &KeyEvent, repeat: bool, typing: bool) -> bool {
 pub fn is_add_marker(e: &KeyEvent) -> bool {
     let plain = !e.mods.cmd && !e.mods.ctrl && !e.mods.alt && !e.mods.shift;
     plain && matches!(&e.key, Key::Text(t) if t.eq_ignore_ascii_case("m"))
+}
+
+pub fn tool(e: &KeyEvent) -> Option<Tool> {
+    if e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.shift {
+        return None;
+    }
+    match &e.key {
+        Key::Text(t) if t.eq_ignore_ascii_case("t") => Some(Tool::Time),
+        Key::Text(t) if t.eq_ignore_ascii_case("e") => Some(Tool::Marquee),
+        Key::Text(t) if t.eq_ignore_ascii_case("b") => Some(Tool::Heal),
+        _ => None,
+    }
 }
 
 pub fn is_delete(e: &KeyEvent, typing: bool) -> bool {
