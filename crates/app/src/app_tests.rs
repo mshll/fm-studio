@@ -1907,3 +1907,15 @@ fn a_preview_with_a_box_plays_only_the_boxed_change() {
     let worst = heard[200..11_800].iter().zip(&wave[12_200..23_800]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(worst < 2e-3, "the preview moved a 1 kHz tone by {worst}");
 }
+
+#[test]
+fn a_box_does_not_come_back_when_a_later_selection_matches_its_span() {
+    let mut s = simulated();
+    tone_doc(&mut s);
+    mark_box(&mut s, Span::between(0, 48_000), fm_studio_engine::Band { low_hz: 100.0, high_hz: 900.0 });
+
+    s.press_at(10.0, 1, false);
+    s.select_all();
+
+    assert!(crate::spectral::active(&s).is_none());
+}

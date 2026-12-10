@@ -1729,6 +1729,7 @@ impl State {
     pub fn press_at(&mut self, x: f32, clicks: u32, shift: bool) {
         let frame = self.frame_at(x);
         self.drag_anchor = None;
+        self.spectral.marquee = None;
         match clicks {
             0 | 1 if shift => {
                 let anchor = match self.selection.filter(|s| !s.is_empty()) {
@@ -1799,7 +1800,10 @@ impl State {
             return;
         }
         match self.mode {
-            Mode::Waveform => self.selection = None,
+            Mode::Waveform => {
+                self.selection = None;
+                self.spectral.marquee = None;
+            }
             Mode::Multitrack => self.multi.clear_selection(),
         }
     }
@@ -1909,6 +1913,7 @@ impl State {
     }
 
     pub fn select_all(&mut self) {
+        self.spectral.marquee = None;
         let frames = self.frames();
         self.selection = (frames > 0).then(|| Selection::between(0, frames));
     }
