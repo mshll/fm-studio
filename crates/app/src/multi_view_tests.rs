@@ -252,7 +252,7 @@ fn bused_runtime() -> rune::Runtime<State> {
 fn a_track_header_shows_its_sends() {
     let rt = bused_runtime();
 
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Send Reverb -12.0 dB pre")));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Send Reverb -12 dB pre")));
 }
 
 #[test]

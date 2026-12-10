@@ -1547,13 +1547,7 @@ pub fn set_param(session: &mut Session, param: Param, value: f32) {
 
 pub fn db_label(db: f32) -> String {
     let db = (db * 10.0).round() / 10.0;
-    if db > 0.0 {
-        format!("+{db:.1} dB")
-    } else if db == 0.0 {
-        "0.0 dB".to_string()
-    } else {
-        format!("{db:.1} dB")
-    }
+    if db < 0.0 { format!("{db} dB") } else { format!("+{} dB", db.abs()) }
 }
 
 pub fn pan_label(pan: f32) -> String {
@@ -1563,7 +1557,7 @@ pub fn pan_label(pan: f32) -> String {
     } else if pan > 0.0 {
         format!("R{pan}")
     } else {
-        "C".to_string()
+        "0".to_string()
     }
 }
 

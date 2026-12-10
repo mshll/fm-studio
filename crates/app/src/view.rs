@@ -931,13 +931,17 @@ fn status(s: &State) -> El {
             2 => "Stereo".to_string(),
             n => format!("{n} ch"),
         };
-        bar = bar
-            .child(text(format!("{} Hz", rate)).font(theme::NUM).color(theme::INK_DIM))
-            .child(text(channels).font(theme::NUM).color(theme::INK_DIM));
-        if let Some(format) = s.doc.as_ref().and_then(|d| d.format).filter(|_| s.mode == Mode::Waveform) {
-            bar = bar.child(text(bit_depth(format)).font(theme::NUM).color(theme::INK_DIM));
+        let sample_type = match s.mode {
+            Mode::Waveform => s.doc.as_ref().and_then(|d| d.format).map(bit_depth),
+            Mode::Multitrack => Some(MIXING),
+        };
+        bar = bar.child(text(format!("{} Hz", rate)).font(theme::NUM).color(theme::INK_DIM));
+        if let Some(sample_type) = sample_type {
+            bar = bar.child(text(sample_type).font(theme::NUM).color(theme::INK_DIM));
         }
-        bar = bar.child(text(timecode(session.frames(), rate)).font(theme::NUM).color(theme::INK_DIM));
+        bar = bar
+            .child(text(channels).font(theme::NUM).color(theme::INK_DIM))
+            .child(text(timecode(session.frames(), rate)).font(theme::NUM).color(theme::INK_DIM));
         if let Some(p) = &s.player {
             bar = bar.child(text(p.device.clone()).font(theme::NUM).color(theme::INK_DIM).truncate());
         }
@@ -1003,9 +1007,11 @@ pub fn bit_depth(format: WavFormat) -> &'static str {
         WavFormat::Int16 => "16-bit",
         WavFormat::Int24 => "24-bit",
         WavFormat::Int32 => "32-bit",
-        WavFormat::Float32 => "32-bit float",
+        WavFormat::Float32 => "32-bit (float)",
     }
 }
+
+const MIXING: &str = "32-bit Mixing";
 
 pub fn empty_hint(platform: KeyPlatform) -> String {
     format!("Drop an audio file here, or press {}", Keybind::new("mod+o").label_on(platform))
