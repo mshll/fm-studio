@@ -356,7 +356,7 @@ fn rack_output_db(rack: Node, place: &str, notes: &mut Vec<ImportNote>) -> f32 {
         unsupported(notes, "Rack mix", place);
     }
     let Some(gain) = rack_level(rack, "rackOutput") else { return 0.0 };
-    let value = gain_to_db(gain);
+    let value = gain_to_db(gain.max(0.0));
     let used = value.clamp(RACK_OUTPUT_MIN_DB, RACK_OUTPUT_MAX_DB);
     if used != value {
         let setting = "output gain".into();

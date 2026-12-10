@@ -201,3 +201,14 @@ fn the_file_keeps_the_rack_output_gain() {
 
     assert_eq!(back.output_db, -3.0);
 }
+
+#[test]
+fn a_rack_output_gain_out_of_range_is_refused() {
+    let source = Rack { output_db: -3.0, ..Rack::default() };
+    let text = String::from_utf8(write_rack_preset(&source).expect("writes")).expect("utf-8");
+
+    let damaged = text.replace("-3.0", "900.0");
+
+    assert!(damaged.contains("900.0"));
+    assert!(read_rack_preset(damaged.as_bytes()).is_err());
+}
