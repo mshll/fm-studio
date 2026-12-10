@@ -1,6 +1,7 @@
 mod channels;
 mod editor;
 mod host;
+mod lifecycle;
 mod module;
 mod preset_folders;
 mod presets;
@@ -16,6 +17,7 @@ mod window;
 
 use crate::{EffectSettings, Planar, RackEffect};
 use host::{Handler, HostApp, Stream, Waker, raw};
+use lifecycle::lifecycle;
 use module::Module;
 use processor::Feed;
 use rtrb::RingBuffer;
@@ -27,7 +29,7 @@ use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper, Interface};
@@ -36,15 +38,6 @@ use processor::Vst3Processor;
 
 const RING: usize = 1024;
 const MAX_DEPTH: usize = 8;
-
-static LIFECYCLE: Mutex<()> = Mutex::new(());
-
-fn lifecycle() -> MutexGuard<'static, ()> {
-    LIFECYCLE.lock().unwrap_or_else(|e| {
-        log::error!("a plugin start or shutdown was interrupted: {e}");
-        e.into_inner()
-    })
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginInfo {

@@ -45,6 +45,8 @@ const SIDECHAIN: &str = "464D53747564696F5465737453696465";
 const SETTLING: &str = "464D53747564696F546573745374746C";
 const UNITS: &str = "464D53747564696F54657374556E6974";
 #[cfg(target_os = "windows")]
+const GATE: &str = "464D53747564696F5465737447617465";
+#[cfg(target_os = "windows")]
 const WINDOWED: &str = "464D53747564696F5465737457696E64";
 
 struct Probe(libloading::Library);
@@ -66,6 +68,18 @@ impl Probe {
     fn resize_view(&self, width: i32, height: i32) -> tresult {
         let resize = unsafe { self.0.get::<unsafe extern "system" fn(i32, i32) -> tresult>(b"FMStudioTestResizeView") };
         unsafe { resize.expect("the test plugin resizes its view")(width, height) }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn gate_on(&self, window: &Parent) {
+        let set = unsafe { self.0.get::<unsafe extern "system" fn(*mut std::ffi::c_void)>(b"FMStudioTestGateWindow") };
+        unsafe { set.expect("the test plugin takes a gate window")(window.0) };
+    }
+
+    #[cfg(target_os = "windows")]
+    fn wait_at_gate(&self) {
+        let wait = unsafe { self.0.get::<unsafe extern "system" fn()>(b"FMStudioTestWaitAtGate") };
+        unsafe { wait.expect("the test plugin reports its gate")() };
     }
 
     fn events(&self) -> Vec<u8> {
@@ -466,6 +480,26 @@ fn a_missing_bundle_or_unknown_class_is_reported() {
     assert_eq!(gone, Some(PluginError::Missing(missing)));
     assert_eq!(wrong, Some(PluginError::NoClass(unknown.into())));
     assert_eq!(garbled, Some(PluginError::NoClass("not a class".into())));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn a_start_that_waits_on_this_thread_finishes_while_this_thread_starts_another() {
+    let dir = Dir::new("gate");
+    let bundle = install(dir.0.path());
+    let probe = Probe::open(&bundle);
+    let window = Parent::new();
+    probe.gate_on(&window);
+    let starting = {
+        let bundle = bundle.clone();
+        std::thread::spawn(move || Plugin::load(&bundle, GATE, ProcessMode::Offline, RATE, 2, MAX_BLOCK).map(drop))
+    };
+    probe.wait_at_gate();
+
+    let here = Plugin::load(&bundle, CLASS_ID, ProcessMode::Offline, RATE, 2, MAX_BLOCK);
+
+    assert!(here.is_ok());
+    assert_eq!(starting.join().expect("the starting thread finishes"), Ok(()));
 }
 
 #[test]
