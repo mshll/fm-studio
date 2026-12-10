@@ -41,8 +41,8 @@ pub struct PluginSlot {
     pub latency: u64,
 }
 
-pub const RACK_OUTPUT_MIN_DB: f32 = -96.0;
-pub const RACK_OUTPUT_MAX_DB: f32 = 48.0;
+pub const RACK_OUTPUT_MIN_DB: f32 = -60.0;
+pub const RACK_OUTPUT_MAX_DB: f32 = 15.0;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rack {
@@ -742,6 +742,7 @@ impl Session {
         let room = last.checked_add(rack.slots.len() as u64).is_some_and(|end| end <= MAX_ID);
         let Some(old) = self.rack_mut(target).filter(|_| room) else { return false };
         old.slots.clear();
+        old.output_db = rack.output_db;
         self.last_slot_id = last;
         rack.slots.into_iter().all(|slot| self.insert(target, usize::MAX, slot).is_some())
     }
