@@ -9,21 +9,6 @@ const ICON: &str = "icons/hicolor/512x512/apps/fm-studio.png";
 const ICON_PNG: &[u8] = include_bytes!("../assets/fm-studio.png");
 pub const SESSION_TYPE: &str = "application/x-fm-studio-session";
 pub const SESX_TYPE: &str = "application/x-audition-session";
-const AUDIO_TYPES: [&str; 13] = [
-    "audio/wav",
-    "audio/x-wav",
-    "audio/vnd.wave",
-    "audio/mpeg",
-    "audio/flac",
-    "audio/x-flac",
-    "audio/ogg",
-    "audio/x-vorbis+ogg",
-    "audio/vorbis",
-    "audio/mp4",
-    "audio/x-m4a",
-    "audio/aiff",
-    "audio/x-aiff",
-];
 const MIME_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-fm-studio-session">
@@ -77,11 +62,9 @@ fn refresh(home: &Path) {
 }
 
 pub fn entry(appimage: &Path) -> String {
-    let types: Vec<&str> = AUDIO_TYPES.into_iter().chain([SESSION_TYPE, SESX_TYPE]).collect();
     format!(
-        "[Desktop Entry]\nType=Application\nName=FM Studio\nGenericName=Audio Editor\nExec={} %f\nIcon=fm-studio\nTerminal=false\nCategories=AudioVideo;Audio;AudioVideoEditing;\nMimeType={};\n",
-        exec_path(appimage),
-        types.join(";")
+        "[Desktop Entry]\nType=Application\nName=FM Studio\nGenericName=Audio Editor\nExec={} %f\nIcon=fm-studio\nTerminal=false\nCategories=AudioVideo;Audio;AudioVideoEditing;\nMimeType={SESSION_TYPE};{SESX_TYPE};\n",
+        exec_path(appimage)
     )
 }
 
