@@ -19,6 +19,6 @@ uv run --with unicorn --with capstone python extract.py "C:/Program Files/Adobe/
 python3 racks.py EffectPresets.xml ../../crates/engine/src/factory_rack_presets.xml
 ```
 
-- Only racks whose every slot is an effect the session import maps (`IMPORTED`) are written. Each slot becomes a `.sesx`-shaped `<component>` (`ParamList` as parameters, `ChunkData` as `presetChunkData`, `EffectPower` as `powered`), and the rack keeps its input and output gain. FM Studio ships a rack only when every slot converts and both gains are 1.
+- Only racks whose every slot is an effect the session import maps (`IMPORTED`) are written. Each slot becomes a `.sesx`-shaped `<component>` (`ParamList` as parameters, `ChunkData` as `presetChunkData`, `EffectPower` as `powered`), and the rack keeps its input and output gain. FM Studio ships a rack only when every slot converts and the input gain is 1; the output gain becomes the rack output gain (linear, converted to dB, within -60..+15 dB).
 - EQ slopes stored as counts are written as count / 10, as for the effect presets.
 - Rack EQ frequencies are normalized at the rate of the session the rack was saved from, which the file does not record. `eqRate` is the rate (44.1 or 48 kHz) at which the band frequencies come out as whole hertz: the "(flat)" racks give Full Reset's 40 / 50 / 200 / 800 / 3200 / 12800 Hz at 44.1 kHz, and Radio Announcer Voice gives 120 / 50 / 200 / 800 / 3200 / 12800 Hz at 48 kHz.
