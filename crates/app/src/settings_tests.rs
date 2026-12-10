@@ -33,6 +33,29 @@ fn a_damaged_file_gives_the_defaults() {
 }
 
 #[test]
+fn a_damaged_latency_uses_the_default_and_keeps_the_rest() {
+    let dir = temp("damaged-latency");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let stored = serde_json::json!({ "latency_ms": "fast", "audio_host": "asio", "favorites": [amplify("Louder")] });
+    std::fs::write(dir.join("settings.json"), serde_json::to_vec(&stored).expect("json")).expect("write");
+
+    let settings = Settings::load(&dir);
+
+    assert_eq!((settings.latency_ms, settings.audio_host, settings.favorites), (0, AudioHost::Asio, vec![amplify("Louder")]));
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn damaged_favorites_are_dropped_and_the_rest_kept() {
+    let dir = temp("damaged-favorites");
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("settings.json"), br#"{"latency_ms": -25, "favorites": {"name": "Louder"}}"#).expect("write");
+
+    assert_eq!(Settings::load(&dir), Settings { latency_ms: -25, ..Settings::default() });
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
 fn a_stored_latency_out_of_range_is_clamped() {
     let dir = temp("clamp");
     std::fs::create_dir_all(&dir).expect("dir");
