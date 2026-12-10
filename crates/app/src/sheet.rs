@@ -684,9 +684,13 @@ pub fn is_batch_step(kind: Kind) -> bool {
 }
 
 pub fn use_favorite(s: &mut State, i: usize) {
-    if let Some(f) = s.settings.favorites.get(i) {
-        s.sheets.batch.steps = f.chain.steps.clone();
+    let Some(f) = s.settings.favorites.get(i) else { return };
+    if s.noise_print.is_none() && f.chain.steps.iter().any(|v| v.kind == Kind::NoiseReduction) {
+        s.sheets.batch.error = Some(favorites::NEEDS_PRINT.to_string());
+        return;
     }
+    s.sheets.batch.error = None;
+    s.sheets.batch.steps = f.chain.steps.clone();
 }
 
 pub fn add_step(s: &mut State, kind: Kind) {
