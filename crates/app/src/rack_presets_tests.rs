@@ -281,9 +281,9 @@ fn audition_rack_presets_come_first_then_the_users() {
 
     let titles = titles(&menu(&s));
 
-    let factory = ["(Default)", "Compressor-EQ (flat)", "EQ-Compressor (flat)", "Radio Announcer Voice"];
-    assert_eq!(titles[..5], [&factory[..], &["-"]].concat());
-    assert_eq!(titles[5], "Voice Over");
+    let factory = ["(Default)", "Compressor-EQ (flat)", "EQ-Compressor (flat)", "Radio Announcer Voice", "Smashed Dynamics"];
+    assert_eq!(titles[..6], [&factory[..], &["-"]].concat());
+    assert_eq!(titles[6], "Voice Over");
 }
 
 #[test]
@@ -362,4 +362,42 @@ fn a_deleted_or_replaced_user_preset_no_longer_names_other_racks() {
     let path = s.data_dir.as_deref().map(|d| presets::path(&folder(d), "Voice Over", EXTENSION)).expect("data");
     delete(&mut s, &path, |_, _| true);
     assert_eq!(current(&s, VOICE), "Radio Announcer Voice");
+}
+
+fn output_db(s: &State, target: RackTarget) -> f32 {
+    s.multi.session().and_then(|x| x.rack(target)).map(|r| r.output_db).expect("rack")
+}
+
+#[test]
+fn smashed_dynamics_sets_the_rack_output_and_the_next_preset_puts_it_back() {
+    let mut s = studio("factory-output");
+
+    let smashed = factory_id(&s, "Smashed Dynamics");
+    pick(&mut s, VOICE, &smashed, |_, _| panic!("nothing to confirm"));
+    assert!((output_db(&s, VOICE) + 3.0).abs() < 1e-4, "{}", output_db(&s, VOICE));
+    assert_eq!(current(&s, VOICE), "Smashed Dynamics");
+
+    let radio = factory_id(&s, "Radio Announcer Voice");
+    pick(&mut s, VOICE, &radio, |_, _| panic!("nothing to confirm"));
+    assert_eq!(output_db(&s, VOICE), 0.0);
+    s.multi.undo();
+    assert!((output_db(&s, VOICE) + 3.0).abs() < 1e-4);
+}
+
+#[test]
+fn a_changed_rack_output_makes_the_preset_custom_and_saves_with_the_rack() {
+    let mut s = studio("output-custom");
+    let smashed = factory_id(&s, "Smashed Dynamics");
+    pick(&mut s, VOICE, &smashed, |_, _| panic!("nothing to confirm"));
+
+    s.multi.set_param(crate::multi::Param::RackOutput(VOICE), -6.0);
+    assert_eq!((output_db(&s, VOICE), current(&s, VOICE)), (-6.0, "(Custom)".to_string()));
+    save_rack(&mut s, VOICE, "Quieter", |_, _| true);
+    let quieter = apply_id(&s, "Quieter");
+    pick(&mut s, MUSIC, &quieter, |_, _| panic!("nothing to confirm"));
+
+    assert_eq!(output_db(&s, MUSIC), -6.0);
+    s.multi.undo();
+    s.multi.undo();
+    assert!((output_db(&s, VOICE) + 3.0).abs() < 1e-4);
 }

@@ -1,6 +1,7 @@
 use crate::app::State;
 use crate::icons::{self, Glyph};
-use crate::multi::{self, Multi, RackDrag};
+use crate::multi::{self, Multi, Param, RackDrag};
+use crate::multi_view;
 use crate::plugins::{self, Status};
 use crate::preset_bar::{self, Actions, Bar};
 use crate::rack_presets;
@@ -15,6 +16,7 @@ const STEP_W: f32 = 22.0;
 const LIST_GAP: f32 = 2.0;
 const PITCH: f32 = ROW_H + LIST_GAP;
 const LINE: f32 = 2.0;
+const OUTPUT_W: f32 = 84.0;
 const PRESETS: &str = "rack-presets";
 const NAMING: &str = "rack-";
 
@@ -66,6 +68,14 @@ pub fn panel(s: &State, session: &Session, target: RackTarget) -> El {
         .child(col().w_full().gap(8.0).child(head).child(presets(s, target)))
         .child(list)
         .child(row().child(add))
+        .child(el().grow(1.0))
+        .child(output(s, session, target))
+}
+
+fn output(s: &State, session: &Session, target: RackTarget) -> El {
+    let db = session.rack(target).map_or(0.0, |r| r.output_db);
+    let field = multi_view::value(s, Param::RackOutput(target), OUTPUT_W, multi::db_label(db), [0.0, multi_view::volume_frac(db)]);
+    row().w_full().gap(8.0).items_center().child(text("Output").font(theme::LABEL).color(theme::INK_DIM)).child(el().grow(1.0)).child(field)
 }
 
 fn presets(s: &State, target: RackTarget) -> El {
