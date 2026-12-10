@@ -5,6 +5,8 @@ mod app;
 #[cfg(windows)]
 mod assoc;
 mod crash;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod curve_graph;
 mod deesser_window;
 mod delay_window;
@@ -223,6 +225,8 @@ fn main() {
     }
     crash::start();
     std::thread::spawn(fm_studio_engine::sweep_cache);
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(desktop::integrate);
     #[cfg(windows)]
     rune::set_app_icon_resource(1);
     let app = App::new(AppSpec::<State> {

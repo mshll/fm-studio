@@ -121,9 +121,14 @@ fn platform_dir() -> Option<PathBuf> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn platform_dir() -> Option<PathBuf> {
+    data_home().map(|d| d.join("fm-studio"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn data_home() -> Option<PathBuf> {
     let xdg = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = || std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".local/share"));
-    xdg.or_else(home).map(|d| d.join("fm-studio"))
+    xdg.or_else(home)
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
