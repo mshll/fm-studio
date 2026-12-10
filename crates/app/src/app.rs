@@ -338,7 +338,7 @@ impl State {
         let Recovered { mut wave, mut multi, takes, mut problems } = recovery::read(dir);
         for (peaks, meta) in takes {
             let placed = match (meta.target, &mut wave, &mut multi) {
-                (TakeTarget::Waveform, Some((session, _)), _) => place_wave_take(session, peaks, meta.at, None).map(|_| ()),
+                (TakeTarget::Waveform, Some((session, _)), _) => place_wave_take(session, peaks, meta.at, meta.limit).map(|_| ()),
                 (TakeTarget::Multitrack, _, Some((session, _))) => {
                     multi::place_take(session, peaks, meta.at, &meta.tracks, meta.latency_ms).map(|_| ())
                 }
@@ -467,11 +467,11 @@ impl State {
         self.recovery.as_ref().map(Recovery::take_path)
     }
 
-    fn note_take(&mut self, target: TakeTarget, at: u64, tracks: Vec<usize>) {
+    fn note_take(&mut self, target: TakeTarget, at: u64, tracks: Vec<usize>, limit: Option<u64>) {
         let rate = self.rec.rate().unwrap_or(1);
         let latency_ms = self.latency_report().total_ms;
         let Some(r) = self.recovery.as_mut().filter(|r| r.take_path().is_file()) else { return };
-        if let Err(e) = r.start_take(&TakeMeta { target, at, tracks, rate, latency_ms, file: None }) {
+        if let Err(e) = r.start_take(&TakeMeta { target, at, tracks, rate, latency_ms, file: None, limit }) {
             log::warn!("recovery: could not describe the take: {e}");
         }
     }
@@ -1371,7 +1371,7 @@ impl State {
         let at = selection.map_or(self.cursor, |s| s.start).min(doc.frames());
         let limit = selection.map(|s| s.end.min(doc.frames()) - s.start);
         self.rec.start(Target::Wave { doc: doc.id, at, limit }, backup)?;
-        self.note_take(TakeTarget::Waveform, at, Vec::new());
+        self.note_take(TakeTarget::Waveform, at, Vec::new(), limit);
         self.playhead = Some(at);
         Ok(())
     }
@@ -1395,7 +1395,7 @@ impl State {
             self.stop();
             return Err(e);
         }
-        self.note_take(TakeTarget::Multitrack, at, armed);
+        self.note_take(TakeTarget::Multitrack, at, armed, None);
         self.playhead = Some(at);
         Ok(())
     }

@@ -46,6 +46,7 @@ pub struct TakeMeta {
     pub rate: u32,
     pub latency_ms: f64,
     pub file: Option<String>,
+    pub limit: Option<u64>,
 }
 
 #[derive(Default)]

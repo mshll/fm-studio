@@ -588,8 +588,16 @@ fn a_crashed_take_too_short_for_the_shift_is_dropped_without_keeping_the_folder(
     let mut r = Recovery::claim(&data).expect("claim");
     fm_studio_engine::save_wav(&Session::single(generated(48_000, 100), ""), fm_studio_engine::WavFormat::Float32, &r.take_path())
         .expect("backup");
-    r.start_take(&TakeMeta { target: TakeTarget::Multitrack, at: 0, tracks: vec![0], rate: 48_000, latency_ms: 25.0, file: None })
-        .expect("describe");
+    r.start_take(&TakeMeta {
+        target: TakeTarget::Multitrack,
+        at: 0,
+        tracks: vec![0],
+        rate: 48_000,
+        latency_ms: 25.0,
+        file: None,
+        limit: None,
+    })
+    .expect("describe");
     let (tx, rx) = std::sync::mpsc::channel();
     r.soon();
     r.tick(Want { wave: None, multi: Some((Arc::new(armed_session(48_000)), MultiMeta { path: None })) }, move || {
@@ -604,6 +612,36 @@ fn a_crashed_take_too_short_for_the_shift_is_dropped_without_keeping_the_folder(
 
     assert_eq!(s.error, None);
     assert_eq!(s.recovered_from.as_deref(), Some(old.as_path()));
+    std::fs::remove_dir_all(&data).expect("clean up");
+}
+
+#[test]
+fn a_recovered_take_keeps_to_the_selection_it_was_recording_over() {
+    let data = temp_data("take-limit");
+    let mut r = Recovery::claim(&data).expect("claim");
+    fm_studio_engine::save_wav(&Session::single(generated(48_000, 4_800), ""), WavFormat::Float32, &r.take_path()).expect("backup");
+    let meta = TakeMeta {
+        target: TakeTarget::Waveform,
+        at: 1_000,
+        tracks: Vec::new(),
+        rate: 48_000,
+        latency_ms: 0.0,
+        file: None,
+        limit: Some(1_000),
+    };
+    r.start_take(&meta).expect("describe");
+    let (tx, rx) = std::sync::mpsc::channel();
+    r.soon();
+    r.tick(wave_want(), move || tx.send(()).expect("test is waiting"));
+    rx.recv().expect("autosaved");
+    let old = folder(&r);
+    drop(r);
+    let mut s = simulated();
+
+    s.recover(&old);
+
+    assert_eq!((s.error.as_deref(), s.doc.as_ref().map(Doc::frames)), (None, Some(4_800)));
+    s.end_recovery();
     std::fs::remove_dir_all(&data).expect("clean up");
 }
 
