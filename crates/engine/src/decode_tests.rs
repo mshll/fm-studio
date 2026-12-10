@@ -18,9 +18,8 @@ fn write_wav(path: &Path, rate: u32, channels: &[Vec<f32>]) {
 
 #[test]
 fn loads_a_stereo_float_wav_sample_exact() {
-    let dir = std::env::temp_dir().join("fm-studio-decode-test");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("stereo.wav");
+    let dir = tempfile::Builder::new().prefix("fm-studio-decode-test-").tempdir().expect("temp dir");
+    let path = dir.path().join("stereo.wav");
     let left: Vec<f32> = (0..10_000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
     let right: Vec<f32> = left.iter().map(|v| -v).collect();
     write_wav(&path, 44_100, &[left.clone(), right.clone()]);
@@ -36,9 +35,8 @@ fn loads_a_stereo_float_wav_sample_exact() {
 
 #[test]
 fn load_builds_the_same_peaks_as_a_whole_file_build() {
-    let dir = std::env::temp_dir().join(format!("fm-studio-decode-peaks-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("mono.wav");
+    let dir = tempfile::Builder::new().prefix("fm-studio-decode-peaks-").tempdir().expect("temp dir");
+    let path = dir.path().join("mono.wav");
     let samples: Vec<f32> = (0..20_001).map(|i| ((i * 7919) % 2003) as f32 / 2003.0 - 0.5).collect();
     write_wav(&path, 48_000, std::slice::from_ref(&samples));
 
@@ -46,7 +44,6 @@ fn load_builds_the_same_peaks_as_a_whole_file_build() {
 
     let whole = Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![samples])));
     assert_eq!(peaks.columns(0, 0.0, 300.0, 70), whole.columns(0, 0.0, 300.0, 70));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -74,12 +71,10 @@ fn a_packet_with_missing_channels_fills_them_with_silence() {
 
 #[test]
 fn sample_rate_reads_the_rate_without_decoding() {
-    let dir = std::env::temp_dir().join(format!("fm-rate-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("44k.wav");
+    let dir = tempfile::Builder::new().prefix("fm-rate-").tempdir().expect("temp dir");
+    let path = dir.path().join("44k.wav");
     write_wav(&path, 44_100, &[vec![0.0; 10]]);
 
     assert_eq!(sample_rate(&path).ok(), Some(44_100));
-    assert!(matches!(sample_rate(&dir.join("missing.wav")), Err(LoadError::Io(_))));
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(matches!(sample_rate(&dir.path().join("missing.wav")), Err(LoadError::Io(_))));
 }

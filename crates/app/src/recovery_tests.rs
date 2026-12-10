@@ -2,12 +2,8 @@ use super::*;
 use fm_studio_engine::{AudioData, Clip};
 use std::sync::mpsc;
 
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-recovery-{}-{name}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clear old test dir");
-    }
-    dir
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-recovery-{name}-")).tempdir().expect("temp dir")
 }
 
 fn tone(frames: usize) -> Arc<Peaks> {
@@ -53,18 +49,17 @@ fn files(dir: &Path) -> Vec<String> {
 #[test]
 fn a_live_folder_is_never_offered() {
     let data = temp("live");
-    let r = Recovery::claim(&data).expect("claim");
+    let r = Recovery::claim(data.path()).expect("claim");
     std::fs::write(r.dir.join(WAVE_META), b"{}").expect("write");
 
-    assert!(found(&data).is_empty());
+    assert!(found(data.path()).is_empty());
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_dirty_waveform_is_autosaved_and_reads_back() {
     let data = temp("wave");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let peaks = tone(4_800);
 
     autosave(&mut r, wave(&peaks));
@@ -75,13 +70,12 @@ fn a_dirty_waveform_is_autosaved_and_reads_back() {
     assert_eq!(meta_back, meta());
     assert!(back.problems.is_empty());
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_source_without_a_file_is_written_once() {
     let data = temp("once");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let peaks = tone(4_800);
 
     autosave(&mut r, wave(&peaks));
@@ -89,13 +83,12 @@ fn a_source_without_a_file_is_written_once() {
 
     assert_eq!(files(&r.dir), vec!["lock", "src-0.wav", WAVE, WAVE_META]);
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn nothing_dirty_removes_the_snapshot() {
     let data = temp("clean");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let peaks = tone(4_800);
     autosave(&mut r, wave(&peaks));
 
@@ -104,13 +97,12 @@ fn nothing_dirty_removes_the_snapshot() {
     assert!(!r.dir.join(WAVE).exists());
     assert!(!r.dir.join(WAVE_META).exists());
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn an_unchanged_want_starts_no_autosave() {
     let data = temp("settled");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let peaks = tone(4_800);
     let want = wave(&peaks);
     let same = Want { wave: want.wave.clone(), multi: None };
@@ -120,13 +112,12 @@ fn an_unchanged_want_starts_no_autosave() {
 
     assert!(!r.busy.load(Ordering::Acquire));
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_change_within_ten_seconds_waits() {
     let data = temp("throttle");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     autosave(&mut r, wave(&tone(4_800)));
 
     r.tick(wave(&tone(100)), || {});
@@ -134,13 +125,12 @@ fn a_change_within_ten_seconds_waits() {
     assert!(!r.busy.load(Ordering::Acquire));
     assert!(r.timer.load(Ordering::Acquire));
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_failed_autosave_is_tried_again() {
     let data = temp("retry");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let peaks = tone(4_800);
     let want = wave(&peaks);
     let same = Want { wave: want.wave.clone(), multi: None };
@@ -151,13 +141,12 @@ fn a_failed_autosave_is_tried_again() {
 
     assert!(!r.settled(&same));
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_failed_autosave_keeps_the_description_of_a_landed_take() {
     let data = temp("failed-take");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let take = backed_up(&mut r, 4_800);
     let want = wave(&take);
     let same = Want { wave: want.wave.clone(), multi: None };
@@ -171,25 +160,23 @@ fn a_failed_autosave_keeps_the_description_of_a_landed_take() {
 
     assert!(r.dir.join(landed_meta(0)).is_file());
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn closing_removes_the_folder() {
     let data = temp("close");
-    let r = Recovery::claim(&data).expect("claim");
+    let r = Recovery::claim(data.path()).expect("claim");
     let dir = r.dir.clone();
 
     r.close();
 
     assert!(!dir.exists());
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_dead_folder_with_work_is_offered_and_an_empty_one_is_removed() {
     let data = temp("dead");
-    let root = data.join(FOLDER);
+    let root = data.path().join(FOLDER);
     let (work, empty) = (root.join("1-1"), root.join("2-2"));
     for dir in [&work, &empty] {
         std::fs::create_dir_all(dir).expect("dir");
@@ -197,15 +184,14 @@ fn a_dead_folder_with_work_is_offered_and_an_empty_one_is_removed() {
     }
     std::fs::write(work.join(TAKE_META), b"{}").expect("take");
 
-    assert_eq!(found(&data), vec![work]);
+    assert_eq!(found(data.path()), vec![work]);
     assert!(!empty.exists());
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn an_adopted_take_becomes_a_source_and_its_description_goes() {
     let data = temp("adopt");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let take = tone(4_800);
     let backup = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.25; 4_800]]))));
     save_wav(&Session::single(backup, ""), WavFormat::Float32, &r.take_path()).expect("backup");
@@ -217,20 +203,18 @@ fn an_adopted_take_becomes_a_source_and_its_description_goes() {
     assert_eq!(files(&r.dir), vec!["lock", "src-0.wav", WAVE, WAVE_META]);
     assert_eq!(load(&r.dir.join("src-0.wav")).expect("adopted backup").data().sample(0, 100), 0.25);
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_short_backup_with_no_description_is_removed() {
     let data = temp("short");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     save_wav(&Session::single(tone(100), ""), WavFormat::Float32, &r.take_path()).expect("backup");
 
     r.adopt_take(&tone(4_800));
 
     assert_eq!(files(&r.dir), vec!["lock"]);
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 fn short_backed_up(r: &mut Recovery) -> Arc<Peaks> {
@@ -242,24 +226,23 @@ fn short_backed_up(r: &mut Recovery) -> Arc<Peaks> {
 #[test]
 fn a_short_take_survives_a_crash_before_the_next_autosave() {
     let data = temp("short-crash");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let take = short_backed_up(&mut r);
     let dir = r.dir.clone();
 
     r.adopt_take(&take);
     drop(r);
 
-    assert_eq!(found(&data), vec![dir.clone()]);
+    assert_eq!(found(data.path()), vec![dir.clone()]);
     let back = read(&dir);
     assert!(back.problems.is_empty(), "{:?}", back.problems);
     assert_eq!(back.takes.iter().map(|(p, _)| p.data().frames()).collect::<Vec<_>>(), [100]);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_short_take_autosaved_comes_back_once_and_whole() {
     let data = temp("short-saved");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let take = short_backed_up(&mut r);
     r.adopt_take(&take);
     autosave(&mut r, wave(&take));
@@ -272,13 +255,12 @@ fn a_short_take_autosaved_comes_back_once_and_whole() {
     assert!(back.takes.is_empty());
     assert_eq!(back.wave.expect("autosaved waveform").0.frames(), 4_800);
     assert_eq!(load(&dir.join("src-0.wav")).expect("rewritten backup").data().frames(), 4_800);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_short_take_already_in_the_autosave_is_not_placed_twice() {
     let data = temp("short-twice");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let take = short_backed_up(&mut r);
     r.adopt_take(&take);
     r.landing.lock().expect("landing").clear();
@@ -291,13 +273,12 @@ fn a_short_take_already_in_the_autosave_is_not_placed_twice() {
     assert!(dir.join(landed_meta(0)).is_file());
     assert!(back.takes.is_empty());
     assert_eq!(back.wave.expect("autosaved waveform").0.frames(), 4_800);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_landed_take_autosaved_comes_back_once() {
     let data = temp("landed-saved");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let take = backed_up(&mut r, 4_800);
     r.adopt_take(&take);
     autosave(&mut r, wave(&take));
@@ -310,7 +291,6 @@ fn a_landed_take_autosaved_comes_back_once() {
     assert!(!dir.join(TAKE_META).exists());
     assert!(back.takes.is_empty());
     assert_eq!(back.wave.expect("autosaved waveform").0.frames(), 4_800);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
@@ -331,26 +311,25 @@ fn backed_up(r: &mut Recovery, frames: usize) -> Arc<Peaks> {
 #[test]
 fn a_take_that_landed_survives_a_crash_before_the_next_autosave() {
     let data = temp("landed");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let take = backed_up(&mut r, 4_800);
     let dir = r.dir.clone();
 
     r.adopt_take(&take);
     drop(r);
 
-    assert_eq!(found(&data), vec![dir.clone()]);
+    assert_eq!(found(data.path()), vec![dir.clone()]);
     let back = read(&dir);
     let (peaks, meta) = back.takes.into_iter().next().expect("the take comes back");
     assert_eq!(peaks.data().frames(), 4_800);
     assert_eq!(meta.file.as_deref(), Some("src-0.wav"));
     assert!(back.problems.is_empty());
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn an_autosave_started_before_the_take_landed_keeps_its_description() {
     let data = temp("before");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let take = backed_up(&mut r, 4_800);
     let (tx, rx) = mpsc::channel();
     r.soon();
@@ -363,13 +342,12 @@ fn an_autosave_started_before_the_take_landed_keeps_its_description() {
     autosave(&mut r, wave(&take));
     assert!(landed_records(&r.dir).is_empty());
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_take_already_in_the_autosave_is_not_placed_twice() {
     let data = temp("twice");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let take = backed_up(&mut r, 4_800);
     r.adopt_take(&take);
     r.landing.lock().expect("landing").clear();
@@ -382,13 +360,12 @@ fn a_take_already_in_the_autosave_is_not_placed_twice() {
     assert!(dir.join(landed_meta(0)).is_file());
     assert!(back.takes.is_empty());
     assert_eq!(back.wave.expect("autosaved waveform").0.frames(), 4_800);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_new_take_keeps_its_description_from_an_older_landing() {
     let data = temp("epoch");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let first = backed_up(&mut r, 4_800);
     r.adopt_take(&first);
     let (tx, rx) = mpsc::channel();
@@ -399,13 +376,12 @@ fn a_new_take_keeps_its_description_from_an_older_landing() {
 
     assert!(r.dir.join(TAKE_META).is_file());
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_landed_take_dropped_during_an_older_autosave_keeps_its_file() {
     let data = temp("dropped");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let take = backed_up(&mut r, 4_800);
     let writing = r.writing.clone();
     let gate = writing.lock().expect("gate");
@@ -423,13 +399,12 @@ fn a_landed_take_dropped_during_an_older_autosave_keeps_its_file() {
     let back = read(&dir);
     assert!(back.problems.is_empty(), "{:?}", back.problems);
     assert_eq!(back.takes.iter().map(|(p, _)| p.data().frames()).collect::<Vec<_>>(), [4_800]);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_landed_take_survives_a_crash_during_the_next_take() {
     let data = temp("next-take");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let first = backed_up(&mut r, 4_800);
     r.adopt_take(&first);
     backed_up(&mut r, 2_400);
@@ -439,13 +414,12 @@ fn a_landed_take_survives_a_crash_during_the_next_take() {
     let back = read(&dir);
     assert!(back.problems.is_empty(), "{:?}", back.problems);
     assert_eq!(back.takes.iter().map(|(p, _)| p.data().frames()).collect::<Vec<_>>(), [4_800, 2_400]);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_folder_names_the_work_it_holds() {
     let data = temp("names");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let session = Arc::new(Session::single(tone(480), "a"));
     autosave(
         &mut r,
@@ -457,13 +431,12 @@ fn a_folder_names_the_work_it_holds() {
 
     assert_eq!(names(&r.dir), vec!["take.wav".to_string(), "Show.fmsession".to_string()]);
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_recovered_waveform_plays_at_unity_and_a_recovered_session_keeps_constant_power() {
     let data = temp("pan-law");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     let stereo = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.25; 4_800], vec![-0.25; 4_800]]))));
     let mut session = Session::multitrack(48_000, 2);
     let track = session.add_track("a");
@@ -479,5 +452,4 @@ fn a_recovered_waveform_plays_at_unity_and_a_recovered_session_keeps_constant_po
     assert_eq!((wave.channels, wave.pan_law), (2, PanLaw::Balance));
     assert_eq!((multi.channels, multi.pan_law), (2, PanLaw::ConstantPower));
     r.close();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }

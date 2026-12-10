@@ -1291,6 +1291,7 @@ dependencies = [
  "rune",
  "serde",
  "serde_json",
+ "tempfile",
  "url",
  "velopack",
  "winreg",
@@ -1317,6 +1318,7 @@ dependencies = [
  "serde",
  "serde_json",
  "symphonia 0.6.1",
+ "tempfile",
  "vorbis_rs",
  "vst3",
  "windows-sys 0.61.2",
@@ -1327,6 +1329,7 @@ name = "fm-studio-native"
 version = "0.19.0"
 dependencies = [
  "libc",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 

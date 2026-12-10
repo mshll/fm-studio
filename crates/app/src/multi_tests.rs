@@ -816,27 +816,29 @@ fn a_new_session_cancels_a_pending_open() {
     assert_eq!(s.multi.path(), None);
 }
 
-fn write_sesx(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-multi-sesx-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("Morning Show.sesx");
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-multi-{name}-")).tempdir().expect("temp dir")
+}
+
+fn write_sesx(name: &str) -> (PathBuf, tempfile::TempDir) {
+    let dir = temp(&format!("sesx-{name}"));
+    let path = dir.path().join("Morning Show.sesx");
     let body = "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n<!DOCTYPE sesx>\n<sesx version=\"1.7\"><session audioChannelType=\"stereo\" sampleRate=\"44100\"><tracks>\
         <audioTrack id=\"10001\"><trackParameters><name>Host</name></trackParameters>\
         <audioClip endPoint=\"100\" fileID=\"0\" sourceInPoint=\"0\" startPoint=\"0\" zOrder=\"0\"/></audioTrack>\
         </tracks></session><files><file absolutePath=\"Z:/gone/Host.wav\" id=\"0\" relativePath=\"gone/Host.wav\"/></files></sesx>";
     std::fs::write(&path, body).unwrap();
-    path
+    (path, dir)
 }
 
 #[test]
 fn an_imported_sesx_is_unsaved_with_no_path_and_its_notes_reach_the_user_once() {
-    let path = write_sesx("import");
+    let (path, _dir) = write_sesx("import");
     let mut s = shell();
     s.multi.opening = Some(path.clone());
 
     deliver(&s, open_job(s.multi.generation, path.clone()));
     poll(&mut s);
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 
     assert_eq!(s.multi.opening, None);
     assert_eq!(s.multi.path(), None);
@@ -855,12 +857,11 @@ fn an_imported_sesx_is_unsaved_with_no_path_and_its_notes_reach_the_user_once() 
 
 #[test]
 fn saving_an_imported_session_names_it_and_makes_it_clean() {
-    let path = write_sesx("save");
+    let (path, _dir) = write_sesx("save");
     let mut s = shell();
     s.multi.opening = Some(path.clone());
     deliver(&s, open_job(s.multi.generation, path.clone()));
     poll(&mut s);
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     let snapshot = s.multi.session().cloned().unwrap_or_else(|| Arc::new(session(0)));
     let saved = path.with_extension("fmsession");
 
@@ -874,12 +875,11 @@ fn saving_an_imported_session_names_it_and_makes_it_clean() {
 
 #[test]
 fn a_new_session_clears_an_import() {
-    let path = write_sesx("new");
+    let (path, _dir) = write_sesx("new");
     let mut s = shell();
     s.multi.opening = Some(path.clone());
     deliver(&s, open_job(s.multi.generation, path.clone()));
     poll(&mut s);
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 
     new_session(&mut s);
 
@@ -902,9 +902,8 @@ fn limiter_without_decay_to_ceiling() -> ImportedEffect {
 
 #[test]
 fn an_opened_session_whose_kept_effect_now_maps_reports_its_import_notes_once() {
-    let dir = std::env::temp_dir().join(format!("fm-studio-multi-kept-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("Show.fmsession");
+    let dir = temp("kept");
+    let path = dir.path().join("Show.fmsession");
     let mut session = Session::empty(NEW_RATE, NEW_CHANNELS);
     session.insert_imported(RackTarget::Master, 0, limiter_without_decay_to_ceiling());
     save_session(&session, &path).unwrap();
@@ -913,7 +912,6 @@ fn an_opened_session_whose_kept_effect_now_maps_reports_its_import_notes_once() 
 
     deliver(&s, open_job(s.multi.generation, path.clone()));
     poll(&mut s);
-    std::fs::remove_dir_all(&dir).unwrap();
 
     assert_eq!(s.multi.path(), Some(path.as_path()));
     assert!(s.multi.session().is_some_and(|x| x.master_rack.slots[0].imported.is_none()));
@@ -1002,7 +1000,7 @@ fn a_file_added_at_another_rate_is_resampled_to_the_session() {
 
 #[test]
 fn a_file_added_in_multitrack_is_autosaved_by_the_poll_it_lands_in() {
-    let data = std::env::temp_dir().join(format!("fm-studio-multi-autosave-{}", std::process::id()));
+    let data = temp("autosave");
     let mut s = shell();
     let (tx, rx) = std::sync::mpsc::channel();
     let tx = Mutex::new(tx);
@@ -1012,7 +1010,7 @@ fn a_file_added_in_multitrack_is_autosaved_by_the_poll_it_lands_in() {
         }
     });
     assert!(s.shared.waker.set(waker).is_ok());
-    let recovery = crate::recovery::Recovery::claim(&data).expect("claim");
+    let recovery = crate::recovery::Recovery::claim(data.path()).expect("claim");
     let folder = recovery.take_path().parent().map(Path::to_path_buf).expect("recovery folder");
     s.recovery = Some(recovery);
     let generation = s.multi.generation;
@@ -1025,7 +1023,6 @@ fn a_file_added_in_multitrack_is_autosaved_by_the_poll_it_lands_in() {
 
     assert!(folder.join("multitrack.fmsession").is_file());
     s.end_recovery();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 fn clip_session() -> Multi {
@@ -1653,22 +1650,13 @@ fn plugin_info(dir: &Path) -> fm_studio_engine::PluginInfo {
     fm_studio_engine::scan_bundle(&bundle).expect("scanned").remove(0)
 }
 
-fn plugin_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-multi-plugin-{name}-{}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clear old test files");
-    }
-    std::fs::create_dir_all(&dir).expect("test folder");
-    dir
-}
-
 fn master_plugin(session: &Session) -> Option<Arc<PluginSlot>> {
     session.master_rack.slots.first().and_then(|x| x.plugin.clone())
 }
 
 #[test]
 fn saving_writes_the_live_plugin_state_into_the_session_file() {
-    let dir = plugin_dir("save");
+    let dir = temp("plugin-save");
     let mut s = shell();
     let (tx, rx) = std::sync::mpsc::channel();
     let tx = Mutex::new(tx);
@@ -1678,11 +1666,11 @@ fn saving_writes_the_live_plugin_state_into_the_session_file() {
         }
     });
     assert!(s.shared.waker.set(waker).is_ok());
-    plugins::insert(&mut s, RackTarget::Master, plugin_info(&dir));
+    plugins::insert(&mut s, RackTarget::Master, plugin_info(dir.path()));
     let slot = s.multi.session().and_then(|x| x.master_rack.slots.first()).map(|x| x.id).expect("a slot");
     let edited = fm_studio_engine::PluginState { component: 0.6f64.to_le_bytes().to_vec(), controller: Vec::new() };
     s.player.as_mut().and_then(|p| p.plugin(slot)).expect("live").set_state(&edited).expect("state set");
-    let path = dir.join("Show.fmsession");
+    let path = dir.path().join("Show.fmsession");
 
     start_save(&mut s, path.clone());
     rx.recv().expect("saved");
@@ -1696,13 +1684,13 @@ fn saving_writes_the_live_plugin_state_into_the_session_file() {
 
 #[test]
 fn a_session_whose_plugin_is_missing_opens_says_so_once_and_keeps_the_slot() {
-    let dir = plugin_dir("missing");
-    let mut info = plugin_info(&dir);
-    info.path = dir.join("Gone.vst3");
+    let dir = temp("plugin-missing");
+    let mut info = plugin_info(dir.path());
+    info.path = dir.path().join("Gone.vst3");
     let mut session = Session::empty(NEW_RATE, NEW_CHANNELS);
     let state = fm_studio_engine::PluginState { component: 0.4f64.to_le_bytes().to_vec(), controller: Vec::new() };
     session.insert_plugin(RackTarget::Master, 0, PluginSlot { info: info.clone(), state, latency: 0 });
-    let path = dir.join("Show.fmsession");
+    let path = dir.path().join("Show.fmsession");
     save_session(&session, &path).expect("saved");
     let mut s = shell();
     s.multi.opening = Some(path.clone());
@@ -1937,9 +1925,8 @@ fn undo_and_redo_keep_the_heights_the_user_set_since() {
 
 #[test]
 fn heights_survive_a_save_and_reopen() {
-    let dir = std::env::temp_dir().join(format!("fm-studio-multi-heights-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("Show.fmsession");
+    let dir = temp("heights");
+    let path = dir.path().join("Show.fmsession");
     let mut s = shell();
     s.multi.add_track();
     s.multi.add_track();
@@ -1952,7 +1939,6 @@ fn heights_survive_a_save_and_reopen() {
 
     deliver(&s, open_job(s.multi.generation, path.clone()));
     poll(&mut s);
-    std::fs::remove_dir_all(&dir).unwrap();
 
     assert_eq!(heights(&s.multi), vec![sized(140.0), Height { px: None, collapsed: true }]);
     assert_eq!(s.multi.session().map(|x| x.master_height), Some(sized(68.0)));
@@ -2115,15 +2101,12 @@ fn a_loaded_slot_whose_values_differ_from_its_preset_is_custom() {
 
 #[test]
 fn a_slot_named_after_a_user_preset_keeps_the_name_only_while_equal() {
-    let data = std::env::temp_dir().join(format!("fm-studio-multi-user-preset-{}", std::process::id()));
-    if data.exists() {
-        std::fs::remove_dir_all(&data).expect("clear old test files");
-    }
+    let data = temp("user-preset");
     let mut mine = great_hall(NEW_RATE);
     mine.values[2] = 40.0;
-    crate::effect_presets::save(&crate::effect_presets::folder(&data, Kind::Reverb), "FHD Hall", &mine).expect("saved");
+    crate::effect_presets::save(&crate::effect_presets::folder(data.path(), Kind::Reverb), "FHD Hall", &mine).expect("saved");
     let mut s = rack_shell();
-    s.data_dir = Some(data);
+    s.data_dir = Some(data.path().to_path_buf());
 
     imported(&mut s, named_reverb_session(mine.clone(), "FHD Hall"));
     assert_eq!(slot_preset(&s, RackTarget::Track(0)).as_deref(), Some("FHD Hall"));

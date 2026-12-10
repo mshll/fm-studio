@@ -2,24 +2,11 @@ use super::*;
 
 const CLASS_ID: &str = "464D53747564696F5465737446696C74";
 
-struct Dir(PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let dir = std::env::temp_dir().join(format!("fm-studio-preset-folders-{}-{name}", std::process::id()));
-        if dir.exists() {
-            fs::remove_dir_all(&dir).expect("clear old test files");
-        }
-        fs::create_dir_all(&dir).expect("test folder");
-        Dir(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.0) {
-            eprintln!("could not remove {}: {e}", self.0.display());
-        }
+        Dir(tempfile::Builder::new().prefix(&format!("fm-studio-preset-folders-{name}-")).tempdir().expect("temp dir"))
     }
 }
 
@@ -87,7 +74,7 @@ fn without_a_vendor_or_name_only_the_bundle_folder_is_searched() {
 #[test]
 fn presets_of_this_plugin_are_found_in_every_folder_with_subfolders_as_categories() {
     let dir = Dir::new("found");
-    let (user, shared) = (dir.0.join("user"), dir.0.join("shared"));
+    let (user, shared) = (dir.0.path().join("user"), dir.0.path().join("shared"));
     preset(&user.join("Warm.vstpreset"));
     preset(&shared.join("Pads").join("Soft.VSTPRESET"));
     preset(&shared.join("Pads").join("Deep").join("Low.vstpreset"));
@@ -101,17 +88,17 @@ fn presets_of_this_plugin_are_found_in_every_folder_with_subfolders_as_categorie
 #[test]
 fn only_preset_files_are_listed() {
     let dir = Dir::new("other-files");
-    preset(&dir.0.join("Mine.vstpreset"));
-    fs::write(dir.0.join("Notes.txt"), b"x").expect("written");
-    fs::create_dir_all(dir.0.join("Empty.vstpreset")).expect("folder");
+    preset(&dir.0.path().join("Mine.vstpreset"));
+    fs::write(dir.0.path().join("Notes.txt"), b"x").expect("written");
+    fs::create_dir_all(dir.0.path().join("Empty.vstpreset")).expect("folder");
 
-    assert_eq!(names(&find(std::slice::from_ref(&dir.0))), ["Mine"]);
+    assert_eq!(names(&find(&[dir.0.path().to_path_buf()])), ["Mine"]);
 }
 
 #[test]
 fn a_name_found_twice_keeps_the_copy_from_the_earlier_folder() {
     let dir = Dir::new("twice");
-    let (first, second) = (dir.0.join("first"), dir.0.join("second"));
+    let (first, second) = (dir.0.path().join("first"), dir.0.path().join("second"));
     preset(&first.join("Warm.vstpreset"));
     preset(&second.join("warm.vstpreset"));
 
@@ -124,5 +111,5 @@ fn a_name_found_twice_keeps_the_copy_from_the_earlier_folder() {
 fn missing_folders_give_no_presets() {
     let dir = Dir::new("missing");
 
-    assert!(find(&[dir.0.join("nowhere")]).is_empty());
+    assert!(find(&[dir.0.path().join("nowhere")]).is_empty());
 }

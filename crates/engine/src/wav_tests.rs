@@ -1,15 +1,9 @@
 use super::*;
 use crate::{AudioData, Clip, Peaks, Span, Track, load, render_all};
-use std::path::PathBuf;
 use std::sync::Arc;
 
-fn dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-wav-{name}-{}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn dir(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-wav-{name}-")).tempdir().expect("temp dir")
 }
 
 fn edited_stereo() -> Session {
@@ -38,7 +32,8 @@ fn decoded(path: &Path) -> Vec<f32> {
 
 fn assert_round_trip(format: WavFormat, tolerance: f32) {
     let session = edited_stereo();
-    let path = dir(&format!("{format:?}")).join("out.wav");
+    let dir = dir(&format!("{format:?}"));
+    let path = dir.path().join("out.wav");
 
     save_wav(&session, format, &path).unwrap();
 
@@ -87,11 +82,11 @@ fn read_i16(path: &Path) -> Vec<i16> {
 #[test]
 fn an_unedited_16_bit_file_saves_sample_identical() {
     let dir = dir("identity");
-    let original = dir.join("in.wav");
+    let original = dir.path().join("in.wav");
     let samples: Vec<i32> = (0..70_000).map(|i| ((i * 7919) % 65_536) - 32_768).collect();
     write_int(&original, 16, &samples);
     let source = Arc::new(load(&original).unwrap());
-    let path = dir.join("out.wav");
+    let path = dir.path().join("out.wav");
 
     save_wav(&Session::single(source, "in"), WavFormat::Int16, &path).unwrap();
 
@@ -101,32 +96,32 @@ fn an_unedited_16_bit_file_saves_sample_identical() {
 #[test]
 fn wav_format_reads_the_header() {
     let dir = dir("format");
-    let eight = dir.join("eight.wav");
+    let eight = dir.path().join("eight.wav");
     write_int(&eight, 8, &[0, 1, -1]);
-    let text = dir.join("text.wav");
+    let text = dir.path().join("text.wav");
     std::fs::write(&text, "not audio").unwrap();
 
     assert_eq!(wav_format(&eight), Some(WavFormat::Int16));
     assert_eq!(wav_format(&text), None);
-    assert_eq!(wav_format(&dir.join("missing.wav")), None);
+    assert_eq!(wav_format(&dir.path().join("missing.wav")), None);
 }
 
 #[test]
 fn saving_into_a_missing_folder_fails_and_writes_nothing() {
     let dir = dir("missing");
-    let path = dir.join("nope").join("out.wav");
+    let path = dir.path().join("nope").join("out.wav");
 
     assert!(save_wav(&edited_stereo(), WavFormat::Int24, &path).is_err());
     assert!(!path.exists());
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
 fn a_failed_save_leaves_the_original_intact() {
     let dir = dir("intact");
-    let path = dir.join("song.wav");
+    let path = dir.path().join("song.wav");
     std::fs::write(&path, b"original bytes").unwrap();
-    std::fs::create_dir(dir.join(".song.wav.fm-studio-tmp")).unwrap();
+    std::fs::create_dir(dir.path().join(".song.wav.fm-studio-tmp")).unwrap();
 
     assert!(save_wav(&edited_stereo(), WavFormat::Int24, &path).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"original bytes");
@@ -135,13 +130,13 @@ fn a_failed_save_leaves_the_original_intact() {
 #[test]
 fn a_successful_save_replaces_the_file_and_leaves_no_temp_file() {
     let dir = dir("replace");
-    let path = dir.join("song.wav");
+    let path = dir.path().join("song.wav");
     std::fs::write(&path, b"original bytes").unwrap();
 
     save_wav(&edited_stereo(), WavFormat::Float32, &path).unwrap();
 
     assert_eq!(decoded(&path), expected(&edited_stereo()));
-    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names, vec!["song.wav"]);
 }
 
@@ -164,7 +159,7 @@ fn a_mix_over_full_scale_clamps_in_every_integer_format() {
     session.tracks[0].gain = 2.0;
     let dir = dir("clamp");
     for (format, max) in [(WavFormat::Int16, 32_767), (WavFormat::Int24, 8_388_607), (WavFormat::Int32, i32::MAX)] {
-        let path = dir.join(format!("{format:?}.wav"));
+        let path = dir.path().join(format!("{format:?}.wav"));
         save_wav(&session, format, &path).unwrap();
 
         let samples: Vec<i32> = hound::WavReader::open(&path).unwrap().samples::<i32>().map(Result::unwrap).collect();
@@ -178,18 +173,19 @@ fn a_session_too_long_for_wav_fails_before_writing_anything() {
     track.clips.push(Clip::silence(1 << 31, 0));
     let session = Session { tracks: vec![track], master: 1.0, ..Session::empty(48_000, 2) };
     let dir = dir("too-long");
-    let path = dir.join("out.wav");
+    let path = dir.path().join("out.wav");
 
     let err = save_wav(&session, WavFormat::Int16, &path).unwrap_err();
 
     assert_eq!(err.to_string(), "too long for a WAV file (4 GB limit)");
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
 fn a_span_saves_only_that_range_of_the_mix() {
     let session = edited_stereo();
-    let path = dir("span").join("part.wav");
+    let dir = dir("span");
+    let path = dir.path().join("part.wav");
 
     save_wav_span(&session, Span::between(65_000, 1_000), WavFormat::Float32, &path).unwrap();
 
@@ -207,7 +203,7 @@ fn silent(frames: u64, channels: usize) -> Session {
 #[test]
 fn a_header_wav_cannot_hold_is_refused_before_writing() {
     let dir = dir("many-channels");
-    let path = dir.join("out.wav");
+    let path = dir.path().join("out.wav");
 
     for channels in [0, 32_768, 70_000] {
         let err = save_wav(&silent(4, channels), WavFormat::Int16, &path).unwrap_err();
@@ -215,21 +211,22 @@ fn a_header_wav_cannot_hold_is_refused_before_writing() {
     }
     let no_rate = Session { rate: 0, ..silent(4, 2) };
     assert_eq!(save_wav(&no_rate, WavFormat::Int16, &path).unwrap_err().kind(), io::ErrorKind::InvalidInput);
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
 fn a_size_past_u64_is_too_long_instead_of_overflowing() {
     let dir = dir("overflow");
 
-    let err = save_wav(&silent(u64::MAX / 4, 8), WavFormat::Int32, &dir.join("out.wav")).unwrap_err();
+    let err = save_wav(&silent(u64::MAX / 4, 8), WavFormat::Int32, &dir.path().join("out.wav")).unwrap_err();
 
     assert_eq!(err.to_string(), "too long for a WAV file (4 GB limit)");
 }
 
 #[test]
 fn the_widest_wav_saves_with_a_block_sized_buffer() {
-    let path = dir("wide").join("out.wav");
+    let dir = dir("wide");
+    let path = dir.path().join("out.wav");
 
     save_wav(&silent(3, 32_767), WavFormat::Int16, &path).unwrap();
 

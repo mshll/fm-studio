@@ -1,20 +1,15 @@
 use super::*;
 use crate::render_all;
 
-struct Dir(PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let dir = std::env::temp_dir().join(format!("fm-studio-sesx-{name}-{}", std::process::id()));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).unwrap();
-        }
-        std::fs::create_dir_all(&dir).unwrap();
-        Dir(dir)
+        Dir(tempfile::Builder::new().prefix(&format!("fm-studio-sesx-{name}-")).tempdir().expect("temp dir"))
     }
 
     fn wav(&self, name: &str, rate: u32, channels: &[Vec<f32>]) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.0.path().join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let spec = hound::WavSpec {
             channels: channels.len() as u16,
@@ -33,20 +28,12 @@ impl Dir {
     }
 
     fn sesx(&self, body: &str) -> PathBuf {
-        let path = self.0.join("show.sesx");
+        let path = self.0.path().join("show.sesx");
         let text = format!(
             "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n<!DOCTYPE sesx>\n<sesx version=\"1.7\">\n{body}\n</sesx>\n"
         );
         std::fs::write(&path, text).unwrap();
         path
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.0) {
-            eprintln!("could not remove {}: {e}", self.0.display());
-        }
     }
 }
 
@@ -500,11 +487,11 @@ fn a_rate_mismatch_skips_the_file_a_backslash_path_resolves_and_clips_clamp_to_t
 #[test]
 fn a_file_that_is_not_a_session_fails() {
     let dir = Dir::new("not-a-session");
-    let path = dir.0.join("x.sesx");
+    let path = dir.0.path().join("x.sesx");
     std::fs::write(&path, "<?xml version=\"1.0\"?><project/>").unwrap();
 
     assert!(matches!(import_sesx(&path), Err(SessionError::Parse(_))));
-    assert!(matches!(import_sesx(&dir.0.join("absent.sesx")), Err(SessionError::Io(_))));
+    assert!(matches!(import_sesx(&dir.0.path().join("absent.sesx")), Err(SessionError::Io(_))));
 }
 
 #[test]

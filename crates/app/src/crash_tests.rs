@@ -19,11 +19,8 @@ fn nobody() -> Redactor {
     Redactor { home: None, user: None, ignore_case: true }
 }
 
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-crash-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-crash-{name}-")).tempdir().expect("temp dir")
 }
 
 fn decode(text: &str) -> String {
@@ -225,7 +222,7 @@ fn reports(dir: &Path, marker: &str) -> Vec<String> {
 #[test]
 fn a_fatal_panic_writes_a_redacted_report_that_round_trips_through_the_issue_link() {
     let dir = temp("fatal");
-    let log = dir.join("app.log");
+    let log = dir.path().join("app.log");
     let mut redactor = Redactor::from_env();
     let home = redactor.home.clone().expect("a home dir");
     let user = redactor.user.get_or_insert_with(|| "Dana".into()).clone();
@@ -234,8 +231,8 @@ fn a_fatal_panic_writes_a_redacted_report_that_round_trips_through_the_issue_lin
     std::fs::write(&log, lines.join("\n")).expect("log");
     let sep = std::path::MAIN_SEPARATOR;
     let message = format!("{marker} by {user}: {home}{sep}Music{sep}Secret Interview.wav in Echo.vst3");
-    with_hook(Hook { redactor, ..hook(&dir, Some(log.clone()), 1) }, || panic_on("main", message));
-    let found = reports(&dir, &marker);
+    with_hook(Hook { redactor, ..hook(dir.path(), Some(log.clone()), 1) }, || panic_on("main", message));
+    let found = reports(dir.path(), &marker);
     assert_eq!(found.len(), 1);
     let report = &found[0];
     let lower = report.to_lowercase();
@@ -265,64 +262,58 @@ fn a_fatal_panic_writes_a_redacted_report_that_round_trips_through_the_issue_lin
         }
         None => assert_eq!(&body, report),
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_report_that_fits_round_trips_through_the_issue_link_unchanged() {
     let dir = temp("round-trip");
-    let hook = hook(&dir, None, 1);
+    let hook = hook(dir.path(), None, 1);
     let report = hook.report("main", "index out of bounds: \"a.wav\" & 100% = ?", "crates/app/src/x.rs:1:2", "   0: main\n");
     let link = issue_link(&report);
     assert!(!link.shortened);
     let (_, title, body) = query(&link.url);
     assert_eq!(title, "Crash: index out of bounds: \"<file>.wav\" & 100% = ?");
     assert_eq!(body, report);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_caught_panic_followed_by_a_normal_quit_leaves_nothing_to_offer() {
     let dir = temp("caught");
     let marker = format!("caught-marker-{}", std::process::id());
-    with_hook(hook(&dir, None, 7), || caught(marker.clone()));
-    assert_eq!(reports(&dir, &marker).len(), 1);
-    discard(&dir, 7);
-    assert_eq!(pending(&dir, None, &windows_user()), None);
-    let _ = std::fs::remove_dir_all(&dir);
+    with_hook(hook(dir.path(), None, 7), || caught(marker.clone()));
+    assert_eq!(reports(dir.path(), &marker).len(), 1);
+    discard(dir.path(), 7);
+    assert_eq!(pending(dir.path(), None, &windows_user()), None);
 }
 
 #[test]
 fn a_quit_keeps_the_reports_of_other_launches() {
     let dir = temp("other-launch");
-    std::fs::write(dir.join("panic-6-0.txt"), "Crash: before\n").expect("write");
-    std::fs::write(dir.join("panic-1000.txt"), "Crash: older build\n").expect("write");
-    discard(&dir, 7);
-    assert_eq!(pending(&dir, None, &windows_user()).expect("pending").files.len(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::write(dir.path().join("panic-6-0.txt"), "Crash: before\n").expect("write");
+    std::fs::write(dir.path().join("panic-1000.txt"), "Crash: older build\n").expect("write");
+    discard(dir.path(), 7);
+    assert_eq!(pending(dir.path(), None, &windows_user()).expect("pending").files.len(), 2);
 }
 
 #[test]
 fn a_panic_without_a_quit_is_offered_next_launch() {
     let dir = temp("unquit");
     let marker = format!("unquit-marker-{}", std::process::id());
-    with_hook(hook(&dir, None, 7), || caught(marker.clone()));
-    let found = pending(&dir, None, &windows_user()).expect("pending");
+    with_hook(hook(dir.path(), None, 7), || caught(marker.clone()));
+    let found = pending(dir.path(), None, &windows_user()).expect("pending");
     assert!(found.report.contains(&format!("Crash: {marker}")), "{}", found.report);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_panic_on_another_thread_writes_a_report_too() {
     let dir = temp("worker");
     let marker = format!("worker-marker-{}", std::process::id());
-    with_hook(hook(&dir, None, 7), || panic_on("audio", marker.clone()));
-    let found = reports(&dir, &marker);
+    with_hook(hook(dir.path(), None, 7), || panic_on("audio", marker.clone()));
+    let found = reports(dir.path(), &marker);
     assert_eq!(found.len(), 1);
     assert!(found[0].contains("Thread: audio\n"), "{}", found[0]);
-    discard(&dir, 7);
-    assert!(reports(&dir, &marker).is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
+    discard(dir.path(), 7);
+    assert!(reports(dir.path(), &marker).is_empty());
 }
 
 fn written(dir: &Path, name: &str, text: &str, age: u64) {
@@ -335,45 +326,42 @@ fn written(dir: &Path, name: &str, text: &str, age: u64) {
 #[test]
 fn the_newest_report_wins_and_lists_the_others() {
     let dir = temp("pending");
-    written(&dir, "native-1.txt", "Crash: exception 0xC0000005 in Echo.vst3\n", 0);
-    written(&dir, "panic-1-0.txt", "Crash: caught first\n\nMessage: x\n", 20);
-    written(&dir, "panic-1-1.txt", "Crash: caught second\n", 10);
-    std::fs::write(dir.join("notes.md"), "x").expect("write");
-    let found = pending(&dir, None, &windows_user()).expect("pending");
+    written(dir.path(), "native-1.txt", "Crash: exception 0xC0000005 in Echo.vst3\n", 0);
+    written(dir.path(), "panic-1-0.txt", "Crash: caught first\n\nMessage: x\n", 20);
+    written(dir.path(), "panic-1-1.txt", "Crash: caught second\n", 10);
+    std::fs::write(dir.path().join("notes.md"), "x").expect("write");
+    let found = pending(dir.path(), None, &windows_user()).expect("pending");
     assert_eq!(found.report, format!("Crash: exception 0xC0000005 in Echo.vst3\n\n{OTHERS}\nCrash: caught second\nCrash: caught first\n"));
     assert_eq!(found.files.len(), 3);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_newer_panic_wins_over_an_older_native_report() {
     let dir = temp("pending-panic");
-    written(&dir, "native-1.txt", "Crash: exception\n", 30);
-    written(&dir, "panic-2-0.txt", "Crash: new\n", 0);
-    let found = pending(&dir, None, &windows_user()).expect("pending");
+    written(dir.path(), "native-1.txt", "Crash: exception\n", 30);
+    written(dir.path(), "panic-2-0.txt", "Crash: new\n", 0);
+    let found = pending(dir.path(), None, &windows_user()).expect("pending");
     assert_eq!(found.report, format!("Crash: new\n\n{OTHERS}\nCrash: exception\n"));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_native_report_is_redacted_and_gets_the_log() {
     let dir = temp("native");
-    let log = dir.join("app.log");
+    let log = dir.path().join("app.log");
     std::fs::write(&log, r"[INFO] loading C:\Users\Dana\VST3\Echo.vst3").expect("log");
-    std::fs::write(dir.join("native-1.txt"), "Crash: exception 0xC0000005 in Echo.vst3\n\nModule: Echo.vst3 +0x10\n").expect("write");
-    let found = pending(&dir, Some(&log), &windows_user()).expect("pending");
+    std::fs::write(dir.path().join("native-1.txt"), "Crash: exception 0xC0000005 in Echo.vst3\n\nModule: Echo.vst3 +0x10\n")
+        .expect("write");
+    let found = pending(dir.path(), Some(&log), &windows_user()).expect("pending");
     assert_eq!(
         found.report,
         format!("Crash: exception 0xC0000005 in Echo.vst3\n\nModule: Echo.vst3 +0x10\n\n{LOG}\n[INFO] loading <path>\n")
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn no_reports_means_nothing_to_offer() {
     let dir = temp("empty");
-    assert_eq!(pending(&dir, None, &windows_user()), None);
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(pending(dir.path(), None, &windows_user()), None);
 }
 
 fn sample(backtrace_frames: usize, log_lines: usize) -> String {
@@ -435,7 +423,7 @@ fn probe_view(_: &Probe, _: &mut rune::Cx<Probe>) -> rune::El {
 
 fn acted(name: &str, report: &str, choice: Choice) -> (Vec<String>, Option<String>, bool) {
     let dir = temp(name);
-    let file = dir.join("panic-1.txt");
+    let file = dir.path().join("panic-1.txt");
     std::fs::write(&file, report).expect("write");
     let clipboard = rune::clipboard::memory();
     let mut rt = rune::Runtime::new(Probe, probe_view, (100.0, 100.0), rune::Env::new(true, 1.0));
@@ -446,7 +434,6 @@ fn acted(name: &str, report: &str, choice: Choice) -> (Vec<String>, Option<Strin
     rt.frame(0.0);
     rt.frame(0.0);
     let kept = file.exists();
-    let _ = std::fs::remove_dir_all(&dir);
     (rt.take_url_requests(), clipboard.text().map(|t| t.to_string()), kept)
 }
 
