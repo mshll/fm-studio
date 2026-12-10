@@ -128,3 +128,64 @@ fn hum_removal_on_a_selection_settles_before_the_selection_starts() {
     println!("50 Hz hum on a 0.5 s selection dropped {drop:.1} dB");
     assert!(drop >= 30.0, "dropped {drop} dB");
 }
+
+const BLOCK: usize = 512;
+
+fn run_live(effect: &mut impl Effect, input: &[f32]) -> Vec<f32> {
+    let mut out = input.to_vec();
+    let mut block = Planar::new(1, BLOCK);
+    for piece in out.chunks_mut(BLOCK) {
+        block.set_frames(piece.len());
+        block.channel_mut(0).copy_from_slice(piece);
+        effect.process(0, &mut block);
+        piece.copy_from_slice(block.channel(0));
+    }
+    out
+}
+
+fn max_bend(v: &[f32], frames: std::ops::RangeInclusive<usize>) -> f32 {
+    frames.map(|i| (v[i] - 2.0 * v[i - 1] + v[i - 2]).abs()).fold(0.0, f32::max)
+}
+
+fn hum_settings(mains: usize, harmonics: f32, q: f32) -> EffectSettings {
+    let mut s = EffectSettings::of(crate::EffectKind::Hum);
+    s.choice = mains;
+    s.values = vec![harmonics, q];
+    s
+}
+
+const CLICK_MARGIN_DB: f32 = 12.0;
+
+fn step_through_a_live_change(from: &EffectSettings, to: &EffectSettings) -> (f32, f32) {
+    let input: Vec<f32> = sine(75.0, 0.5, RATE as usize * 3 / 2).map(|v| v as f32).collect();
+    let live = |s: &EffectSettings| {
+        let mut hum = s.hum();
+        hum.prepare_live(RATE, 1, BLOCK);
+        hum
+    };
+    let (before, after) = (run_live(&mut live(from), &input), run_live(&mut live(to), &input));
+    let at = BLOCK * 94;
+    let mut hum = live(from);
+    let mut got = run_live(&mut hum, &input[..at]);
+    hum.retune(to, RATE);
+    got.extend(run_live(&mut hum, &input[at..]));
+    let window = at..=at + RATE as usize / 50;
+    (max_bend(&got, window.clone()), max_bend(&before, window.clone()).max(max_bend(&after, window)))
+}
+
+#[test]
+fn a_live_hum_setting_change_bends_within_12_db_of_either_setting_alone() {
+    let mut worst = f32::MIN;
+    for (name, from, to) in [
+        ("harmonics 4 to 8", hum_settings(1, 4.0, 30.0), hum_settings(1, 8.0, 30.0)),
+        ("harmonics 8 to 2", hum_settings(1, 8.0, 30.0), hum_settings(1, 2.0, 30.0)),
+        ("mains 50 to 60 Hz", hum_settings(0, 8.0, 30.0), hum_settings(1, 8.0, 30.0)),
+        ("Q 30 to 2", hum_settings(1, 8.0, 30.0), hum_settings(1, 8.0, 2.0)),
+    ] {
+        let (bend, bound) = step_through_a_live_change(&from, &to);
+        let db = 20.0 * (bend / bound).log10();
+        println!("hum {name}: max bend {bend:e}, steady {bound:e}, {db:+.1} dB");
+        worst = worst.max(db);
+    }
+    assert!(worst <= CLICK_MARGIN_DB, "a live change bends {worst:+.1} dB more than either setting alone");
+}

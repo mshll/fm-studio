@@ -353,3 +353,67 @@ fn default_settings_build_the_default_eq_with_first_order_shelves() {
     assert_eq!(settings.eq().bands, Eq::default().bands);
     assert_eq!([settings.values[5], settings.values[23], settings.values[8]], [crate::FIRST_ORDER, crate::FIRST_ORDER, 2.0]);
 }
+
+fn max_bend(v: &[Vec<f32>], frames: std::ops::RangeInclusive<usize>) -> f32 {
+    v.iter().flat_map(|ch| frames.clone().map(|i| (ch[i] - 2.0 * ch[i - 1] + ch[i - 2]).abs())).fold(0.0, f32::max)
+}
+
+fn tone(frames: usize) -> Vec<Vec<f32>> {
+    let wave: Vec<f32> = (0..frames).map(|i| 0.5 * (std::f32::consts::TAU * 75.0 * i as f32 / RATE as f32).sin()).collect();
+    vec![wave.clone(), wave]
+}
+
+fn eq_settings(changes: &[(usize, f32)]) -> EffectSettings {
+    let mut s = EffectSettings::of(crate::EffectKind::Eq);
+    for &(i, v) in changes {
+        s.values[i] = v;
+    }
+    s
+}
+
+const CLICK_MARGIN_DB: f32 = 12.0;
+
+fn high_pass(slope: f32) -> EffectSettings {
+    let mut s = eq_settings(&[(0, 60.0), (1, slope)]);
+    s.bands_on[0] = true;
+    s
+}
+
+fn step_through_a_live_change(from: &EffectSettings, to: &EffectSettings) -> (f32, f32) {
+    let input = tone(RATE as usize);
+    let live = |s: &EffectSettings| {
+        let mut eq = s.eq();
+        eq.prepare_live(RATE, 2, BLOCK);
+        eq
+    };
+    let (before, after) = (run(&mut live(from), &input), run(&mut live(to), &input));
+    let at = BLOCK * 47;
+    let mut eq = live(from);
+    let head: Vec<Vec<f32>> = input.iter().map(|ch| ch[..at].to_vec()).collect();
+    let rest: Vec<Vec<f32>> = input.iter().map(|ch| ch[at..].to_vec()).collect();
+    let mut got = run(&mut eq, &head);
+    eq.retune(to, RATE);
+    got.iter_mut().zip(run(&mut eq, &rest)).for_each(|(g, o)| g.extend(o));
+    let window = at..=at + RATE as usize / 50;
+    (max_bend(&got, window.clone()), max_bend(&before, window.clone()).max(max_bend(&after, window)))
+}
+
+#[test]
+fn a_live_eq_setting_change_bends_within_12_db_of_either_setting_alone() {
+    let peak = 3 * 3;
+    let mut worst = f32::MIN;
+    for (name, from, to) in [
+        ("peak gain 0 to +12 dB", eq_settings(&[(peak, 75.0)]), eq_settings(&[(peak, 75.0), (peak + 1, 12.0)])),
+        ("peak frequency 60 to 120 Hz", eq_settings(&[(peak, 60.0), (peak + 1, 12.0)]), eq_settings(&[(peak, 120.0), (peak + 1, 12.0)])),
+        ("peak frequency 300 to 600 Hz", eq_settings(&[(peak, 300.0), (peak + 1, 12.0)]), eq_settings(&[(peak, 600.0), (peak + 1, 12.0)])),
+        ("master gain 0 to -12 dB", eq_settings(&[]), eq_settings(&[(27, -12.0)])),
+        ("high-pass slope 24 to 12 dB/oct", high_pass(24.0), high_pass(12.0)),
+        ("high-pass slope 12 to 36 dB/oct", high_pass(12.0), high_pass(36.0)),
+    ] {
+        let (bend, bound) = step_through_a_live_change(&from, &to);
+        let db = 20.0 * (bend / bound).log10();
+        println!("eq {name}: max bend {bend:e}, steady {bound:e}, {db:+.1} dB");
+        worst = worst.max(db);
+    }
+    assert!(worst <= CLICK_MARGIN_DB, "a live change bends {worst:+.1} dB more than either setting alone");
+}

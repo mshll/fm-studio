@@ -1,3 +1,4 @@
+use super::biquad::Glide;
 use super::volume::blocks;
 use super::{Biquad, Effect, Live, Planar, settle, target};
 use crate::{EffectSettings, Session, Span};
@@ -5,6 +6,10 @@ use std::io;
 use std::sync::atomic::AtomicBool;
 
 const MAX_HARMONICS: usize = 10;
+
+fn glide_frames(rate: u32) -> u32 {
+    (rate / 100).max(1)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct DcRemove {
@@ -31,13 +36,14 @@ pub struct HumRemoval {
     pub mains: Mains,
     pub harmonics: usize,
     pub q: f32,
-    notches: Vec<Vec<Biquad>>,
+    notches: Vec<Vec<Glide>>,
     active: usize,
+    used: usize,
 }
 
 impl Default for HumRemoval {
     fn default() -> HumRemoval {
-        HumRemoval { mains: Mains::Hz60, harmonics: 8, q: 30.0, notches: Vec::new(), active: 0 }
+        HumRemoval { mains: Mains::Hz60, harmonics: 8, q: 30.0, notches: Vec::new(), active: 0, used: 0 }
     }
 }
 
@@ -78,13 +84,32 @@ impl HumRemoval {
         (1..=self.harmonics).map(move |k| k as f32 * hz).take_while(move |f| *f < nyquist).map(move |f| Biquad::notch(rate, f, q))
     }
 
-    fn tune(&mut self, rate: u32) {
-        let mut active = 0;
+    fn tune(&mut self, rate: u32, frames: u32) {
+        let mut wanted = [Biquad::identity(); MAX_HARMONICS];
+        let mut used = 0;
         for (k, notch) in self.chain(rate).take(MAX_HARMONICS).enumerate() {
-            self.notches.iter_mut().for_each(|chain| chain[k].retune(&notch));
-            active = k + 1;
+            wanted[k] = notch;
+            used = k + 1;
         }
-        self.active = active;
+        for chain in &mut self.notches {
+            for (k, (glide, to)) in chain.iter_mut().zip(&wanted).enumerate() {
+                if k < used {
+                    glide.retune(to, frames);
+                } else if k < self.active {
+                    glide.leave(frames);
+                }
+            }
+        }
+        self.used = used;
+        self.active = if frames == 0 { used } else { used.max(self.active) };
+    }
+
+    fn drop_settled(&mut self) {
+        while self.active > self.used && self.notches.iter().all(|chain| chain[self.active - 1].is_settled()) {
+            self.active -= 1;
+            let k = self.active;
+            self.notches.iter_mut().for_each(|chain| chain[k].reset());
+        }
     }
 }
 
@@ -94,8 +119,8 @@ impl Effect for HumRemoval {
     }
 
     fn prepare(&mut self, rate: u32, channels: usize, _len: u64, _max_block: usize) {
-        let chain: Vec<Biquad> = self.chain(rate).collect();
-        self.active = chain.len();
+        let chain: Vec<Glide> = self.chain(rate).map(Glide::new).collect();
+        (self.active, self.used) = (chain.len(), chain.len());
         self.notches = vec![chain; channels];
     }
 
@@ -110,23 +135,26 @@ impl Effect for HumRemoval {
                 *v = chain.iter_mut().fold(*v, |x, notch| notch.process(x));
             }
         }
+        self.drop_settled();
     }
 }
 
 impl Live for HumRemoval {
     fn prepare_live(&mut self, rate: u32, channels: usize, _max_block: usize) {
-        self.notches = vec![vec![Biquad::identity(); MAX_HARMONICS]; channels];
-        self.tune(rate);
+        self.notches = vec![vec![Glide::new(Biquad::identity()); MAX_HARMONICS]; channels];
+        self.active = 0;
+        self.tune(rate, 0);
     }
 
     fn retune(&mut self, settings: &EffectSettings, rate: u32) {
         let from = settings.hum();
         (self.mains, self.harmonics, self.q) = (from.mains, from.harmonics, from.q);
-        self.tune(rate);
+        self.tune(rate, glide_frames(rate));
     }
 
     fn clear(&mut self) {
-        self.notches.iter_mut().flatten().for_each(Biquad::reset);
+        self.notches.iter_mut().flatten().for_each(Glide::reset);
+        self.active = self.used;
     }
 }
 
