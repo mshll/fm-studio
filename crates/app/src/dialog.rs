@@ -84,7 +84,6 @@ pub struct Param {
     pub edit: TextEdit,
     pub log: bool,
     pub trim: bool,
-    typed: bool,
 }
 
 const LOG_STEP: f32 = 0.01;
@@ -102,7 +101,6 @@ impl Param {
             edit: TextEdit::new(shown_value(value, decimals, true)),
             log: false,
             trim: true,
-            typed: false,
         }
     }
 
@@ -141,11 +139,6 @@ impl Param {
     pub fn set(&mut self, value: f32) {
         self.value = value.clamp(self.min, self.max);
         self.edit.replace_text(self.text_of(self.value));
-        self.typed = false;
-    }
-
-    pub fn mark_typed(&mut self) {
-        self.typed = true;
     }
 
     pub fn commit_text(&mut self) {
@@ -153,7 +146,7 @@ impl Param {
     }
 
     pub fn current(&self) -> f32 {
-        if !self.typed && self.edit.text == self.text_of(self.value) {
+        if self.edit.text == self.text_of(self.value) {
             return self.value;
         }
         parse_value(&self.edit.text, self.min, self.max).unwrap_or(self.value)

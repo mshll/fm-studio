@@ -129,6 +129,26 @@ fn return_in_a_typed_value_keeps_it_and_does_not_apply() {
 }
 
 #[test]
+fn return_after_typing_back_to_the_shown_text_keeps_the_finer_stored_value() {
+    let mut dialog = Dialog::new(Kind::Compressor);
+    dialog.params[3].set(1355.93);
+    let mut rt = runtime(dialog);
+    let (x, y) = rt.find("value-3").expect("value");
+    click(&mut rt, x, y);
+
+    key(&mut rt, Key::End, false);
+    rt.key(KeyEvent::from(Key::Text("0".into())));
+    key(&mut rt, Key::Backspace, false);
+    assert_eq!(rt.state.dialog.as_ref().map(|d| d.params[3].edit.text.as_str()), Some("1355.9"));
+    assert_eq!(value(&rt, 3), 1355.93, "the live value while typing");
+    key(&mut rt, Key::Enter, false);
+
+    let d = rt.state.dialog.as_ref().expect("still open");
+    assert_eq!(d.typing, None);
+    assert_eq!(d.params[3].value, 1355.93);
+}
+
+#[test]
 fn dragging_the_value_scrubs_it_and_a_cancelled_drag_puts_it_back() {
     let mut rt = runtime(Dialog::new(Kind::Amplify));
     let (x, y) = rt.find("value-0").expect("value");

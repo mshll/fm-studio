@@ -241,13 +241,6 @@ fn start_typing(a: Access, s: &mut State, i: usize, tx: &mut Tx) {
     tx.select_all_text(value_key(a, i));
 }
 
-pub fn typed(a: Access, s: &mut State, i: usize) {
-    if let Some(p) = (a.param)(s, i) {
-        p.mark_typed();
-    }
-    (a.changed)(s);
-}
-
 fn stop_typing(a: Access, s: &mut State, keep: bool) {
     let Some(i) = (a.typing)(s).and_then(Option::take) else { return };
     if let Some(p) = (a.param)(s, i) {
@@ -268,7 +261,7 @@ fn value_input(a: Access, i: usize, p: &Param) -> El {
         .single_line()
         .w_full()
         .on_edit(move |s: &mut State| -> &mut TextEdit { (a.edit)(s, i) })
-        .on_input_change(move |s: &mut State, _| typed(a, s, i))
+        .on_input_change(move |s: &mut State, _| (a.changed)(s))
         .on_submit(move |s: &mut State, _: &mut Tx| stop_typing(a, s, true))
         .on_input_key(move |s: &mut State, e: &KeyEvent, _: &mut Tx| {
             let escape = e.key == Key::Escape;
