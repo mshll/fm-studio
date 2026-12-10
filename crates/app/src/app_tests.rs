@@ -125,6 +125,37 @@ fn closing_a_session_keeps_the_open_file() {
 }
 
 #[test]
+fn the_file_still_plays_after_the_session_is_closed() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 48_000));
+    s.set_mode(Mode::Multitrack);
+    let mut session = Session::empty(44_100, 2);
+    session.add_track("Voice");
+    session.place(0, Clip::whole(generated(44_100, 44_100), 0));
+    s.multi.set_session(session, None);
+    multi::close_session(&mut s);
+    s.set_mode(Mode::Waveform);
+    s.toggle_play();
+    assert_eq!(s.player.as_ref().map(|p| (p.rate, p.is_playing())), Some((48_000, true)));
+    s.stop();
+}
+
+#[test]
+fn the_session_still_plays_after_the_file_is_closed() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 48_000));
+    let mut session = Session::empty(44_100, 2);
+    session.add_track("Voice");
+    session.place(0, Clip::whole(generated(44_100, 44_100), 0));
+    s.multi.set_session(session, None);
+    s.close_file();
+    s.set_mode(Mode::Multitrack);
+    s.toggle_play();
+    assert_eq!(s.player.as_ref().map(|p| (p.rate, p.is_playing())), Some((44_100, true)));
+    s.stop();
+}
+
+#[test]
 fn close_waits_for_a_save_a_take_or_an_opening_file() {
     let mut s = simulated();
     assert!(!s.can_close());
