@@ -6,7 +6,7 @@ use super::{Control, Processor, load, precheck, scan};
 use crate::{Planar, RackEffect};
 use std::cell::Cell;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;

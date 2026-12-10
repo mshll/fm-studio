@@ -1,6 +1,5 @@
 use super::*;
 use std::fs;
-use std::path::PathBuf;
 
 const PE32: u16 = 0x010B;
 const PE32_PLUS: u16 = 0x020B;
