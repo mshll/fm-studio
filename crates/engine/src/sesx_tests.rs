@@ -181,6 +181,7 @@ struct S {
     rate: u32,
     channels: &'static str,
     bit_depth: &'static str,
+    duration: u64,
     master: f64,
     tracks: Vec<T>,
     extra_tracks: String,
@@ -194,6 +195,7 @@ impl S {
             rate: 48_000,
             channels: "stereo",
             bit_depth: "16",
+            duration: 2000,
             master: 1.0,
             tracks,
             extra_tracks: String::new(),
@@ -213,10 +215,11 @@ impl S {
             })
             .collect();
         format!(
-            r#"<session appBuild="25.6.6.5" appVersion="25.6" audioChannelType="{}" bitDepth="{}" duration="2000" sampleRate="{}"><tracks>{tracks}{}<masterTrack automationLaneOpenState="false" id="10000" index="9" select="false" visible="true"><trackParameters trackHeight="234" trackHue="-1" trackMinimized="false"><name>Master</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="false" solo="false" soloSafe="true"><trackOutput outputID="1" type="hardwareOutput"/><trackInput inputID="-1"/>{}{}{}{EQ_OFF}</trackAudioParameters>{}</masterTrack></tracks><sessionState ctiPosition="0" smpteStart="0"><mixingOptionState defaultPanModeLogarithmic="false" panPower="-3"/></sessionState><metronome enabled="false" soundSet="sticks"><metronomeTrack automationLaneOpenState="false" id="40000" index="0" select="false" visible="false"><trackParameters trackHeight="55" trackHue="-1" trackMinimized="true"><name>Metronome</name></trackParameters></metronomeTrack></metronome></session>
+            r#"<session appBuild="25.6.6.5" appVersion="25.6" audioChannelType="{}" bitDepth="{}" duration="{}" sampleRate="{}"><tracks>{tracks}{}<masterTrack automationLaneOpenState="false" id="10000" index="9" select="false" visible="true"><trackParameters trackHeight="234" trackHue="-1" trackMinimized="false"><name>Master</name></trackParameters><trackAudioParameters audioChannelType="stereo" automationMode="1" monitoring="false" recordArmed="false" solo="false" soloSafe="true"><trackOutput outputID="1" type="hardwareOutput"/><trackInput inputID="-1"/>{}{}{}{EQ_OFF}</trackAudioParameters>{}</masterTrack></tracks><sessionState ctiPosition="0" smpteStart="0"><mixingOptionState defaultPanModeLogarithmic="false" panPower="-3"/></sessionState><metronome enabled="false" soundSet="sticks"><metronomeTrack automationLaneOpenState="false" id="40000" index="0" select="false" visible="false"><trackParameters trackHeight="55" trackHue="-1" trackMinimized="true"><name>Metronome</name></trackParameters></metronomeTrack></metronome></session>
 <files>{files}</files>"#,
             self.channels,
             self.bit_depth,
+            self.duration,
             self.rate,
             self.extra_tracks,
             fader("trackFader", self.master, ""),
@@ -1079,4 +1082,29 @@ fn the_session_bit_depth_imports_and_an_odd_one_is_reported() {
 
     assert_eq!(imported.session.bit_depth, 32);
     assert_eq!(imported.notes, [ImportNote::Unsupported { feature: "20-bit sample depth".into(), place: "session".into() }]);
+}
+
+#[test]
+fn an_empty_template_keeps_its_length() {
+    let dir = Dir::new("template");
+    let mut s = S::new(vec![T::new(10001, "Voice Over"), T::new(10002, "Music")], Vec::new());
+    (s.rate, s.duration) = (44_100, 1_323_000);
+
+    let session = import_sesx(&dir.sesx(&s.xml())).unwrap().session;
+
+    assert_eq!((session.frames(), session.length()), (0, 1_323_000));
+}
+
+#[test]
+fn a_clip_past_the_session_length_extends_it() {
+    let dir = Dir::new("past");
+    let a = dir.wav("a.wav", 48_000, &[wave(500, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    t.clips = vec![C::new(0, 100, 400, 0)];
+    let mut s = S::new(vec![t], vec![(0, slash(&a), None)]);
+    s.duration = 250;
+
+    let session = import_sesx(&dir.sesx(&s.xml())).unwrap().session;
+
+    assert_eq!((session.min_length, session.length()), (250, 400));
 }

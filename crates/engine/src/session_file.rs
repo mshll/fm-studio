@@ -60,6 +60,8 @@ struct SessionJson {
     rate: u32,
     channels: usize,
     bit_depth: u16,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    min_length: u64,
     master_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     master_rack: Vec<SlotJson>,
@@ -426,6 +428,7 @@ pub fn write_session(
         rate: session.rate,
         channels: session.channels,
         bit_depth: session.bit_depth,
+        min_length: session.min_length,
         master_db: to_db(session.master),
         master_rack: rack_json(&session.master_rack),
         master_rack_output_db: session.master_rack.output_db,
@@ -548,6 +551,9 @@ fn read_session(path: &Path) -> Result<Session, SessionError> {
     if !BIT_DEPTHS.contains(&file.bit_depth) {
         return Err(SessionError::Parse(format!("a bit depth of {} (16, 24 or 32 are supported)", file.bit_depth)));
     }
+    if file.min_length > MAX_FRAMES {
+        return Err(SessionError::Parse("the session length is past 2^40 frames".into()));
+    }
     if file.last_slot_id > MAX_ID {
         return Err(SessionError::Parse("the last effect id is above 2^53".into()));
     }
@@ -587,6 +593,7 @@ fn read_session(path: &Path) -> Result<Session, SessionError> {
         markers: markers(file.markers)?,
         last_slot_id: file.last_slot_id,
         bit_depth: file.bit_depth,
+        min_length: file.min_length,
         ..Session::multitrack(file.rate, file.channels)
     })
 }
