@@ -9,13 +9,8 @@ const FRAMES: usize = 12_000;
 const VOICE: RackTarget = RackTarget::Track(0);
 const MUSIC: RackTarget = RackTarget::Track(1);
 
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-rack-presets-{}-{name}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clear old test files");
-    }
-    std::fs::create_dir_all(&dir).expect("test folder");
-    dir
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-rack-presets-{name}-")).tempdir().expect("temp dir")
 }
 
 fn tone(step: f32) -> Vec<f32> {
@@ -30,7 +25,7 @@ fn tuned(kind: Kind, values: &[(usize, f32)]) -> Values {
     v
 }
 
-fn studio(name: &str) -> State {
+fn studio(name: &str) -> (State, tempfile::TempDir) {
     let peaks = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(RATE, vec![tone(0.023), tone(0.041)]))));
     let mut session = Session::empty(RATE, 2);
     for name in ["Voice", "Music"] {
@@ -40,10 +35,11 @@ fn studio(name: &str) -> State {
     }
     let mut s = State::new();
     s.audio = AudioMode::Simulated;
-    s.data_dir = Some(temp(name));
+    let dir = temp(name);
+    s.data_dir = Some(dir.path().to_path_buf());
     s.multi.set_session(session, None);
     s.set_mode(Mode::Multitrack);
-    s
+    (s, dir)
 }
 
 fn five_effects(s: &mut State) {
@@ -99,7 +95,7 @@ fn missing_plugin() -> PluginSlot {
 
 #[test]
 fn a_saved_rack_applied_to_another_track_renders_sample_for_sample_like_the_source() {
-    let mut s = studio("render");
+    let (mut s, _dir) = studio("render");
     five_effects(&mut s);
     s.multi.insert_effect(MUSIC, 0, tuned(Kind::Amplify, &[(0, -12.0)]), None);
 
@@ -117,7 +113,7 @@ fn a_saved_rack_applied_to_another_track_renders_sample_for_sample_like_the_sour
 
 #[test]
 fn applying_a_preset_replaces_the_rack_in_one_undo_step() {
-    let mut s = studio("undo");
+    let (mut s, _dir) = studio("undo");
     five_effects(&mut s);
     save_rack(&mut s, VOICE, "Five", |_, _| true);
     s.multi.insert_effect(RackTarget::Master, 0, Values::of(Kind::Invert), None);
@@ -135,7 +131,7 @@ fn applying_a_preset_replaces_the_rack_in_one_undo_step() {
 
 #[test]
 fn a_plugin_that_is_not_installed_comes_back_as_its_missing_plugin_slot() {
-    let mut s = studio("missing");
+    let (mut s, _dir) = studio("missing");
     let plugged = s.multi.with_plugin(VOICE, missing_plugin()).map(|(session, _)| session).expect("plugin slot");
     s.multi.commit(plugged);
     save_rack(&mut s, VOICE, "Plugged", |_, _| true);
@@ -153,7 +149,7 @@ fn a_plugin_that_is_not_installed_comes_back_as_its_missing_plugin_slot() {
 
 #[test]
 fn the_preset_file_round_trips_and_lists_by_name() {
-    let mut s = studio("file");
+    let (mut s, _dir) = studio("file");
     five_effects(&mut s);
     save_rack(&mut s, VOICE, "zeta", |_, _| true);
     save_rack(&mut s, VOICE, "Alpha", |_, _| true);
@@ -167,7 +163,7 @@ fn the_preset_file_round_trips_and_lists_by_name() {
 
 #[test]
 fn names_follow_the_effect_preset_rules() {
-    let mut s = studio("names");
+    let (mut s, _dir) = studio("names");
     five_effects(&mut s);
     save_rack(&mut s, VOICE, "a/b", |_, _| true);
     save_rack(&mut s, VOICE, "CON", |_, _| true);
@@ -179,7 +175,7 @@ fn names_follow_the_effect_preset_rules() {
 
 #[test]
 fn an_existing_name_is_replaced_only_after_confirming() {
-    let mut s = studio("replace");
+    let (mut s, _dir) = studio("replace");
     five_effects(&mut s);
     save_rack(&mut s, VOICE, "Voice", |_, _| true);
     s.multi.insert_effect(VOICE, 0, Values::of(Kind::Invert), None);
@@ -200,7 +196,7 @@ fn an_existing_name_is_replaced_only_after_confirming() {
 
 #[test]
 fn delete_removes_the_file_after_confirming() {
-    let mut s = studio("delete");
+    let (mut s, _dir) = studio("delete");
     save_rack(&mut s, VOICE, "Empty", |_, _| true);
     let path = s.data_dir.as_deref().map(|d| presets::path(&folder(d), "Empty", EXTENSION)).expect("data dir");
     let id = format!("{DELETE}{}", path.display());
@@ -213,7 +209,7 @@ fn delete_removes_the_file_after_confirming() {
 
 #[test]
 fn the_menu_offers_presets_to_apply_save_and_delete() {
-    let mut s = studio("menu");
+    let (mut s, _dir) = studio("menu");
     let empty = format!("{:?}", menu(&s));
     assert!(empty.contains("Save Rack as Preset…") && !empty.contains("Delete Preset"));
 
@@ -229,7 +225,7 @@ fn the_menu_offers_presets_to_apply_save_and_delete() {
 
 #[test]
 fn a_damaged_preset_reports_its_name_and_changes_nothing() {
-    let mut s = studio("damaged");
+    let (mut s, _dir) = studio("damaged");
     five_effects(&mut s);
     let folder = s.data_dir.as_deref().map(folder).expect("data dir");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -245,7 +241,7 @@ fn a_damaged_preset_reports_its_name_and_changes_nothing() {
 
 #[test]
 fn switching_racks_drops_an_unsaved_name_and_typing_holds_the_delete_key() {
-    let mut s = studio("switch");
+    let (mut s, _dir) = studio("switch");
     s.multi.rack = Some(VOICE);
     start_naming(&mut s);
     assert!(crate::keys::typing(&s));
@@ -276,7 +272,7 @@ fn factory_id(s: &State, name: &str) -> String {
 
 #[test]
 fn audition_rack_presets_come_first_then_the_users() {
-    let mut s = studio("factory-menu");
+    let (mut s, _dir) = studio("factory-menu");
     save_rack(&mut s, VOICE, "Voice Over", |_, _| true);
 
     let titles = titles(&menu(&s));
@@ -288,7 +284,7 @@ fn audition_rack_presets_come_first_then_the_users() {
 
 #[test]
 fn an_audition_rack_preset_replaces_the_rack_in_one_undo_step() {
-    let mut s = studio("factory-apply");
+    let (mut s, _dir) = studio("factory-apply");
     five_effects(&mut s);
 
     let radio = factory_id(&s, "Radio Announcer Voice");
@@ -302,7 +298,7 @@ fn an_audition_rack_preset_replaces_the_rack_in_one_undo_step() {
 
 #[test]
 fn the_rack_shows_its_preset_name_until_it_changes() {
-    let mut s = studio("header");
+    let (mut s, _dir) = studio("header");
     assert_eq!(current(&s, VOICE), "(Default)");
     five_effects(&mut s);
     assert_eq!(current(&s, VOICE), "(Custom)");
@@ -321,7 +317,7 @@ fn the_rack_shows_its_preset_name_until_it_changes() {
 
 #[test]
 fn a_saved_or_applied_user_rack_shows_its_name() {
-    let mut s = studio("header-user");
+    let (mut s, _dir) = studio("header-user");
     five_effects(&mut s);
     save_rack(&mut s, VOICE, "Voice Over", |_, _| true);
     assert_eq!(current(&s, VOICE), "Voice Over");
@@ -333,7 +329,7 @@ fn a_saved_or_applied_user_rack_shows_its_name() {
 
 #[test]
 fn undoing_back_to_an_earlier_applied_preset_shows_its_name_again() {
-    let mut s = studio("header-undo");
+    let (mut s, _dir) = studio("header-undo");
     let radio = factory_id(&s, "Radio Announcer Voice");
     let flat = factory_id(&s, "Compressor-EQ (flat)");
     pick(&mut s, VOICE, &radio, |_, _| panic!("nothing to confirm"));
@@ -347,7 +343,7 @@ fn undoing_back_to_an_earlier_applied_preset_shows_its_name_again() {
 
 #[test]
 fn a_deleted_or_replaced_user_preset_no_longer_names_other_racks() {
-    let mut s = studio("header-stale");
+    let (mut s, _dir) = studio("header-stale");
     five_effects(&mut s);
     save_rack(&mut s, VOICE, "Voice Over", |_, _| true);
     let voice_over = apply_id(&s, "Voice Over");
@@ -370,7 +366,7 @@ fn output_db(s: &State, target: RackTarget) -> f32 {
 
 #[test]
 fn smashed_dynamics_sets_the_rack_output_and_the_next_preset_puts_it_back() {
-    let mut s = studio("factory-output");
+    let (mut s, _dir) = studio("factory-output");
 
     let smashed = factory_id(&s, "Smashed Dynamics");
     pick(&mut s, VOICE, &smashed, |_, _| panic!("nothing to confirm"));
@@ -386,7 +382,7 @@ fn smashed_dynamics_sets_the_rack_output_and_the_next_preset_puts_it_back() {
 
 #[test]
 fn a_changed_rack_output_makes_the_preset_custom_and_saves_with_the_rack() {
-    let mut s = studio("output-custom");
+    let (mut s, _dir) = studio("output-custom");
     let smashed = factory_id(&s, "Smashed Dynamics");
     pick(&mut s, VOICE, &smashed, |_, _| panic!("nothing to confirm"));
 

@@ -2,16 +2,11 @@
 mod test_plugin;
 
 use fm_studio_engine::{PluginInfo, scan_bundle};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-scan-{}-{name}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clear old test files");
-    }
-    std::fs::create_dir_all(&dir).expect("test folder");
-    dir
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-scan-{name}-")).tempdir().expect("temp dir")
 }
 
 fn scan(bundle: &Path) -> Output {
@@ -26,7 +21,8 @@ fn answer(out: &Output) -> Result<Vec<PluginInfo>, String> {
 
 #[test]
 fn scanning_a_bundle_prints_its_classes_as_json_after_a_marker() {
-    let bundle = test_plugin::install(&temp("good"));
+    let dir = temp("good");
+    let bundle = test_plugin::install(dir.path());
 
     let out = scan(&bundle);
 
@@ -38,7 +34,8 @@ fn scanning_a_bundle_prints_its_classes_as_json_after_a_marker() {
 
 #[test]
 fn scanning_a_missing_bundle_prints_the_reason_and_fails() {
-    let out = scan(&temp("missing").join("Gone.vst3"));
+    let dir = temp("missing");
+    let out = scan(&dir.path().join("Gone.vst3"));
 
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(answer(&out), Err("the plugin file is missing".to_string()));

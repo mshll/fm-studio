@@ -89,10 +89,8 @@ fn an_abandoned_writer_removes_its_files() {
     assert!(paths.iter().all(|p| !p.exists()));
 }
 
-fn sweep_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-sweep-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn sweep_dir(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-sweep-{name}-")).tempdir().expect("temp dir")
 }
 
 fn folder(cache: &Path, name: &str) -> (PathBuf, File) {
@@ -106,39 +104,36 @@ fn folder(cache: &Path, name: &str) -> (PathBuf, File) {
 #[test]
 fn sweep_removes_a_folder_whose_lock_is_free() {
     let cache = sweep_dir("orphan");
-    let (orphan, lock) = folder(&cache, "1-1");
+    let (orphan, lock) = folder(cache.path(), "1-1");
     drop(lock);
 
-    sweep(&cache);
+    sweep(cache.path());
 
     assert!(!orphan.exists());
-    std::fs::remove_dir_all(&cache).unwrap();
 }
 
 #[test]
 fn sweep_keeps_a_folder_whose_lock_another_owner_holds() {
     let cache = sweep_dir("live");
-    let (live, lock) = folder(&cache, "2-2");
+    let (live, lock) = folder(cache.path(), "2-2");
     lock.lock().unwrap();
 
-    sweep(&cache);
+    sweep(cache.path());
 
     assert!(live.join("0.f32").exists());
     drop(lock);
-    std::fs::remove_dir_all(&cache).unwrap();
 }
 
 #[test]
 fn sweep_keeps_the_folder_this_process_claimed() {
     let cache = sweep_dir("own");
-    let owned = claim(&cache).unwrap();
+    let owned = claim(cache.path()).unwrap();
     std::fs::write(owned.dir.join("0.f32"), [0u8; 8]).unwrap();
 
-    sweep(&cache);
+    sweep(cache.path());
 
     assert!(owned.dir.join("0.f32").exists());
     drop(owned);
-    std::fs::remove_dir_all(&cache).unwrap();
 }
 
 #[test]

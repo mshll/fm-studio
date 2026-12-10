@@ -2,18 +2,13 @@ use super::*;
 use crate::app::State;
 use crate::dialog::Dialog;
 
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-effect-presets-{}-{name}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clear old test files");
-    }
-    std::fs::create_dir_all(&dir).expect("test folder");
-    dir
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-effect-presets-{name}-")).tempdir().expect("temp dir")
 }
 
-fn with_dialog(kind: Kind, data: Option<PathBuf>) -> State {
+fn with_dialog(kind: Kind, data: Option<&Path>) -> State {
     let mut s = State::new();
-    s.data_dir = data;
+    s.data_dir = data.map(Path::to_path_buf);
     s.dialog = Some(Dialog::new(kind));
     s
 }
@@ -35,7 +30,8 @@ fn type_name(s: &mut State, text: &str) {
 
 #[test]
 fn a_saved_preset_names_the_dialog_until_a_value_moves() {
-    let mut s = with_dialog(Kind::Limiter, Some(temp("saved")));
+    let data = temp("saved");
+    let mut s = with_dialog(Kind::Limiter, Some(data.path()));
     assert_eq!(name(&s), "(Default)");
     set(&mut s, 0, -3.0);
     assert_eq!(name(&s), "(Custom)");
@@ -54,8 +50,8 @@ fn picking_a_preset_loads_its_values_and_default_puts_them_back() {
     let data = temp("pick");
     let mut values = Values::of(Kind::Limiter);
     values.values[0] = -6.0;
-    let path = save(&folder(&data, Kind::Limiter), "Loud", &values).expect("saved");
-    let mut s = with_dialog(Kind::Limiter, Some(data));
+    let path = save(&folder(data.path(), Kind::Limiter), "Loud", &values).expect("saved");
+    let mut s = with_dialog(Kind::Limiter, Some(data.path()));
     let menu = menu(&s);
     let id = format!("user:{}", path.display());
     assert_eq!(menu.find(&id).map(PopupItem::title), Some("Loud"));
@@ -72,8 +68,8 @@ fn picking_a_preset_loads_its_values_and_default_puts_them_back() {
 #[test]
 fn a_preset_of_another_effect_is_refused() {
     let data = temp("other");
-    let path = save(&data, "Gain", &Values::of(Kind::Amplify)).expect("saved");
-    let mut s = with_dialog(Kind::Limiter, Some(data));
+    let path = save(data.path(), "Gain", &Values::of(Kind::Amplify)).expect("saved");
+    let mut s = with_dialog(Kind::Limiter, Some(data.path()));
 
     pick(&mut s, &format!("user:{}", path.display()));
 
@@ -84,7 +80,7 @@ fn a_preset_of_another_effect_is_refused() {
 #[test]
 fn saving_over_a_preset_asks_first() {
     let data = temp("replace");
-    let mut s = with_dialog(Kind::Limiter, Some(data.clone()));
+    let mut s = with_dialog(Kind::Limiter, Some(data.path()));
     type_name(&mut s, "Loud");
     save_as(&mut s, |_, _| true);
     set(&mut s, 0, -9.0);
@@ -96,7 +92,7 @@ fn saving_over_a_preset_asks_first() {
     });
 
     assert_eq!(
-        load(&folder(&data, Kind::Limiter).join("Loud.json"), Kind::Limiter).map(|v| v.values[0]).ok(),
+        load(&folder(data.path(), Kind::Limiter).join("Loud.json"), Kind::Limiter).map(|v| v.values[0]).ok(),
         Some(Values::of(Kind::Limiter).values[0])
     );
     assert_eq!(s.dialog.as_ref().and_then(|d| d.naming.as_ref()).map(|e| e.text.as_str()), Some("Loud"), "the typed name stays");
@@ -105,10 +101,10 @@ fn saving_over_a_preset_asks_first() {
 #[test]
 fn delete_removes_the_shown_preset_after_asking() {
     let data = temp("delete");
-    let mut s = with_dialog(Kind::Limiter, Some(data.clone()));
+    let mut s = with_dialog(Kind::Limiter, Some(data.path()));
     type_name(&mut s, "Loud");
     save_as(&mut s, |_, _| true);
-    let file = folder(&data, Kind::Limiter).join("Loud.json");
+    let file = folder(data.path(), Kind::Limiter).join("Loud.json");
 
     delete(&mut s, |_, _| false);
     assert!(file.exists());
@@ -124,14 +120,14 @@ fn delete_removes_the_shown_preset_after_asking() {
 #[test]
 fn delete_does_nothing_once_the_values_left_the_preset() {
     let data = temp("moved");
-    let mut s = with_dialog(Kind::Limiter, Some(data.clone()));
+    let mut s = with_dialog(Kind::Limiter, Some(data.path()));
     type_name(&mut s, "Loud");
     save_as(&mut s, |_, _| true);
     set(&mut s, 0, -9.0);
 
     delete(&mut s, |_, _| panic!("no preset is shown"));
 
-    assert!(folder(&data, Kind::Limiter).join("Loud.json").exists());
+    assert!(folder(data.path(), Kind::Limiter).join("Loud.json").exists());
 }
 
 #[test]
@@ -165,8 +161,8 @@ const AMPLIFY_FACTORY: [&str; 8] =
 #[test]
 fn the_menu_lists_default_then_factory_presets_then_user_presets() {
     let data = temp("order");
-    save(&folder(&data, Kind::Amplify), "+3dB Boost", &Values::of(Kind::Amplify)).expect("saved");
-    let s = with_dialog(Kind::Amplify, Some(data));
+    save(&folder(data.path(), Kind::Amplify), "+3dB Boost", &Values::of(Kind::Amplify)).expect("saved");
+    let s = with_dialog(Kind::Amplify, Some(data.path()));
 
     let menu = menu(&s);
 
@@ -187,14 +183,15 @@ fn without_user_presets_the_factory_presets_end_the_menu() {
 #[test]
 fn an_effect_without_factory_presets_keeps_the_plain_menu() {
     let data = temp("plain");
-    save(&folder(&data, Kind::Hum), "Studio", &Values::of(Kind::Hum)).expect("saved");
-    let s = with_dialog(Kind::Hum, Some(data));
+    save(&folder(data.path(), Kind::Hum), "Studio", &Values::of(Kind::Hum)).expect("saved");
+    let s = with_dialog(Kind::Hum, Some(data.path()));
     assert_eq!(entries(&menu(&s)), ["(Default)", "-", "Studio"]);
 }
 
 #[test]
 fn a_factory_preset_loads_by_name_and_cannot_be_deleted_or_renamed() {
-    let mut s = with_dialog(Kind::Amplify, Some(temp("factory")));
+    let data = temp("factory");
+    let mut s = with_dialog(Kind::Amplify, Some(data.path()));
     let id = id_of(&menu(&s), "+3dB Boost");
 
     pick(&mut s, &id);
@@ -213,8 +210,8 @@ fn a_factory_preset_loads_by_name_and_cannot_be_deleted_or_renamed() {
 #[test]
 fn a_user_preset_keeps_delete_and_its_name_for_saving() {
     let data = temp("user");
-    let path = save(&folder(&data, Kind::Amplify), "Mine", &Values::of(Kind::Amplify)).expect("saved");
-    let mut s = with_dialog(Kind::Amplify, Some(data));
+    let path = save(&folder(data.path(), Kind::Amplify), "Mine", &Values::of(Kind::Amplify)).expect("saved");
+    let mut s = with_dialog(Kind::Amplify, Some(data.path()));
 
     pick(&mut s, &format!("user:{}", path.display()));
     start_naming(&mut s);

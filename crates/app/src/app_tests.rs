@@ -346,15 +346,14 @@ fn the_latency_report_adds_the_extra_setting_to_what_was_measured() {
 
 #[test]
 fn the_latency_setting_is_clamped_and_saved() {
-    let dir = std::env::temp_dir().join(format!("fm-studio-app-latency-{}", std::process::id()));
+    let dir = temp_data("latency");
     let mut s = simulated();
-    s.data_dir = Some(dir.clone());
+    s.data_dir = Some(dir.path().to_path_buf());
 
     s.set_latency_ms(5_000);
 
     assert_eq!(s.settings.latency_ms, 1_000);
-    assert_eq!(Settings::load(&dir).latency_ms, 1_000);
-    std::fs::remove_dir_all(&dir).expect("clean up");
+    assert_eq!(Settings::load(dir.path()).latency_ms, 1_000);
 }
 
 static HOST_OPENS: AtomicUsize = AtomicUsize::new(0);
@@ -377,20 +376,20 @@ fn asio_fails(rate: u32, output: Output) -> Result<Player, PlayerError> {
     }
 }
 
-fn settings_dir(name: &str, host: AudioHost) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-app-{name}-{}", std::process::id()));
+fn settings_dir(name: &str, host: AudioHost) -> tempfile::TempDir {
+    let dir = temp_data(name);
     let mut settings = Settings::default();
     settings.audio_host = host;
-    settings.save(&dir).expect("settings saved");
+    settings.save(dir.path()).expect("settings saved");
     dir
 }
 
 #[test]
 fn choosing_an_audio_system_saves_it_and_reopens_the_open_audio() {
-    let dir = std::env::temp_dir().join(format!("fm-studio-app-audio-host-{}", std::process::id()));
+    let dir = temp_data("audio-host");
     let mut s = simulated();
     s.opener = counted;
-    s.data_dir = Some(dir.clone());
+    s.data_dir = Some(dir.path().to_path_buf());
     s.load_generated("A.wav", generated(48_000, 48_000 * 60));
     s.toggle_play();
     s.rec.input = fm_studio_engine::Input::Named("Line in".into());
@@ -400,18 +399,17 @@ fn choosing_an_audio_system_saves_it_and_reopens_the_open_audio() {
     s.set_audio_host(AudioHost::Asio);
 
     assert_eq!(HOST_OPENS.load(Ordering::SeqCst), opened + 1);
-    assert_eq!((s.audio_host(), Settings::load(&dir).audio_host), (AudioHost::Asio, AudioHost::Asio));
+    assert_eq!((s.audio_host(), Settings::load(dir.path()).audio_host), (AudioHost::Asio, AudioHost::Asio));
     let player = s.player.as_ref().map(|p| (p.rate, p.is_playing()));
     assert_eq!((s.playhead, player), (None, Some((48_000, false))));
     assert_eq!((&s.rec.input, s.rec.rate()), (&fm_studio_engine::Input::Default, Some(22_050)));
     s.rec.close();
-    std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
 #[test]
 fn a_new_audio_system_gets_the_session_with_the_live_plugin_settings() {
-    let dir = std::env::temp_dir().join(format!("fm-studio-app-host-plugin-{}", std::process::id()));
-    let bundle = crate::test_plugin::install(&dir);
+    let dir = temp_data("host-plugin");
+    let bundle = crate::test_plugin::install(dir.path());
     let info = fm_studio_engine::scan_bundle(&bundle).expect("scanned").remove(0);
     let mut s = simulated();
     s.opener = counted_with_plugins;
@@ -437,16 +435,15 @@ fn an_audio_system_that_fails_to_start_is_swapped_for_this_run_only() {
     let mut s = State::new();
     s.audio = AudioMode::Device(AudioHost::Asio);
     s.opener = asio_fails;
-    s.data_dir = Some(dir.clone());
-    s.settings = Settings::load(&dir);
+    s.data_dir = Some(dir.path().to_path_buf());
+    s.settings = Settings::load(dir.path());
 
     s.ensure_player(48_000);
 
     assert_eq!((s.audio, s.player.as_ref().map(|p| p.rate)), (AudioMode::Device(AudioHost::System), Some(48_000)));
     let system = AudioHost::System.name();
     assert_eq!(s.error, Some(format!("ASIO could not start: no audio output device. Using {system}.")));
-    assert_eq!((s.settings.audio_host, Settings::load(&dir).audio_host), (AudioHost::Asio, AudioHost::Asio));
-    std::fs::remove_dir_all(&dir).expect("clean up");
+    assert_eq!((s.settings.audio_host, Settings::load(dir.path()).audio_host), (AudioHost::Asio, AudioHost::Asio));
 }
 
 #[test]
@@ -454,14 +451,14 @@ fn a_saved_audio_system_missing_at_startup_is_kept_for_the_next_launch() {
     let dir = settings_dir("host-missing", AudioHost::Asio);
     let mut s = State::new();
     s.audio = AudioMode::Device(AudioHost::System);
-    s.data_dir = Some(dir.clone());
-    s.settings = Settings::load(&dir);
+    s.data_dir = Some(dir.path().to_path_buf());
+    s.settings = Settings::load(dir.path());
 
     s.start_audio(&[AudioHost::System]);
 
     assert_eq!(s.audio, AudioMode::Device(AudioHost::System));
     assert_eq!(s.error, Some(format!("ASIO is not available. Using {}.", AudioHost::System.name())));
-    assert_eq!((s.settings.audio_host, Settings::load(&dir).audio_host), (AudioHost::Asio, AudioHost::Asio));
+    assert_eq!((s.settings.audio_host, Settings::load(dir.path()).audio_host), (AudioHost::Asio, AudioHost::Asio));
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
@@ -488,15 +485,15 @@ fn without_a_data_dir_the_latency_setting_is_kept_in_memory() {
 
 #[test]
 fn an_interrupted_take_with_no_snapshot_opens_as_its_own_file() {
-    let dir = std::env::temp_dir().join(format!("fm-studio-app-recover-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("dir");
+    let temp = temp_data("recover");
+    let dir = temp.path();
     let take = Session::single(generated(48_000, 4_800), "take");
     fm_studio_engine::save_wav(&take, WavFormat::Float32, &dir.join(recovery::TAKE)).expect("backup");
     let meta = r#"{"target":"Waveform","at":0,"tracks":[],"rate":48000,"latency_ms":0.0}"#;
     std::fs::write(dir.join("take.json"), meta).expect("describe");
     let mut s = simulated();
 
-    s.recover(&dir);
+    s.recover(dir);
 
     let doc = s.doc.as_ref().expect("recovered doc");
     assert_eq!((doc.name.as_str(), doc.frames(), doc.document.is_dirty()), ("Recovered take.wav", 4_800, true));
@@ -507,15 +504,15 @@ fn an_interrupted_take_with_no_snapshot_opens_as_its_own_file() {
 
 #[test]
 fn a_landed_take_with_no_snapshot_opens_as_its_own_file() {
-    let dir = std::env::temp_dir().join(format!("fm-studio-app-recover-landed-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("dir");
+    let temp = temp_data("recover-landed");
+    let dir = temp.path();
     let take = Session::single(generated(48_000, 4_800), "take");
     fm_studio_engine::save_wav(&take, WavFormat::Float32, &dir.join("src-0.wav")).expect("landed backup");
     let meta = r#"{"target":"Waveform","at":144000,"tracks":[],"rate":48000,"latency_ms":0.0,"file":"src-0.wav"}"#;
     std::fs::write(dir.join("take-0.json"), meta).expect("describe");
     let mut s = simulated();
 
-    s.recover(&dir);
+    s.recover(dir);
 
     let doc = s.doc.as_ref().expect("recovered doc");
     assert_eq!((doc.name.as_str(), doc.frames(), doc.document.is_dirty()), ("Recovered take.wav", 4_800, true));
@@ -524,12 +521,8 @@ fn a_landed_take_with_no_snapshot_opens_as_its_own_file() {
     assert!(!dir.exists());
 }
 
-fn temp_data(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-app-data-{}-{name}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clear old test data");
-    }
-    dir
+fn temp_data(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-app-data-{name}-")).tempdir().expect("temp dir")
 }
 
 fn wakes(s: &State) -> std::sync::mpsc::Receiver<()> {
@@ -567,19 +560,18 @@ fn a_session_saved_after_a_partial_recovery_keeps_its_audio_once_the_folder_goes
     let data = temp_data("partial");
     let mut session = armed_session(48_000);
     session.place(0, Clip::whole(generated(48_000, 4_800), 0));
-    let old = crashed(&data, Want { wave: None, multi: Some((Arc::new(session), MultiMeta { path: None })) });
+    let old = crashed(data.path(), Want { wave: None, multi: Some((Arc::new(session), MultiMeta { path: None })) });
     std::fs::write(old.join("waveform.json"), b"{}").expect("damage the folder");
     let mut s = simulated();
     s.recover(&old);
     assert!(s.error.is_some());
-    let saved = data.join("show.fmsession");
+    let saved = data.path().join("show.fmsession");
 
     fm_studio_engine::save_session(s.multi.session().expect("recovered session"), &saved).expect("save");
     recovery::discard(&old);
 
     let back = fm_studio_engine::load_session(&saved).expect("the saved session loads");
     assert_eq!(back.frames(), 4_800);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
@@ -588,7 +580,7 @@ fn a_partly_recovered_folder_is_offered_again_only_for_what_failed() {
     let mut session = armed_session(48_000);
     session.place(0, Clip::whole(generated(48_000, 4_800), 0));
     let wave = wave_want().wave;
-    let old = crashed(&data, Want { wave, multi: Some((Arc::new(session), MultiMeta { path: None })) });
+    let old = crashed(data.path(), Want { wave, multi: Some((Arc::new(session), MultiMeta { path: None })) });
     std::fs::write(old.join("multitrack.json"), b"not json").expect("damage the folder");
     let mut s = simulated();
     s.recover(&old);
@@ -596,16 +588,15 @@ fn a_partly_recovered_folder_is_offered_again_only_for_what_failed() {
 
     s.end_recovery();
 
-    assert_eq!(recovery::found(&data), vec![old.clone()]);
+    assert_eq!(recovery::found(data.path()), vec![old.clone()]);
     let again = recovery::read(&old);
     assert!(again.wave.is_none() && !again.problems.is_empty());
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_take_with_nowhere_to_go_stays_in_the_folder() {
     let data = temp_data("partial-take");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     fm_studio_engine::save_wav(&Session::single(generated(48_000, 4_800), ""), WavFormat::Float32, &r.take_path()).expect("backup");
     r.start_take(&TakeMeta {
         target: TakeTarget::Multitrack,
@@ -631,13 +622,12 @@ fn a_take_with_nowhere_to_go_stays_in_the_folder() {
     s.end_recovery();
 
     assert_eq!(recovery::read(&old).takes.len(), 1);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_folder_with_nothing_recovered_is_offered_again() {
     let data = temp_data("nothing-recovered");
-    let old = crashed(&data, wave_want());
+    let old = crashed(data.path(), wave_want());
     std::fs::write(old.join("waveform.json"), b"{}").expect("damage the folder");
     let mut s = simulated();
     s.recover(&old);
@@ -645,14 +635,13 @@ fn a_folder_with_nothing_recovered_is_offered_again() {
 
     s.end_recovery();
 
-    assert_eq!(recovery::found(&data), vec![old]);
-    std::fs::remove_dir_all(&data).expect("clean up");
+    assert_eq!(recovery::found(data.path()), vec![old]);
 }
 
 #[test]
 fn a_crashed_take_too_short_for_the_shift_is_dropped_without_keeping_the_folder() {
     let data = temp_data("short-take");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     fm_studio_engine::save_wav(&Session::single(generated(48_000, 100), ""), fm_studio_engine::WavFormat::Float32, &r.take_path())
         .expect("backup");
     r.start_take(&TakeMeta {
@@ -680,13 +669,12 @@ fn a_crashed_take_too_short_for_the_shift_is_dropped_without_keeping_the_folder(
 
     assert_eq!(s.error, None);
     assert_eq!(s.recovered_from.as_ref().map(|(dir, _)| dir.as_path()), Some(old.as_path()));
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_recovered_take_keeps_to_the_selection_it_was_recording_over() {
     let data = temp_data("take-limit");
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     fm_studio_engine::save_wav(&Session::single(generated(48_000, 4_800), ""), WavFormat::Float32, &r.take_path()).expect("backup");
     let meta = TakeMeta {
         target: TakeTarget::Waveform,
@@ -711,16 +699,15 @@ fn a_recovered_take_keeps_to_the_selection_it_was_recording_over() {
 
     assert_eq!((s.error.as_deref(), s.doc.as_ref().map(Doc::frames)), (None, Some(4_800)));
     s.end_recovery();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn the_old_folder_goes_only_once_the_recovered_work_is_autosaved() {
     let data = temp_data("settle");
-    let old = crashed(&data, wave_want());
+    let old = crashed(data.path(), wave_want());
     let mut s = simulated();
     let woken = wakes(&s);
-    s.recovery = Some(Recovery::claim(&data).expect("claim"));
+    s.recovery = Some(Recovery::claim(data.path()).expect("claim"));
     s.recover(&old);
     assert!(old.exists());
 
@@ -733,13 +720,12 @@ fn the_old_folder_goes_only_once_the_recovered_work_is_autosaved() {
     assert!(back.problems.is_empty(), "{:?}", back.problems);
     assert_eq!(back.wave.map(|(w, _)| w.frames()), Some(4_800));
     s.end_recovery();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_file_given_at_launch_waits_while_recovered_work_is_unsaved() {
     let data = temp_data("launch");
-    let old = crashed(&data, wave_want());
+    let old = crashed(data.path(), wave_want());
     let mut s = simulated();
     s.recover(&old);
 
@@ -749,7 +735,6 @@ fn a_file_given_at_launch_waits_while_recovered_work_is_unsaved() {
     assert_eq!(s.doc.as_ref().map(|d| (d.name.as_str(), d.document.is_dirty())), Some(("A.wav", true)));
     assert_eq!(s.launch, Some(missing_wav()));
     s.end_recovery();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 fn slot(s: &State) -> Option<crate::dialog::Values> {
@@ -764,7 +749,7 @@ fn recovering_a_session_closes_the_rack_dialog_and_keeps_the_recovered_slot() {
     let t = RackTarget::Track(0);
     let mut recovered = armed_session(48_000);
     recovered.insert_slot(t, 0, Values::of(Kind::Compressor), None).expect("recovered slot");
-    let old = crashed(&data, Want { wave: None, multi: Some((Arc::new(recovered), MultiMeta { path: None })) });
+    let old = crashed(data.path(), Want { wave: None, multi: Some((Arc::new(recovered), MultiMeta { path: None })) });
     let mut s = simulated();
     s.set_mode(Mode::Multitrack);
     let mut open = armed_session(48_000);
@@ -780,7 +765,6 @@ fn recovering_a_session_closes_the_rack_dialog_and_keeps_the_recovered_slot() {
 
     assert!(s.dialog.is_none());
     assert_eq!(slot(&s), Some(Values::of(Kind::Compressor)));
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 fn voiced(level: f32) -> Session {
@@ -801,7 +785,7 @@ fn rendered(session: &Session) -> Vec<f32> {
 #[test]
 fn recovering_a_session_in_multitrack_binds_the_player_to_it() {
     let data = temp_data("rebind");
-    let old = crashed(&data, Want { wave: None, multi: Some((Arc::new(voiced(1.0)), MultiMeta { path: None })) });
+    let old = crashed(data.path(), Want { wave: None, multi: Some((Arc::new(voiced(1.0)), MultiMeta { path: None })) });
     let mut s = simulated();
     s.set_mode(Mode::Multitrack);
     let open = voiced(0.25);
@@ -822,7 +806,6 @@ fn recovering_a_session_in_multitrack_binds_the_player_to_it() {
     assert!(out == rendered(&recovered), "the player did not play the recovered session");
     assert!(out != rendered(&open), "the player played the session open before recovery");
     s.stop();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
@@ -830,7 +813,7 @@ fn recovering_a_session_in_multitrack_reports_its_missing_plugin_at_once() {
     use fm_studio_engine::{PluginInfo, PluginSlot, PluginState, RackTarget};
     let data = temp_data("rebind-plugin");
     let info = PluginInfo {
-        path: data.join("Gone.vst3"),
+        path: data.path().join("Gone.vst3"),
         class_id: "0".repeat(32),
         name: "Gone".into(),
         vendor: String::new(),
@@ -838,7 +821,7 @@ fn recovering_a_session_in_multitrack_reports_its_missing_plugin_at_once() {
     };
     let mut recovered = voiced(1.0);
     recovered.insert_plugin(RackTarget::Master, 0, PluginSlot { info, state: PluginState::default(), latency: 0 });
-    let old = crashed(&data, Want { wave: None, multi: Some((Arc::new(recovered), MultiMeta { path: None })) });
+    let old = crashed(data.path(), Want { wave: None, multi: Some((Arc::new(recovered), MultiMeta { path: None })) });
     let mut s = simulated();
     s.set_mode(Mode::Multitrack);
     s.multi.set_session(voiced(0.25), None);
@@ -847,7 +830,6 @@ fn recovering_a_session_in_multitrack_reports_its_missing_plugin_at_once() {
 
     let expected = "Gone could not load: the plugin file is missing. It stays in the rack but does nothing.";
     assert_eq!(s.error.as_deref(), Some(expected));
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
@@ -855,7 +837,7 @@ fn a_partial_recovery_in_multitrack_keeps_saying_so_over_a_missing_plugin() {
     use fm_studio_engine::{PluginInfo, PluginSlot, PluginState, RackTarget};
     let data = temp_data("partial-plugin");
     let info = PluginInfo {
-        path: data.join("Gone.vst3"),
+        path: data.path().join("Gone.vst3"),
         class_id: "0".repeat(32),
         name: "Gone".into(),
         vendor: String::new(),
@@ -863,7 +845,7 @@ fn a_partial_recovery_in_multitrack_keeps_saying_so_over_a_missing_plugin() {
     };
     let mut recovered = voiced(1.0);
     recovered.insert_plugin(RackTarget::Master, 0, PluginSlot { info, state: PluginState::default(), latency: 0 });
-    let old = crashed(&data, Want { wave: None, multi: Some((Arc::new(recovered), MultiMeta { path: None })) });
+    let old = crashed(data.path(), Want { wave: None, multi: Some((Arc::new(recovered), MultiMeta { path: None })) });
     std::fs::write(old.join("take.json"), "not json").expect("broken take");
     let mut s = simulated();
     s.set_mode(Mode::Multitrack);
@@ -873,7 +855,6 @@ fn a_partial_recovery_in_multitrack_keeps_saying_so_over_a_missing_plugin() {
 
     let error = s.error.clone().unwrap_or_default();
     assert!(error.starts_with("Some changes could not be recovered: "), "{error}");
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
@@ -1340,8 +1321,8 @@ fn marker(name: &str, at: u64, len: u64) -> Marker {
 #[test]
 fn opening_a_file_loads_its_markers_without_an_undo_step() {
     let data = temp_data("markers-open");
-    std::fs::create_dir_all(&data).expect("dir");
-    let path = data.join("Show.wav");
+    std::fs::create_dir_all(data.path()).expect("dir");
+    let path = data.path().join("Show.wav");
     fm_studio_engine::save_wav(&Session::single(generated(48_000, 9_600), "Show"), WavFormat::Int16, &path).expect("wav");
     write_markers(&path, 48_000, &[marker("Intro", 100, 0), marker("Ad", 4_800, 2_400)]).expect("markers");
     let mut s = simulated();
@@ -1354,14 +1335,13 @@ fn opening_a_file_loads_its_markers_without_an_undo_step() {
     let names: Vec<(&str, u64, u64)> = doc.session().markers.iter().map(|m| (m.name.as_str(), m.at, m.len)).collect();
     assert_eq!(names, vec![("Intro", 100, 0), ("Ad", 4_800, 2_400)]);
     assert!(!doc.document.is_dirty() && !doc.document.can_undo());
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_damaged_marker_file_opens_the_audio_anyway_and_says_so() {
     let data = temp_data("markers-bad");
-    std::fs::create_dir_all(&data).expect("dir");
-    let path = data.join("Show.wav");
+    std::fs::create_dir_all(data.path()).expect("dir");
+    let path = data.path().join("Show.wav");
     fm_studio_engine::save_wav(&Session::single(generated(48_000, 4_800), "Show"), WavFormat::Int16, &path).expect("wav");
     std::fs::write(fm_studio_engine::markers_path(&path), b"{ not json").expect("damage");
     let mut s = simulated();
@@ -1372,14 +1352,13 @@ fn a_damaged_marker_file_opens_the_audio_anyway_and_says_so() {
 
     assert_eq!(s.frames(), 4_800);
     assert!(s.error.as_deref().is_some_and(|e| e.starts_with("The markers of Show.wav could not be read")), "{:?}", s.error);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn saving_writes_the_markers_beside_the_file() {
     let data = temp_data("markers-save");
-    std::fs::create_dir_all(&data).expect("dir");
-    let path = data.join("Show.wav");
+    std::fs::create_dir_all(data.path()).expect("dir");
+    let path = data.path().join("Show.wav");
     let mut s = simulated();
     let woken = wakes(&s);
     s.load_generated("Show.wav", generated(48_000, 9_600));
@@ -1391,7 +1370,6 @@ fn saving_writes_the_markers_beside_the_file() {
 
     let back = read_markers(&path, 48_000).expect("markers");
     assert_eq!(back.iter().map(|m| (m.name.as_str(), m.at)).collect::<Vec<_>>(), vec![("Intro", 100)]);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 fn saved(s: &mut State, woken: &std::sync::mpsc::Receiver<()>) -> Saved {
@@ -1406,8 +1384,8 @@ fn saved(s: &mut State, woken: &std::sync::mpsc::Receiver<()>) -> Saved {
 #[test]
 fn a_failed_marker_write_keeps_the_file_dirty_and_drops_the_pending_quit() {
     let data = temp_data("markers-fail");
-    std::fs::create_dir_all(&data).expect("dir");
-    let path = data.join("Show.wav");
+    std::fs::create_dir_all(data.path()).expect("dir");
+    let path = data.path().join("Show.wav");
     std::fs::create_dir_all(fm_studio_engine::markers_path(&path)).expect("a folder where the marker file goes");
     let mut s = simulated();
     let woken = wakes(&s);
@@ -1422,14 +1400,13 @@ fn a_failed_marker_write_keeps_the_file_dirty_and_drops_the_pending_quit() {
     assert!(s.is_dirty());
     assert!(s.error.as_deref().is_some_and(|e| e.starts_with("The markers of Show.wav could not be saved")), "{:?}", s.error);
     assert_eq!(s.doc.as_ref().map(|d| d.path.clone()), Some(path));
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn saving_leaves_an_unreadable_marker_file_alone_until_the_markers_change() {
     let data = temp_data("markers-unread");
-    std::fs::create_dir_all(&data).expect("dir");
-    let path = data.join("Show.wav");
+    std::fs::create_dir_all(data.path()).expect("dir");
+    let path = data.path().join("Show.wav");
     fm_studio_engine::save_wav(&Session::single(generated(48_000, 4_800), "Show"), WavFormat::Int16, &path).expect("wav");
     let sidecar = fm_studio_engine::markers_path(&path);
     std::fs::write(&sidecar, b"{ not json").expect("damage");
@@ -1456,7 +1433,6 @@ fn saving_leaves_an_unreadable_marker_file_alone_until_the_markers_change() {
     let third = saved(&mut s, &woken);
     s.land_save(third);
     assert!(!sidecar.exists());
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
@@ -1483,8 +1459,8 @@ fn the_recovery_question_names_the_work_in_the_folder() {
 #[test]
 fn every_crashed_folder_is_offered_one_at_a_time_newest_first() {
     let data = temp_data("every");
-    let folders: Vec<PathBuf> = (0..3).map(|_| crashed(&data, wave_want())).collect();
-    let found = recovery::found(&data);
+    let folders: Vec<PathBuf> = (0..3).map(|_| crashed(data.path(), wave_want())).collect();
+    let found = recovery::found(data.path());
     assert_eq!(found, folders.iter().rev().cloned().collect::<Vec<_>>());
     let mut s = simulated();
     let mut asked = Vec::new();
@@ -1518,15 +1494,14 @@ fn every_crashed_folder_is_offered_one_at_a_time_newest_first() {
         Offer::Later
     });
     assert!(s.unoffered.is_empty() && folders[0].exists());
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_single_crashed_folder_is_offered_without_a_count() {
     let data = temp_data("single");
-    let folder = crashed(&data, wave_want());
+    let folder = crashed(data.path(), wave_want());
     let mut s = simulated();
-    s.unoffered = recovery::found(&data);
+    s.unoffered = recovery::found(data.path());
     let mut asked = Vec::new();
 
     s.offer_next(|dir, count| {
@@ -1535,7 +1510,6 @@ fn a_single_crashed_folder_is_offered_without_a_count() {
     });
 
     assert_eq!(asked, vec![(folder, None)]);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
@@ -1666,12 +1640,12 @@ fn holds_frames(session: &Session, frames: usize) -> bool {
 #[test]
 fn a_take_recorded_into_another_file_waits_for_that_file() {
     let data = temp_data("two-files");
-    std::fs::create_dir_all(&data).expect("data");
-    let (a, b) = (data.join("A.wav"), data.join("B.wav"));
+    std::fs::create_dir_all(data.path()).expect("data");
+    let (a, b) = (data.path().join("A.wav"), data.path().join("B.wav"));
     for (path, frames) in [(&a, 9_600), (&b, 14_400)] {
         fm_studio_engine::save_wav(&Session::single(generated(48_000, frames), ""), WavFormat::Int24, path).expect("file");
     }
-    let mut r = Recovery::claim(&data).expect("claim");
+    let mut r = Recovery::claim(data.path()).expect("claim");
     for (document, frames) in [(&a, 4_800), (&b, 2_400)] {
         let take = generated(48_000, frames);
         fm_studio_engine::save_wav(&Session::single(take.clone(), ""), WavFormat::Float32, &r.take_path()).expect("backup");
@@ -1702,7 +1676,6 @@ fn a_take_recorded_into_another_file_waits_for_that_file() {
     let again = recovery::read(&old);
     let left: Vec<_> = again.takes.iter().map(|(p, meta)| (p.data().frames(), meta.document.clone())).collect();
     assert_eq!(left, vec![(2_400, Some(b.clone()))]);
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 fn holds_take(session: &Session) -> bool {
@@ -1712,10 +1685,10 @@ fn holds_take(session: &Session) -> bool {
 #[test]
 fn a_take_that_landed_before_its_files_first_autosave_comes_back_in_that_file() {
     let data = temp_data("take-in-file");
-    std::fs::create_dir_all(&data).expect("data");
-    let file = data.join("Interview.wav");
+    std::fs::create_dir_all(data.path()).expect("data");
+    let file = data.path().join("Interview.wav");
     fm_studio_engine::save_wav(&Session::single(generated(48_000, 9_600), ""), WavFormat::Int24, &file).expect("file");
-    let old = landed_before_any_autosave(&data, TakeTarget::Waveform, Vec::new(), &file);
+    let old = landed_before_any_autosave(data.path(), TakeTarget::Waveform, Vec::new(), &file);
     let mut s = simulated();
 
     s.recover(&old);
@@ -1728,18 +1701,17 @@ fn a_take_that_landed_before_its_files_first_autosave_comes_back_in_that_file() 
     assert!(doc.document.is_dirty() && holds_take(doc.session()), "the take is in the file");
     assert_eq!(s.error, None);
     s.end_recovery();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_take_that_landed_before_its_sessions_first_autosave_comes_back_in_that_session() {
     let data = temp_data("take-in-session");
-    std::fs::create_dir_all(&data).expect("data");
-    let path = data.join("Show.fmsession");
+    std::fs::create_dir_all(data.path()).expect("data");
+    let path = data.path().join("Show.fmsession");
     let mut session = Session::multitrack(48_000, 2);
     session.tracks.push(fm_studio_engine::Track::new("Voice"));
     fm_studio_engine::save_session(&session, &path).expect("session");
-    let old = landed_before_any_autosave(&data, TakeTarget::Multitrack, vec![0], &path);
+    let old = landed_before_any_autosave(data.path(), TakeTarget::Multitrack, vec![0], &path);
     let mut s = simulated();
 
     s.recover(&old);
@@ -1749,18 +1721,17 @@ fn a_take_that_landed_before_its_sessions_first_autosave_comes_back_in_that_sess
     assert!(s.multi.session().is_some_and(|x| holds_take(x)), "the take is on the track");
     assert_eq!(s.error, None);
     s.end_recovery();
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_take_names_its_file_only_while_the_file_matches_the_disk() {
     let data = temp_data("take-names-file");
-    std::fs::create_dir_all(&data).expect("data");
-    let file = data.join("Interview.wav");
+    std::fs::create_dir_all(data.path()).expect("data");
+    let file = data.path().join("Interview.wav");
     fm_studio_engine::save_wav(&Session::single(generated(48_000, 9_600), ""), WavFormat::Int24, &file).expect("file");
     for dirty in [false, true] {
         let mut s = simulated();
-        s.recovery = Some(Recovery::claim(&data).expect("claim"));
+        s.recovery = Some(Recovery::claim(data.path()).expect("claim"));
         let session = Session::single(generated(48_000, 9_600), "Interview.wav");
         let document = if dirty { Document::unsaved(session) } else { Document::new(session) };
         s.doc = Some(Doc { id: 1, name: "Interview.wav".into(), path: file.clone(), document, format: None, markers_unread: false });
@@ -1773,7 +1744,6 @@ fn a_take_names_its_file_only_while_the_file_matches_the_disk() {
 
         assert_eq!(meta.document, (!dirty).then(|| file.clone()), "dirty {dirty}");
     }
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 fn tone_doc(s: &mut State) {

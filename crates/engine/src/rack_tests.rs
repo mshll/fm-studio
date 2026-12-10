@@ -650,7 +650,7 @@ fn tone() -> Vec<f32> {
 #[test]
 fn toggling_a_plugin_slot_stays_click_free_where_switching_its_bypass_parameter_clicks() {
     let dir = crate::plugin::tests::Dir::new("rack-click");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let (fade, hold) = (RATE as usize / 100, RATE as usize / 50);
     let dry = tone();
     let rack = one_slot(EffectSettings::of(EffectKind::Plugin), false);
@@ -691,7 +691,7 @@ fn toggling_a_plugin_slot_stays_click_free_where_switching_its_bypass_parameter_
 #[test]
 fn a_state_saved_with_the_plugin_bypassed_plays_wet_once_restored_with_power_on() {
     let dir = crate::plugin::tests::Dir::new("rack-restore");
-    let bundle = crate::plugin::test_plugin::install(&dir.0);
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
     let dry = tone();
     let on = one_slot(EffectSettings::of(EffectKind::Plugin), false);
     let wet = processed(&mut plugged(&on, filter(&bundle)), &dry);

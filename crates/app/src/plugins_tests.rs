@@ -7,13 +7,8 @@ use std::sync::atomic::AtomicUsize;
 
 const NAME: &str = "FM Studio Test Filter";
 
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-plugins-{}-{name}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clear old test files");
-    }
-    std::fs::create_dir_all(&dir).expect("test folder");
-    dir
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-plugins-{name}-")).tempdir().expect("temp dir")
 }
 
 fn in_process() -> Scanner {
@@ -57,13 +52,14 @@ fn pick_first(s: &mut State) {
     pick(s, RackTarget::Master, &id);
 }
 
-fn ready(name: &str) -> State {
+fn ready(name: &str) -> (State, [tempfile::TempDir; 2]) {
     let root = temp(name);
-    test_plugin::install(&root);
-    let mut s = shell(in_process(), &temp(&format!("{name}-data")));
-    scanned(&mut s, &root, false);
+    test_plugin::install(root.path());
+    let data = temp(&format!("{name}-data"));
+    let mut s = shell(in_process(), data.path());
+    scanned(&mut s, root.path(), false);
     pick_first(&mut s);
-    s
+    (s, [root, data])
 }
 
 fn master(s: &State) -> Vec<Slot> {
@@ -94,10 +90,10 @@ fn entry(path: &str, plugins: Vec<PluginInfo>, failed: Option<&str>) -> Entry {
 fn a_scan_lists_each_effect_and_picking_one_inserts_and_loads_it_in_one_undo_step() {
     let root = temp("pick");
     let data = temp("pick-data");
-    let bundle = test_plugin::install(&root);
-    let mut s = shell(in_process(), &data);
+    let bundle = test_plugin::install(root.path());
+    let mut s = shell(in_process(), data.path());
 
-    scanned(&mut s, &root, false);
+    scanned(&mut s, root.path(), false);
     assert_eq!(titles(&s), vec![(NAME.to_string(), true)]);
     pick_first(&mut s);
 
@@ -110,17 +106,18 @@ fn a_scan_lists_each_effect_and_picking_one_inserts_and_loads_it_in_one_undo_ste
     assert!(master(&s).is_empty());
     assert!(!s.multi.can_undo());
     let mut cached = Plugins::new(in_process());
-    cached.load(&data);
+    cached.load(data.path());
     assert_eq!(cached.entry(&bundle).map(|e| e.plugins.iter().map(|p| p.name.clone()).collect()), Some(vec![NAME.to_string()]));
 }
 
 #[test]
 fn while_a_scan_runs_the_menu_ends_with_a_disabled_scanning_item() {
     let root = temp("scanning");
-    test_plugin::install(&root);
-    let mut s = shell(in_process(), &temp("scanning-data"));
+    test_plugin::install(root.path());
+    let data = temp("scanning-data");
+    let mut s = shell(in_process(), data.path());
 
-    start_scan(&mut s, vec![root.clone()], false);
+    start_scan(&mut s, vec![root.path().to_path_buf()], false);
     assert_eq!(titles(&s), vec![(SCANNING.to_string(), false)]);
     join(&mut s);
     arrive(&mut s);
@@ -146,13 +143,14 @@ fn the_menu_lists_scanned_classes_by_name_and_names_the_format_only_on_a_clash()
 #[test]
 fn picking_a_menu_item_inserts_that_class() {
     let root = temp("several");
-    let bundle = test_plugin::install(&root);
+    let bundle = test_plugin::install(root.path());
     let one = scan_bundle(&bundle).expect("scanned").remove(0);
     let two = PluginInfo { class_id: "0".repeat(32), name: "A Second".into(), ..one.clone() };
     let classes = vec![one.clone(), two];
     let scanner: Scanner = Arc::new(move |_: &Path| Ok(classes.clone()));
-    let mut s = shell(scanner, &temp("several-data"));
-    scanned(&mut s, &root, false);
+    let data = temp("several-data");
+    let mut s = shell(scanner, data.path());
+    scanned(&mut s, root.path(), false);
     let id = menu(&s.plugins).iter().find(|i| i.title() == NAME).map(|i| i.id().to_string()).expect("listed");
 
     pick(&mut s, RackTarget::Master, &id);
@@ -184,20 +182,20 @@ fn a_changed_or_rescanned_bundle_follows_its_precheck() {
 fn a_cached_bundle_is_not_scanned_again_until_its_files_change_or_the_user_scans_again() {
     let root = temp("cache");
     let data = temp("cache-data");
-    let bundle = test_plugin::install(&root);
+    let bundle = test_plugin::install(root.path());
     let classes = scan_bundle(&bundle).expect("scanned");
     let count = Arc::new(AtomicUsize::new(0));
-    let mut s = shell(counting(count.clone()), &data);
+    let mut s = shell(counting(count.clone()), data.path());
     s.plugins.remember(Entry { path: bundle.clone(), modified: modified(&bundle), plugins: classes, failed: None });
 
-    scanned(&mut s, &root, false);
+    scanned(&mut s, root.path(), false);
     assert_eq!((titles(&s).len(), count.load(Ordering::Relaxed)), (1, 0));
 
-    scanned(&mut s, &root, true);
+    scanned(&mut s, root.path(), true);
     assert_eq!(count.load(Ordering::Relaxed), 1);
 
     s.plugins.entries[0].modified += 1;
-    scanned(&mut s, &root, false);
+    scanned(&mut s, root.path(), false);
     assert_eq!(count.load(Ordering::Relaxed), 2);
     assert_eq!(s.plugins.entry(&bundle).map(|e| e.modified), Some(modified(&bundle)));
 }
@@ -217,12 +215,12 @@ fn cache_with_failure(data: &Path, bundle: &Path, version: Option<u32>) {
 fn failures_cached_by_an_older_release_are_scanned_again_once() {
     let root = temp("old-cache");
     let data = temp("old-cache-data");
-    let bundle = test_plugin::install(&root);
-    cache_with_failure(&data, &bundle, None);
+    let bundle = test_plugin::install(root.path());
+    cache_with_failure(data.path(), &bundle, None);
     let count = Arc::new(AtomicUsize::new(0));
-    let mut s = shell(counting(count.clone()), &data);
+    let mut s = shell(counting(count.clone()), data.path());
 
-    scanned(&mut s, &root, false);
+    scanned(&mut s, root.path(), false);
 
     assert_eq!(count.load(Ordering::Relaxed), 1);
     assert!(s.plugins.failures().is_empty());
@@ -234,12 +232,12 @@ fn failures_cached_by_an_older_release_are_scanned_again_once() {
 fn failures_cached_by_this_release_are_not_retried_at_launch() {
     let root = temp("new-cache");
     let data = temp("new-cache-data");
-    let bundle = test_plugin::install(&root);
-    cache_with_failure(&data, &bundle, Some(CACHE_VERSION));
+    let bundle = test_plugin::install(root.path());
+    cache_with_failure(data.path(), &bundle, Some(CACHE_VERSION));
     let count = Arc::new(AtomicUsize::new(0));
-    let mut s = shell(counting(count.clone()), &data);
+    let mut s = shell(counting(count.clone()), data.path());
 
-    scanned(&mut s, &root, false);
+    scanned(&mut s, root.path(), false);
 
     assert_eq!(count.load(Ordering::Relaxed), 0);
     assert_eq!(s.plugins.failures(), vec![(stem(&bundle), CRASHED.to_string())]);
@@ -248,11 +246,12 @@ fn failures_cached_by_this_release_are_not_retried_at_launch() {
 #[test]
 fn a_bundle_that_fails_to_scan_is_left_out_of_the_menu_and_listed_with_its_reason() {
     let root = temp("broken");
-    test_plugin::install_as(&root, "Broken");
+    test_plugin::install_as(root.path(), "Broken");
     let scanner: Scanner = Arc::new(|_: &Path| Err(CRASHED.to_string()));
-    let mut s = shell(scanner, &temp("broken-data"));
+    let data = temp("broken-data");
+    let mut s = shell(scanner, data.path());
 
-    scanned(&mut s, &root, false);
+    scanned(&mut s, root.path(), false);
 
     assert!(titles(&s).is_empty());
     assert_eq!(s.plugins.failures(), vec![("Broken".to_string(), CRASHED.to_string())]);
@@ -261,10 +260,11 @@ fn a_bundle_that_fails_to_scan_is_left_out_of_the_menu_and_listed_with_its_reaso
 #[test]
 fn a_bundle_without_effects_is_listed_as_unusable() {
     let root = temp("instrument");
-    test_plugin::install_as(&root, "Synth");
-    let mut s = shell(Arc::new(|_: &Path| Ok(Vec::new())), &temp("instrument-data"));
+    test_plugin::install_as(root.path(), "Synth");
+    let data = temp("instrument-data");
+    let mut s = shell(Arc::new(|_: &Path| Ok(Vec::new())), data.path());
 
-    scanned(&mut s, &root, false);
+    scanned(&mut s, root.path(), false);
 
     assert_eq!(s.plugins.failures(), vec![("Synth".to_string(), NO_EFFECTS.to_string())]);
 }
@@ -272,10 +272,11 @@ fn a_bundle_without_effects_is_listed_as_unusable() {
 #[test]
 fn a_scan_stopped_by_quitting_records_nothing() {
     let root = temp("stopped");
-    test_plugin::install_as(&root, "Slow");
-    let mut s = shell(Arc::new(|_: &Path| Err(STOPPED.to_string())), &temp("stopped-data"));
+    test_plugin::install_as(root.path(), "Slow");
+    let data = temp("stopped-data");
+    let mut s = shell(Arc::new(|_: &Path| Err(STOPPED.to_string())), data.path());
 
-    scanned(&mut s, &root, false);
+    scanned(&mut s, root.path(), false);
 
     assert!(s.plugins.entries.is_empty());
     assert!(!s.plugins.scanning());
@@ -284,12 +285,13 @@ fn a_scan_stopped_by_quitting_records_nothing() {
 #[test]
 fn a_newer_scan_replaces_the_results_of_an_older_one() {
     let full = temp("older");
-    test_plugin::install(&full);
+    test_plugin::install(full.path());
     let empty = temp("newer");
-    let mut s = shell(in_process(), &temp("older-data"));
+    let data = temp("older-data");
+    let mut s = shell(in_process(), data.path());
 
-    start_scan(&mut s, vec![full], false);
-    start_scan(&mut s, vec![empty], false);
+    start_scan(&mut s, vec![full.path().to_path_buf()], false);
+    start_scan(&mut s, vec![empty.path().to_path_buf()], false);
     join(&mut s);
     arrive(&mut s);
 
@@ -300,7 +302,7 @@ fn a_newer_scan_replaces_the_results_of_an_older_one() {
 #[test]
 fn a_batch_of_scan_results_is_written_once() {
     let data = temp("batch-data");
-    let mut s = shell(in_process(), &data);
+    let mut s = shell(in_process(), data.path());
     let run = s.plugins.run.load(Ordering::Relaxed);
     let bundles = ["C:/VST3/A.vst3", "C:/VST3/B.vst3", "C:/VST3/C.vst3"];
     let mut arrivals = vec![Arrival::Listed { run, known: Vec::new() }];
@@ -308,16 +310,17 @@ fn a_batch_of_scan_results_is_written_once() {
 
     assert!(s.plugins.absorb(arrivals));
 
-    assert!(!data.join(CACHE).exists());
+    assert!(!data.path().join(CACHE).exists());
     s.plugins.save();
     let mut cached = Plugins::new(in_process());
-    cached.load(&data);
+    cached.load(data.path());
     assert_eq!(cached.entries.len(), 3);
 }
 
 #[test]
 fn results_of_an_older_scan_change_nothing() {
-    let mut s = shell(in_process(), &temp("stale-batch-data"));
+    let data = temp("stale-batch-data");
+    let mut s = shell(in_process(), data.path());
     let run = s.plugins.run.load(Ordering::Relaxed) + 1;
     let path = "C:/VST3/A.vst3";
 
@@ -335,7 +338,7 @@ fn a_scan_may_take_a_minute() {
 
 #[test]
 fn an_effect_without_a_window_says_nothing() {
-    let mut s = ready("no-editor");
+    let (mut s, _dirs) = ready("no-editor");
     let info = plugin(&s, 0).info;
 
     opened(&mut s, &info, PluginError::NoEditor, true);
@@ -345,7 +348,7 @@ fn an_effect_without_a_window_says_nothing() {
 
 #[test]
 fn a_window_that_fails_to_open_is_reported_when_asked() {
-    let mut s = ready("editor-error");
+    let (mut s, _dirs) = ready("editor-error");
     let info = plugin(&s, 0).info;
 
     opened(&mut s, &info, PluginError::Editor("the plugin window could not be opened".into()), true);
@@ -355,7 +358,7 @@ fn a_window_that_fails_to_open_is_reported_when_asked() {
 
 #[test]
 fn an_edit_reported_by_the_plugin_commits_its_state_as_one_undo_step() {
-    let mut s = ready("edit");
+    let (mut s, _dirs) = ready("edit");
     let slot = master(&s)[0].id;
 
     control(&mut s, slot).set_state(&amount(0.75)).expect("state set");
@@ -371,7 +374,7 @@ fn an_edit_reported_by_the_plugin_commits_its_state_as_one_undo_step() {
 
 #[test]
 fn a_reported_edit_waits_for_a_mixer_drag_to_end() {
-    let mut s = ready("edit-drag");
+    let (mut s, _dirs) = ready("edit-drag");
     let slot = master(&s)[0].id;
     control(&mut s, slot).set_state(&amount(0.75)).expect("state set");
 
@@ -386,7 +389,7 @@ fn a_reported_edit_waits_for_a_mixer_drag_to_end() {
 
 #[test]
 fn a_reported_edit_waits_for_a_recording_to_end() {
-    let mut s = ready("edit-record");
+    let (mut s, _dirs) = ready("edit-record");
     let slot = master(&s)[0].id;
     s.multi.add_track();
     s.multi.toggle(0, Toggle::Arm);
@@ -405,8 +408,9 @@ fn a_reported_edit_waits_for_a_recording_to_end() {
 #[test]
 fn flushing_a_clean_session_keeps_it_clean_and_adds_no_undo_step() {
     let root = temp("flush-clean");
-    let bundle = test_plugin::install(&root);
-    let mut s = shell(in_process(), &temp("flush-clean-data"));
+    let bundle = test_plugin::install(root.path());
+    let data = temp("flush-clean-data");
+    let mut s = shell(in_process(), data.path());
     let info = scan_bundle(&bundle).expect("scanned").remove(0);
     let mut session = Session::clone(s.multi.session().expect("a session"));
     let slot = session.insert_plugin(RackTarget::Master, 0, PluginSlot { info, state: amount(0.25), latency: 0 }).expect("inserted");
@@ -424,7 +428,7 @@ fn flushing_a_clean_session_keeps_it_clean_and_adds_no_undo_step() {
 
 #[test]
 fn flushing_keeps_the_redo_steps() {
-    let mut s = ready("flush-redo");
+    let (mut s, _dirs) = ready("flush-redo");
     let slot = master(&s)[0].id;
     s.multi.add_track();
     s.multi.undo();
@@ -438,7 +442,7 @@ fn flushing_keeps_the_redo_steps() {
 
 #[test]
 fn flushing_during_a_mixer_drag_leaves_the_drag_and_the_session_alone() {
-    let mut s = ready("flush-drag");
+    let (mut s, _dirs) = ready("flush-drag");
     let slot = master(&s)[0].id;
     control(&mut s, slot).set_state(&amount(0.75)).expect("state set");
     s.multi.press_param(Param::Master);
@@ -455,7 +459,7 @@ fn flushing_during_a_mixer_drag_leaves_the_drag_and_the_session_alone() {
 
 #[test]
 fn pressing_a_plugin_slot_opens_its_window() {
-    let mut s = ready("window");
+    let (mut s, _dirs) = ready("window");
     let slot = master(&s)[0].id;
 
     multi::edit_effect(&mut s, RackTarget::Master, slot);
@@ -468,9 +472,9 @@ fn pressing_a_plugin_slot_opens_its_window() {
 fn a_leftover_load_marker_blocks_that_plugin_and_tells_the_user_once() {
     for file in ["Crashy.vst3", "Crashy.dll"] {
         let data = temp(&format!("marker-{file}"));
-        let bundle = data.join(file);
+        let bundle = data.path().join(file);
         std::fs::write(
-            data.join(MARKER),
+            data.path().join(MARKER),
             format!(
                 "{}
 ",
@@ -480,16 +484,16 @@ fn a_leftover_load_marker_blocks_that_plugin_and_tells_the_user_once() {
         .expect("marker");
 
         let mut p = Plugins::new(in_process());
-        p.load(&data);
+        p.load(data.path());
 
         assert_eq!(p.blocked, vec![bundle.clone()]);
         assert_eq!(
             p.notice.as_deref(),
             Some("Crashy closed FM Studio while loading, so it is turned off. Click it in the rack to try again.")
         );
-        assert!(!data.join(MARKER).exists());
+        assert!(!data.path().join(MARKER).exists());
         let mut again = Plugins::new(in_process());
-        again.load(&data);
+        again.load(data.path());
         assert_eq!((again.blocked, again.notice), (vec![bundle], None));
     }
 }
@@ -498,9 +502,9 @@ fn a_leftover_load_marker_blocks_that_plugin_and_tells_the_user_once() {
 fn picking_a_blocked_plugin_again_unblocks_it_everywhere() {
     let root = temp("unblock");
     let data = temp("unblock-data");
-    let bundle = test_plugin::install(&root);
-    std::fs::write(data.join(MARKER), format!("{}\n", bundle.display())).expect("marker");
-    let mut s = shell(in_process(), &data);
+    let bundle = test_plugin::install(root.path());
+    std::fs::write(data.path().join(MARKER), format!("{}\n", bundle.display())).expect("marker");
+    let mut s = shell(in_process(), data.path());
     let info = scan_bundle(&bundle).expect("scanned").remove(0);
     let mut session = Session::clone(s.multi.session().expect("a session"));
     let first = session.insert_plugin(RackTarget::Master, 0, PluginSlot { info, state: PluginState::default(), latency: 0 });
@@ -509,7 +513,7 @@ fn picking_a_blocked_plugin_again_unblocks_it_everywhere() {
     multi::sync_player(&mut s);
     let blocked = PluginError::Load("it closed FM Studio the last time it loaded".into());
     assert_eq!(s.plugins.status(first, &bundle), Some(&failed(&blocked)));
-    scanned(&mut s, &root, false);
+    scanned(&mut s, root.path(), false);
 
     pick_first(&mut s);
 
@@ -517,27 +521,27 @@ fn picking_a_blocked_plugin_again_unblocks_it_everywhere() {
     assert!(matches!(s.plugins.status(first, &bundle), Some(Status::Live)));
     assert!(matches!(s.plugins.status(master(&s)[1].id, &bundle), Some(Status::Live)));
     let mut cached = Plugins::new(in_process());
-    cached.load(&data);
+    cached.load(data.path());
     assert!(cached.blocked.is_empty());
 }
 
-fn blocked_slot(name: &str) -> (State, PathBuf, PathBuf, u64) {
+fn blocked_slot(name: &str) -> (State, tempfile::TempDir, tempfile::TempDir, PathBuf, u64) {
     let root = temp(name);
     let data = temp(&format!("{name}-data"));
-    let bundle = test_plugin::install(&root);
-    std::fs::write(data.join(MARKER), format!("{}\n", bundle.display())).expect("marker");
-    let mut s = shell(in_process(), &data);
+    let bundle = test_plugin::install(root.path());
+    std::fs::write(data.path().join(MARKER), format!("{}\n", bundle.display())).expect("marker");
+    let mut s = shell(in_process(), data.path());
     let info = scan_bundle(&bundle).expect("scanned").remove(0);
     let mut session = Session::clone(s.multi.session().expect("a session"));
     let slot = session.insert_plugin(RackTarget::Master, 0, PluginSlot { info, state: PluginState::default(), latency: 0 });
     s.multi.set_session(session, None);
     multi::sync_player(&mut s);
-    (s, data, bundle, slot.expect("inserted"))
+    (s, data, root, bundle, slot.expect("inserted"))
 }
 
 #[test]
 fn pressing_a_blocked_slot_unblocks_and_loads_it_in_place() {
-    let (mut s, data, bundle, slot) = blocked_slot("retry-blocked");
+    let (mut s, data, _root, bundle, slot) = blocked_slot("retry-blocked");
     assert!(matches!(s.plugins.status(slot, &bundle), Some(Status::Failed(_))));
 
     multi::edit_effect(&mut s, RackTarget::Master, slot);
@@ -546,17 +550,21 @@ fn pressing_a_blocked_slot_unblocks_and_loads_it_in_place() {
     assert_eq!(master(&s).len(), 1);
     assert!(s.plugins.blocked.is_empty());
     let mut cached = Plugins::new(in_process());
-    cached.load(&data);
+    cached.load(data.path());
     assert!(cached.blocked.is_empty());
 }
 
 #[test]
 fn pressing_a_slot_whose_plugin_failed_tries_again_and_says_so_each_time() {
     let root = temp("retry-missing");
-    let bundle = test_plugin::install(&temp("retry-source"));
-    let info =
-        PluginInfo { path: root.join(bundle.file_name().expect("a bundle name")), ..scan_bundle(&bundle).expect("scanned").remove(0) };
-    let mut s = shell(in_process(), &temp("retry-missing-data"));
+    let source = temp("retry-source");
+    let bundle = test_plugin::install(source.path());
+    let info = PluginInfo {
+        path: root.path().join(bundle.file_name().expect("a bundle name")),
+        ..scan_bundle(&bundle).expect("scanned").remove(0)
+    };
+    let data = temp("retry-missing-data");
+    let mut s = shell(in_process(), data.path());
     let mut session = Session::clone(s.multi.session().expect("a session"));
     let slot = session.insert_plugin(RackTarget::Master, 0, PluginSlot { info: info.clone(), state: PluginState::default(), latency: 0 });
     let slot = slot.expect("inserted");
@@ -567,7 +575,7 @@ fn pressing_a_slot_whose_plugin_failed_tries_again_and_says_so_each_time() {
 
     multi::edit_effect(&mut s, RackTarget::Master, slot);
     assert_eq!(s.error, said);
-    test_plugin::install(&root);
+    test_plugin::install(root.path());
     multi::edit_effect(&mut s, RackTarget::Master, slot);
 
     assert!(matches!(s.plugins.status(slot, &info.path), Some(Status::Live)));
@@ -597,7 +605,8 @@ fn found(bundle: &Path) -> Result<Vec<PluginInfo>, String> {
 
 #[test]
 fn the_scan_child_mode_prints_the_plugin_classes_after_a_marker() {
-    let bundle = test_plugin::install(&temp("child"));
+    let source = temp("child");
+    let bundle = test_plugin::install(source.path());
 
     let printed = report(&found(&bundle)).expect("printed");
 
@@ -608,7 +617,8 @@ fn the_scan_child_mode_prints_the_plugin_classes_after_a_marker() {
 
 #[test]
 fn the_scan_child_mode_reports_a_bundle_that_does_not_load() {
-    let missing = temp("child-missing").join("Gone.vst3");
+    let dir = temp("child-missing");
+    let missing = dir.path().join("Gone.vst3");
 
     let printed = report(&found(&missing)).expect("printed");
 
@@ -617,7 +627,8 @@ fn the_scan_child_mode_reports_a_bundle_that_does_not_load() {
 
 #[test]
 fn the_answer_is_found_among_whatever_else_the_plugin_printed() {
-    let bundle = test_plugin::install(&temp("child-noise"));
+    let source = temp("child-noise");
+    let bundle = test_plugin::install(source.path());
     let mut printed = b"loading \xff\xfe license check\n[ok]".to_vec();
     printed.extend(report(&found(&bundle)).expect("printed").bytes());
     printed.extend(b"goodbye {\"Ok\":[]}\n");

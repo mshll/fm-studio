@@ -10,7 +10,7 @@ struct Running {
 
 impl Running {
     fn start(data: &Path, scene: &str) -> Running {
-        let snap = data.with_extension("png");
+        let snap = data.join("scene.png");
         let mut child = Command::new(env!("CARGO_BIN_EXE_fm-studio"))
             .args(["--scene", scene, "--snap"])
             .arg(&snap)
@@ -44,12 +44,8 @@ impl Drop for Running {
     }
 }
 
-fn data_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-crash-{}-{name}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clear old test data");
-    }
-    dir
+fn data_dir(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-crash-{name}-")).tempdir().expect("temp dir")
 }
 
 fn folders(data: &Path) -> Vec<PathBuf> {
@@ -87,40 +83,38 @@ fn value(fields: &[(String, String)], key: &str) -> String {
 #[test]
 fn an_edit_survives_a_crash_and_comes_back_unsaved() {
     let data = data_dir("edit");
-    let folder = crash(&data, "crash-edit");
+    let folder = crash(data.path(), "crash-edit");
 
     let session = load_session(&folder.join("waveform.fmsession")).expect("autosaved waveform");
     assert_eq!(session.frames(), 5 * 48_000);
 
-    let fields = recover(&data, &folder);
+    let fields = recover(data.path(), &folder);
     assert_eq!(value(&fields, "wave_frames"), (5 * 48_000).to_string());
     assert_eq!(value(&fields, "wave_dirty"), "true");
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_take_survives_a_crash_and_lands_where_it_was_recorded() {
     let data = data_dir("record");
-    let folder = crash(&data, "crash-record");
+    let folder = crash(data.path(), "crash-record");
 
     let session = load_session(&folder.join("multitrack.fmsession")).expect("autosaved session");
     let take = load(&folder.join("take.wav")).expect("take backup");
     assert_eq!(take.data().rate, session.rate);
     assert!(take.data().frames() >= session.rate as usize, "{} frames backed up", take.data().frames());
 
-    let fields = recover(&data, &folder);
+    let fields = recover(data.path(), &folder);
     let shift = (25 * 44_100 + 500) / 1000;
     assert_eq!(value(&fields, "rate"), "44100");
     assert_eq!(value(&fields, "take_at"), (44_100 - shift).to_string());
     assert!(value(&fields, "take_len").parse::<usize>().is_ok_and(|len| len >= 44_100));
     assert_eq!(value(&fields, "multi_dirty"), "true");
-    std::fs::remove_dir_all(&data).expect("clean up");
 }
 
 #[test]
 fn a_take_that_landed_right_before_a_crash_comes_back() {
     let data = data_dir("landed");
-    let folder = crash(&data, "crash-landed");
+    let folder = crash(data.path(), "crash-landed");
 
     let session = load_session(&folder.join("waveform.fmsession")).expect("autosaved waveform");
     assert_eq!(session.frames(), 3 * 48_000);
@@ -128,9 +122,8 @@ fn a_take_that_landed_right_before_a_crash_comes_back() {
         std::fs::read_dir(&folder).expect("folder").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(names.iter().any(|n| n.starts_with("take-") && n.ends_with(".json")), "a landed take record in {names:?}");
 
-    let fields = recover(&data, &folder);
+    let fields = recover(data.path(), &folder);
     let frames: usize = value(&fields, "wave_frames").parse().expect("frames");
     assert!(frames >= 4 * 48_000, "{frames} frames: the 3 s file lacks the take recorded at its end");
     assert_eq!(value(&fields, "wave_dirty"), "true");
-    std::fs::remove_dir_all(&data).expect("clean up");
 }

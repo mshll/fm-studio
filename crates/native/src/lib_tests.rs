@@ -36,10 +36,8 @@ fn crash_child() {
 
 #[test]
 fn a_crash_writes_the_report() {
-    let dir = std::env::temp_dir().join(format!("fm-studio-native-crash-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    let report = dir.join("native.txt");
-    let _ = std::fs::remove_file(&report);
+    let dir = tempfile::Builder::new().prefix("fm-studio-native-crash-").tempdir().expect("temp dir");
+    let report = dir.path().join("native.txt");
     let exe = std::env::current_exe().expect("test binary");
     let output = Command::new(exe)
         .args(["tests::crash_child", "--exact", "--nocapture", "--test-threads=1"])
@@ -48,7 +46,6 @@ fn a_crash_writes_the_report() {
         .expect("child runs");
     assert!(!output.status.success(), "the child should crash: {output:?}");
     let text = std::fs::read_to_string(&report).expect("report written");
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(text.starts_with("Crash: "), "{text}");
     assert!(text.contains(&format!("Version: {}\n", env!("CARGO_PKG_VERSION"))), "{text}");
     #[cfg(windows)]

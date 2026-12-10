@@ -6,17 +6,13 @@ use rune::{Key, Mods, PopupEntry};
 
 const NAME: &str = "FM Studio Test Filter";
 
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-plugin-window-{}-{name}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clear old test files");
-    }
-    std::fs::create_dir_all(&dir).expect("test folder");
-    dir
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-plugin-window-{name}-")).tempdir().expect("temp dir")
 }
 
-fn loaded(name: &str) -> (State, u64) {
-    let bundle = test_plugin::install(&temp(name));
+fn loaded(name: &str) -> (State, u64, tempfile::TempDir) {
+    let dir = temp(name);
+    let bundle = test_plugin::install(dir.path());
     let mut s = State::new();
     s.audio = AudioMode::Simulated;
     multi::new_session(&mut s);
@@ -24,7 +20,7 @@ fn loaded(name: &str) -> (State, u64) {
     plugins::insert(&mut s, RackTarget::Master, info);
     let slot = s.multi.session().and_then(|x| x.master_rack.slots.first()).map(|x| x.id).expect("inserted");
     assert!(control(&mut s, slot).is_some(), "the plugin is live");
-    (s, slot)
+    (s, slot, dir)
 }
 
 fn bypassed(s: &State, slot: u64) -> bool {
@@ -37,7 +33,7 @@ fn extension(s: &mut State, slot: u64) -> &'static str {
 
 #[test]
 fn the_power_button_and_the_rack_checkbox_flip_one_bypass_each_as_one_undo_step() {
-    let (mut s, slot) = loaded("power");
+    let (mut s, slot, _dir) = loaded("power");
 
     toggle(&mut s, slot);
     assert!(bypassed(&s, slot));
@@ -53,7 +49,7 @@ fn the_power_button_and_the_rack_checkbox_flip_one_bypass_each_as_one_undo_step(
 
 #[test]
 fn opening_a_plugin_window_twice_keeps_one() {
-    let (mut s, slot) = loaded("twice");
+    let (mut s, slot, _dir) = loaded("twice");
 
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
@@ -63,7 +59,7 @@ fn opening_a_plugin_window_twice_keeps_one() {
 
 #[test]
 fn removing_the_slot_closes_its_window() {
-    let (mut s, slot) = loaded("remove");
+    let (mut s, slot, _dir) = loaded("remove");
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     assert!(!poll(&mut s));
 
@@ -75,7 +71,7 @@ fn removing_the_slot_closes_its_window() {
 
 #[test]
 fn closing_the_session_closes_its_windows() {
-    let (mut s, slot) = loaded("session");
+    let (mut s, slot, _dir) = loaded("session");
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
 
     multi::new_session(&mut s);
@@ -86,7 +82,7 @@ fn closing_the_session_closes_its_windows() {
 
 #[test]
 fn another_session_closes_the_windows_even_when_its_slot_ids_repeat() {
-    let (mut s, slot) = loaded("same-ids");
+    let (mut s, slot, _dir) = loaded("same-ids");
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     let same = fm_studio_engine::Session::clone(s.multi.session().expect("a session"));
 
@@ -98,7 +94,7 @@ fn another_session_closes_the_windows_even_when_its_slot_ids_repeat() {
 
 #[test]
 fn without_a_data_folder_a_preset_is_not_saved() {
-    let (mut s, slot) = loaded("no-data");
+    let (mut s, slot, _dir) = loaded("no-data");
     s.data_dir = None;
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     start_naming(&mut s, slot);
@@ -111,11 +107,11 @@ fn without_a_data_folder_a_preset_is_not_saved() {
 
 #[test]
 fn the_menu_lists_user_presets_of_this_format_to_load_and_delete() {
-    let (mut s, slot) = loaded("menu");
+    let (mut s, slot, _dir) = loaded("menu");
     let data = temp("menu-data");
-    s.data_dir = Some(data.clone());
+    s.data_dir = Some(data.path().to_path_buf());
     let ext = extension(&mut s, slot);
-    let folder = presets::folder(&data, NAME);
+    let folder = presets::folder(data.path(), NAME);
     let warm = presets::save(&folder, "Warm", ext, b"x").expect("saved");
     let other = presets::save(&folder, "Other format", "other", b"x").expect("saved");
 
@@ -127,15 +123,15 @@ fn the_menu_lists_user_presets_of_this_format_to_load_and_delete() {
 
 #[test]
 fn the_menu_lists_programs_then_shipped_presets_then_a_separator_then_user_presets() {
-    let (mut s, slot) = loaded("order");
+    let (mut s, slot, _dir) = loaded("order");
     let data = temp("order-data");
-    s.data_dir = Some(data.clone());
+    s.data_dir = Some(data.path().to_path_buf());
     let ext = extension(&mut s, slot);
     let bytes = control(&mut s, slot).expect("live").save_preset().expect("preset bytes");
     let shelf = control(&mut s, slot).expect("live").info().path.join("Contents").join("Resources").join("Presets");
     std::fs::create_dir_all(&shelf).expect("folder");
     std::fs::write(shelf.join("Warm Pad.vstpreset"), &bytes).expect("write");
-    let mine = presets::save(&presets::folder(&data, NAME), "Mine", ext, &bytes).expect("saved");
+    let mine = presets::save(&presets::folder(data.path(), NAME), "Mine", ext, &bytes).expect("saved");
 
     let menu = menu(&mut s, slot).expect("a menu");
 
@@ -163,8 +159,9 @@ fn the_menu_lists_programs_then_shipped_presets_then_a_separator_then_user_prese
 
 #[test]
 fn a_shipped_preset_loads_as_the_menu_listed_it_and_cannot_be_deleted() {
-    let (mut s, slot) = loaded("shipped");
-    s.data_dir = Some(temp("shipped-data"));
+    let (mut s, slot, _dir) = loaded("shipped");
+    let data = temp("shipped-data");
+    s.data_dir = Some(data.path().to_path_buf());
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     let bytes = control(&mut s, slot).expect("live").save_preset().expect("preset bytes");
     let file =
@@ -184,12 +181,12 @@ fn a_shipped_preset_loads_as_the_menu_listed_it_and_cannot_be_deleted() {
 
 #[test]
 fn a_loaded_user_preset_is_shown_and_delete_removes_it() {
-    let (mut s, slot) = loaded("shown");
+    let (mut s, slot, _dir) = loaded("shown");
     let data = temp("shown-data");
-    s.data_dir = Some(data.clone());
+    s.data_dir = Some(data.path().to_path_buf());
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     let ext = extension(&mut s, slot);
-    let file = presets::folder(&data, NAME).join(format!("Warm.{ext}"));
+    let file = presets::folder(data.path(), NAME).join(format!("Warm.{ext}"));
     std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
     std::fs::write(&file, control(&mut s, slot).expect("live").save_preset().expect("preset bytes")).expect("write");
 
@@ -206,8 +203,9 @@ fn a_loaded_user_preset_is_shown_and_delete_removes_it() {
 
 #[test]
 fn a_saved_preset_is_shown() {
-    let (mut s, slot) = loaded("shown-save");
-    s.data_dir = Some(temp("shown-save-data"));
+    let (mut s, slot, _dir) = loaded("shown-save");
+    let data = temp("shown-save-data");
+    s.data_dir = Some(data.path().to_path_buf());
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     start_naming(&mut s, slot);
     naming(&mut s, slot).text = "Warm".into();
@@ -219,11 +217,11 @@ fn a_saved_preset_is_shown() {
 
 #[test]
 fn a_user_preset_whose_file_name_would_be_cleaned_still_loads_and_deletes() {
-    let (mut s, slot) = loaded("raw-name");
+    let (mut s, slot, _dir) = loaded("raw-name");
     let data = temp("raw-name-data");
-    s.data_dir = Some(data.clone());
+    s.data_dir = Some(data.path().to_path_buf());
     let ext = extension(&mut s, slot);
-    let folder = presets::folder(&data, NAME);
+    let folder = presets::folder(data.path(), NAME);
     std::fs::create_dir_all(&folder).expect("folder");
     let file = folder.join(format!("Vocal - Clean .{ext}"));
     std::fs::write(&file, control(&mut s, slot).expect("live").save_preset().expect("preset bytes")).expect("write");
@@ -243,11 +241,11 @@ fn a_user_preset_whose_file_name_would_be_cleaned_still_loads_and_deletes() {
 
 #[test]
 fn deleting_a_user_preset_asks_first_and_removes_only_its_file() {
-    let (mut s, slot) = loaded("delete");
+    let (mut s, slot, _dir) = loaded("delete");
     let data = temp("delete-data");
-    s.data_dir = Some(data.clone());
+    s.data_dir = Some(data.path().to_path_buf());
     let ext = extension(&mut s, slot);
-    let folder = presets::folder(&data, NAME);
+    let folder = presets::folder(data.path(), NAME);
     let warm = presets::save(&folder, "Warm", ext, b"x").expect("saved");
     presets::save(&folder, "Bright", ext, b"x").expect("saved");
     let names = || presets::list(&folder, ext).into_iter().map(|p| p.name).collect::<Vec<_>>();
@@ -265,19 +263,20 @@ fn deleting_a_user_preset_asks_first_and_removes_only_its_file() {
 
 #[test]
 fn a_preset_that_cannot_be_read_is_reported_with_the_plugin_name() {
-    let (mut s, slot) = loaded("unreadable");
+    let (mut s, slot, _dir) = loaded("unreadable");
     let data = temp("unreadable-data");
-    s.data_dir = Some(data.clone());
+    s.data_dir = Some(data.path().to_path_buf());
 
-    load(&mut s, slot, &data.join("Missing.vstpreset"));
+    load(&mut s, slot, &data.path().join("Missing.vstpreset"));
 
     assert!(s.plugins.notice.as_deref().is_some_and(|e| e.starts_with(&format!("{}: ", NAME))), "{:?}", s.plugins.notice);
 }
 
 #[test]
 fn a_failed_save_is_shown_and_keeps_the_typed_name() {
-    let (mut s, slot) = loaded("failed-save");
-    let blocked = temp("failed-save-data").join("a file");
+    let (mut s, slot, _dir) = loaded("failed-save");
+    let data = temp("failed-save-data");
+    let blocked = data.path().join("a file");
     std::fs::write(&blocked, b"x").expect("write");
     s.data_dir = Some(blocked);
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
@@ -292,8 +291,9 @@ fn a_failed_save_is_shown_and_keeps_the_typed_name() {
 
 #[test]
 fn a_saved_preset_leaves_naming() {
-    let (mut s, slot) = loaded("saved");
-    s.data_dir = Some(temp("saved-data"));
+    let (mut s, slot, _dir) = loaded("saved");
+    let data = temp("saved-data");
+    s.data_dir = Some(data.path().to_path_buf());
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     start_naming(&mut s, slot);
     naming(&mut s, slot).text = "Warm".into();
@@ -312,7 +312,7 @@ fn window_keys_name_their_slot() {
 
 #[test]
 fn app_shortcuts_work_while_the_plugin_window_has_focus() {
-    let (mut s, slot) = loaded("keys");
+    let (mut s, slot, _dir) = loaded("keys");
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     toggle(&mut s, slot);
     let undo = KeyEvent { key: Key::Command('z'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } };
@@ -327,7 +327,7 @@ fn app_shortcuts_work_while_the_plugin_window_has_focus() {
 
 #[test]
 fn keys_stay_with_the_preset_name_field_while_it_has_focus() {
-    let (mut s, slot) = loaded("typing");
+    let (mut s, slot, _dir) = loaded("typing");
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     toggle(&mut s, slot);
     start_naming(&mut s, slot);
@@ -344,7 +344,7 @@ fn keys_stay_with_the_preset_name_field_while_it_has_focus() {
 
 #[test]
 fn a_hosted_editor_that_is_no_longer_open_counts_as_lost() {
-    let (mut s, slot) = loaded("lost");
+    let (mut s, slot, _dir) = loaded("lost");
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     assert!(!lost(&mut s, slot), "nothing was hosted yet");
 
@@ -359,7 +359,7 @@ fn a_hosted_editor_that_is_no_longer_open_counts_as_lost() {
 
 #[test]
 fn reopening_from_the_rack_attaches_a_window_without_an_open_editor_again() {
-    let (mut s, slot) = loaded("reopen");
+    let (mut s, slot, _dir) = loaded("reopen");
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     if let Some(w) = s.plugin_windows.get_mut(slot) {
         w.attached = true;
@@ -376,7 +376,7 @@ fn shown_name(s: &State, slot: u64) -> Option<String> {
 
 #[test]
 fn a_preset_name_stays_through_its_own_load_and_turns_custom_when_a_knob_moves() {
-    let (mut s, slot) = loaded("custom");
+    let (mut s, slot, _dir) = loaded("custom");
     plugins::open_window(&mut s, RackTarget::Master, slot, true);
     let first = menu(&mut s, slot).and_then(|_| s.plugin_windows.get(slot).and_then(|w| w.factory.first().cloned())).expect("a program");
     pick(&mut s, slot, &format!("{FACTORY}0"));

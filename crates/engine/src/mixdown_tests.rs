@@ -1,5 +1,4 @@
 use crate::{AudioData, Clip, EffectKind, EffectSettings, Fade, FadeShape, Peaks, RackTarget, Session, Span, WavFormat, save_wav_span};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 fn mono(values: Vec<f32>) -> Arc<Peaks> {
@@ -35,13 +34,13 @@ fn soloed() -> Session {
 }
 
 fn mixdown(session: &Session, span: Span, name: &str) -> Vec<f32> {
-    let path: PathBuf = std::env::temp_dir().join(format!("fm-studio-mixdown-{name}-{}.wav", std::process::id()));
+    let dir = tempfile::Builder::new().prefix(&format!("fm-studio-mixdown-{name}-")).tempdir().expect("temp dir");
+    let path = dir.path().join("mixdown.wav");
     save_wav_span(session, span, WavFormat::Float32, &path).unwrap();
     let mut reader = hound::WavReader::open(&path).unwrap();
     let spec = reader.spec();
     let samples: Vec<f32> = reader.samples::<f32>().map(Result::unwrap).collect();
     drop(reader);
-    std::fs::remove_file(&path).unwrap();
     assert_eq!((spec.channels, spec.sample_rate, spec.sample_format), (2, 48_000, hound::SampleFormat::Float));
     samples
 }
