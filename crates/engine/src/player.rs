@@ -871,7 +871,11 @@ impl Player {
     }
 
     pub fn play(&mut self, from: u64) {
-        self.bounds = Bounds::WHOLE;
+        self.play_whole(from, false);
+    }
+
+    pub fn play_whole(&mut self, from: u64, looping: bool) {
+        self.bounds = Bounds::of(Bounds::WHOLE.span, looping, false);
         self.start(from);
     }
 

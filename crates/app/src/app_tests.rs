@@ -789,7 +789,7 @@ fn stopping_work_to_leave_names_the_leave() {
 fn selection_only_play_plans_the_selection_span_and_does_not_loop() {
     let plan = play_plan(48_000, Some(Span::between(12_000, 24_000)), 30_000, false);
 
-    assert_eq!(plan, Some(Plan { from: 12_000, span: Span::between(12_000, 24_000), looping: false, selected: true }));
+    assert_eq!(plan, Some(Plan { from: 12_000, span: Some(Span::between(12_000, 24_000)), looping: false }));
 }
 
 #[test]
@@ -797,15 +797,44 @@ fn loop_plans_the_selection_or_the_whole_file() {
     let selected = play_plan(48_000, Some(Span::between(12_000, 24_000)), 0, true);
     let whole = play_plan(48_000, None, 30_000, true);
 
-    assert_eq!(selected.map(|p| (p.from, p.span, p.looping)), Some((12_000, Span::between(12_000, 24_000), true)));
-    assert_eq!(whole.map(|p| (p.from, p.span, p.looping)), Some((30_000, Span::between(0, 48_000), true)));
+    assert_eq!(selected.map(|p| (p.from, p.span, p.looping)), Some((12_000, Some(Span::between(12_000, 24_000)), true)));
+    assert_eq!(whole.map(|p| (p.from, p.span, p.looping)), Some((30_000, None, true)));
 }
 
 #[test]
 fn play_from_the_end_starts_over_and_an_empty_file_plays_nothing() {
     assert_eq!(play_plan(48_000, None, 48_000, false).map(|p| p.from), Some(0));
-    assert_eq!(play_plan(48_000, Some(Span::between(48_000, 50_000)), 100, false).map(|p| (p.from, p.selected)), Some((100, false)));
+    assert_eq!(play_plan(48_000, Some(Span::between(48_000, 50_000)), 100, false).map(|p| (p.from, p.span)), Some((100, None)));
     assert_eq!(play_plan(0, None, 0, true), None);
+}
+
+#[test]
+fn a_whole_file_loop_runs_to_the_new_end_after_an_edit_makes_the_file_longer() {
+    use fm_studio_engine::{AudioData, Peaks};
+    let mut s = State::new();
+    s.audio = AudioMode::Simulated;
+    s.load_generated("Loop.wav", Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.25; 48_000]])))));
+    let (player, mut pull) = Player::manual(48_000, 2);
+    s.player = Some(player);
+    s.looping = true;
+    s.selection = Some(Span::between(0, 24_000));
+    s.copy();
+    s.selection = None;
+    s.cursor = 47_000;
+    s.toggle_play();
+
+    s.paste();
+    for _ in 0..4 {
+        while !pull.ready() {
+            std::thread::yield_now();
+        }
+        pull.fill(&mut [0.0; 1_024]);
+    }
+
+    let player = s.player.as_ref().expect("player");
+    assert_eq!(s.doc.as_ref().map(|d| d.session().frames()), Some(72_000));
+    assert!(player.position() > 48_000, "wrapped at the old end: {}", player.position());
+    s.stop();
 }
 
 fn wide(frames: usize) -> State {
