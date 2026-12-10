@@ -970,7 +970,7 @@ fn status_bar(s: &State, update: Option<&str>) -> El {
         if shown.size {
             bar = bar.child(text(disk::size_text(disk::size(session, bits))).font(theme::NUM).color(theme::INK_DIM));
         }
-        bar = bar.child(text(timecode(session.frames(), rate)).font(theme::NUM).color(theme::INK_DIM));
+        bar = bar.child(text(timecode(session.length(), rate)).font(theme::NUM).color(theme::INK_DIM));
         if let Some(free) = disk::folder(s).and_then(|f| s.free.of(&f)).filter(|_| shown.free) {
             bar = bar.child(text(format!("{} free", disk::size_text(free))).font(theme::NUM).color(theme::INK_DIM));
         }

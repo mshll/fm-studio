@@ -636,6 +636,14 @@ fn the_status_bar_follows_auditions_order_and_wording() {
 }
 
 #[test]
+fn an_empty_template_reads_its_own_length_and_size_as_in_audition() {
+    let texts: Vec<String> = status_texts(scene("status-template"), 1280.0, false, false).into_iter().map(|(t, _)| t).collect();
+
+    assert!(texts.iter().any(|t| t == "0:30.000"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "5.05 MB"), "{texts:?}");
+}
+
+#[test]
 fn the_size_and_free_space_drop_first_as_the_window_narrows() {
     assert_eq!(status_shown(780.0, false, false), StatusShown { size: true, free: true });
     assert_eq!(status_shown(779.0, false, false), StatusShown { size: true, free: false });

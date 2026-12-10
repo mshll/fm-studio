@@ -442,6 +442,15 @@ fn the_timeline_reaches_past_the_last_clip() {
 }
 
 #[test]
+fn the_timeline_reaches_the_session_length_and_the_mixdown_stops_at_the_last_clip() {
+    let mut s = session(1);
+    s.place(0, clip(peaks(NEW_RATE, NEW_RATE as usize), 0));
+    s.min_length = u64::from(NEW_RATE) * 600;
+    assert_eq!(extent(&s), u64::from(NEW_RATE) * 600);
+    assert_eq!(mixdown_span(&s, None), Span::between(0, u64::from(NEW_RATE)));
+}
+
+#[test]
 fn session_paths_gain_the_session_extension() {
     assert_eq!(with_session_extension(PathBuf::from("a/show")), PathBuf::from("a/show.fmsession"));
     assert_eq!(with_session_extension(PathBuf::from("a/show.FMSESSION")), PathBuf::from("a/show.FMSESSION"));
