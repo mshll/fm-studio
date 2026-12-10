@@ -11,12 +11,8 @@ fn favorite(name: &str, steps: Vec<Values>) -> Favorite {
     Favorite { name: name.into(), chain: Chain { steps } }
 }
 
-fn temp(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-favorites-{}-{name}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clear old test dir");
-    }
-    dir
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-favorites-{name}-")).tempdir().expect("temp dir")
 }
 
 #[test]
@@ -123,11 +119,10 @@ fn deleting_the_last_favorite_can_still_be_saved() {
 fn favorites_are_stored_in_the_settings_file() {
     let dir = temp("store");
     let mut s = State::new();
-    s.data_dir = Some(dir.clone());
+    s.data_dir = Some(dir.path().to_path_buf());
     open_new(&mut s, vec![louder(2.0)]);
     save(&mut s);
-    assert_eq!(Settings::load(&dir).favorites, vec![favorite("Favorite 1", vec![louder(2.0)])]);
-    std::fs::remove_dir_all(&dir).expect("clean up");
+    assert_eq!(Settings::load(dir.path()).favorites, vec![favorite("Favorite 1", vec![louder(2.0)])]);
 }
 
 #[test]

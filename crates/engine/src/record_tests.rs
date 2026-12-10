@@ -54,8 +54,8 @@ fn sine(rate: u32, frames: usize) -> Vec<f32> {
         .collect()
 }
 
-fn temp(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("fm-studio-record-{}-{name}", std::process::id()))
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-record-{name}-")).tempdir().expect("temp dir")
 }
 
 fn wav_frames(path: &std::path::Path) -> (hound::WavSpec, Vec<Vec<f32>>) {
@@ -350,8 +350,9 @@ fn simulated_input_is_a_48_khz_device_resampled_to_the_asked_rate() {
 
 #[test]
 fn the_backup_is_a_playable_wav_while_the_take_is_still_recording() {
-    let path = temp("live.wav");
-    let copy = temp("live-copy.wav");
+    let dir = temp("live");
+    let path = dir.path().join("live.wav");
+    let copy = dir.path().join("live-copy.wav");
     let audio = noise(41, 2 * 60_000);
     let (mut recorder, mut push) = Recorder::manual(RATE, 2);
     recorder.start(Some(path.clone())).unwrap();
@@ -369,14 +370,12 @@ fn the_backup_is_a_playable_wav_while_the_take_is_still_recording() {
     assert!(decoded.data().frames() as u64 >= flushed);
 
     recorder.stop().unwrap();
-    for p in [path, copy] {
-        std::fs::remove_file(p).unwrap();
-    }
 }
 
 #[test]
 fn the_backup_is_finalized_after_stop_and_holds_the_whole_take() {
-    let path = temp("final.wav");
+    let dir = temp("final");
+    let path = dir.path().join("final.wav");
     let (mut recorder, mut push) = Recorder::manual_at(48_000, 44_100, 2);
     recorder.start(Some(path.clone())).unwrap();
     push.push(&noise(51, 2 * 30_001));
@@ -387,12 +386,12 @@ fn the_backup_is_finalized_after_stop_and_holds_the_whole_take() {
     let bits = |c: &[Vec<f32>]| c.iter().map(|x| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>()).collect::<Vec<_>>();
     assert_eq!(bits(&channels), bits(&channels_of(&take)));
     assert_eq!(take.data().frames() as u64, Resampler::output_frames(48_000, 44_100, 30_001));
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn a_backup_that_cannot_be_created_leaves_the_take_recording() {
-    let path = temp("missing-dir").join("take.wav");
+    let dir = temp("missing-dir");
+    let path = dir.path().join("missing").join("take.wav");
     let audio = noise(61, 2 * 1_000);
     let (mut recorder, mut push) = Recorder::manual(RATE, 2);
     recorder.start(Some(path.clone())).unwrap();

@@ -1,12 +1,13 @@
 use super::*;
 
-fn temp(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("fm-studio-origin-{}-{name}", std::process::id()))
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-origin-{name}-")).tempdir().expect("temp dir")
 }
 
 #[test]
 fn origin_is_current_only_while_the_file_is_unchanged() {
-    let path = temp("unchanged.bin");
+    let dir = temp("unchanged");
+    let path = dir.path().join("unchanged.bin");
     std::fs::write(&path, b"abcd").unwrap();
     let origin = Origin::at(path.clone());
     assert_eq!(origin.current(), Some(path.clone()));
@@ -21,16 +22,17 @@ fn origin_is_current_only_while_the_file_is_unchanged() {
 
 #[test]
 fn origin_of_a_missing_file_is_never_current() {
-    assert_eq!(Origin::at(temp("missing.bin")).current(), None);
+    let dir = temp("missing");
+    assert_eq!(Origin::at(dir.path().join("missing.bin")).current(), None);
     assert_eq!(Origin::default().path(), None);
 }
 
 #[test]
 fn a_cleared_origin_has_no_path() {
-    let path = temp("cleared.bin");
+    let dir = temp("cleared");
+    let path = dir.path().join("cleared.bin");
     std::fs::write(&path, b"abcd").unwrap();
     let origin = Origin::at(path.clone());
     origin.clear();
     assert_eq!((origin.path(), origin.current()), (None, None));
-    std::fs::remove_file(&path).unwrap();
 }

@@ -1,12 +1,7 @@
 use super::*;
 
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-presets-{}-{name}", std::process::id()));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("clear old test files");
-    }
-    std::fs::create_dir_all(&dir).expect("test folder");
-    dir
+fn temp(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-presets-{name}-")).tempdir().expect("temp dir")
 }
 
 #[test]
@@ -38,13 +33,14 @@ fn device_names_are_escaped_with_or_without_an_extension() {
 
 #[test]
 fn listing_shows_only_this_formats_presets_sorted_by_name() {
-    let dir = temp("list");
+    let temp = temp("list");
+    let dir = temp.path();
     for file in ["b.vstpreset", "A.VSTPRESET", "c.fxp", "notes.txt", "d"] {
         std::fs::write(dir.join(file), b"x").expect("write");
     }
     std::fs::create_dir_all(dir.join("e.vstpreset")).expect("folder");
 
-    let names = |extension| list(&dir, extension).into_iter().map(|p| p.name).collect::<Vec<_>>();
+    let names = |extension| list(dir, extension).into_iter().map(|p| p.name).collect::<Vec<_>>();
     assert_eq!(names("vstpreset"), vec!["A".to_string(), "b".to_string()]);
     assert_eq!(names("fxp"), vec!["c".to_string()]);
     assert!(list(&dir.join("missing"), "fxp").is_empty());
@@ -52,7 +48,8 @@ fn listing_shows_only_this_formats_presets_sorted_by_name() {
 
 #[test]
 fn a_saved_preset_lists_reads_back_and_deletes() {
-    let dir = temp("round-trip").join("Presets").join("Plugin");
+    let temp = temp("round-trip");
+    let dir = temp.path().join("Presets").join("Plugin");
 
     let saved = save(&dir, "Warm: vocal", "fxp", b"preset bytes").expect("saved");
 
@@ -65,9 +62,10 @@ fn a_saved_preset_lists_reads_back_and_deletes() {
 
 #[test]
 fn a_listed_file_keeps_its_own_path_even_when_its_name_would_be_cleaned() {
-    let dir = temp("raw-name");
+    let temp = temp("raw-name");
+    let dir = temp.path();
     let file = dir.join("Vocal - Clean .fxp");
     std::fs::write(&file, b"x").expect("write");
 
-    assert_eq!(list(&dir, "fxp"), vec![Preset { name: "Vocal - Clean ".to_string(), path: file }]);
+    assert_eq!(list(dir, "fxp"), vec![Preset { name: "Vocal - Clean ".to_string(), path: file }]);
 }

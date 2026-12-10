@@ -15,24 +15,11 @@ use std::time::Duration;
 const RATE: u32 = 48_000;
 const MAX_BLOCK: usize = 256;
 
-struct Dir(PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let path = std::env::temp_dir().join(format!("fm-studio-vst2-{name}-{}", std::process::id()));
-        if path.exists() {
-            fs::remove_dir_all(&path).expect("stale folder removed");
-        }
-        fs::create_dir_all(&path).expect("folder created");
-        Dir(path)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.0) {
-            eprintln!("could not remove {}: {e}", self.0.display());
-        }
+        Dir(tempfile::Builder::new().prefix(&format!("fm-studio-vst2-{name}-")).tempdir().expect("temp dir"))
     }
 }
 
@@ -78,7 +65,7 @@ fn counted(control: &mut Control) -> Arc<AtomicUsize> {
 #[test]
 fn scan_lists_the_test_effect() {
     let dir = Dir::new("scan");
-    let file = install(&dir.0, "Gain");
+    let file = install(dir.0.path(), "Gain");
 
     let infos = scan(&file);
 
@@ -97,7 +84,7 @@ fn scan_lists_the_test_effect() {
 #[test]
 fn scan_lists_the_effects_of_a_shell_and_leaves_out_its_instruments_and_unusable_effects() {
     let dir = Dir::new("shell");
-    let file = install(&dir.0, "Test Shell");
+    let file = install(dir.0.path(), "Test Shell");
 
     let infos = scan(&file).expect("scans");
 
@@ -107,7 +94,7 @@ fn scan_lists_the_effects_of_a_shell_and_leaves_out_its_instruments_and_unusable
 #[test]
 fn scan_refuses_an_instrument_saying_so() {
     let dir = Dir::new("synth");
-    let file = install(&dir.0, "Test Synth");
+    let file = install(dir.0.path(), "Test Synth");
 
     assert_eq!(scan(&file).map_err(|e| e.to_string()), Err("it is an instrument".into()));
 }
@@ -115,7 +102,7 @@ fn scan_refuses_an_instrument_saying_so() {
 #[test]
 fn scan_refuses_an_effect_that_would_fail_to_load() {
     let dir = Dir::new("unusable");
-    let refused = |name: &str| scan(&install(&dir.0, name)).err().map(|e| e.to_string());
+    let refused = |name: &str| scan(&install(dir.0.path(), name)).err().map(|e| e.to_string());
 
     assert_eq!(refused("Test Silent"), Some("the plugin could not be set up (the effect has no audio output)".into()));
     assert_eq!(refused("Test Idle"), Some("the plugin could not be set up (the effect cannot process audio)".into()));
@@ -124,7 +111,7 @@ fn scan_refuses_an_effect_that_would_fail_to_load() {
 #[test]
 fn an_effect_inside_a_shell_loads() {
     let dir = Dir::new("shell-load");
-    let file = install(&dir.0, "Test Shell");
+    let file = install(dir.0.path(), "Test Shell");
     let (mut fx, control) = open(&file, GAIN_ID, 2);
     let input = signal(2, 300);
 
@@ -135,7 +122,7 @@ fn an_effect_inside_a_shell_loads() {
 #[test]
 fn stereo_output_matches_the_gain() {
     let dir = Dir::new("stereo");
-    let (mut fx, _control) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
+    let (mut fx, _control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
     let input = signal(2, 1000);
 
     let output = run(&mut fx, &input, 100);
@@ -147,7 +134,7 @@ fn stereo_output_matches_the_gain() {
 #[test]
 fn mono_output_matches_the_gain() {
     let dir = Dir::new("mono");
-    let (mut fx, _control) = open(&install(&dir.0, "Gain"), GAIN_ID, 1);
+    let (mut fx, _control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 1);
     let input = signal(1, 1000);
 
     assert_eq!(run(&mut fx, &input, 100)[0], gained(&input[0], 0.25));
@@ -156,7 +143,7 @@ fn mono_output_matches_the_gain() {
 #[test]
 fn blocks_longer_than_the_maximum_are_processed_in_pieces() {
     let dir = Dir::new("long");
-    let (mut fx, _control) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
+    let (mut fx, _control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
     let input = signal(2, 1500);
 
     assert_eq!(run(&mut fx, &input, 700)[0], gained(&input[0], 0.25));
@@ -165,7 +152,7 @@ fn blocks_longer_than_the_maximum_are_processed_in_pieces() {
 #[test]
 fn an_effect_with_only_64_bit_processing_runs_in_64_bits() {
     let dir = Dir::new("wide");
-    let (mut fx, _control) = open(&install(&dir.0, "Wide Gain"), WIDE_ID, 2);
+    let (mut fx, _control) = open(&install(dir.0.path(), "Wide Gain"), WIDE_ID, 2);
     let input = signal(2, 500);
 
     let output = run(&mut fx, &input, 100);
@@ -176,7 +163,7 @@ fn an_effect_with_only_64_bit_processing_runs_in_64_bits() {
 #[test]
 fn a_mono_effect_with_only_accumulating_processing_feeds_both_channels() {
     let dir = Dir::new("legacy");
-    let (mut fx, _control) = open(&install(&dir.0, "Legacy Gain"), LEGACY_ID, 2);
+    let (mut fx, _control) = open(&install(dir.0.path(), "Legacy Gain"), LEGACY_ID, 2);
     let input = signal(2, 500);
     let mixed: Vec<f32> = input[0].iter().zip(&input[1]).map(|(l, r)| (l + r) * 0.5).collect();
 
@@ -188,7 +175,7 @@ fn a_mono_effect_with_only_accumulating_processing_feeds_both_channels() {
 #[test]
 fn a_chunk_state_moves_to_a_second_instance() {
     let dir = Dir::new("chunk");
-    let file = install(&dir.0, "Gain");
+    let file = install(dir.0.path(), "Gain");
     let (_a, mut first) = open(&file, GAIN_ID, 2);
     let (mut b, mut second) = open(&file, GAIN_ID, 2);
     first.set_parameter(0, 0.6);
@@ -206,7 +193,7 @@ fn a_chunk_state_moves_to_a_second_instance() {
 #[test]
 fn a_parameter_state_moves_to_a_second_instance() {
     let dir = Dir::new("parameters");
-    let file = install(&dir.0, "Legacy Gain");
+    let file = install(dir.0.path(), "Legacy Gain");
     let (_a, mut first) = open(&file, LEGACY_ID, 1);
     let (mut b, mut second) = open(&file, LEGACY_ID, 1);
     first.set_parameter(0, 0.75);
@@ -221,7 +208,7 @@ fn a_parameter_state_moves_to_a_second_instance() {
 #[test]
 fn an_empty_state_changes_nothing_and_a_damaged_one_is_refused() {
     let dir = Dir::new("bad-state");
-    let (mut fx, mut control) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
+    let (mut fx, mut control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
     let damaged = PluginState { component: b"not a state".to_vec(), controller: Vec::new() };
 
     assert_eq!(control.set_state(&PluginState::default()), Ok(()));
@@ -233,7 +220,7 @@ fn an_empty_state_changes_nothing_and_a_damaged_one_is_refused() {
 #[test]
 fn latency_is_the_initial_delay() {
     let dir = Dir::new("latency");
-    let (fx, control) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
+    let (fx, control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
 
     assert_eq!((fx.latency(), control.latency()), (32, 32));
 }
@@ -241,7 +228,7 @@ fn latency_is_the_initial_delay() {
 #[test]
 fn set_parameter_reaches_the_processor_without_marking_an_edit() {
     let dir = Dir::new("parameter");
-    let (mut fx, mut control) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
+    let (mut fx, mut control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
     let woken = Arc::new(AtomicUsize::new(0));
     let counter = woken.clone();
     control.set_edit_waker(Arc::new(move || {
@@ -259,7 +246,7 @@ fn set_parameter_reaches_the_processor_without_marking_an_edit() {
 #[test]
 fn reset_keeps_the_effect_running() {
     let dir = Dir::new("reset");
-    let (mut fx, _control) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
+    let (mut fx, _control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
     let input = signal(2, 200);
 
     fx.reset();
@@ -270,7 +257,7 @@ fn reset_keeps_the_effect_running() {
 #[test]
 fn reset_on_the_audio_thread_leaves_the_mains_alone() {
     let dir = Dir::new("reset-thread");
-    let file = install(&dir.0, "Gain");
+    let file = install(dir.0.path(), "Gain");
     let library = unsafe { libloading::Library::new(&file) }.expect("the test effect opens");
     let (fx, _control) = open(&file, GAIN_ID, 2);
     let input = signal(2, 200);
@@ -291,7 +278,7 @@ fn reset_on_the_audio_thread_leaves_the_mains_alone() {
 #[test]
 fn an_effect_without_an_editor_says_so() {
     let dir = Dir::new("editor");
-    let (_fx, mut control) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
+    let (_fx, mut control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
 
     assert!(!control.has_editor());
     assert_eq!(control.open_editor(EditorParent { handle: 0, top: 0 }), Err(PluginError::NoEditor));
@@ -301,7 +288,7 @@ fn an_effect_without_an_editor_says_so() {
 #[test]
 fn an_effect_window_sits_inside_the_host_below_the_header_at_its_size() {
     let dir = Dir::new("editor-placed");
-    let (_fx, mut control) = open(&install(&dir.0, "Window"), WINDOWED_ID, 2);
+    let (_fx, mut control) = open(&install(dir.0.path(), "Window"), WINDOWED_ID, 2);
     let parent = Parent::new();
 
     let opened = control.open_editor(parent.at(30));
@@ -315,7 +302,7 @@ fn an_effect_window_sits_inside_the_host_below_the_header_at_its_size() {
 #[test]
 fn a_size_the_effect_asks_for_is_reported_once_and_wakes_the_host() {
     let dir = Dir::new("editor-request");
-    let file = install(&dir.0, "Window");
+    let file = install(dir.0.path(), "Window");
     let library = unsafe { libloading::Library::new(&file) }.expect("the test effect opens");
     let (_fx, mut control) = open(&file, WINDOWED_ID, 2);
     let parent = Parent::new();
@@ -345,7 +332,7 @@ fn pump() {
 #[test]
 fn a_size_the_effect_asks_for_off_the_window_thread_never_waits_for_the_window_thread() {
     let dir = Dir::new("editor-request-off-thread");
-    let file = install(&dir.0, "Window");
+    let file = install(dir.0.path(), "Window");
     let library = unsafe { libloading::Library::new(&file) }.expect("the test effect opens");
     let (_fx, mut control) = open(&file, WINDOWED_ID, 2);
     let parent = Parent::new();
@@ -366,7 +353,7 @@ fn a_size_the_effect_asks_for_off_the_window_thread_never_waits_for_the_window_t
 #[test]
 fn closing_the_host_window_closes_the_effect_window() {
     let dir = Dir::new("editor-host-closed");
-    let (_fx, mut control) = open(&install(&dir.0, "Window"), WINDOWED_ID, 2);
+    let (_fx, mut control) = open(&install(dir.0.path(), "Window"), WINDOWED_ID, 2);
     let parent = Parent::new();
     control.open_editor(parent.at(0)).expect("the window opens");
 
@@ -379,7 +366,7 @@ fn closing_the_host_window_closes_the_effect_window() {
 #[test]
 fn each_program_changes_the_output_and_marks_an_edit() {
     let dir = Dir::new("programs");
-    let (mut fx, mut control) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
+    let (mut fx, mut control) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
     let woken = counted(&mut control);
     let input = signal(2, 300);
     control.set_parameter(0, 0.9);
@@ -398,7 +385,7 @@ fn each_program_changes_the_output_and_marks_an_edit() {
 fn a_saved_program_brings_back_the_settings_as_a_chunk_or_as_parameters() {
     let dir = Dir::new("preset");
     for (name, id, magic) in [("Gain", GAIN_ID, b"FPCh"), ("Legacy Gain", LEGACY_ID, b"FxCk")] {
-        let (mut fx, mut control) = open(&install(&dir.0, name), id, 1);
+        let (mut fx, mut control) = open(&install(dir.0.path(), name), id, 1);
         let input = signal(1, 300);
         control.set_parameter(0, 0.6);
         let saved = control.save_preset().expect("the preset saves");
@@ -419,8 +406,8 @@ fn a_saved_program_brings_back_the_settings_as_a_chunk_or_as_parameters() {
 #[test]
 fn a_damaged_or_foreign_program_is_refused() {
     let dir = Dir::new("preset-refused");
-    let (_a, mut gain) = open(&install(&dir.0, "Gain"), GAIN_ID, 2);
-    let (mut fx, mut legacy) = open(&install(&dir.0, "Legacy Gain"), LEGACY_ID, 1);
+    let (_a, mut gain) = open(&install(dir.0.path(), "Gain"), GAIN_ID, 2);
+    let (mut fx, mut legacy) = open(&install(dir.0.path(), "Legacy Gain"), LEGACY_ID, 1);
     let saved = gain.save_preset().expect("the preset saves");
 
     assert_eq!(legacy.load_preset(&saved), Err(foreign()));
@@ -433,8 +420,8 @@ fn a_damaged_or_foreign_program_is_refused() {
 #[test]
 fn a_missing_file_or_unknown_class_is_reported() {
     let dir = Dir::new("errors");
-    let file = install(&dir.0, "Gain");
-    let missing = dir.0.join("Gone.dll");
+    let file = install(dir.0.path(), "Gain");
+    let missing = dir.0.path().join("Gone.dll");
     let failed = |path: &Path, class_id: &str| load(path, class_id, ProcessMode::Realtime, RATE, 2, MAX_BLOCK).err();
 
     assert_eq!(failed(&missing, GAIN_ID), Some(PluginError::Missing(missing.clone())));
@@ -446,7 +433,7 @@ fn a_missing_file_or_unknown_class_is_reported() {
 #[test]
 fn a_dll_that_is_not_a_plugin_is_refused() {
     let dir = Dir::new("not-plugin");
-    let file = dir.0.join("helper.dll");
+    let file = dir.0.path().join("helper.dll");
     fs::write(&file, b"MZ but not really").unwrap();
 
     assert!(matches!(scan(&file), Err(PluginError::Load(_))));
@@ -456,14 +443,14 @@ fn a_dll_that_is_not_a_plugin_is_refused() {
 fn the_built_test_effect_passes_the_precheck() {
     let dir = Dir::new("precheck");
 
-    assert_eq!(precheck(&install(&dir.0, "Gain")), Precheck::Scan);
+    assert_eq!(precheck(&install(dir.0.path(), "Gain")), Precheck::Scan);
 }
 
 #[test]
 fn processing_does_not_allocate_on_the_calling_thread() {
     let dir = Dir::new("alloc");
     let files = [("Gain", GAIN_ID), ("Wide Gain", WIDE_ID), ("Legacy Gain", LEGACY_ID)];
-    let mut effects: Vec<_> = files.iter().map(|(name, id)| open(&install(&dir.0, name), id, 2)).collect();
+    let mut effects: Vec<_> = files.iter().map(|(name, id)| open(&install(dir.0.path(), name), id, 2)).collect();
     let mut planar = Planar::new(2, MAX_BLOCK);
 
     let before = ALLOCATIONS.with(Cell::get);
@@ -481,7 +468,7 @@ fn processing_does_not_allocate_on_the_calling_thread() {
 #[test]
 fn the_public_plugin_api_loads_a_dll() {
     let dir = Dir::new("public");
-    let file = install(&dir.0, "Gain");
+    let file = install(dir.0.path(), "Gain");
 
     let plugin = Plugin::load(&file, GAIN_ID, ProcessMode::Realtime, RATE, 2, MAX_BLOCK).expect("loads");
 

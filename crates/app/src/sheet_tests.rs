@@ -7,11 +7,8 @@ fn tone(rate: u32, frames: usize) -> Session {
     Session::single(Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(rate, vec![wave])))), "Tone")
 }
 
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fm-studio-sheet-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
+fn temp_dir(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("fm-studio-sheet-{name}-")).tempdir().expect("temp dir")
 }
 
 #[test]
@@ -86,12 +83,11 @@ fn a_range_name_is_made_safe_for_a_file_name() {
 fn a_folder_adds_its_audio_files_only_and_not_its_subfolders() {
     let dir = temp_dir("folder");
     for name in ["b.mp3", "a.WAV", "notes.txt"] {
-        std::fs::write(dir.join(name), b"x").expect("write");
+        std::fs::write(dir.path().join(name), b"x").expect("write");
     }
-    std::fs::create_dir_all(dir.join("inner")).expect("inner");
-    std::fs::write(dir.join("inner").join("c.wav"), b"x").expect("write");
-    assert_eq!(audio_files(&dir).expect("read"), vec![dir.join("a.WAV"), dir.join("b.mp3")]);
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.path().join("inner")).expect("inner");
+    std::fs::write(dir.path().join("inner").join("c.wav"), b"x").expect("write");
+    assert_eq!(audio_files(dir.path()).expect("read"), vec![dir.path().join("a.WAV"), dir.path().join("b.mp3")]);
 }
 
 #[test]
@@ -235,29 +231,28 @@ fn an_export_runs_in_the_background_and_writes_the_whole_file() {
     generated(&mut s, 24_000);
     s.sheets.export.format = 2;
     open_export(&mut s);
-    start_export(&mut s, dir.join("Tone.flac"));
+    start_export(&mut s, dir.path().join("Tone.flac"));
     assert_eq!(s.sheets.open, None);
     while s.sheets.exporting.is_some() {
         rx.recv().expect("wake");
         poll(&mut s);
     }
     assert_eq!(s.error, None);
-    let out = fm_studio_engine::load(&dir.join("Tone.flac")).expect("decodes");
+    let out = fm_studio_engine::load(&dir.path().join("Tone.flac")).expect("decodes");
     assert_eq!(out.data().frames(), 24_000);
     s.stop();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_batch_run_reports_each_written_file() {
     let dir = temp_dir("batch");
     let (mut s, rx) = simulated();
-    let input = dir.join("Take.wav");
+    let input = dir.path().join("Take.wav");
     fm_studio_engine::save_wav(&tone(48_000, 12_000), WavFormat::Int16, &input).expect("input");
-    let out = dir.join("out");
+    let out = dir.path().join("out");
     std::fs::create_dir_all(&out).expect("out");
     open_batch(&mut s);
-    s.sheets.batch.add_inputs([input, dir.join("Missing.wav")]);
+    s.sheets.batch.add_inputs([input, dir.path().join("Missing.wav")]);
     s.sheets.batch.folder = Some(out.clone());
     s.sheets.batch.steps.push(Values::of(Kind::Amplify));
     run_batch_sheet(&mut s);
@@ -270,7 +265,6 @@ fn a_batch_run_reports_each_written_file() {
     assert_eq!(report.written, vec![out.join("Take.wav")]);
     assert_eq!(report.failed.len(), 1);
     assert_eq!(summary(report), "1 file written, 1 failed");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -325,14 +319,13 @@ fn tone_peaks(frames: usize) -> Peaks {
 fn a_folder_without_audio_or_unreadable_says_so_in_the_sheet() {
     let dir = temp_dir("empty-folder");
     let mut b = Batch::default();
-    b.add_folder(&dir);
-    assert_eq!(b.error, Some(format!("{} has no audio files", file_name(&dir))));
-    b.add_folder(&dir.join("missing"));
+    b.add_folder(dir.path());
+    assert_eq!(b.error, Some(format!("{} has no audio files", file_name(dir.path()))));
+    b.add_folder(&dir.path().join("missing"));
     assert!(b.error.as_deref().is_some_and(|e| e.starts_with("The folder could not be read: ")), "{:?}", b.error);
-    std::fs::write(dir.join("a.wav"), b"x").expect("write");
-    b.add_folder(&dir);
-    assert_eq!((b.inputs.clone(), b.error.clone()), (vec![dir.join("a.wav")], None));
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::write(dir.path().join("a.wav"), b"x").expect("write");
+    b.add_folder(dir.path());
+    assert_eq!((b.inputs.clone(), b.error.clone()), (vec![dir.path().join("a.wav")], None));
 }
 
 #[test]
@@ -454,12 +447,12 @@ fn stopping_the_work_waits_for_the_workers_and_leaves_no_temp_files() {
     let dir = temp_dir("stop");
     let (mut s, _rx) = simulated();
     generated(&mut s, 48_000 * 60);
-    let input = dir.join("Take.wav");
+    let input = dir.path().join("Take.wav");
     fm_studio_engine::save_wav(&tone(48_000, 48_000 * 30), WavFormat::Int16, &input).expect("input");
-    let out = dir.join("out");
+    let out = dir.path().join("out");
     std::fs::create_dir_all(&out).expect("out");
     s.sheets.export.format = 2;
-    start_export(&mut s, dir.join("Tone.flac"));
+    start_export(&mut s, dir.path().join("Tone.flac"));
     open_batch(&mut s);
     s.sheets.batch.add_inputs([input]);
     s.sheets.batch.folder = Some(out);
@@ -467,9 +460,8 @@ fn stopping_the_work_waits_for_the_workers_and_leaves_no_temp_files() {
     run_batch_sheet(&mut s);
     stop_work(&mut s);
     assert!(s.sheets.exporting.is_none() && s.sheets.batch.run.is_none());
-    assert_eq!(temp_files(&dir), Vec::<PathBuf>::new());
+    assert_eq!(temp_files(dir.path()), Vec::<PathBuf>::new());
     s.stop();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -482,19 +474,18 @@ fn an_export_range_exports_that_span_and_is_forgotten_when_the_sheet_closes() {
     let rt = runtime(s);
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Intro, 0:00.500")));
     let mut s = rt.state;
-    start_export(&mut s, dir.join("Tone Intro.wav"));
+    start_export(&mut s, dir.path().join("Tone Intro.wav"));
     assert_eq!((s.sheets.open, s.sheets.range.is_none()), (None, true));
     while s.sheets.exporting.is_some() {
         rx.recv().expect("wake");
         poll(&mut s);
     }
-    assert_eq!(fm_studio_engine::load(&dir.join("Tone Intro.wav")).expect("decodes").data().frames(), 24_000);
+    assert_eq!(fm_studio_engine::load(&dir.path().join("Tone Intro.wav")).expect("decodes").data().frames(), 24_000);
     open_export_range(&mut s, Span::between(0, 4_800), "Short".into());
     cancel(&mut s);
     open_export(&mut s);
     assert_eq!(s.sheets.range, None);
     s.stop();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -584,9 +575,9 @@ fn a_cancelled_batch_chain_reports_the_cancel_not_a_failure() {
 fn cancel_stops_a_batch_running_on_a_long_file() {
     let dir = temp_dir("cancel");
     let (mut s, rx) = simulated();
-    let input = dir.join("Long.wav");
+    let input = dir.path().join("Long.wav");
     fm_studio_engine::save_wav(&tone(48_000, 48_000 * 600), WavFormat::Int16, &input).expect("input");
-    let out = dir.join("out");
+    let out = dir.path().join("out");
     std::fs::create_dir_all(&out).expect("out");
     open_batch(&mut s);
     s.sheets.batch.add_inputs([input]);
@@ -608,7 +599,6 @@ fn cancel_stops_a_batch_running_on_a_long_file() {
     let report = s.sheets.batch.report.as_ref().expect("report");
     assert!(report.cancelled && report.written.is_empty());
     assert_eq!(std::fs::read_dir(&out).expect("out").count(), 0);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn has_key(rt: &rune::Runtime<State>, key: &str) -> bool {
@@ -668,9 +658,9 @@ fn plugin_folder_edits_stage_in_the_sheet_and_apply_on_ok_only() {
     let added = temp_dir("plugin-folder");
     open_preferences(&mut s);
 
-    s.sheets.add_plugin_folder(added.clone());
-    s.sheets.add_plugin_folder(added.clone());
-    assert_eq!(s.sheets.plugin_folders(), default_plugin_dirs().into_iter().chain([added.clone()]).collect::<Vec<_>>());
+    s.sheets.add_plugin_folder(added.path().to_path_buf());
+    s.sheets.add_plugin_folder(added.path().to_path_buf());
+    assert_eq!(s.sheets.plugin_folders(), default_plugin_dirs().into_iter().chain([added.path().to_path_buf()]).collect::<Vec<_>>());
     cancel(&mut s);
     assert_eq!(s.settings.plugin_folders, None);
 
@@ -678,16 +668,17 @@ fn plugin_folder_edits_stage_in_the_sheet_and_apply_on_ok_only() {
     for _ in default_plugin_dirs() {
         s.sheets.remove_plugin_folder(0);
     }
-    s.sheets.add_plugin_folder(added.clone());
+    s.sheets.add_plugin_folder(added.path().to_path_buf());
     confirm_preferences(&mut s);
-    assert_eq!(s.settings.plugin_folders(), vec![added]);
+    assert_eq!(s.settings.plugin_folders(), vec![added.path().to_path_buf()]);
 }
 
 #[test]
 fn restoring_the_default_folders_stores_no_folder_list() {
     let mut s = State::new();
     s.plugins = no_scans();
-    s.settings.plugin_folders = Some(vec![temp_dir("plugin-folder-defaults")]);
+    let folder = temp_dir("plugin-folder-defaults");
+    s.settings.plugin_folders = Some(vec![folder.path().to_path_buf()]);
     open_preferences(&mut s);
 
     s.sheets.default_plugin_folders();
@@ -833,7 +824,7 @@ fn delay_samples(s: &mut State) -> String {
 #[test]
 fn a_batch_delay_step_counts_samples_at_the_first_input_rate_with_no_file_open() {
     let dir = temp_dir("batch-rate");
-    let input = dir.join("Take.wav");
+    let input = dir.path().join("Take.wav");
     fm_studio_engine::save_wav(&tone(44_100, 4_410), WavFormat::Int16, &input).expect("input");
     let mut s = State::new();
     open_batch(&mut s);
@@ -842,7 +833,6 @@ fn a_batch_delay_step_counts_samples_at_the_first_input_rate_with_no_file_open()
     add_step(&mut s, Kind::Delay);
 
     assert_eq!(delay_samples(&mut s), "22050");
-    std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
 #[test]

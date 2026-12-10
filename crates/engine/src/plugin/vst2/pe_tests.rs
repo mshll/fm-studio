@@ -54,25 +54,17 @@ fn image(machine: u16, magic: u16, exports: &[&str]) -> Vec<u8> {
     bytes
 }
 
-struct File(PathBuf);
+struct File(tempfile::NamedTempFile);
 
 impl File {
     fn new(name: &str, bytes: &[u8]) -> File {
-        let path = std::env::temp_dir().join(format!("fm-studio-pe-{name}-{}.dll", std::process::id()));
-        fs::write(&path, bytes).expect("file written");
-        File(path)
+        let file = tempfile::Builder::new().prefix(&format!("fm-studio-pe-{name}-")).suffix(".dll").tempfile().expect("temp file");
+        fs::write(file.path(), bytes).expect("file written");
+        File(file)
     }
 
     fn precheck(&self) -> Precheck {
-        precheck(&self.0)
-    }
-}
-
-impl Drop for File {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_file(&self.0) {
-            eprintln!("could not remove {}: {e}", self.0.display());
-        }
+        precheck(self.0.path())
     }
 }
 
