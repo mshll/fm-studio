@@ -1384,6 +1384,7 @@ impl State {
         }
         self.open_input(multi::has_audio(&session).then_some(session.rate))?;
         self.stop();
+        self.multi.cancel_gesture();
         let at = self.multi.selection.map_or(self.multi.cursor, |s| s.start);
         self.ensure_player(session.rate);
         if let Some(player) = &mut self.player {
