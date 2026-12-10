@@ -162,6 +162,7 @@ fn handle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Command::NewFile => s.request(Pending::NewFile, tx),
         Command::NewSession => s.request(Pending::NewSession, tx),
         Command::Quit => s.exit(tx),
+        Command::Close => s.close(tx),
         Command::Split => return false,
         _ if s.rec.is_recording() => return false,
         Command::Export => sheet::open_export(s),

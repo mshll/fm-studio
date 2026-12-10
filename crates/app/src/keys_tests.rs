@@ -47,6 +47,12 @@ fn shift_a_deselects_and_shift_e_exports_as_in_audition() {
 }
 
 #[test]
+fn w_closes_as_in_audition() {
+    assert_eq!(command(&chord('w', false)), Some(Command::Close));
+    assert_eq!(command(&chord('w', true)), None);
+}
+
+#[test]
 fn q_quits_except_on_macos_where_the_app_menu_owns_it() {
     let want = if cfg!(target_os = "macos") { None } else { Some(Command::Quit) };
     assert_eq!(command(&chord('q', false)), want);

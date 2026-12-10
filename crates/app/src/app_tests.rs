@@ -91,6 +91,64 @@ fn opening_audio_or_a_new_file_asks_only_about_the_file() {
     assert_eq!(concerns(&Pending::NewFile), (true, false));
 }
 
+#[test]
+fn closing_asks_only_about_what_it_closes() {
+    assert_eq!(concerns(&Pending::CloseFile), (true, false));
+    assert_eq!(concerns(&Pending::CloseSession), (false, true));
+}
+
+#[test]
+fn closing_a_file_leaves_nothing_to_edit_or_recover() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.select_all();
+    s.delete();
+    assert!(s.is_dirty());
+    s.close_file();
+    assert!(s.doc.is_none() && s.selection.is_none() && s.player.is_none());
+    assert!(s.want().wave.is_none());
+    assert!(!s.holds_recovery());
+}
+
+#[test]
+fn closing_a_session_keeps_the_open_file() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.set_mode(Mode::Multitrack);
+    s.multi.set_session(Session::empty(48_000, 2), None);
+    multi::add_track(&mut s);
+    let generation = s.multi.generation();
+    multi::close_session(&mut s);
+    assert!(s.multi.session().is_none() && !s.multi.is_dirty());
+    assert!(s.multi.generation() > generation);
+    assert!(s.doc.is_some());
+}
+
+#[test]
+fn close_waits_for_a_save_a_take_or_an_opening_file() {
+    let mut s = simulated();
+    assert!(!s.can_close());
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    assert!(s.can_close());
+    s.saving = true;
+    assert!(!s.can_close());
+    s.saving = false;
+    s.opening = Some(missing_wav());
+    assert!(!s.can_close());
+}
+
+#[test]
+fn close_in_multitrack_needs_a_session_that_is_not_loading() {
+    let mut s = simulated();
+    s.load_generated("A.wav", generated(48_000, 4_800));
+    s.set_mode(Mode::Multitrack);
+    assert!(!s.can_close());
+    s.multi.set_session(Session::empty(48_000, 2), None);
+    assert!(s.can_close());
+    s.multi.adding = 1;
+    assert!(!s.can_close());
+}
+
 fn simulated() -> State {
     let mut s = State::new();
     s.audio = AudioMode::Simulated;

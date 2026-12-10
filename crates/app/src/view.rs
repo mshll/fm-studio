@@ -352,6 +352,8 @@ pub fn file_menu(s: &State) -> PopupMenu {
         .item(shortcut(PopupItem::new("new-file", "New Audio File").enabled(!recording), "mod+shift+n"))
         .item(shortcut(PopupItem::new("open", "Open…").enabled(!recording), "mod+o"))
         .separator()
+        .item(shortcut(PopupItem::new("close", "Close").enabled(s.can_close()), "mod+w"))
+        .separator()
         .item(shortcut(PopupItem::new("save", "Save").enabled(save), "mod+s"))
         .item(shortcut(PopupItem::new("save-as", "Save As…").enabled(save_as), "mod+shift+s"))
         .separator()
@@ -367,6 +369,7 @@ fn file_command(s: &mut State, id: &str, tx: &mut Tx) {
         ("new-file", _) => s.request(Pending::NewFile, tx),
         ("new-session", _) => s.request(Pending::NewSession, tx),
         ("open", _) => open_dialog(tx),
+        ("close", _) => s.close(tx),
         ("save", Mode::Waveform) if s.can_save() => s.save(tx),
         ("save", Mode::Multitrack) => multi::save(s, tx),
         ("save-as", Mode::Waveform) if s.can_save_as() => s.save_as(tx),

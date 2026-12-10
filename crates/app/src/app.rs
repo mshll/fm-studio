@@ -99,6 +99,8 @@ impl Shared {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pending {
     Close,
+    CloseFile,
+    CloseSession,
     Quit,
     Open(PathBuf),
     NewFile,
@@ -879,7 +881,7 @@ impl State {
         }
     }
 
-    fn drop_player(&mut self) {
+    pub fn drop_player(&mut self) {
         if self.player.is_some() {
             plugins::flush(self);
         }
@@ -1046,8 +1048,44 @@ impl State {
             Pending::Open(path) => self.open(path),
             Pending::NewFile => self.new_file(),
             Pending::NewSession => multi::new_session(self),
+            Pending::CloseFile => self.close_file(),
+            Pending::CloseSession => multi::close_session(self),
             Pending::Update => self.restart_to_update(),
         }
+    }
+
+    pub fn can_close(&self) -> bool {
+        let idle = !self.rec.is_recording() && !self.saving;
+        idle && match self.mode {
+            Mode::Waveform => self.doc.is_some() && self.opening.is_none(),
+            Mode::Multitrack => self.multi.session().is_some() && !self.multi.busy(),
+        }
+    }
+
+    pub fn close(&mut self, tx: &mut Tx) {
+        if !self.can_close() {
+            return;
+        }
+        let action = match self.mode {
+            Mode::Waveform => Pending::CloseFile,
+            Mode::Multitrack => Pending::CloseSession,
+        };
+        self.request(action, tx);
+    }
+
+    fn close_file(&mut self) {
+        self.stop();
+        self.close_dialog();
+        if self.mode == Mode::Waveform {
+            self.drop_player();
+        }
+        self.doc = None;
+        self.selection = None;
+        self.cursor = 0;
+        self.spectral.marquee = None;
+        self.markers.selected.take_if(|(mode, _)| *mode == Mode::Waveform);
+        self.error = None;
+        self.fit = true;
     }
 
     pub fn request_update(&mut self, tx: &mut Tx) {
@@ -2092,8 +2130,8 @@ pub fn concerns(action: &Pending) -> (bool, bool) {
     match action {
         Pending::Close | Pending::Quit | Pending::Update => (true, true),
         Pending::Open(path) if is_session(path) => (false, true),
-        Pending::NewSession => (false, true),
-        Pending::Open(_) | Pending::NewFile => (true, false),
+        Pending::NewSession | Pending::CloseSession => (false, true),
+        Pending::Open(_) | Pending::NewFile | Pending::CloseFile => (true, false),
     }
 }
 
