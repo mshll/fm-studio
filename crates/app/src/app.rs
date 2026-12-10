@@ -4,6 +4,7 @@ use crate::fx::{self, Done, Fx, Job, Outcome, Work};
 use crate::handles::{self, Edge, FadeDrag};
 use crate::keys::VerticalZoom;
 use crate::markers_ui::MarkerUi;
+use crate::message;
 use crate::multi::{self, Multi};
 use crate::plugin_window;
 use crate::plugins::{self, Plugins};
@@ -1037,10 +1038,9 @@ impl State {
 
     fn confirm_stop_work(&self, action: &Pending) -> bool {
         let Some(warning) = sheet::running_work(self) else { return true };
-        let answer = MessageDialog::warning(warning)
-            .button(MessageButton::destructive(stop_label(action)))
-            .button(MessageButton::cancel("Cancel"))
-            .try_show();
+        let answer = message::show(
+            &MessageDialog::warning(warning).button(MessageButton::destructive(stop_label(action))).button(MessageButton::cancel("Cancel")),
+        );
         answer == MessageResult::Clicked(0)
     }
 
@@ -2141,7 +2141,7 @@ fn let_go(recovered: Option<(PathBuf, Option<Vec<PathBuf>>)>) {
 }
 
 fn ask_recover(dir: &Path, count: Option<String>) -> Offer {
-    match recovery_dialog(&recovery::names(dir), count).try_show() {
+    match message::show(&recovery_dialog(&recovery::names(dir), count)) {
         MessageResult::Clicked(0) => Offer::Recover,
         MessageResult::Clicked(1) => Offer::Discard,
         _ => Offer::Later,
@@ -2177,11 +2177,12 @@ pub fn recovery_question(names: &[String]) -> String {
 }
 
 fn ask(name: &str) -> Answer {
-    let answer = MessageDialog::warning(format!("Save changes to {name}?"))
-        .button(MessageButton::default_action("Save"))
-        .button(MessageButton::destructive("Don't Save"))
-        .button(MessageButton::cancel("Cancel"))
-        .try_show();
+    let answer = message::show(
+        &MessageDialog::warning(format!("Save changes to {name}?"))
+            .button(MessageButton::default_action("Save"))
+            .button(MessageButton::destructive("Don't Save"))
+            .button(MessageButton::cancel("Cancel")),
+    );
     match answer {
         MessageResult::Clicked(0) => Answer::Save,
         MessageResult::Clicked(1) => Answer::Discard,

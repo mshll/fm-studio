@@ -1,5 +1,6 @@
 use crate::app::State;
 use crate::icons::{self, Glyph};
+use crate::message;
 use crate::theme;
 use rune::{El, Key, KeyEvent, MessageButton, MessageDialog, MessageResult, TextEdit, Tx, canvas, el, row, text, text_input};
 
@@ -140,6 +141,6 @@ fn name_field(edit: &TextEdit, prefix: &str, a: Actions) -> El {
 
 pub fn confirm(question: String, action: &str) -> bool {
     let answer =
-        MessageDialog::warning(question).button(MessageButton::destructive(action)).button(MessageButton::cancel("Cancel")).try_show();
+        message::show(&MessageDialog::warning(question).button(MessageButton::destructive(action)).button(MessageButton::cancel("Cancel")));
     answer == MessageResult::Clicked(0)
 }

@@ -30,6 +30,7 @@ mod limiter_window;
 mod marker_view;
 mod markers_ui;
 mod mastering_window;
+mod message;
 mod multi;
 mod multi_view;
 mod multiband_window;

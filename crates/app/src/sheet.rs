@@ -2,7 +2,7 @@ use crate::app::LatencyReport;
 use crate::app::{Doc, Mode, NEW_FILE_RATE, Shared, State, file_name};
 use crate::dialog::{Configure, Dialog, Kind, Param, Values};
 use crate::favorites::{self, Draft};
-use crate::{multi, plugins, sheet_view};
+use crate::{message, multi, plugins, sheet_view};
 use fm_studio_engine::{
     AudioHost, BatchProgress, BatchReport, BatchSettings, Chain, DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings,
     LoudnessPreset, LoudnessTarget, Mp3Mode, NoisePrint, Session, Span, WavFormat, default_plugin_dirs, export, run_batch,
@@ -677,14 +677,11 @@ pub fn confirm_export(s: &mut State) {
 }
 
 fn replace(path: &Path) -> bool {
-    // Unit tests run without a rune runtime, so rune cannot tell they are headless and would open a real dialog.
-    if cfg!(test) {
-        return false;
-    }
-    let answer = MessageDialog::warning(format!("{} already exists. Replace it?", file_name(path)))
-        .button(MessageButton::destructive("Replace"))
-        .button(MessageButton::cancel("Cancel"))
-        .try_show();
+    let answer = message::show(
+        &MessageDialog::warning(format!("{} already exists. Replace it?", file_name(path)))
+            .button(MessageButton::destructive("Replace"))
+            .button(MessageButton::cancel("Cancel")),
+    );
     answer == MessageResult::Clicked(0)
 }
 

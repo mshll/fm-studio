@@ -1,4 +1,4 @@
-use crate::{settings, update};
+use crate::{message, settings, update};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rune::{MessageButton, MessageDialog, MessageResult, Tx};
 use std::backtrace::Backtrace;
@@ -84,12 +84,13 @@ pub fn discard(dir: &Path, launch: u128) {
 
 pub fn offer<S: 'static>(tx: &mut Tx) {
     let Some(pending) = PENDING.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
-    let answer = MessageDialog::warning("FM Studio closed unexpectedly last time.")
-        .detail("Send a report to help fix it. It opens on GitHub, where you can read it before you submit it.")
-        .button(MessageButton::default_action("Report on GitHub"))
-        .button(MessageButton::new("Copy Report"))
-        .button(MessageButton::cancel("Dismiss"))
-        .try_show();
+    let answer = message::show(
+        &MessageDialog::warning("FM Studio closed unexpectedly last time.")
+            .detail("Send a report to help fix it. It opens on GitHub, where you can read it before you submit it.")
+            .button(MessageButton::default_action("Report on GitHub"))
+            .button(MessageButton::new("Copy Report"))
+            .button(MessageButton::cancel("Dismiss")),
+    );
     let choice = match answer {
         MessageResult::Clicked(0) => Choice::Report,
         MessageResult::Clicked(1) => Choice::Copy,

@@ -1,4 +1,5 @@
 use crate::app::{Mode, Shared, State};
+use crate::message;
 use crate::multi;
 use crate::plugin_window;
 use crate::settings::{DATA_DIR_ENV, write_atomic};
@@ -490,7 +491,7 @@ fn follow_latencies(s: &mut State) -> bool {
 
 pub fn show_notice(s: &mut State) {
     let Some(notice) = s.plugins.notice.take() else { return };
-    if let MessageResult::Unsupported = MessageDialog::warning(notice.clone()).try_show() {
+    if let MessageResult::Unsupported = message::show(&MessageDialog::warning(notice.clone())) {
         log::warn!("{notice}");
     }
 }
