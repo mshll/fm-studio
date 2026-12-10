@@ -2,7 +2,7 @@ use crate::app::State;
 use crate::dialog::{Param, format_number, log_ticks_spaced, tick_decimals, ticks_spaced};
 use crate::dialog_view::{changed, dialog_edit, dialog_param};
 use crate::theme;
-use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, TextEdit, Tx, el, row, text, text_input};
+use rune::{Color, Cursor, Drag, El, Key, KeyEvent, Phase, TextEdit, Tx, el, row, text, text_input};
 
 pub const SLIDER_W: f32 = 264.0;
 const SLIDER_H: f32 = 36.0;
@@ -173,10 +173,14 @@ pub fn fine_key(a: Access, s: &mut State, i: usize, e: &KeyEvent) -> bool {
 }
 
 pub fn value_control(a: Access, i: usize, p: &Param, typing: bool) -> El {
-    if typing { value_input(a, i, p) } else { value(a, i, p) }
+    value_control_in(a, i, p, typing, theme::INK)
 }
 
-fn value(a: Access, i: usize, p: &Param) -> El {
+pub fn value_control_in(a: Access, i: usize, p: &Param, typing: bool, ink: Color) -> El {
+    if typing { value_input(a, i, p) } else { value(a, i, p, ink) }
+}
+
+fn value(a: Access, i: usize, p: &Param, ink: Color) -> El {
     el().key(format!("{}value-{i}", a.prefix))
         .role("spinbutton")
         .label(p.label)
@@ -200,7 +204,7 @@ fn value(a: Access, i: usize, p: &Param) -> El {
             }
             fine_key(a, s, i, e)
         })
-        .child(text(p.display()).font(theme::NUM).color(theme::INK))
+        .child(text(p.display()).font(theme::NUM).color(ink))
 }
 
 fn scrub(a: Access, s: &mut State, i: usize, d: &mut Drag, tx: &mut Tx) {

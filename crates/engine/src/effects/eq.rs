@@ -1,7 +1,11 @@
 use super::{Biquad, Effect, Live, Planar, settle};
 use crate::{EffectSettings, db_to_gain};
+use std::f32::consts::FRAC_1_SQRT_2;
 
 pub const MAX_SLOPE: f32 = 60.0;
+pub const FIRST_ORDER: f32 = 1.0;
+pub const SECOND_ORDER: f32 = 2.0;
+const GENTLE_DB: f32 = 6.0;
 const MAX_SECTIONS: usize = 5;
 const BANDS: usize = 9;
 const SECTIONS: usize = 2 * MAX_SECTIONS + BANDS - 2;
@@ -48,13 +52,13 @@ impl Default for Eq {
         Eq {
             bands: [
                 band(BandKind::HighPass, 40.0, 0.707, false),
-                band(BandKind::LowShelf, 40.0, 0.707, true),
+                band(BandKind::LowShelf, 40.0, 0.5, true),
                 peak(50.0),
                 peak(200.0),
                 peak(800.0),
                 peak(3_200.0),
                 peak(12_800.0),
-                band(BandKind::HighShelf, 18_000.0, 0.707, true),
+                band(BandKind::HighShelf, 18_000.0, 0.5, true),
                 band(BandKind::LowPass, 18_000.0, 0.707, false),
             ],
             gain_db: 0.0,
@@ -69,9 +73,48 @@ impl BandKind {
     pub fn is_pass(self) -> bool {
         matches!(self, BandKind::HighPass | BandKind::LowPass)
     }
+
+    pub fn is_shelf(self) -> bool {
+        matches!(self, BandKind::LowShelf | BandKind::HighShelf)
+    }
+}
+
+fn steep_edges(gain_db: f32) -> Option<(f32, f32)> {
+    let g = gain_db.abs();
+    (g > GENTLE_DB).then(|| (10f32.powf(g / 40.0), 10f32.powf((g - 3.0) / 10.0)))
+}
+
+pub(crate) fn peak_q(q: f32, gain_db: f32) -> f32 {
+    steep_edges(gain_db).map_or(q, |(a, l2)| {
+        let g = a * a;
+        q * ((g - l2 / g) / (l2 - 1.0)).sqrt()
+    })
+}
+
+pub(crate) fn shelf(freq: f32, gain_db: f32, second_order: bool, kind: BandKind) -> (f32, f32) {
+    let a = 10f32.powf(gain_db.abs() / 40.0);
+    let (q, shift) = if second_order {
+        (FRAC_1_SQRT_2, steep_edges(gain_db).map_or(1.0, |(a, l2)| ((a.powi(4) - l2) / (a * a * (l2 - 1.0))).sqrt().sqrt().recip()))
+    } else {
+        (a.sqrt() / (a + 1.0), steep_edges(gain_db).map_or(1.0, |(a, l2)| a * ((l2 - 1.0) / (a.powi(4) - l2)).sqrt()))
+    };
+    let freq = if kind == BandKind::LowShelf { freq * shift } else { freq / shift };
+    (freq, q)
 }
 
 impl EqBand {
+    pub(crate) fn with_audition(self, freq: f32, level: f32, shape: f32, enabled: bool) -> EqBand {
+        let band = EqBand { freq, enabled, ..self };
+        match self.kind {
+            BandKind::HighPass | BandKind::LowPass => EqBand { slope: level, q: shape, ..band },
+            BandKind::Peak => EqBand { gain_db: level, q: peak_q(shape, level), ..band },
+            BandKind::LowShelf | BandKind::HighShelf => {
+                let (freq, q) = shelf(freq, level, shape > (FIRST_ORDER + SECOND_ORDER) / 2.0, self.kind);
+                EqBand { freq, gain_db: level, q, ..band }
+            }
+        }
+    }
+
     fn sections(&self) -> usize {
         match self.kind {
             BandKind::HighPass | BandKind::LowPass => MAX_SECTIONS,

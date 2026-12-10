@@ -1,11 +1,11 @@
 use crate::app::State;
-use crate::dialog::{Configure, Dialog, EQ_BANDS, Param, format_number, ticks};
+use crate::dialog::{Configure, Dialog, EQ_BANDS, Param, Values, format_number, ticks};
 use crate::dialog_view::{changed, dialog_param};
-use crate::param_control::{DIALOG, fine_key, nudge, to_limit, value_control};
-use crate::eq_graph::{self, Axes, Grab, RANGES};
+use crate::param_control::{DIALOG, fine_key, nudge, to_limit, value_control, value_control_in};
+use crate::eq_graph::{self, Axes, Grab, RANGES, freq, gain, q};
 use crate::theme;
-use fm_studio_engine::{BandKind, Eq, MAX_SLOPE};
-use rune::{Drag, El, Key, KeyEvent, LineCap, Phase, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
+use fm_studio_engine::{BandKind, Eq, FIRST_ORDER, SECOND_ORDER};
+use rune::{Color, Drag, El, Key, KeyEvent, LineCap, Phase, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
 
 pub const WIDTH: f32 = 840.0;
 const LABEL_W: f32 = 84.0;
@@ -20,23 +20,12 @@ const HANDLE: f32 = 8.0;
 const MASTER_W: f32 = 36.0;
 const MASTER_INSET: f32 = 8.0;
 const MASTER_THUMB: f32 = 12.0;
-const SLOPE_STEP: f32 = 6.0;
+const SLOPES: [u32; 7] = [6, 12, 18, 24, 30, 36, 48];
+const ORDER_PX: f32 = 4.0;
 const DEFAULT_RATE: u32 = 48_000;
 
 fn master() -> usize {
     EQ_BANDS * 3
-}
-
-fn freq(b: usize) -> usize {
-    b * 3
-}
-
-fn gain(b: usize) -> usize {
-    b * 3 + 1
-}
-
-fn q(b: usize) -> usize {
-    b * 3 + 2
 }
 
 fn kinds() -> [BandKind; EQ_BANDS] {
@@ -68,10 +57,10 @@ fn axes(rate: u32, d: &Dialog) -> Axes {
 pub fn body(s: &State, d: &Dialog) -> El {
     let rate = rate(s, d);
     let axes = axes(rate, d);
-    let eq = d.values().eq();
+    let values = d.values();
     col()
         .gap(16.0)
-        .child(row().gap(0.0).child(master_column(d)).child(graph(&eq, rate, axes, d)))
+        .child(row().gap(0.0).child(master_column(d)).child(graph(&values, rate, axes, d)))
         .child(columns(d))
         .child(range(d))
 }
@@ -141,7 +130,7 @@ fn master_drag(s: &mut State, d: &Drag, tx: &Tx, track: f32) {
     }
 }
 
-fn graph(eq: &Eq, rate: u32, axes: Axes, d: &Dialog) -> El {
+fn graph(values: &Values, rate: u32, axes: Axes, d: &Dialog) -> El {
     let grid = eq_graph::freq_grid(axes.nyquist);
     let mut shape = Shape::new();
     for (hz, major) in &grid {
@@ -152,7 +141,7 @@ fn graph(eq: &Eq, rate: u32, axes: Axes, d: &Dialog) -> El {
         let y = axes.y(db);
         shape = shape.line([0.0, y], [axes.w, y], 1.0, LineCap::Butt, if db == 0.0 { theme::GUIDE.alpha(0.18) } else { theme::GUIDE });
     }
-    shape = shape.stroke(eq_graph::curve(eq, rate, &axes, CURVE_POINTS), 1.5, theme::WAVE);
+    shape = shape.stroke(eq_graph::curve(&values.eq(), rate, &axes, CURVE_POINTS), 1.5, theme::WAVE);
     let grabbed = d.graph.grab.map(|g| g.band);
     let mut area = el()
         .key("eq-graph")
@@ -161,7 +150,7 @@ fn graph(eq: &Eq, rate: u32, axes: Axes, d: &Dialog) -> El {
         .h(axes.h)
         .fill(theme::LANE)
         .child(canvas(shape.view_box(axes.w, axes.h)).absolute(0.0, 0.0).w(axes.w).h(axes.h));
-    for h in eq_graph::handles(eq, rate, &axes) {
+    for h in eq_graph::handles(values, rate, &axes) {
         area = handle(area, h, grabbed == Some(h.band), rate, axes);
     }
     let area = area
@@ -211,13 +200,14 @@ fn handle_key(s: &mut State, band: usize, e: &KeyEvent) -> bool {
         return false;
     }
     let pass = kinds()[band].is_pass();
+    let peak = kinds()[band] == BandKind::Peak;
     let (param, steps) = match (&e.key, e.mods.alt) {
         (Key::Left, false) => (freq(band), -1),
         (Key::Right, false) => (freq(band), 1),
         (Key::Down, false) => (gain(band), -1),
         (Key::Up, false) => (gain(band), 1),
-        (Key::Down, true) if !pass => (q(band), -1),
-        (Key::Up, true) if !pass => (q(band), 1),
+        (Key::Down, true) if peak => (q(band), -1),
+        (Key::Up, true) if peak => (q(band), 1),
         _ => return false,
     };
     nudge(DIALOG, s, param, steps, e.mods.shift && !pass);
@@ -234,12 +224,12 @@ fn graph_drag(s: &mut State, d: &mut Drag, tx: &Tx, rate: u32, axes: Axes, (ox, 
     let Some(dialog) = &mut s.dialog else { return };
     match d.phase {
         Phase::Down => {
-            let eq = dialog.values().eq();
-            let handles = eq_graph::handles(&eq, rate, &axes);
+            let values = dialog.values();
+            let handles = eq_graph::handles(&values, rate, &axes);
             let picked = eq_graph::hit(&handles, ox + d.x, oy + d.y).and_then(|band| handles.into_iter().find(|h| h.band == band));
             dialog.graph.grab = picked.map(|h| {
-                let b = &eq.bands[h.band];
-                Grab { band: h.band, x: h.x, y: h.y, freq: b.freq, gain_db: b.gain_db, q: b.q }
+                let b = h.band;
+                Grab { band: b, x: h.x, y: h.y, freq: values.value(freq(b)), gain_db: values.value(gain(b)), q: values.value(q(b)) }
             });
         }
         Phase::Move => {
@@ -271,17 +261,19 @@ fn graph_drag(s: &mut State, d: &mut Drag, tx: &Tx, rate: u32, axes: Axes, (ox, 
 
 fn graph_wheel(s: &mut State, e: &WheelEvent, rate: u32, axes: Axes, (ox, oy): (f32, f32)) -> bool {
     let Some(dialog) = &s.dialog else { return false };
-    let eq = dialog.values().eq();
-    let Some(band) = eq_graph::hit(&eq_graph::handles(&eq, rate, &axes), ox + e.x, oy + e.y) else { return false };
+    let values = dialog.values();
+    let Some(band) = eq_graph::hit(&eq_graph::handles(&values, rate, &axes), ox + e.x, oy + e.y) else { return false };
     let notches = -e.dy.signum();
     if notches == 0.0 {
         return true;
     }
-    if kinds()[band].is_pass() {
-        nudge(DIALOG, s, gain(band), notches as i32, false);
-    } else {
-        set(s, q(band), eq_graph::wheel_q(eq.bands[band].q, notches));
-        changed(s);
+    match kinds()[band] {
+        BandKind::Peak => {
+            set(s, q(band), eq_graph::wheel_q(values.value(q(band)), notches));
+            changed(s);
+        }
+        kind if kind.is_pass() => nudge(DIALOG, s, gain(band), notches as i32, false),
+        _ => {}
     }
     true
 }
@@ -302,21 +294,63 @@ fn cell(content: Option<El>) -> El {
     }
 }
 
+fn ink(on: bool) -> Color {
+    if on { theme::INK } else { theme::INK_DISABLED }
+}
+
 fn columns(d: &Dialog) -> El {
     let kinds = kinds();
-    let value = |i: usize| d.params.get(i).map(|p| value_control(DIALOG, i, p, d.typing == Some(i)));
+    let value = |b: usize, i: usize| d.params.get(i).map(|p| value_control_in(DIALOG, i, p, d.typing == Some(i), ink(d.bands_on[b])));
     let line = |label, unit_label, f: &dyn Fn(usize) -> Option<El>| {
         (0..EQ_BANDS).fold(row().child(row_label(label, unit_label)), |r, b| r.child(cell(f(b))))
     };
+    let shape = |b: usize| match kinds[b] {
+        BandKind::Peak => value(b, q(b)),
+        kind if kind.is_shelf() => d.params.get(q(b)).map(|p| order(b, p, d.bands_on[b])),
+        _ => None,
+    };
     col()
         .gap(4.0)
-        .child(line("Frequency", "Hz", &|b| value(freq(b))))
-        .child(line("Gain", "dB", &|b| if kinds[b].is_pass() { d.params.get(gain(b)).map(|p| slope(b, p)) } else { value(gain(b)) }))
-        .child(line("Q", "", &|b| if kinds[b].is_pass() { None } else { value(q(b)) }))
+        .child(line("Frequency", "Hz", &|b| value(b, freq(b))))
+        .child(line("Gain", "dB", &|b| if kinds[b].is_pass() { d.params.get(gain(b)).map(|p| slope(b, p, d.bands_on[b])) } else { value(b, gain(b)) }))
+        .child(line("Q", "", &shape))
         .child(line("Band", "", &|b| Some(band_toggle(b, d.bands_on[b]))))
 }
 
-fn slope(b: usize, p: &Param) -> El {
+fn order(b: usize, p: &Param, on: bool) -> El {
+    let second = p.current() > (FIRST_ORDER + SECOND_ORDER) / 2.0;
+    let options = [("1st", FIRST_ORDER, !second), ("2nd", SECOND_ORDER, second)];
+    let group = row()
+        .key(format!("eq-order-{b}"))
+        .role("radiogroup")
+        .label(format!("{} order", band_names(b).1))
+        .h(theme::FIELD_H)
+        .padding(theme::SEGMENT_PAD)
+        .gap(theme::SEGMENT_PAD)
+        .items_center()
+        .radius(theme::RADIUS_SM)
+        .fill(theme::CONTROL);
+    options.into_iter().fold(group, |r, (label, value, picked)| {
+        let option = el()
+            .key(format!("eq-order-{b}-{value}"))
+            .role("radio")
+            .label(label)
+            .checked(picked)
+            .h_full()
+            .px(ORDER_PX)
+            .items_center()
+            .radius(theme::RADIUS_SM - theme::SEGMENT_PAD)
+            .focusable(true)
+            .child(text(label).font(theme::LABEL).color(if picked { ink(on) } else { theme::INK_DIM }));
+        let option = if picked { option.fill(theme::CONTROL_PRESS) } else { option.hover_fill(theme::CONTROL_HOVER) };
+        r.child(option.on_press(move |s: &mut State| {
+            set(s, q(b), value);
+            changed(s);
+        }))
+    })
+}
+
+fn slope(b: usize, p: &Param, on: bool) -> El {
     let i = gain(b);
     let label = format!("{} dB/oct", format_number(p.current(), 0));
     el().key(format!("eq-slope-{b}"))
@@ -333,12 +367,11 @@ fn slope(b: usize, p: &Param) -> El {
         .focusable(true)
         .on_press_tx(move |_: &mut State, tx: &mut Tx| slope_menu(b, tx))
         .on_step(move |s: &mut State, steps, _| nudge(DIALOG, s, i, steps, false))
-        .child(text(label).font(theme::NUM).color(theme::INK))
+        .child(text(label).font(theme::NUM).color(ink(on)))
 }
 
 fn slope_menu(b: usize, tx: &mut Tx) {
-    let options: Vec<(String, String)> =
-        (1..=(MAX_SLOPE / SLOPE_STEP) as usize).map(|n| ((n * 6).to_string(), format!("{} dB/oct", n * 6))).collect();
+    let options: Vec<(String, String)> = SLOPES.iter().map(|n| (n.to_string(), format!("{n} dB/oct"))).collect();
     tx.popup_menu(PopupMenu::picker(options, ""), format!("eq-slope-{b}"), move |s: &mut State, picked, _| {
         if let Some(v) = picked.and_then(|p| p.parse::<f32>().ok()) {
             set(s, gain(b), v);
