@@ -1,16 +1,18 @@
 use crate::app::State;
 use crate::dialog::Param;
 use crate::dialog_view;
+use crate::icons::{self, Glyph};
 use crate::param_control::{self, Access};
 use crate::multi::{self, DuckForm};
 use crate::sheet_view::{footer, frame, labeled};
 use crate::theme;
 use crate::view::shortcut_tip;
 use fm_studio_engine::Session;
-use rune::{El, Key, KeyEvent, PopupMenu, TextEdit, Tx, col, el, text};
+use rune::{El, Key, KeyEvent, PopupMenu, TextEdit, Tx, canvas, col, el, text};
 
 const WIDTH: f32 = 560.0;
 const LABEL_W: f32 = 128.0;
+const PICKER_W: f32 = 200.0;
 
 fn field(s: &mut State, i: usize) -> Option<&mut Param> {
     s.multi.duck.as_mut().and_then(|d| d.fields.get_mut(i))
@@ -63,13 +65,17 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
         .role("button")
         .label("Duck under")
         .help("Track to duck under")
+        .w(PICKER_W)
         .h(theme::CONTROL_H)
-        .px(theme::BUTTON_PX)
+        .pl(10.0)
+        .pr(6.0)
+        .gap(6.0)
         .items_center()
         .radius(theme::RADIUS)
         .fill(theme::CONTROL)
         .focusable(true)
         .hover_fill(theme::CONTROL_HOVER)
+        .press_fill(theme::CONTROL_PRESS)
         .on_press_tx(move |_: &mut State, tx: &mut Tx| {
             tx.popup_menu(PopupMenu::picker(others.clone(), &selected), "duck-voice", |s: &mut State, picked, _| {
                 if let (Some(form), Some(t)) = (s.multi.duck.as_mut(), picked.and_then(|p| p.parse().ok())) {
@@ -77,7 +83,8 @@ pub fn form(session: &Session, form: &DuckForm) -> El {
                 }
             });
         })
-        .child(text(voice).font(theme::LABEL).color(theme::INK));
+        .child(el().grow(1.0).min_w(0.0).child(text(voice).font(theme::BODY).color(theme::INK).truncate()))
+        .child(canvas(icons::glyph(Glyph::Chevron, theme::INK_DIM)).w(icons::SIZE).h(icons::SIZE));
     let rows = form
         .fields
         .iter()
