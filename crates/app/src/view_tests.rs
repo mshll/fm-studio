@@ -195,17 +195,6 @@ fn the_edit_menu_offers_select_all_on_a_file_and_selection_edits_once_a_range_is
 }
 
 #[test]
-fn the_status_bar_reads_rate_sample_type_channels_as_in_audition() {
-    let mut rt = rune::Runtime::new(scene("multitrack"), view, (1280.0, 760.0), rune::Env::new(true, 1.0));
-    rt.frame(0.0);
-    let els = rt.elements();
-    let x = |t: &str| els.iter().find(|e| e.text.as_deref() == Some(t)).map(|e| e.rect[0]).expect(t);
-
-    assert!(x("48000 Hz") < x("32-bit Mixing"));
-    assert!(x("32-bit Mixing") < x("Stereo"));
-}
-
-#[test]
 fn deselect_all_needs_a_selection_and_clears_it() {
     let mut s = loaded(1);
     assert!(!edit_menu(&s).find("deselect-all").expect("item").is_enabled());
@@ -590,4 +579,103 @@ fn a_disabled_loop_button_shows_no_fill_while_looping_is_on() {
     let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("loop")).expect("loop");
 
     assert_eq!(button.fill.a, 0.0, "{:?}", button.fill);
+}
+
+fn status_only(s: &State, _: &mut Cx<State>) -> El {
+    status_bar(s, None)
+}
+
+fn status_updating(s: &State, _: &mut Cx<State>) -> El {
+    status_bar(s, Some("10.10.10"))
+}
+
+const LONG_NAME: &str = "Friday interview with the mayor, full raw take (final).wav";
+const LONG_DEVICE: &str = "Speakers (Realtek(R) High Definition Audio Device)";
+
+fn long_device(mut s: State) -> State {
+    s.player.as_mut().expect("player").device = LONG_DEVICE.into();
+    s
+}
+
+fn worst_wave() -> State {
+    let mut s = State::new();
+    s.audio = crate::app::AudioMode::Simulated;
+    let data = fm_studio_engine::AudioData::from_vecs(192_000, vec![vec![0.0; 384_000]; 2]);
+    s.load_generated(LONG_NAME, Arc::new(fm_studio_engine::Peaks::build(Arc::new(data))));
+    s.doc.as_mut().expect("doc").format = Some(WavFormat::Float32);
+    long_device(s)
+}
+
+fn worst_multi() -> State {
+    long_device(scene("multitrack"))
+}
+
+fn status_texts(mut s: State, width: f32, selecting: bool, updating: bool) -> Vec<(String, [f32; 4])> {
+    s.free = crate::disk::FreeSpace::showing(crate::disk::folder(&s).expect("folder"), 1_099_500_795_658);
+    if selecting {
+        match s.mode {
+            Mode::Waveform => s.selection = Some(crate::editor::Selection::between(0, 4_800)),
+            Mode::Multitrack => s.multi.selection = Some(crate::editor::Selection::between(0, 4_800)),
+        }
+    }
+    s.window_w = width;
+    let view = if updating { status_updating } else { status_only };
+    let mut rt = rune::Runtime::new(s, view, (width, 26.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let out = rt.elements().into_iter().filter_map(|e| Some((e.text?, e.rect))).collect();
+    rt.state.stop();
+    out
+}
+
+#[test]
+fn the_status_bar_follows_auditions_order_and_wording() {
+    let texts = |s: State| status_texts(s, 1280.0, false, false).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+
+    assert_eq!(texts(worst_wave())[1..6], ["192000 Hz • 32-bit (float) • Stereo", "2.93 MB", "0:02.000", "1023.99 GB free", LONG_DEVICE]);
+    assert_eq!(texts(worst_multi())[1..6], ["48000 Hz • 32-bit Mixing", "24.17 MB", "1:06.000", "1023.99 GB free", LONG_DEVICE]);
+}
+
+#[test]
+fn the_size_and_free_space_drop_first_as_the_window_narrows() {
+    assert_eq!(status_shown(780.0, false, false), StatusShown { size: true, free: true });
+    assert_eq!(status_shown(779.0, false, false), StatusShown { size: true, free: false });
+    assert_eq!(status_shown(659.0, false, false), StatusShown { size: false, free: false });
+    let hidden = StatusShown { size: false, free: false };
+    assert_eq!(status_shown(STATUS_UPDATE_NOTE_MIN_W, false, true), hidden);
+    assert_eq!(status_shown(STATUS_UPDATE_SELECTION_NOTE_MIN_W, true, true), hidden);
+}
+
+#[test]
+fn the_status_bar_fits_at_every_breakpoint_without_overlap() {
+    let cases = [
+        (false, false, STATUS_SIZE_MIN_W, STATUS_FREE_MIN_W),
+        (false, true, STATUS_UPDATE_SIZE_MIN_W, STATUS_UPDATE_FREE_MIN_W),
+        (true, false, STATUS_SELECTION_SIZE_MIN_W, STATUS_SELECTION_FREE_MIN_W),
+        (true, true, STATUS_UPDATE_SELECTION_SIZE_MIN_W, STATUS_UPDATE_SELECTION_FREE_MIN_W),
+    ];
+    let truncating = [LONG_NAME, "Untitled Session", LONG_DEVICE];
+    for (name, make) in [("wave", worst_wave as fn() -> State), ("multi", worst_multi as fn() -> State)] {
+        for (selecting, updating, size_min, free_min) in cases {
+            let natural: std::collections::HashMap<String, f32> =
+                status_texts(make(), 3000.0, selecting, updating).into_iter().map(|(t, r)| (t, r[2])).collect();
+            for width in [size_min - 1.0, size_min, free_min - 1.0, free_min] {
+                let case = format!("{name} at {width} pt, selecting {selecting}, updating {updating}");
+                let mut texts = status_texts(make(), width, selecting, updating);
+                texts.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+                let has = |suffix: &str| texts.iter().any(|(t, _)| t.ends_with(suffix));
+                assert_eq!(has(" free"), width >= free_min, "{case}: free space");
+                assert_eq!(texts.iter().any(|(t, _)| t.ends_with(" KB") || t.ends_with(" MB")), width >= size_min, "{case}: size");
+                for pair in texts.windows(2) {
+                    let ((a, ra), (b, rb)) = (&pair[0], &pair[1]);
+                    assert!(ra[0] + ra[2] <= rb[0] + 0.5, "{case}: {a} runs into {b}");
+                }
+                for (t, r) in &texts {
+                    assert!(r[0] + r[2] <= width - 12.0 + 0.5, "{case}: {t} ends at {}", r[0] + r[2]);
+                    if !truncating.contains(&t.as_str()) {
+                        assert!((r[2] - natural[t]).abs() < 0.5, "{case} squeezes {t}: {} of {}", r[2], natural[t]);
+                    }
+                }
+            }
+        }
+    }
 }

@@ -6,6 +6,11 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(unix)]
+pub use unix::free_space;
+#[cfg(windows)]
+pub use windows::free_space;
+
 pub type Culprit = fn(&mut dyn FnMut(&[u8]));
 
 pub fn install_crash_handler(report: PathBuf) {

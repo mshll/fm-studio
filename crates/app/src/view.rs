@@ -5,8 +5,9 @@ use crate::handles::{self, Edge};
 use crate::icons::{self, Glyph};
 use crate::keys::VerticalZoom;
 use crate::record::{self, METER_W, Target};
+use crate::update::Update;
 use crate::wave::{self, WaveView};
-use crate::{dialog_view, favorites, marker_view, multi, multi_view, ruler, sheet, theme};
+use crate::{dialog_view, disk, favorites, marker_view, multi, multi_view, ruler, sheet, theme};
 use fm_studio_engine::WavFormat;
 use rune::{
     Align, Color, Cursor, Cx, El, FileDialogOptions, KeyPlatform, Keybind, Live, Phase, PopupItem, PopupMenu, Tx, WheelEvent, canvas,
@@ -37,6 +38,14 @@ const TOOLBAR_MULTI_INPUT_MIN_W: f32 = 1232.0;
 const STATUS_UPDATE_NOTE_MIN_W: f32 = 760.0;
 const STATUS_UPDATE_SELECTION_BUTTON_MIN_W: f32 = 960.0;
 const STATUS_UPDATE_SELECTION_NOTE_MIN_W: f32 = 1100.0;
+const STATUS_SIZE_MIN_W: f32 = 660.0;
+const STATUS_FREE_MIN_W: f32 = 780.0;
+const STATUS_UPDATE_SIZE_MIN_W: f32 = 940.0;
+const STATUS_UPDATE_FREE_MIN_W: f32 = 1050.0;
+const STATUS_SELECTION_SIZE_MIN_W: f32 = 1020.0;
+const STATUS_SELECTION_FREE_MIN_W: f32 = 1130.0;
+const STATUS_UPDATE_SELECTION_SIZE_MIN_W: f32 = 1290.0;
+const STATUS_UPDATE_SELECTION_FREE_MIN_W: f32 = 1410.0;
 
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     s.sync_live();
@@ -917,6 +926,10 @@ fn fade_handle(s: &State, edge: Edge) -> El {
 }
 
 fn status(s: &State) -> El {
+    status_bar(s, s.update.as_ref().map(Update::version))
+}
+
+fn status_bar(s: &State, update: Option<&str>) -> El {
     let mut bar = row().key("status").w_full().h(theme::STATUS_H).px(12.0).gap(20.0).items_center();
     let fact = |label: &str, value: String| {
         row()
@@ -938,22 +951,29 @@ fn status(s: &State) -> El {
                 .child(fact("Duration", timecode(sel.len(), rate)));
         }
         bar = bar.child(el().grow(1.0));
-        let channels = match session.channels {
-            1 => "Mono".to_string(),
-            2 => "Stereo".to_string(),
-            n => format!("{n} ch"),
+        let rate_text = format!("{rate} Hz");
+        let (format, bits) = match s.mode {
+            Mode::Waveform => {
+                let wav = s.doc.as_ref().and_then(|d| d.format);
+                let channels = match session.channels {
+                    1 => "Mono".to_string(),
+                    2 => "Stereo".to_string(),
+                    n => format!("{n} ch"),
+                };
+                let parts = [Some(rate_text.as_str()), wav.map(bit_depth), Some(channels.as_str())];
+                (parts.into_iter().flatten().collect::<Vec<_>>().join(" • "), disk::bits(wav))
+            }
+            Mode::Multitrack => (format!("{rate_text} • {MIXING}"), session.bit_depth),
         };
-        let sample_type = match s.mode {
-            Mode::Waveform => s.doc.as_ref().and_then(|d| d.format).map(bit_depth),
-            Mode::Multitrack => Some(MIXING),
-        };
-        bar = bar.child(text(format!("{} Hz", rate)).font(theme::NUM).color(theme::INK_DIM));
-        if let Some(sample_type) = sample_type {
-            bar = bar.child(text(sample_type).font(theme::NUM).color(theme::INK_DIM));
+        let shown = status_shown(s.window_w, selection.is_some(), update.is_some());
+        bar = bar.child(text(format).font(theme::NUM).color(theme::INK_DIM));
+        if shown.size {
+            bar = bar.child(text(disk::size_text(disk::size(session, bits))).font(theme::NUM).color(theme::INK_DIM));
         }
-        bar = bar
-            .child(text(channels).font(theme::NUM).color(theme::INK_DIM))
-            .child(text(timecode(session.frames(), rate)).font(theme::NUM).color(theme::INK_DIM));
+        bar = bar.child(text(timecode(session.frames(), rate)).font(theme::NUM).color(theme::INK_DIM));
+        if let Some(free) = disk::folder(s).and_then(|f| s.free.of(&f)).filter(|_| shown.free) {
+            bar = bar.child(text(format!("{} free", disk::size_text(free))).font(theme::NUM).color(theme::INK_DIM));
+        }
         if let Some(p) = &s.player {
             bar = bar.child(text(p.device.clone()).font(theme::NUM).color(theme::INK_DIM).truncate());
         }
@@ -983,13 +1003,13 @@ fn status(s: &State) -> El {
     if let Some(e) = s.error.as_ref().filter(|_| s.mode == Mode::Multitrack || s.doc.is_some()) {
         bar = bar.child(text(e.clone()).font(theme::NUM).color(theme::DANGER).truncate());
     }
-    with_update(s, bar)
+    with_update(s, bar, update)
 }
 
-fn with_update(s: &State, bar: El) -> El {
-    let Some(update) = &s.update else { return bar };
+fn with_update(s: &State, bar: El, update: Option<&str>) -> El {
+    let Some(version) = update else { return bar };
     let selecting = s.doc.is_some() && s.selection.is_some();
-    let note = match update_line(update.version(), s.window_w, selecting) {
+    let note = match update_line(version, s.window_w, selecting) {
         UpdateLine::Hidden => return bar,
         UpdateLine::Button => None,
         UpdateLine::Note(note) => Some(text(note).font(theme::SMALL).color(theme::INK_DIM)),
@@ -1024,6 +1044,22 @@ pub fn bit_depth(format: WavFormat) -> &'static str {
 }
 
 const MIXING: &str = "32-bit Mixing";
+
+#[derive(Debug, PartialEq)]
+pub struct StatusShown {
+    pub size: bool,
+    pub free: bool,
+}
+
+pub fn status_shown(width: f32, selecting: bool, updating: bool) -> StatusShown {
+    let (size_min, free_min) = match (selecting, updating) {
+        (false, false) => (STATUS_SIZE_MIN_W, STATUS_FREE_MIN_W),
+        (false, true) => (STATUS_UPDATE_SIZE_MIN_W, STATUS_UPDATE_FREE_MIN_W),
+        (true, false) => (STATUS_SELECTION_SIZE_MIN_W, STATUS_SELECTION_FREE_MIN_W),
+        (true, true) => (STATUS_UPDATE_SELECTION_SIZE_MIN_W, STATUS_UPDATE_SELECTION_FREE_MIN_W),
+    };
+    StatusShown { size: width >= size_min, free: width >= free_min }
+}
 
 pub fn empty_hint(platform: KeyPlatform) -> String {
     format!("Drop an audio file here, or press {}", Keybind::new("mod+o").label_on(platform))

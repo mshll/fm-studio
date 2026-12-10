@@ -1,11 +1,12 @@
 use crate::{Culprit, Text};
 use std::fmt::Write;
+use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HMODULE, HWND, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute};
-use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, WriteFile};
+use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, GetDiskFreeSpaceExW, WriteFile};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, LPTOP_LEVEL_EXCEPTION_FILTER, SetUnhandledExceptionFilter,
 };
@@ -16,6 +17,14 @@ use windows_sys::Win32::System::LibraryLoader::{
 static REPORT: OnceLock<Vec<u16>> = OnceLock::new();
 static PREVIOUS: OnceLock<LPTOP_LEVEL_EXCEPTION_FILTER> = OnceLock::new();
 static CULPRIT: OnceLock<(Vec<u16>, Culprit)> = OnceLock::new();
+
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0u64;
+    // SAFETY: `path` is NUL-terminated and outlives the call; the unused totals may be null.
+    let done = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    if done == 0 { Err(io::Error::last_os_error()) } else { Ok(free) }
+}
 
 pub fn set_culprit(path: PathBuf, culprit: Culprit) {
     let _ = CULPRIT.set((path.as_os_str().encode_wide().chain([0]).collect(), culprit));

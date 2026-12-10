@@ -14,6 +14,7 @@ mod dereverb_window;
 mod desktop;
 mod dialog;
 mod dialog_view;
+mod disk;
 mod dynamics_processing_window;
 mod dynamics_window;
 mod editor;
@@ -105,7 +106,8 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     multi::finish(s, tx);
     s.autosave();
     let spectral = s.spectral.poll();
-    multi || plugins || windows || sheets || changed || spectral
+    let free = disk::poll(s);
+    multi || plugins || windows || sheets || changed || spectral || free
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
