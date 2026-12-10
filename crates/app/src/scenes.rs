@@ -46,6 +46,7 @@ pub const SCENES: &[Scene] = &[
     ("mixing-rack-plugins", mixing_rack_plugins),
     ("mixing-rack-preset-name", mixing_rack_preset_name),
     ("mixing-rack-factory-preset", mixing_rack_factory_preset),
+    ("mixing-rack-smashed", mixing_rack_smashed),
     ("plugin-window", plugin_window),
     ("plugin-window-save", plugin_window_save),
     ("mixing-envelope", mixing_envelope),
@@ -494,9 +495,17 @@ fn mixing_rack(s: &mut State) {
 }
 
 fn mixing_rack_factory_preset(s: &mut State) {
+    rack_with_factory_preset(s, "Radio Announcer Voice");
+}
+
+fn mixing_rack_smashed(s: &mut State) {
+    rack_with_factory_preset(s, "Smashed Dynamics");
+}
+
+fn rack_with_factory_preset(s: &mut State, name: &str) {
     mixing_rack(s);
     let picked = crate::rack_presets::menu(s).entries().iter().find_map(|e| match e {
-        rune::PopupEntry::Item(item) if item.title() == "Radio Announcer Voice" => Some(item.id().to_string()),
+        rune::PopupEntry::Item(item) if item.title() == name => Some(item.id().to_string()),
         _ => None,
     });
     if let Some(id) = picked {
