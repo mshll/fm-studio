@@ -65,6 +65,9 @@ pub fn start() {
     let launch = millis();
     LAUNCH.get_or_init(|| (dir.clone(), launch));
     fm_studio_native::install_crash_handler(dir.join(format!("native-{launch}.txt")));
+    if let Some(data) = settings::data_dir() {
+        fm_studio_native::set_crash_culprit(data.join(crate::plugins::RUNNING_MARKER), fm_studio_engine::running_plugin);
+    }
     install(Hook { dir, log, launch, redactor, os: os_name() });
 }
 

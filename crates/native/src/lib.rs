@@ -6,11 +6,20 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+pub type Culprit = fn(&mut dyn FnMut(&[u8]));
+
 pub fn install_crash_handler(report: PathBuf) {
     #[cfg(windows)]
     windows::install(report);
     #[cfg(unix)]
     unix::install(report);
+}
+
+pub fn set_crash_culprit(path: PathBuf, culprit: Culprit) {
+    #[cfg(windows)]
+    windows::set_culprit(path, culprit);
+    #[cfg(unix)]
+    unix::set_culprit(path, culprit);
 }
 
 #[cfg(windows)]

@@ -27,6 +27,7 @@ const SCANNING: &str = "Scanning plugins…";
 const CACHE: &str = "plugins.json";
 const CACHE_VERSION: u32 = 1;
 const MARKER: &str = "plugin-loading.txt";
+pub const RUNNING_MARKER: &str = "plugin-running.txt";
 const ANSWER: &str = "fm-studio-scan-answer";
 const SCAN_TIMEOUT: Duration = Duration::from_secs(60);
 const SCAN_JOBS: usize = 4;
@@ -160,25 +161,23 @@ impl Plugins {
             log::info!("plugins: {} is from an older FM Studio; scanning again", path.display());
         }
         self.blocked = stored.blocked;
-        let marker = dir.join(MARKER);
-        let crashed = match std::fs::read_to_string(&marker) {
-            Ok(text) => text.lines().next().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-            Err(e) => {
-                log::warn!("plugins: {}: {e}", marker.display());
-                None
+        let crashed: Vec<(PathBuf, &str)> = [(MARKER, "loading"), (RUNNING_MARKER, "it ran")]
+            .into_iter()
+            .filter_map(|(file, when)| Some((left_by_crash(&dir.join(file))?, when)))
+            .collect();
+        for (bundle, when) in &crashed {
+            self.notice = Some(format!(
+                "{} closed FM Studio while {when}, so it is turned off. Click it in the rack to try again.",
+                self.name(bundle)
+            ));
+            if !self.blocked.contains(bundle) {
+                self.blocked.push(bundle.clone());
             }
-        };
-        if let Err(e) = std::fs::remove_file(&marker) {
-            log::warn!("plugins: could not remove {}: {e}", marker.display());
         }
-        let Some(bundle) = crashed else { return };
-        self.notice =
-            Some(format!("{} closed FM Studio while loading, so it is turned off. Click it in the rack to try again.", self.name(&bundle)));
-        if !self.blocked.contains(&bundle) {
-            self.blocked.push(bundle);
+        if !crashed.is_empty() {
+            self.save();
         }
-        self.save();
+        fm_studio_engine::set_blocked_plugins(self.blocked.clone());
     }
 
     fn save(&self) {
@@ -439,6 +438,21 @@ pub fn pick(s: &mut State, target: RackTarget, id: &str) {
     }
 }
 
+fn left_by_crash(marker: &Path) -> Option<PathBuf> {
+    let text = match std::fs::read_to_string(marker) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            log::warn!("plugins: {}: {e}", marker.display());
+            String::new()
+        }
+    };
+    if let Err(e) = std::fs::remove_file(marker) {
+        log::warn!("plugins: could not remove {}: {e}", marker.display());
+    }
+    text.lines().next().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from)
+}
+
 pub fn poll(s: &mut State) -> bool {
     let arrived = !lock(&s.plugins.inbox).is_empty();
     arrive(s);
@@ -490,6 +504,7 @@ fn unblock(s: &mut State, bundle: &Path) {
     if s.plugins.blocked.iter().any(|b| b == bundle) {
         s.plugins.blocked.retain(|b| b != bundle);
         s.plugins.save();
+        fm_studio_engine::set_blocked_plugins(s.plugins.blocked.clone());
     }
     let Some(p) = &mut s.player else { return };
     let mut once = s.plugins.blocked.clone();

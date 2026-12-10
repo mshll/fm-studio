@@ -2,6 +2,11 @@ use super::*;
 use std::process::Command;
 
 const CHILD_REPORT: &str = "FM_STUDIO_NATIVE_TEST_REPORT";
+const CHILD_CULPRIT: &str = "FM_STUDIO_NATIVE_TEST_CULPRIT";
+
+fn blame(write: &mut dyn FnMut(&[u8])) {
+    write(b"Crashy.vst3\n");
+}
 
 #[test]
 fn text_stops_at_its_capacity_on_a_char_boundary() {
@@ -25,6 +30,9 @@ fn header_names_the_version_and_platform() {
 fn crash_child() {
     let Some(report) = std::env::var_os(CHILD_REPORT) else { return };
     install_crash_handler(PathBuf::from(report));
+    if let Some(culprit) = std::env::var_os(CHILD_CULPRIT) {
+        set_crash_culprit(PathBuf::from(culprit), blame);
+    }
     #[cfg(windows)]
     // SAFETY: SetErrorMode only changes this process's error UI.
     unsafe {
@@ -60,4 +68,24 @@ fn a_crash_writes_the_report() {
         assert!(text.contains(&format!("Signal: {} (SIGSEGV)\n", libc::SIGSEGV)) || text.contains("(SIGBUS)"), "{text}");
         assert!(text.contains("Fault address: 0x10\n"), "{text}");
     }
+}
+
+#[test]
+fn a_crash_writes_what_the_culprit_names() {
+    let dir = std::env::temp_dir().join(format!("fm-studio-native-culprit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let (report, culprit) = (dir.join("native.txt"), dir.join("culprit.txt"));
+    let exe = std::env::current_exe().expect("test binary");
+
+    let output = Command::new(exe)
+        .args(["tests::crash_child", "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD_REPORT, &report)
+        .env(CHILD_CULPRIT, &culprit)
+        .output()
+        .expect("child runs");
+
+    let named = std::fs::read_to_string(&culprit);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!output.status.success(), "the child should crash: {output:?}");
+    assert_eq!(named.expect("culprit written"), "Crashy.vst3\n");
 }

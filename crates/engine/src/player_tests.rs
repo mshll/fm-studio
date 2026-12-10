@@ -842,6 +842,23 @@ fn a_master_plugin_plays_exactly_like_its_export() {
 }
 
 #[test]
+fn an_export_refuses_a_plugin_that_closed_the_app() {
+    let dir = Dir::new("export-blocked");
+    let bundle = crate::plugin::test_plugin::install(dir.0.path());
+    let (session, _) = plugged(2, crate::RackTarget::Master, test_plugin(&bundle, amount(0.3)));
+    let path = dir.0.path().join("out.wav");
+    let settings = crate::ExportSettings { format: crate::ExportFormat::Wav(crate::WavFormat::Float32), loudness: None };
+    crate::set_blocked_plugins(vec![bundle.clone()]);
+
+    let exported = crate::export(&session, Span::between(0, session.frames()), &settings, &path, &mut |_| true);
+
+    crate::set_blocked_plugins(Vec::new());
+    let blocked = PluginError::Load(crate::plugin::BLOCKED.into());
+    assert!(matches!(exported, Err(crate::ExportError::Plugin { error, .. }) if error == blocked));
+    assert!(!path.exists());
+}
+
+#[test]
 fn a_mono_session_runs_its_plugin_on_one_channel_live_and_offline() {
     let dir = Dir::new("mono");
     let bundle = crate::plugin::test_plugin::install(dir.0.path());
@@ -886,7 +903,7 @@ fn a_blocked_bundle_is_never_loaded() {
 
     player.set_session(Arc::new(session));
 
-    let error = PluginError::Load("it closed FM Studio the last time it loaded".into());
+    let error = PluginError::Load("it closed FM Studio the last time it ran".into());
     let failed = PluginEvent::Failed { slot: id, name: "FM Studio Test Filter".into(), error };
     assert_eq!(player.take_plugin_events(), vec![failed]);
     assert!(player.plugin(id).is_none());

@@ -22,6 +22,7 @@ use module::Module;
 use processor::Feed;
 use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::ffi::c_char;
 use std::fmt;
 use std::fs;
@@ -29,7 +30,7 @@ use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper, Interface};
@@ -38,6 +39,44 @@ use processor::Vst3Processor;
 
 const RING: usize = 1024;
 const MAX_DEPTH: usize = 8;
+
+pub const BLOCKED: &str = "it closed FM Studio the last time it ran";
+
+static BLOCKED_BUNDLES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+thread_local! {
+    static RUNNING: Cell<*const [u8]> = const { Cell::new(ptr::slice_from_raw_parts(ptr::null(), 0)) };
+}
+
+pub fn running_plugin(write: &mut dyn FnMut(&[u8])) {
+    let running = RUNNING.get();
+    if !running.is_null() {
+        // SAFETY: a non-null pointer is the name of a processor that is running on this thread and outlives its `Running`.
+        write(unsafe { &*running });
+    }
+}
+
+struct Running(*const [u8]);
+
+impl Running {
+    fn enter(name: &[u8]) -> Running {
+        Running(RUNNING.replace(name))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.set(self.0);
+    }
+}
+
+pub fn set_blocked_plugins(bundles: Vec<PathBuf>) {
+    *BLOCKED_BUNDLES.lock().unwrap_or_else(PoisonError::into_inner) = bundles;
+}
+
+fn blocked(bundle: &Path) -> bool {
+    BLOCKED_BUNDLES.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|b| b == bundle)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginInfo {
@@ -623,6 +662,9 @@ impl Plugin {
         if !(1..=2).contains(&channels) || max_block == 0 || rate == 0 {
             return Err(setup("unsupported channel count, block size or sample rate"));
         }
+        if blocked(bundle) {
+            return Err(PluginError::Load(BLOCKED.into()));
+        }
         let _lifecycle = lifecycle();
         let (processor, control) = match PluginFormat::of(bundle) {
             PluginFormat::Vst3 => {
@@ -634,8 +676,9 @@ impl Plugin {
                 (ProcessorKind::Vst2(Box::new(processor)), ControlKind::Vst2(control))
             }
         };
+        let name = format!("{}\n", bundle.to_string_lossy()).into_bytes().into_boxed_slice();
         Ok(Plugin {
-            processor: PluginProcessor(ManuallyDrop::new(processor)),
+            processor: PluginProcessor { kind: ManuallyDrop::new(processor), name },
             control: PluginControl { kind: ManuallyDrop::new(control), last: None },
         })
     }
@@ -686,13 +729,16 @@ enum ProcessorKind {
     Vst2(Box<vst2::Processor>),
 }
 
-pub struct PluginProcessor(ManuallyDrop<ProcessorKind>);
+pub struct PluginProcessor {
+    kind: ManuallyDrop<ProcessorKind>,
+    name: Box<[u8]>,
+}
 
 impl Drop for PluginProcessor {
     fn drop(&mut self) {
         let _lifecycle = lifecycle();
         // SAFETY: the value is dropped once, here, and never used again.
-        unsafe { ManuallyDrop::drop(&mut self.0) };
+        unsafe { ManuallyDrop::drop(&mut self.kind) };
     }
 }
 
@@ -700,7 +746,7 @@ impl RackEffect for PluginProcessor {
     fn prepare(&mut self, _rate: u32, _channels: usize, _max_block: usize) {}
 
     fn latency(&self) -> u64 {
-        match &*self.0 {
+        match &*self.kind {
             ProcessorKind::Vst3(p) => p.latency(),
             ProcessorKind::Vst2(p) => p.latency(),
         }
@@ -709,28 +755,30 @@ impl RackEffect for PluginProcessor {
     fn set(&mut self, _settings: &EffectSettings) {}
 
     fn reset(&mut self) {
-        match &mut *self.0 {
+        let _running = Running::enter(&self.name);
+        match &mut *self.kind {
             ProcessorKind::Vst3(p) => p.reset(),
             ProcessorKind::Vst2(p) => p.reset(),
         }
     }
 
     fn process(&mut self, block: &mut Planar) {
-        match &mut *self.0 {
+        let _running = Running::enter(&self.name);
+        match &mut *self.kind {
             ProcessorKind::Vst3(p) => p.process(block),
             ProcessorKind::Vst2(p) => p.process(block),
         }
     }
 
     fn has_bypass(&self) -> bool {
-        match &*self.0 {
+        match &*self.kind {
             ProcessorKind::Vst3(p) => p.has_bypass(),
             ProcessorKind::Vst2(_) => false,
         }
     }
 
     fn set_bypass(&mut self, bypassed: bool) {
-        if let ProcessorKind::Vst3(p) = &mut *self.0 {
+        if let ProcessorKind::Vst3(p) = &mut *self.kind {
             p.set_bypass(bypassed);
         }
     }
