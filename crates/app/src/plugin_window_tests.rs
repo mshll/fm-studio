@@ -388,3 +388,84 @@ fn a_preset_name_stays_through_its_own_load_and_turns_custom_when_a_knob_moves()
 
     assert_eq!(s.plugin_windows.get(slot).and_then(|w| w.preset.clone()), Some((crate::dialog::CUSTOM_PRESET.into(), None)));
 }
+
+fn shown_params(s: &State, slot: u64) -> Vec<(String, String)> {
+    let params = s.plugin_windows.get(slot).and_then(|w| w.params.as_ref());
+    params.map(|p| p.iter().map(|p| (p.name.clone(), p.text.clone())).collect()).unwrap_or_default()
+}
+
+fn attached(s: &mut State, slot: u64, hosting: bool) {
+    if let Some(w) = s.plugin_windows.get_mut(slot) {
+        (w.attached, w.hosting) = (true, hosting);
+    }
+}
+
+fn with_params(name: &str) -> (State, u64, tempfile::TempDir) {
+    let (mut s, slot, dir) = loaded(name);
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    attached(&mut s, slot, false);
+    assert!(poll(&mut s), "the parameters are read once the window is attached");
+    (s, slot, dir)
+}
+
+#[test]
+fn the_window_lists_the_parameters_a_user_can_change() {
+    let (mut s, slot, _dir) = with_params("params");
+
+    assert_eq!(shown_params(&s, slot), vec![("Amount".to_string(), "0.25".to_string())]);
+    assert!(!poll(&mut s));
+}
+
+#[test]
+fn a_window_hosting_an_editor_reads_no_parameters() {
+    let (mut s, slot, _dir) = loaded("params-editor");
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    attached(&mut s, slot, true);
+
+    assert!(!poll(&mut s));
+    assert_eq!(s.plugin_windows.get(slot).map(|w| w.params.is_none()), Some(true));
+}
+
+#[test]
+fn the_parameters_are_read_once_the_plugin_is_live() {
+    let (mut s, slot, _dir) = loaded("params-late");
+    plugins::open_window(&mut s, RackTarget::Master, slot, true);
+    attached(&mut s, slot, false);
+    let player = s.player.take();
+
+    assert!(!poll(&mut s));
+    s.player = player;
+    assert!(poll(&mut s));
+    assert_eq!(shown_params(&s, slot).len(), 1);
+}
+
+#[test]
+fn a_drag_on_a_parameter_is_one_undo_step_that_marks_the_sound_custom() {
+    let (mut s, slot, _dir) = with_params("param-drag");
+    shown(&mut s, slot, Some(("Warm".into(), None)));
+    let before = s.multi.session().cloned();
+
+    set(&mut s, slot, 0, 0.5, false);
+    set(&mut s, slot, 0, 0.7, false);
+    assert_eq!(shown_params(&s, slot)[0].1, "0.7");
+    assert!(Arc::ptr_eq(s.multi.session().expect("a session"), before.as_ref().expect("a session")), "a move alone commits nothing");
+    set(&mut s, slot, 0, 0.9, true);
+    plugins::poll(&mut s);
+
+    assert_eq!(s.plugin_windows.get(slot).and_then(|w| w.preset.clone()), Some((CUSTOM_PRESET.to_string(), None)));
+    multi::undo(&mut s);
+    assert!(poll(&mut s));
+    assert_eq!(shown_params(&s, slot)[0].1, "0.25");
+}
+
+#[test]
+fn a_stepped_parameter_lands_on_its_steps() {
+    let (mut s, slot, _dir) = with_params("param-steps");
+    if let Some(p) = s.plugin_windows.get_mut(slot).and_then(|w| w.params.as_mut()?.first_mut()) {
+        p.steps = 4;
+    }
+
+    set(&mut s, slot, 0, 0.6, true);
+
+    assert_eq!(s.plugin_windows.get(slot).and_then(|w| Some(w.params.as_ref()?[0].value)), Some(0.5));
+}

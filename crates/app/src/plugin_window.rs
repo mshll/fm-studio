@@ -6,15 +6,16 @@ use crate::plugins::{self, Status};
 use crate::preset_bar::{self, Actions, Bar};
 use crate::presets;
 use crate::theme;
-use fm_studio_engine::{EditorParent, PluginControl, PluginInfo, RackTarget};
+use fm_studio_engine::{EditorParent, PluginControl, PluginInfo, PluginParameter, PluginSlot, RackTarget};
 use rune::raw_window_handle::RawWindowHandle;
 use rune::{
-    AppHandle, Chrome, ColorScheme, Cx, El, KeyEvent, PopupItem, PopupMenu, SharedWindowSpec, TextEdit, Tx, WindowHandle, WindowOptions,
-    WindowPlacement, canvas, col, el, row, text,
+    AppHandle, Chrome, ColorScheme, Cx, Drag, El, KeyEvent, Phase, PopupItem, PopupMenu, ScrollSpec, SharedWindowSpec, TextEdit, Tx,
+    WindowHandle, WindowOptions, WindowPlacement, canvas, col, el, row, text,
 };
 use std::cell::OnceCell;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const HEADER_H: f32 = 36.0;
 pub const FOOTER_H: f32 = 40.0;
@@ -24,6 +25,15 @@ const KEY: &str = "plugin-";
 const FACTORY: &str = "factory:";
 const USER: &str = "user:";
 const PLACEHOLDER: &str = "Presets";
+const PARAM_PAD: f32 = theme::SPACE_L;
+const PARAM_GAP: f32 = theme::SPACE_L;
+const PARAM_HEAD_H: f32 = 16.0;
+const TRACK_H: f32 = 16.0;
+const PARAM_H: f32 = PARAM_HEAD_H + theme::SPACE_S + TRACK_H;
+const TRACK_INSET: f32 = 6.0;
+const THUMB: f32 = 12.0;
+const MAX_BODY_H: f32 = 480.0;
+const FINE_STEP: f64 = 0.01;
 
 thread_local! {
     static APP: OnceCell<AppHandle<State>> = const { OnceCell::new() };
@@ -56,6 +66,8 @@ struct Window {
     preset: Option<(String, Option<PathBuf>)>,
     sound: Option<Vec<u8>>,
     factory: Vec<String>,
+    params: Option<Vec<PluginParameter>>,
+    read: Option<Arc<PluginSlot>>,
 }
 
 impl Windows {
@@ -113,11 +125,13 @@ pub fn open(s: &mut State, slot: u64, title: String, report: bool) {
         preset: None,
         sound: None,
         factory: Vec::new(),
+        params: None,
+        read: None,
     });
 }
 
 pub fn poll(s: &mut State) -> bool {
-    let mut closed = false;
+    let (mut closed, mut changed) = (false, false);
     for slot in s.plugin_windows.slots() {
         let replaced = s.plugin_windows.get(slot).is_some_and(|w| w.generation != s.multi.generation());
         if replaced || target(s, slot).is_none() || failed(s, slot) {
@@ -127,8 +141,9 @@ pub fn poll(s: &mut State) -> bool {
         }
         attach(s, slot);
         follow_editor(s, slot);
+        changed |= follow_params(s, slot);
     }
-    closed
+    closed || changed
 }
 
 fn close(s: &mut State, slot: u64) {
@@ -178,6 +193,10 @@ fn control(s: &mut State, slot: u64) -> Option<&mut PluginControl> {
     s.player.as_mut()?.plugin(slot)
 }
 
+fn committed(s: &State, slot: u64) -> Option<Arc<PluginSlot>> {
+    s.multi.session()?.slots().find(|(_, x)| x.id == slot)?.1.plugin.clone()
+}
+
 fn target(s: &State, slot: u64) -> Option<RackTarget> {
     s.multi.session()?.slots().find(|(_, x)| x.id == slot && x.plugin.is_some()).map(|(t, _)| t)
 }
@@ -223,6 +242,9 @@ fn host(s: &mut State, slot: u64, handle: &WindowHandle, parent: Option<isize>, 
     w.scale = scale;
     w.editor = opened.map(|(size, _)| size).filter(|&(w, h)| w > 0 && h > 0);
     w.resizable = opened.is_some_and(|(_, resizable)| resizable);
+    if w.hosting {
+        (w.params, w.read) = (None, None);
+    }
     fit(w, handle);
 }
 
@@ -246,7 +268,14 @@ fn physical(logical: f32, scale: f64) -> i32 {
 fn size(w: &Window) -> (f32, f32) {
     match w.editor {
         Some((width, height)) => (((f64::from(width) / w.scale) as f32).max(MIN_W), CHROME_H + (f64::from(height) / w.scale) as f32),
-        None => (MIN_W, CHROME_H),
+        None => (MIN_W, CHROME_H + params_h(w.params.as_ref().map_or(0, Vec::len))),
+    }
+}
+
+fn params_h(count: usize) -> f32 {
+    match count {
+        0 => 0.0,
+        n => (2.0 * PARAM_PAD + n as f32 * PARAM_H + (n - 1) as f32 * PARAM_GAP).min(MAX_BODY_H),
     }
 }
 
@@ -305,7 +334,125 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let Some(plugin) = x.plugin.as_ref() else { return page };
     let index = session.rack(target).and_then(|r| r.slots.iter().position(|x| x.id == slot)).unwrap_or_default();
     let place = format!("{} · Slot {}", multi::target_name(session, target), index + 1);
-    page.child(header(s, slot)).child(el().w_full().grow(1.0)).child(footer(&plugin.info.name, !x.bypass, slot, place))
+    let body = match s.plugin_windows.get(slot).filter(|w| !w.hosting) {
+        Some(w) if w.params.as_ref().is_some_and(|p| !p.is_empty()) => params(slot, w.params.as_deref().unwrap_or_default()),
+        _ => el().w_full().grow(1.0),
+    };
+    page.child(header(s, slot)).child(body).child(footer(&plugin.info.name, !x.bypass, slot, place))
+}
+
+fn params(slot: u64, params: &[PluginParameter]) -> El {
+    let rows = params.iter().enumerate().fold(col().w_full().padding(PARAM_PAD).gap(PARAM_GAP), |c, (i, p)| c.child(param(slot, i, p)));
+    col().key("plugin-params").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(rows)
+}
+
+fn param(slot: u64, i: usize, p: &PluginParameter) -> El {
+    let shown = if p.unit.is_empty() { p.text.clone() } else { format!("{} {}", p.text, p.unit) };
+    let head = row()
+        .w_full()
+        .h(PARAM_HEAD_H)
+        .gap(theme::SPACE_M)
+        .items_center()
+        .child(el().grow(1.0).min_w(0.0).child(text(p.name.clone()).font(theme::LABEL).color(theme::INK_DIM).truncate()))
+        .child(text(shown).font(theme::NUM).color(theme::INK));
+    col().key(format!("plugin-param-{i}")).w_full().gap(theme::SPACE_S).child(head).child(track(slot, i, p))
+}
+
+fn track_w() -> f32 {
+    MIN_W - 2.0 * PARAM_PAD - 2.0 * TRACK_INSET
+}
+
+fn track(slot: u64, i: usize, p: &PluginParameter) -> El {
+    let at = TRACK_INSET + p.value as f32 * track_w();
+    let mid = TRACK_H / 2.0;
+    el().key(format!("plugin-param-slider-{i}"))
+        .role("slider")
+        .label(p.name.clone())
+        .range_value(p.value, 0.0, 1.0)
+        .range_step(step(p))
+        .w_full()
+        .h(TRACK_H)
+        .focusable(true)
+        .on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| slide(s, slot, i, d))
+        .on_step(move |s: &mut State, steps, _| nudge(s, slot, i, steps))
+        .on_step_limit(move |s: &mut State, max, _| set(s, slot, i, if max { 1.0 } else { 0.0 }, true))
+        .child(el().absolute(TRACK_INSET, mid - 1.0).w(track_w()).h(2.0).radius(1.0).fill(theme::CONTROL_PRESS))
+        .child(el().absolute(at - THUMB / 2.0, mid - THUMB / 2.0).w(THUMB).h(THUMB).radius(THUMB / 2.0).fill(theme::INK))
+}
+
+fn step(p: &PluginParameter) -> f64 {
+    if p.steps > 0 { 1.0 / f64::from(p.steps) } else { FINE_STEP }
+}
+
+fn slide(s: &mut State, slot: u64, i: usize, d: &Drag) {
+    let value = f64::from((d.x - TRACK_INSET) / track_w());
+    set(s, slot, i, value, d.phase == Phase::Up);
+}
+
+fn nudge(s: &mut State, slot: u64, i: usize, steps: i32) {
+    let Some(p) = s.plugin_windows.get(slot).and_then(|w| w.params.as_ref()?.get(i)) else { return };
+    let value = p.value + f64::from(steps) * step(p);
+    set(s, slot, i, value, true);
+}
+
+pub fn set(s: &mut State, slot: u64, i: usize, value: f64, done: bool) {
+    let Some(mut p) = s.plugin_windows.get(slot).and_then(|w| w.params.as_ref()?.get(i).cloned()) else { return };
+    let value = value.clamp(0.0, 1.0);
+    let value = if p.steps > 0 { (value * f64::from(p.steps)).round() / f64::from(p.steps) } else { value };
+    let Some(control) = control(s, slot) else { return };
+    control.set_parameter(p.id, value);
+    control.read_parameter(&mut p);
+    if done {
+        control.mark_edited();
+    }
+    if let Some(w) = s.plugin_windows.get_mut(slot)
+        && let Some(shown) = w.params.as_mut().and_then(|p| p.get_mut(i))
+    {
+        (*shown, w.read) = (p, None);
+    }
+}
+
+pub fn show_parameters(s: &mut State, slot: u64, params: Vec<PluginParameter>) {
+    if let Some(w) = s.plugin_windows.get_mut(slot) {
+        w.params = Some(params);
+        if let Some(handle) = &w.handle {
+            fit(w, handle);
+        }
+    }
+}
+
+fn follow_params(s: &mut State, slot: u64) -> bool {
+    let read = committed(s, slot);
+    let Some(w) = s.plugin_windows.get_mut(slot).filter(|w| w.attached && !w.hosting) else { return false };
+    if w.params.is_some() && same(&w.read, &read) {
+        return false;
+    }
+    let mut params = w.params.take();
+    let Some(control) = s.player.as_mut().and_then(|p| p.plugin(slot)) else {
+        if let Some(w) = s.plugin_windows.get_mut(slot) {
+            w.params = params;
+        }
+        return false;
+    };
+    let built = params.is_some();
+    match &mut params {
+        Some(list) => list.iter_mut().for_each(|p| control.read_parameter(p)),
+        None => params = Some(control.parameters()),
+    }
+    let Some(w) = s.plugin_windows.get_mut(slot) else { return false };
+    (w.params, w.read) = (params, read);
+    if !built && let Some(handle) = &w.handle {
+        fit(w, handle);
+    }
+    true
+}
+
+fn same(a: &Option<Arc<PluginSlot>>, b: &Option<Arc<PluginSlot>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 fn header(s: &State, slot: u64) -> El {
