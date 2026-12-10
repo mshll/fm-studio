@@ -282,10 +282,25 @@ impl Multi {
         }
     }
 
+    pub fn close(&mut self) {
+        self.generation += 1;
+        self.opening = None;
+        self.document = None;
+        self.path = None;
+        self.clear();
+    }
+
     fn install(&mut self, session: Session, path: Option<PathBuf>) {
         let frames = extent(&session);
         self.document = Some(Document::new(session));
         self.path = path;
+        self.clear();
+        if self.viewport.width > 1.0 {
+            self.viewport.fit(frames);
+        }
+    }
+
+    fn clear(&mut self) {
         self.imported = None;
         self.notes.clear();
         self.preview = None;
@@ -302,9 +317,6 @@ impl Multi {
         self.duck = None;
         self.sizing = None;
         self.cursor = 0;
-        if self.viewport.width > 1.0 {
-            self.viewport.fit(frames);
-        }
     }
 
     pub fn extent(&self) -> u64 {
@@ -1689,6 +1701,17 @@ pub fn new_session(s: &mut State) {
     s.stop();
     s.set_mode(Mode::Multitrack);
     replace_session(s, Session::multitrack(NEW_RATE, NEW_CHANNELS), None);
+    s.error = None;
+}
+
+pub fn close_session(s: &mut State) {
+    s.stop();
+    close_rack_dialog(s);
+    s.multi.close();
+    s.markers.selected.take_if(|(mode, _)| *mode == Mode::Multitrack);
+    if s.mode == Mode::Multitrack {
+        s.drop_player();
+    }
     s.error = None;
 }
 

@@ -18,6 +18,7 @@ pub enum Command {
     NewSession,
     Export,
     Quit,
+    Close,
     DeselectAll,
     Split,
     Crop,
@@ -26,7 +27,7 @@ pub enum Command {
 }
 
 pub fn command(e: &KeyEvent) -> Option<Command> {
-    let c = ['o', 'a', 'x', 'c', 'v', 'z', 's', 'n', 'e', 'q', 'k', 't', 'l', 'u'].into_iter().find(|c| e.is_command(*c))?;
+    let c = ['o', 'a', 'x', 'c', 'v', 'z', 's', 'n', 'e', 'q', 'w', 'k', 't', 'l', 'u'].into_iter().find(|c| e.is_command(*c))?;
     match (c, e.mods.shift) {
         ('z', true) => Some(Command::Redo),
         ('s', true) => Some(Command::SaveAs),
@@ -37,6 +38,7 @@ pub fn command(e: &KeyEvent) -> Option<Command> {
         ('q', false) if cfg!(target_os = "macos") => None,
         ('q', false) => Some(Command::Quit),
         ('n', false) => Some(Command::NewSession),
+        ('w', false) => Some(Command::Close),
         ('o', false) => Some(Command::Open),
         ('a', false) => Some(Command::SelectAll),
         ('x', false) => Some(Command::Cut),
