@@ -2204,3 +2204,18 @@ fn a_noise_reduction_slot_takes_the_current_print_on_request_as_one_undo_step() 
     s.multi.undo();
     assert!(slot_print(&s).zip(earlier).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
 }
+
+#[test]
+fn a_noise_reduction_slot_with_no_print_says_so_and_offers_the_current_one() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+    s.multi.insert_effect(t, 0, Values::of(Kind::NoiseReduction), None);
+    let id = s.multi.session().map(|x| x.tracks[0].rack.slots[0].id).expect("slot");
+    s.noise_print = print(NEW_RATE);
+    s.noise_from = Some("Room tone".into());
+
+    edit_effect(&mut s, t, id);
+
+    assert_eq!(s.dialog.as_ref().and_then(|d| d.note.clone()).as_deref(), Some(NO_PRINT));
+    assert!(can_take_print(&s));
+}
