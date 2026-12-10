@@ -24,7 +24,7 @@ fn wave(peaks: &Arc<Peaks>) -> Want {
 }
 
 fn take_meta() -> TakeMeta {
-    TakeMeta { target: TakeTarget::Waveform, at: 0, tracks: Vec::new(), rate: 48_000, latency_ms: 0.0, file: None }
+    TakeMeta { target: TakeTarget::Waveform, at: 0, tracks: Vec::new(), rate: 48_000, latency_ms: 0.0, file: None, limit: None }
 }
 
 fn autosave(r: &mut Recovery, want: Want) {
