@@ -2173,7 +2173,7 @@ fn naming_a_slot_with_unchanged_values_is_its_own_undo_step() {
     s.multi.insert_effect(t, 0, Values::of(Kind::Amplify), None);
     let id = ids(&s.multi, t)[0];
 
-    assert!(s.multi.set_effect(t, id, Values::of(Kind::Amplify), false, Some("Flat".into())));
+    assert!(s.multi.set_effect(t, id, Values::of(Kind::Amplify), false, Some("Flat".into()), None));
 
     assert_eq!(slot_preset(&s, t).as_deref(), Some("Flat"));
     s.multi.undo();
@@ -2198,11 +2198,39 @@ fn a_noise_reduction_slot_takes_the_current_print_on_request_as_one_undo_step() 
 
     take_current_print(&mut s);
 
-    assert!(slot_print(&s).zip(s.noise_print.clone()).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
+    assert!(slot_print(&s).zip(earlier.clone()).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
     assert_eq!(note(&s), s.noise_from);
     assert!(!can_take_print(&s));
+    let heard = s.multi.preview.as_ref().and_then(|x| x.tracks[0].rack.slots[0].print.clone());
+    assert!(heard.zip(s.noise_print.clone()).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
+    crate::sheet::confirm_configure(&mut s);
+    assert!(slot_print(&s).zip(s.noise_print.clone()).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
     s.multi.undo();
     assert!(slot_print(&s).zip(earlier).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
+    s.multi.undo();
+    assert!(s.multi.session().is_some_and(|x| x.tracks[0].rack.slots.is_empty()));
+}
+
+#[test]
+fn cancel_drops_a_print_taken_in_the_rack_dialog() {
+    let mut s = rack_shell();
+    let t = RackTarget::Track(0);
+    let earlier = print(NEW_RATE);
+    s.multi.insert_effect(t, 0, Values::of(Kind::NoiseReduction), earlier.clone());
+    let id = s.multi.session().map(|x| x.tracks[0].rack.slots[0].id).expect("slot");
+    s.noise_print = print(NEW_RATE);
+    let dirty = s.multi.is_dirty();
+    edit_effect(&mut s, t, id);
+    take_current_print(&mut s);
+
+    s.close_dialog();
+
+    let kept = s.multi.session().and_then(|x| x.tracks[0].rack.slots[0].print.clone());
+    assert!(kept.zip(earlier).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
+    assert_eq!(s.multi.is_dirty(), dirty);
+    assert!(s.multi.preview.is_none());
+    s.multi.undo();
+    assert!(s.multi.session().is_some_and(|x| x.tracks[0].rack.slots.is_empty()));
 }
 
 #[test]
