@@ -163,15 +163,11 @@ impl Gate {
     fn step(&mut self, need: f32, onset: Onset, len: usize, at: usize, release: f32) -> f32 {
         let minimum = self.minimum(need, len);
         self.frame += 1;
-        if onset == Onset::Hold {
-            self.gain = if minimum < self.gain { minimum } else { minimum + release * (self.gain - minimum) };
-            return self.gain;
-        }
         self.sum += f64::from(minimum) - f64::from(self.minima[at]);
         self.minima[at] = minimum;
-        let target = (self.sum / len as f64) as f32;
-        self.gain = if target < self.gain { target } else { target + release * (self.gain - target) };
         let delayed = std::mem::replace(&mut self.needs[at], need);
+        let target = if onset == Onset::Hold { minimum } else { (self.sum / len as f64) as f32 };
+        self.gain = if target < self.gain { target } else { target + release * (self.gain - target) };
         if onset == Onset::Clamp { self.gain.min(delayed) } else { self.gain }
     }
 }

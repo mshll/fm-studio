@@ -833,3 +833,33 @@ fn without_brickwall_the_limiter_ramps_in_over_its_look_ahead() {
     assert!(ramp_half > wall_half + 1.0, "halfway into the look-ahead: ramp {ramp_half:.2} dB, brickwall {wall_half:.2} dB");
     assert!(peak <= -1.0 + 0.05, "{peak}");
 }
+
+#[test]
+fn unticking_brickwall_live_keeps_the_output_under_the_margin() {
+    let mut s = EffectSettings::of(EffectKind::Multiband);
+    for b in 0..4 {
+        s.values[5 + 5 * b] = 1.0;
+    }
+    s.values[24..29].copy_from_slice(&[-13.0, -1.0, 0.0, 0.0, 1.0]);
+    let mut live = s.multiband();
+    live.prepare_live(RATE, 2, BLOCK);
+    let tone = sine(1_000.0, &[0.0], RATE as usize / 2);
+    let mut block = Planar::new(2, BLOCK);
+    let mut peak = 0.0f32;
+    for (k, chunk) in tone.chunks(BLOCK).enumerate() {
+        if k * BLOCK == tone.len() / 2 / BLOCK * BLOCK {
+            s.values[28] = 0.0;
+            live.retune(&s, RATE);
+        }
+        block.set_frames(chunk.len());
+        for c in 0..2 {
+            block.channel_mut(c).copy_from_slice(chunk);
+        }
+        live.process(0, &mut block);
+        if k * BLOCK >= tone.len() / 4 {
+            peak = block.channel(0).iter().chain(block.channel(1)).fold(peak, |m, v| m.max(v.abs()));
+        }
+    }
+
+    assert!(gain_to_db(peak) <= -1.0 + 0.05, "{:.2} dBFS", gain_to_db(peak));
+}
