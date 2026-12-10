@@ -18,6 +18,7 @@ const LABELS: [(f64, &str); 8] =
 const LABEL_GAP: f32 = 14.0;
 const LABEL_HALF_H: f32 = 7.0;
 const LABEL_X: f32 = 4.0;
+const MIN_BOX_H: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Cover {
@@ -64,7 +65,7 @@ pub struct Spectral {
     pub wave_h: f32,
     pub tool: Tool,
     pub marquee: Option<Marquee>,
-    anchor: Option<(f64, usize)>,
+    anchor: Option<(f32, usize)>,
     shared: Arc<Shared>,
     range: u8,
     size: [f32; 2],
@@ -94,6 +95,9 @@ impl Spectral {
 
     pub fn toggle(&mut self) {
         self.shown = !self.shown;
+        if !self.shown {
+            self.marquee = None;
+        }
         if self.shown && self.worker.is_none() {
             self.worker = Some(spawn(self.shared.clone()));
         }
@@ -247,7 +251,7 @@ pub fn y_of_hz(hz: f64, lane_h: f32, rate: u32) -> f32 {
 }
 
 pub fn active(s: &State) -> Option<Marquee> {
-    s.spectral.marquee.filter(|m| Some(m.span) == s.selection)
+    s.spectral.marquee.filter(|m| s.spectral.shown && Some(m.span) == s.selection)
 }
 
 fn overlay(
@@ -283,26 +287,30 @@ fn overlay(
 }
 
 fn mark(s: &mut State, d: &Drag) {
-    let Some((anchor_hz, lane)) = s.spectral.anchor else { return };
+    let Some((anchor_y, lane)) = s.spectral.anchor else { return };
     let channels = s.doc.as_ref().map_or(1, |doc| doc.session().channels.max(1));
     let rate = s.doc.as_ref().map_or(48_000, |doc| doc.rate());
     let lane_h = d.h / channels as f32;
     let y = (d.y - lane as f32 * lane_h).clamp(0.0, lane_h);
-    let hz = hz_at(y, lane_h, rate);
     s.drag_to(d.x);
-    s.spectral.marquee = s.selection.map(|span| Marquee { span, band: Band { low_hz: anchor_hz.min(hz), high_hz: anchor_hz.max(hz) } });
+    if (y - anchor_y).abs() < MIN_BOX_H {
+        s.selection = None;
+        s.spectral.marquee = None;
+        return;
+    }
+    let (high, low) = (hz_at(y.min(anchor_y), lane_h, rate), hz_at(y.max(anchor_y), lane_h, rate));
+    s.spectral.marquee = s.selection.map(|span| Marquee { span, band: Band { low_hz: low, high_hz: high } });
 }
 
 pub fn on_drag(s: &mut State, d: &mut Drag) {
     let channels = s.doc.as_ref().map_or(1, |doc| doc.session().channels.max(1));
-    let rate = s.doc.as_ref().map_or(48_000, |doc| doc.rate());
     let lane_h = d.h / channels as f32;
     match d.phase {
         Phase::Down => {
             let lane = ((d.y / lane_h.max(1.0)) as usize).min(channels - 1);
             s.press_at(d.x, 1, false);
             s.spectral.marquee = None;
-            s.spectral.anchor = Some((hz_at(d.y - lane as f32 * lane_h, lane_h, rate), lane));
+            s.spectral.anchor = Some((d.y - lane as f32 * lane_h, lane));
         }
         Phase::Move => mark(s, d),
         Phase::Up => {

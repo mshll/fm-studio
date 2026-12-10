@@ -364,6 +364,7 @@ impl State {
             self.next_id += 1;
             let format = meta.format.as_deref().and_then(recovery::parse_format);
             let document = Document::unsaved(session);
+            self.spectral.marquee = None;
             self.doc = Some(Doc { id: self.next_id, name: meta.name, path: meta.path, document, format, markers_unread: false });
             self.markers.selected.take_if(|(mode, _)| *mode == Mode::Waveform);
             self.opening = None;
@@ -874,6 +875,7 @@ impl State {
             }
         }
         self.next_id += 1;
+        self.spectral.marquee = None;
         self.doc = Some(Doc { id: self.next_id, name, path: opened.path, document, format: opened.format, markers_unread });
         self.markers.selected.take_if(|(mode, _)| *mode == Mode::Waveform);
         self.selection = None;
@@ -1328,6 +1330,7 @@ impl State {
         session.tracks.push(Track::new(UNTITLED));
         self.next_id += 1;
         let document = Document::new(session);
+        self.spectral.marquee = None;
         self.doc = Some(Doc {
             id: self.next_id,
             name: UNTITLED.into(),
@@ -1518,11 +1521,15 @@ impl State {
     }
 
     pub fn start_effect(&mut self, name: &str, work: Work) {
-        let work = match spectral::active(self) {
+        let work = self.boxed(work);
+        self.start_job(name, self.effect_span(), work, false);
+    }
+
+    fn boxed(&self, work: Work) -> Work {
+        match spectral::active(self) {
             Some(marquee) => fx::within(work, marquee.band),
             None => work,
-        };
-        self.start_job(name, self.effect_span(), work, false);
+        }
     }
 
     pub fn can_heal(&self) -> bool {
@@ -1643,6 +1650,7 @@ impl State {
         }) else {
             return;
         };
+        let work = self.boxed(work);
         self.start_job("Preview", self.effect_span(), work, true);
     }
 

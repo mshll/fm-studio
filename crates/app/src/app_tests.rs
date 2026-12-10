@@ -1755,6 +1755,7 @@ fn mono(s: &State) -> Vec<f32> {
 }
 
 fn mark_box(s: &mut State, span: Span, band: fm_studio_engine::Band) {
+    s.spectral.shown = true;
     s.selection = Some(span);
     s.spectral.marquee = Some(crate::spectral::Marquee { span, band });
 }
@@ -1862,4 +1863,47 @@ fn dragging_a_selection_edge_carries_the_box_with_it() {
     s.release_drag();
 
     assert_eq!(crate::spectral::active(&s).map(|m| (m.span, m.band)), Some((Span::between(12_000, 36_000), band)));
+}
+
+#[test]
+fn hiding_the_spectral_display_drops_the_box() {
+    let mut s = simulated();
+    tone_doc(&mut s);
+    mark_box(&mut s, Span::between(12_000, 24_000), fm_studio_engine::Band::FULL);
+    assert!(crate::spectral::active(&s).is_some());
+
+    s.spectral.toggle();
+    s.spectral.toggle();
+
+    assert!(crate::spectral::active(&s).is_none());
+}
+
+#[test]
+fn opening_another_file_drops_the_box() {
+    let mut s = simulated();
+    tone_doc(&mut s);
+    mark_box(&mut s, Span::between(0, 48_000), fm_studio_engine::Band::FULL);
+
+    tone_doc(&mut s);
+    s.select_all();
+
+    assert!(crate::spectral::active(&s).is_none());
+}
+
+#[test]
+fn a_preview_with_a_box_plays_only_the_boxed_change() {
+    let wave: Vec<f32> = (0..48_000).map(|i| 0.5 * (std::f32::consts::TAU * 1_000.0 * i as f32 / 48_000.0).sin()).collect();
+    let base = Session::single(Arc::new(Peaks::build(Arc::new(fm_studio_engine::AudioData::from_vecs(48_000, vec![wave.clone()])))), "a");
+    let span = Span::between(12_000, 24_000);
+    let invert: fx::Work =
+        Box::new(|session, span| fm_studio_engine::preview(session, span, &mut fm_studio_engine::Invert, 48_000).map(fx::Outcome::Preview));
+
+    let boxed = fx::within(invert, fm_studio_engine::Band { low_hz: 4_000.0, high_hz: 6_000.0 })(&base, span);
+
+    let Ok(fx::Outcome::Preview(preview)) = boxed else { panic!("a preview") };
+    let mut heard = vec![0.0; preview.frames() as usize];
+    fm_studio_engine::render_all(&preview, 0, &mut heard, 1);
+    assert_eq!(heard.len(), 12_000);
+    let worst = heard[200..11_800].iter().zip(&wave[12_200..23_800]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst < 2e-3, "the preview moved a 1 kHz tone by {worst}");
 }
