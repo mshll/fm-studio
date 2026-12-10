@@ -142,6 +142,7 @@ impl Control {
 
     pub(in super::super) fn close_editor(&mut self) {
         self.editor = None;
+        self.instance.effect.shared().end_edits();
     }
 
     pub(in super::super) fn clear_tail(&self) {

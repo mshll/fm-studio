@@ -193,3 +193,41 @@ fn an_unknown_request_gets_zero() {
 
     assert_eq!(fixture.call(9999, 0, 0, ptr::null_mut()), 0);
 }
+
+#[test]
+fn ending_edits_left_open_marks_one_edit_and_lets_later_automation_count() {
+    let mut fixture = Fixture::new();
+    let woken = fixture.woken();
+    fixture.call(host_op::BEGIN_EDIT, 0, 0, ptr::null_mut());
+
+    fixture.shared.end_edits();
+    assert!(fixture.shared.take_edited());
+    fixture.call(host_op::AUTOMATE, 0, 0, ptr::null_mut());
+
+    assert!(fixture.shared.take_edited());
+    assert_eq!(woken.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn ending_edits_with_none_open_marks_nothing() {
+    let fixture = Fixture::new();
+    let woken = fixture.woken();
+
+    fixture.shared.end_edits();
+
+    assert!(!fixture.shared.take_edited());
+    assert_eq!(woken.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_latency_change_is_read_and_wakes_the_host() {
+    let mut fixture = Fixture::new();
+    let woken = fixture.woken();
+    fixture.effect.initial_delay = 128;
+
+    fixture.call(host_op::IO_CHANGED, 0, 0, ptr::null_mut());
+
+    assert_eq!(fixture.shared.latency(), 128);
+    assert!(fixture.shared.take_edited());
+    assert_eq!(woken.load(Ordering::Relaxed), 1);
+}
