@@ -1,5 +1,5 @@
 use crate::rack::{RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB};
-use crate::session_file::{MAX_FRAMES, MAX_RATE};
+use crate::session_file::{BIT_DEPTHS, MAX_FRAMES, MAX_RATE};
 use crate::sesx_effects::{RackEntry, SlotImport, Unmapped, entry, mapped_effect, named_preset, param};
 use crate::{
     Bus, BusSend, Clip, EffectSettings, Fade, FadeShape, Height, Peaks, RackTarget, Route, Session, SessionError, Slot, Track, gain_to_db,
@@ -130,6 +130,12 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
     let master = elements().find(|t| t.has_tag_name("masterTrack"));
     let master_id = master.and_then(|m| m.attribute("id"));
     let mut out = Session::multitrack(rate, channels);
+    if let Some(bits) = session.attribute("bitDepth") {
+        match bits.parse::<u16>() {
+            Ok(depth) if BIT_DEPTHS.contains(&depth) => out.bit_depth = depth,
+            _ => unsupported(&mut notes, format!("{bits}-bit sample depth"), "session"),
+        }
+    }
     let mut master_effects = RackImport::default();
     if let Some(m) = master {
         let mix = levels(m, "Master", "", &mut notes);

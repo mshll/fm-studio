@@ -168,6 +168,7 @@ pub enum PanLaw {
 pub struct Session {
     pub rate: u32,
     pub channels: usize,
+    pub bit_depth: u16,
     pub pan_law: PanLaw,
     pub tracks: Vec<Track>,
     pub buses: Vec<Bus>,
@@ -195,6 +196,7 @@ impl Session {
         Session {
             rate,
             channels,
+            bit_depth: 32,
             pan_law: PanLaw::Balance,
             tracks: Vec::new(),
             buses: Vec::new(),

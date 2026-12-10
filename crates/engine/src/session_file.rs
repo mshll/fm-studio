@@ -14,10 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const FORMAT: &str = "fm-studio-session";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const MAX_CHANNELS: usize = 32;
 const PLUGIN_FORMAT: &str = "vst3";
 pub(crate) const MAX_RATE: u32 = 768_000;
+pub(crate) const BIT_DEPTHS: [u16; 3] = [16, 24, 32];
 pub(crate) const MAX_FRAMES: u64 = 1 << 40;
 pub(crate) const MAX_ID: u64 = 1 << 53;
 
@@ -46,12 +47,19 @@ impl From<io::Error> for SessionError {
     }
 }
 
+#[derive(Deserialize)]
+struct HeaderJson {
+    format: String,
+    version: u32,
+}
+
 #[derive(Serialize, Deserialize)]
 struct SessionJson {
     format: String,
     version: u32,
     rate: u32,
     channels: usize,
+    bit_depth: u16,
     master_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     master_rack: Vec<SlotJson>,
@@ -417,6 +425,7 @@ pub fn write_session(
         version: VERSION,
         rate: session.rate,
         channels: session.channels,
+        bit_depth: session.bit_depth,
         master_db: to_db(session.master),
         master_rack: rack_json(&session.master_rack),
         master_rack_output_db: session.master_rack.output_db,
@@ -522,18 +531,22 @@ pub fn load_session_with_notes(path: &Path) -> Result<Opened, SessionError> {
 fn read_session(path: &Path) -> Result<Session, SessionError> {
     let path = &std::path::absolute(path)?;
     let bytes = std::fs::read(path)?;
+    let header: HeaderJson = serde_json::from_slice(&bytes).map_err(|e| SessionError::Parse(e.to_string()))?;
+    if header.format != FORMAT {
+        return Err(SessionError::Parse(format!("not a session file (format \"{}\")", header.format)));
+    }
+    if header.version != VERSION {
+        return Err(SessionError::Parse(format!("version {} is not supported", header.version)));
+    }
     let file: SessionJson = serde_json::from_slice(&bytes).map_err(|e| SessionError::Parse(e.to_string()))?;
-    if file.format != FORMAT {
-        return Err(SessionError::Parse(format!("not a session file (format \"{}\")", file.format)));
-    }
-    if file.version != VERSION {
-        return Err(SessionError::Parse(format!("version {} is not supported", file.version)));
-    }
     if !(1..=MAX_CHANNELS).contains(&file.channels) {
         return Err(SessionError::Parse(format!("{} channels (1 to {MAX_CHANNELS} are supported)", file.channels)));
     }
     if !(1..=MAX_RATE).contains(&file.rate) {
         return Err(SessionError::Parse(format!("a rate of {} Hz (1 to {MAX_RATE} Hz are supported)", file.rate)));
+    }
+    if !BIT_DEPTHS.contains(&file.bit_depth) {
+        return Err(SessionError::Parse(format!("a bit depth of {} (16, 24 or 32 are supported)", file.bit_depth)));
     }
     if file.last_slot_id > MAX_ID {
         return Err(SessionError::Parse("the last effect id is above 2^53".into()));
@@ -573,6 +586,7 @@ fn read_session(path: &Path) -> Result<Session, SessionError> {
         master_height,
         markers: markers(file.markers)?,
         last_slot_id: file.last_slot_id,
+        bit_depth: file.bit_depth,
         ..Session::multitrack(file.rate, file.channels)
     })
 }
