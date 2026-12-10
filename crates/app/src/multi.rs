@@ -859,20 +859,33 @@ impl Multi {
         id
     }
 
-    pub fn set_effect(&mut self, target: RackTarget, id: u64, settings: Values, bypass: bool, preset: Option<String>) -> bool {
+    pub fn set_effect(
+        &mut self,
+        target: RackTarget,
+        id: u64,
+        settings: Values,
+        bypass: bool,
+        preset: Option<String>,
+        print: Option<Arc<NoisePrint>>,
+    ) -> bool {
         self.rack_edit(|s| match s.slot_mut(target, id) {
-            Some(slot) if slot.settings != settings || slot.bypass != bypass || slot.preset != preset => {
+            Some(slot) => {
+                let print = print.or_else(|| slot.print.clone());
+                let same_print = match (&slot.print, &print) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                if slot.settings == settings && slot.bypass == bypass && slot.preset == preset && same_print {
+                    return false;
+                }
                 slot.settings = settings;
                 slot.bypass = bypass;
                 slot.preset = preset;
+                slot.print = print;
                 true
             }
-            _ => false,
+            None => false,
         })
-    }
-
-    pub fn set_print(&mut self, target: RackTarget, id: u64, print: Arc<NoisePrint>) -> bool {
-        self.rack_edit(|s| s.slot_mut(target, id).map(|slot| slot.print = Some(print)).is_some())
     }
 
     pub fn toggle_bypass(&mut self, target: RackTarget, id: u64) -> bool {
@@ -942,6 +955,7 @@ impl Multi {
         values: Values,
         on: bool,
         print: Option<Arc<NoisePrint>>,
+        taken: Option<Arc<NoisePrint>>,
         preset: Option<String>,
     ) {
         let Some(mut next) = self.edited() else { return };
@@ -957,6 +971,9 @@ impl Multi {
         slot.settings = values;
         slot.bypass = !on;
         slot.preset = preset;
+        if let (Configure::Slot { .. }, Some(print)) = (configure, taken) {
+            slot.print = Some(print);
+        }
         self.preview = Some(Arc::new(next));
     }
 
@@ -1019,11 +1036,14 @@ pub fn rack_dialog_changed(s: &mut State) {
         return;
     };
     let print = rack_print(s);
-    s.multi.audition_slot(configure, values, on, print, preset);
+    let taken = s.dialog.as_ref().and_then(|d| d.taken_print.clone());
+    s.multi.audition_slot(configure, values, on, print, taken, preset);
     sync_player(s);
 }
 
-pub fn rack_dialog_applied(s: &mut State, configure: Configure, values: Values, on: bool, preset: Option<String>) {
+pub fn rack_dialog_applied(s: &mut State, dialog: &Dialog) {
+    let Some(configure) = dialog.configure else { return };
+    let (values, on, preset) = (dialog.values(), dialog.on, dialog.named_preset());
     s.multi.end_audition();
     let print = rack_print(s).filter(|_| values.kind == Kind::NoiseReduction);
     match configure {
@@ -1031,7 +1051,7 @@ pub fn rack_dialog_applied(s: &mut State, configure: Configure, values: Values, 
             s.multi.place_effect(target, index, values, print, !on, preset);
         }
         Configure::Slot { target, id } => {
-            s.multi.set_effect(target, id, values, !on, preset);
+            s.multi.set_effect(target, id, values, !on, preset, dialog.taken_print.clone());
         }
         Configure::Add | Configure::Step(_) => {}
     }
@@ -1078,19 +1098,24 @@ fn runs_current_print(s: &State, own: Option<&Arc<NoisePrint>>) -> bool {
 }
 
 pub fn can_take_print(s: &State) -> bool {
-    let Some(configure) = s.dialog.as_ref().filter(|d| d.kind == Kind::NoiseReduction).and_then(|d| d.configure) else { return false };
-    slot_print(s, configure).is_some_and(|(_, _, own)| rack_print(s).is_some() && !runs_current_print(s, own.as_ref()))
+    let Some(d) = s.dialog.as_ref().filter(|d| d.kind == Kind::NoiseReduction) else { return false };
+    let Some(configure) = d.configure else { return false };
+    slot_print(s, configure).is_some_and(|(_, _, own)| {
+        let own = d.taken_print.clone().or(own);
+        rack_print(s).is_some() && !runs_current_print(s, own.as_ref())
+    })
 }
 
 pub fn take_current_print(s: &mut State) {
-    let Some(configure) = s.dialog.as_ref().and_then(|d| d.configure).filter(|_| can_take_print(s) && editable(s)) else { return };
-    let (Some((target, id, _)), Some(print)) = (slot_print(s, configure), rack_print(s)) else { return };
-    if s.multi.set_print(target, id, print) {
-        if let Some(d) = &mut s.dialog {
-            d.note = s.noise_from.clone();
-        }
-        rack_dialog_changed(s);
+    if !can_take_print(s) || !editable(s) {
+        return;
     }
+    let (Some(print), note) = (rack_print(s), s.noise_from.clone()) else { return };
+    if let Some(d) = &mut s.dialog {
+        d.taken_print = Some(print);
+        d.note = note;
+    }
+    rack_dialog_changed(s);
 }
 
 pub fn rack_menu(has_print: bool, favorites: &[Favorite], plugins: Vec<PopupItem>) -> PopupMenu {
