@@ -1,3 +1,4 @@
+use crate::marker::marked;
 use crate::mix::{self, Mixer, Routing};
 use crate::rack::{self, Fitted, Racks, SharedPlugin, SlotState};
 use crate::record::Latency;
@@ -8,8 +9,7 @@ use crate::{
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 use std::fmt;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -82,23 +82,6 @@ impl LivePlugin {
             && !emptied(&plugin.state.component, last.map(|l| l.component.as_slice()))
             && !emptied(&plugin.state.controller, last.map(|l| l.controller.as_slice()))
     }
-}
-
-fn marked<T>(marker: Option<&Path>, bundle: &Path, load: impl FnOnce() -> T) -> T {
-    let written = marker.filter(|m| match fs::write(m, format!("{}\n", bundle.to_string_lossy())) {
-        Ok(()) => true,
-        Err(e) => {
-            log::warn!("could not write the plugin load marker {}: {e}", m.display());
-            false
-        }
-    });
-    let loaded = load();
-    if let Some(m) = written
-        && let Err(e) = fs::remove_file(m)
-    {
-        log::warn!("could not remove the plugin load marker {}: {e}", m.display());
-    }
-    loaded
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -642,7 +625,7 @@ impl Pull {
 impl Player {
     pub fn open(rate: u32, output: Output) -> Result<Player, PlayerError> {
         match output {
-            Output::Device(host) => Player::open_device(host, rate),
+            Output::Device(host) => host.opening(|| Player::open_device(host, rate)),
             Output::Null => Ok(Player::open_null(rate)),
         }
     }
@@ -837,7 +820,7 @@ impl Player {
         let loaded = if self.blocked.contains(&info.path) {
             Err(PluginError::Load(BLOCKED.into()))
         } else {
-            marked(self.marker.as_deref(), &info.path, || {
+            marked(self.marker.as_deref(), &info.path.to_string_lossy(), || {
                 let mut loaded = Plugin::load(&info.path, &info.class_id, ProcessMode::Realtime, rate, width, MAX_BLOCK)?;
                 loaded.set_state(&plugin.state)?;
                 Ok(loaded)

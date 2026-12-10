@@ -1,5 +1,7 @@
 use super::*;
 use crate::{AudioData, Fade, FadeShape, Peaks, Track, render};
+use std::fs;
+use std::path::Path;
 use std::sync::Weak;
 
 const CHANNELS: usize = 2;
@@ -897,7 +899,7 @@ fn the_load_marker_names_the_bundle_only_while_it_loads() {
     let marker = dir.0.path().join("loading.txt");
     let bundle = dir.0.path().join("Some Plugin.vst3");
 
-    let during = marked(Some(&marker), &bundle, || fs::read_to_string(&marker).expect("marker written"));
+    let during = marked(Some(&marker), &bundle.to_string_lossy(), || fs::read_to_string(&marker).expect("marker written"));
 
     assert_eq!(during, format!("{}\n", bundle.display()));
     assert!(!marker.exists());

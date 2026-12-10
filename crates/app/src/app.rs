@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+pub const AUDIO_MARKER: &str = "audio-opening.txt";
 const UPDATE_DELAY: Duration = Duration::from_secs(3);
 pub const NEW_FILE_RATE: u32 = 48_000;
 pub const UNTITLED: &str = "Untitled";
@@ -277,6 +278,7 @@ impl State {
         if !plugins::isolated() {
             self.plugins.load(&dir);
         }
+        self.guard_audio(&dir);
         self.start_audio(&AudioHost::available());
         let found = recovery::found(&dir);
         match Recovery::claim(&dir) {
@@ -284,6 +286,29 @@ impl State {
             Err(e) => log::warn!("recovery: autosave is off: {e}"),
         }
         found
+    }
+
+    pub fn guard_audio(&mut self, dir: &Path) {
+        let marker = dir.join(AUDIO_MARKER);
+        fm_studio_engine::set_driver_marker(Some(marker.clone()));
+        match std::fs::remove_file(&marker) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            Err(e) => {
+                log::warn!("audio: could not remove {}: {e}", marker.display());
+                return;
+            }
+        }
+        let host = self.settings.audio_host;
+        if host == AudioHost::System {
+            return;
+        }
+        self.settings.audio_host = AudioHost::System;
+        if let Err(e) = self.settings.save(dir) {
+            log::warn!("audio: the settings could not be saved: {e}");
+        }
+        let (name, system) = (host.name(), AudioHost::System.name());
+        self.error = Some(format!("{name} closed FM Studio while it started. Using {system} until you choose {name} again."));
     }
 
     pub fn start_audio(&mut self, available: &[AudioHost]) {

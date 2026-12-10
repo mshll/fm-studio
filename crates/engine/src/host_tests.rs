@@ -29,3 +29,20 @@ fn without_asio_support_only_the_system_host_is_offered() {
 fn an_unavailable_host_falls_back_to_the_system_host() {
     assert_eq!(AudioHost::Asio.cpal().id(), cpal::default_host().id());
 }
+
+#[test]
+fn opening_asio_names_it_in_the_driver_marker_only_while_it_opens() {
+    let dir = std::env::temp_dir().join(format!("fm-studio-driver-marker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let marker = dir.join("audio-opening.txt");
+    set_driver_marker(Some(marker.clone()));
+
+    let asio = AudioHost::Asio.opening(|| std::fs::read_to_string(&marker).ok());
+    let system = AudioHost::System.opening(|| marker.exists());
+
+    set_driver_marker(None);
+    assert_eq!(asio.as_deref(), Some("ASIO\n"));
+    assert!(!system);
+    assert!(!marker.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
