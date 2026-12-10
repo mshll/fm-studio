@@ -43,8 +43,8 @@ const TIMED: &str = "464D53747564696F5465737443747874";
 const DOUBLE: &str = "464D53747564696F5465737444626C36";
 const SIDECHAIN: &str = "464D53747564696F5465737453696465";
 const SETTLING: &str = "464D53747564696F546573745374746C";
-const REPORT_LATENCY: u32 = 99;
 const UNITS: &str = "464D53747564696F54657374556E6974";
+const REPORT_LATENCY: u32 = 99;
 #[cfg(target_os = "windows")]
 const GATE: &str = "464D53747564696F5465737447617465";
 #[cfg(target_os = "windows")]
@@ -494,6 +494,27 @@ fn a_latency_change_the_plugin_reports_is_read_and_marks_an_edit() {
 
     assert!(control.take_edited());
     assert_eq!(control.latency(), 64);
+}
+
+fn named_running() -> Vec<u8> {
+    let mut named = Vec::new();
+    running_plugin(&mut |bytes| named.extend_from_slice(bytes));
+    named
+}
+
+#[test]
+fn the_running_plugin_is_named_only_while_it_runs() {
+    assert!(named_running().is_empty());
+    {
+        let _outer = Running::enter(b"A.vst3\n");
+        {
+            let _inner = Running::enter(b"B.vst3\n");
+            assert_eq!(named_running(), b"B.vst3\n");
+        }
+        assert_eq!(named_running(), b"A.vst3\n");
+        assert!(std::thread::spawn(named_running).join().expect("the other thread finishes").is_empty());
+    }
+    assert!(named_running().is_empty());
 }
 
 #[cfg(target_os = "windows")]

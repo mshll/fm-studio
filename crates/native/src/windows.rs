@@ -1,4 +1,4 @@
-use crate::Text;
+use crate::{Culprit, Text};
 use std::fmt::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -15,6 +15,11 @@ use windows_sys::Win32::System::LibraryLoader::{
 
 static REPORT: OnceLock<Vec<u16>> = OnceLock::new();
 static PREVIOUS: OnceLock<LPTOP_LEVEL_EXCEPTION_FILTER> = OnceLock::new();
+static CULPRIT: OnceLock<(Vec<u16>, Culprit)> = OnceLock::new();
+
+pub fn set_culprit(path: PathBuf, culprit: Culprit) {
+    let _ = CULPRIT.set((path.as_os_str().encode_wide().chain([0]).collect(), culprit));
+}
 
 pub fn install(report: PathBuf) {
     if REPORT.set(report.as_os_str().encode_wide().chain([0]).collect()).is_err() {
@@ -42,7 +47,12 @@ unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
     if let Some(base) = base {
         let _ = writeln!(text, "Module: {name} +{:#X}", address.wrapping_sub(base));
     }
-    write_report(text.as_bytes());
+    if let Some(path) = REPORT.get() {
+        write_file(path, text.as_bytes());
+    }
+    if let Some((path, culprit)) = CULPRIT.get() {
+        culprit(&mut |bytes| write_file(path, bytes));
+    }
     match PREVIOUS.get() {
         // SAFETY: the previous filter was installed by someone else for this same callback contract.
         Some(Some(previous)) => unsafe { previous(info) },
@@ -68,8 +78,7 @@ fn module_of(address: *mut core::ffi::c_void, name: &mut Text) -> Option<usize> 
     Some(handle.addr())
 }
 
-fn write_report(bytes: &[u8]) {
-    let Some(path) = REPORT.get() else { return };
+fn write_file(path: &[u16], bytes: &[u8]) {
     // SAFETY: `path` is NUL-terminated and lives in a static.
     let file = unsafe {
         CreateFileW(path.as_ptr(), GENERIC_WRITE, 0, std::ptr::null(), CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut())

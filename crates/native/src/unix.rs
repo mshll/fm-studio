@@ -1,4 +1,4 @@
-use crate::Text;
+use crate::{Culprit, Text};
 use libc::{c_int, c_void, siginfo_t};
 use std::ffi::CString;
 use std::fmt::Write;
@@ -10,6 +10,12 @@ const SIGNALS: [(c_int, &str); 5] =
     [(libc::SIGSEGV, "SIGSEGV"), (libc::SIGBUS, "SIGBUS"), (libc::SIGILL, "SIGILL"), (libc::SIGFPE, "SIGFPE"), (libc::SIGABRT, "SIGABRT")];
 
 static REPORT: OnceLock<CString> = OnceLock::new();
+static CULPRIT: OnceLock<(CString, Culprit)> = OnceLock::new();
+
+pub fn set_culprit(path: PathBuf, culprit: Culprit) {
+    let Ok(path) = CString::new(path.into_os_string().into_vec()) else { return };
+    let _ = CULPRIT.set((path, culprit));
+}
 
 pub fn install(report: PathBuf) {
     let Ok(path) = CString::new(report.into_os_string().into_vec()) else { return };
@@ -37,19 +43,25 @@ extern "C" fn on_signal(signal: c_int, info: *mut siginfo_t, _: *mut c_void) {
     text.header(format_args!("signal {signal} ({name})"));
     let _ = write!(text, "Signal: {signal} ({name})\nFault address: {address:#X}\n");
     if let Some(path) = REPORT.get() {
-        let bytes = text.as_bytes();
-        // SAFETY: open, write and close are async-signal-safe; `path` is NUL-terminated and static.
-        unsafe {
-            let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o644 as libc::c_uint);
-            if fd >= 0 {
-                libc::write(fd, bytes.as_ptr().cast(), bytes.len());
-                libc::close(fd);
-            }
-        }
+        write_file(path, text.as_bytes());
+    }
+    if let Some((path, culprit)) = CULPRIT.get() {
+        culprit(&mut |bytes| write_file(path, bytes));
     }
     // SAFETY: restoring the default action and re-raising ends the process as the signal would have.
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
         libc::raise(signal);
+    }
+}
+
+fn write_file(path: &CString, bytes: &[u8]) {
+    // SAFETY: open, write and close are async-signal-safe; `path` is NUL-terminated and static.
+    unsafe {
+        let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o644 as libc::c_uint);
+        if fd >= 0 {
+            libc::write(fd, bytes.as_ptr().cast(), bytes.len());
+            libc::close(fd);
+        }
     }
 }

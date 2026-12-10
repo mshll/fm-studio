@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicUsize;
 
 const NAME: &str = "FM Studio Test Filter";
 const REPORT_LATENCY: u32 = 99;
+const CRASH_ID: &str = "464D53747564696F5465737443726173";
 
 fn temp(name: &str) -> tempfile::TempDir {
     tempfile::Builder::new().prefix(&format!("fm-studio-plugins-{name}-")).tempdir().expect("temp dir")
@@ -542,6 +543,20 @@ fn a_leftover_load_marker_blocks_that_plugin_and_tells_the_user_once() {
 }
 
 #[test]
+fn a_plugin_named_by_a_crash_while_it_ran_is_blocked_and_the_user_told() {
+    let data = temp("running-marker");
+    let bundle = data.path().join("Crashy.vst3");
+    std::fs::write(data.path().join(RUNNING_MARKER), format!("{}\n", bundle.display())).expect("marker");
+
+    let mut p = Plugins::new(in_process());
+    p.load(data.path());
+
+    assert_eq!(p.blocked, vec![bundle]);
+    assert_eq!(p.notice.as_deref(), Some("Crashy closed FM Studio while it ran, so it is turned off. Click it in the rack to try again."));
+    assert!(!data.path().join(RUNNING_MARKER).exists());
+}
+
+#[test]
 fn picking_a_blocked_plugin_again_unblocks_it_everywhere() {
     let root = temp("unblock");
     let data = temp("unblock-data");
@@ -554,7 +569,7 @@ fn picking_a_blocked_plugin_again_unblocks_it_everywhere() {
     let first = first.expect("inserted");
     s.multi.set_session(session, None);
     multi::sync_player(&mut s);
-    let blocked = PluginError::Load("it closed FM Studio the last time it loaded".into());
+    let blocked = PluginError::Load("it closed FM Studio the last time it ran".into());
     assert_eq!(s.plugins.status(first, &bundle), Some(&failed(&blocked)));
     scanned(&mut s, root.path(), false);
 
@@ -772,4 +787,42 @@ fn a_newer_scan_stops_the_children_of_the_older_one_and_keeps_scanning() {
 
     assert_eq!(hear(&older, Duration::from_secs(30), &children), Err(STOPPED.to_string()));
     assert_eq!(watch(&mut piped(shell_command(ANSWER_THEN_HELPER)), Duration::from_secs(30), &children), Ok(Vec::new()));
+}
+
+const CRASH_MARKER: &str = "FM_STUDIO_TEST_CRASH_MARKER";
+const CRASH_BUNDLE: &str = "FM_STUDIO_TEST_CRASH_BUNDLE";
+
+#[test]
+fn crash_child() {
+    use fm_studio_engine::{ProcessMode, RackEffect};
+    let (Some(marker), Some(bundle)) = (std::env::var_os(CRASH_MARKER), std::env::var_os(CRASH_BUNDLE)) else { return };
+    let marker = PathBuf::from(marker);
+    fm_studio_native::install_crash_handler(marker.with_extension("report"));
+    fm_studio_native::set_crash_culprit(marker, fm_studio_engine::running_plugin);
+    let loaded = fm_studio_engine::Plugin::load(Path::new(&bundle), CRASH_ID, ProcessMode::Offline, 48_000, 2, 64);
+    let (mut fx, _control) = loaded.expect("the crashing plugin loads").split();
+    let mut block = fm_studio_engine::Planar::new(2, 64);
+    fx.process(&mut block);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plugin_that_crashes_while_it_runs_is_named_for_the_next_launch() {
+    let root = temp("crash-running");
+    let bundle = test_plugin::install(root.path());
+    let marker = root.path().join(RUNNING_MARKER);
+    let exe = std::env::current_exe().expect("test binary");
+
+    let output = std::process::Command::new(exe)
+        .args(["plugins::tests::crash_child", "--exact", "--nocapture", "--test-threads=1"])
+        .env(CRASH_MARKER, &marker)
+        .env(CRASH_BUNDLE, &bundle)
+        .output()
+        .expect("child runs");
+
+    assert!(!output.status.success(), "the child should crash: {output:?}");
+    assert_eq!(std::fs::read_to_string(&marker).expect("marker written"), format!("{}\n", bundle.display()));
+    let mut p = Plugins::new(in_process());
+    p.load(root.path());
+    assert_eq!(p.blocked, vec![bundle]);
 }

@@ -1,5 +1,6 @@
 use crate::marker::marked;
 use crate::mix::{self, Mixer, Routing};
+use crate::plugin;
 use crate::rack::{self, Fitted, Racks, SharedPlugin, SlotState};
 use crate::record::Latency;
 use crate::{
@@ -23,7 +24,6 @@ const PRIME_FRAMES: usize = 8192;
 const RING_SLOTS: usize = 256;
 const IDLE: Duration = Duration::from_millis(5);
 const NULL_CHANNELS: usize = 2;
-const BLOCKED: &str = "it closed FM Studio the last time it loaded";
 
 pub enum Output {
     Device(AudioHost),
@@ -818,7 +818,7 @@ impl Player {
         let (info, bypass) = (&plugin.info, slot.bypass);
         let slot = slot.id;
         let loaded = if self.blocked.contains(&info.path) {
-            Err(PluginError::Load(BLOCKED.into()))
+            Err(PluginError::Load(plugin::BLOCKED.into()))
         } else {
             marked(self.marker.as_deref(), &info.path.to_string_lossy(), || {
                 let mut loaded = Plugin::load(&info.path, &info.class_id, ProcessMode::Realtime, rate, width, MAX_BLOCK)?;
