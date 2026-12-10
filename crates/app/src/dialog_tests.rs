@@ -88,6 +88,7 @@ fn a_slider_position_snaps_to_the_step() {
 #[test]
 fn stepping_moves_by_whole_steps_and_stops_at_the_ends() {
     let mut d = Dialog::new(Kind::Hum);
+    d.params[0].set(5.0);
     d.params[0].step_by(2);
     assert_eq!(d.params[0].value, 7.0);
     d.params[0].step_by(50);
@@ -206,6 +207,7 @@ fn shift_nudges_add_up_to_one_step() {
 #[test]
 fn a_whole_number_value_nudges_by_one_with_or_without_shift() {
     let mut d = Dialog::new(Kind::Hum);
+    d.params[0].set(5.0);
     d.params[0].nudge(1, true);
     d.params[0].nudge(1, false);
     assert_eq!(d.params[0].value, 7.0);

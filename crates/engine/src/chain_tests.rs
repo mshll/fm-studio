@@ -144,7 +144,18 @@ fn dereverb_settings_hold_amount_gain_auto_gain_and_focus() {
 
     let (default, read) = (fresh.dereverb(), dad.dereverb());
 
-    assert_eq!((fresh.values.clone(), fresh.choice), (vec![50.0, 0.0, 0.0], 0));
-    assert_eq!((default.amount, default.gain_db, default.auto_gain, default.focus), (50.0, 0.0, false, DeReverbFocus::None));
+    assert_eq!((fresh.values.clone(), fresh.choice), (vec![40.0, 0.0, 1.0], 0));
+    assert_eq!((default.amount, default.gain_db, default.auto_gain, default.focus), (40.0, 0.0, true, DeReverbFocus::None));
     assert_eq!((read.amount, read.gain_db, read.auto_gain, read.focus), (15.41, -3.0, true, DeReverbFocus::Low));
+}
+
+#[test]
+fn defaults_match_audition_2020() {
+    let of = |kind| EffectSettings::of(kind);
+    assert_eq!(of(EffectKind::Compressor).values, vec![0.0, 1.0, 10.0, 100.0, 0.0]);
+    assert_eq!(of(EffectKind::Limiter).values, vec![-0.1, 0.0, 7.0, 100.0]);
+    assert_eq!(of(EffectKind::Delay).values, vec![120.0, 0.0, 75.0, 180.0, 0.0, 65.0]);
+    assert_eq!((of(EffectKind::Hum).choice, of(EffectKind::Hum).values[0]), (1, 8.0));
+    let presets = crate::factory_presets(EffectKind::DeReverb, 48_000);
+    assert!(!presets.is_empty() && presets.iter().all(|p| p.settings.values[2] == 1.0), "{presets:?}");
 }

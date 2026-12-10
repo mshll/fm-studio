@@ -108,7 +108,7 @@ fn hum_removal_at_60_hz_notches_60_hz() {
 
 #[test]
 fn hum_removal_skips_harmonics_at_or_above_nyquist() {
-    let mut hum = HumRemoval { harmonics: 20, ..HumRemoval::default() };
+    let mut hum = HumRemoval { mains: Mains::Hz50, harmonics: 20, ..HumRemoval::default() };
 
     hum.prepare(1_000, 2, 0, 64);
 
@@ -121,7 +121,7 @@ fn hum_removal_on_a_selection_settles_before_the_selection_starts() {
     let selection = RATE as usize * 2..RATE as usize * 5 / 2;
     let span = Span::between(selection.start as u64, selection.end as u64);
 
-    let (out, _) = apply(&session(vec![signal.clone()]), span, &mut HumRemoval::default()).unwrap();
+    let (out, _) = apply(&session(vec![signal.clone()]), span, &mut HumRemoval { mains: Mains::Hz50, ..HumRemoval::default() }).unwrap();
 
     let drop = level(&signal[selection.clone()], 50.0) - level(&rendered(&out, 0)[selection], 50.0);
     println!("50 Hz hum on a 0.5 s selection dropped {drop:.1} dB");
