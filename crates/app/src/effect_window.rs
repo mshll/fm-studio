@@ -28,7 +28,7 @@ pub fn view(s: &State, d: &Dialog) -> El {
         Kind::DeReverb => (WIDTH, dereverb_window::body(d)),
         Kind::Reverb => (WIDTH, reverb_window::body(d)),
         Kind::Mastering => (mastering_window::WIDTH, mastering_window::body(s, d)),
-        _ => (WIDTH, params(d)),
+        _ => (WIDTH, params(s, d)),
     };
     let panel = col()
         .key("effect-dialog")
@@ -85,10 +85,12 @@ pub(crate) fn light(on: bool) -> El {
     el().w(LIGHT).h(LIGHT).radius(LIGHT / 2.0).fill(if on { theme::WAVE } else { theme::INK_DISABLED })
 }
 
-fn params(d: &Dialog) -> El {
+fn params(s: &State, d: &Dialog) -> El {
     let mut body = col().gap(12.0);
     if let Some(note) = &d.note {
-        body = body.child(text(format!("Noise print: {note}")).font(theme::NUM).color(theme::INK_DIM).truncate());
+        let take = multi::can_take_print(s).then(|| button("take-print", "Use Current Print", |s, _| multi::take_current_print(s)));
+        let line = text(format!("Noise print: {note}")).font(theme::NUM).color(theme::INK_DIM).truncate();
+        body = body.child(row().gap(theme::SPACE_L).items_center().child(el().grow(1.0).min_w(0.0).child(line)).children(take));
     }
     if let Some(c) = &d.choice {
         body = body.child(choice(c));

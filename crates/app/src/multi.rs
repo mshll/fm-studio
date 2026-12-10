@@ -871,6 +871,10 @@ impl Multi {
         })
     }
 
+    pub fn set_print(&mut self, target: RackTarget, id: u64, print: Arc<NoisePrint>) -> bool {
+        self.rack_edit(|s| s.slot_mut(target, id).map(|slot| slot.print = Some(print)).is_some())
+    }
+
     pub fn toggle_bypass(&mut self, target: RackTarget, id: u64) -> bool {
         self.rack_edit(|s| s.slot_mut(target, id).map(|slot| slot.bypass = !slot.bypass).is_some())
     }
@@ -1060,6 +1064,34 @@ pub fn rack_print(s: &State) -> Option<Arc<NoisePrint>> {
     s.noise_print.clone().filter(|p| p.rate() == rate)
 }
 
+pub const EARLIER_PRINT: &str = "an earlier capture";
+
+fn slot_print(s: &State, configure: Configure) -> Option<(RackTarget, u64, Option<Arc<NoisePrint>>)> {
+    let Configure::Slot { target, id } = configure else { return None };
+    let slot = s.multi.session()?.rack(target)?.slots.iter().find(|x| x.id == id)?;
+    Some((target, id, slot.print.clone()))
+}
+
+fn runs_current_print(s: &State, own: Option<&Arc<NoisePrint>>) -> bool {
+    own.zip(s.noise_print.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+}
+
+pub fn can_take_print(s: &State) -> bool {
+    let Some(configure) = s.dialog.as_ref().filter(|d| d.kind == Kind::NoiseReduction).and_then(|d| d.configure) else { return false };
+    slot_print(s, configure).is_some_and(|(_, _, own)| rack_print(s).is_some() && !runs_current_print(s, own.as_ref()))
+}
+
+pub fn take_current_print(s: &mut State) {
+    let Some(configure) = s.dialog.as_ref().and_then(|d| d.configure).filter(|_| can_take_print(s) && editable(s)) else { return };
+    let (Some((target, id, _)), Some(print)) = (slot_print(s, configure), rack_print(s)) else { return };
+    if s.multi.set_print(target, id, print) {
+        if let Some(d) = &mut s.dialog {
+            d.note = s.noise_from.clone();
+        }
+        rack_dialog_changed(s);
+    }
+}
+
 pub fn rack_menu(has_print: bool, favorites: &[Favorite], plugins: Vec<PopupItem>) -> PopupMenu {
     let menu = GROUPS.iter().fold(PopupMenu::new(), |menu, (title, kinds)| {
         let items: Vec<PopupItem> = kinds
@@ -1159,7 +1191,8 @@ fn open_rack_dialog(s: &mut State, values: &Values, configure: Configure, on: bo
         dialog.hold_preset(Named::ReadOnly(name));
     }
     if values.kind == Kind::NoiseReduction {
-        dialog.note = s.noise_from.clone();
+        let earlier = slot_print(s, configure).is_some_and(|(_, _, own)| !runs_current_print(s, own.as_ref()));
+        dialog.note = if earlier { Some(EARLIER_PRINT.to_string()) } else { s.noise_from.clone() };
     }
     s.dialog = Some(dialog);
     rack_dialog_changed(s);
