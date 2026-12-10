@@ -38,7 +38,7 @@ mod tests;
 
 #[cfg(not(target_os = "windows"))]
 mod unsupported {
-    use super::super::{EditorParent, PluginError, PluginInfo, PluginState, Precheck, ProcessMode, Waker};
+    use super::super::{EditorParent, PluginError, PluginInfo, PluginParameter, PluginState, Precheck, ProcessMode, Waker};
     use crate::Planar;
     use std::path::Path;
 
@@ -101,6 +101,18 @@ mod unsupported {
         }
 
         pub(in super::super) fn set_parameter(&mut self, _id: u32, _normalized: f64) {
+            match *self {}
+        }
+
+        pub(in super::super) fn parameters(&self) -> Vec<PluginParameter> {
+            match *self {}
+        }
+
+        pub(in super::super) fn read_parameter(&self, _parameter: &mut PluginParameter) {
+            match *self {}
+        }
+
+        pub(in super::super) fn mark_edited(&self) {
             match *self {}
         }
 

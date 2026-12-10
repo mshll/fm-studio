@@ -51,6 +51,9 @@ pub mod op {
     pub const SET_PROGRAM: i32 = 2;
     pub const GET_PROGRAM: i32 = 3;
     pub const GET_PROGRAM_NAME: i32 = 5;
+    pub const GET_PARAM_LABEL: i32 = 6;
+    pub const GET_PARAM_DISPLAY: i32 = 7;
+    pub const GET_PARAM_NAME: i32 = 8;
     pub const SET_RATE: i32 = 10;
     pub const SET_BLOCK: i32 = 11;
     pub const POWER: i32 = 12;

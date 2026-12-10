@@ -1,6 +1,7 @@
+use super::super::parameters::{tidy, unnamed};
 use super::super::presets::missing;
 use super::super::window::{Guest, Window, window_error};
-use super::super::{EditorParent, PluginError, PluginInfo, PluginState, Waker, state_error};
+use super::super::{EditorParent, PluginError, PluginInfo, PluginParameter, PluginState, Waker, state_error};
 use super::abi::{flag, op};
 use super::callback::restoring;
 use super::fxp::{Content, Program};
@@ -90,6 +91,35 @@ impl Control {
         {
             effect.set_parameter(index, normalized as f32);
         }
+    }
+
+    pub(in super::super) fn parameters(&self) -> Vec<PluginParameter> {
+        let effect = &self.instance.effect;
+        (0..effect.parameters())
+            .map(|index| {
+                let value = f64::from(effect.parameter(index));
+                let name = Some(effect.text_at(op::GET_PARAM_NAME, index)).filter(|n| !n.is_empty());
+                PluginParameter {
+                    id: index as u32,
+                    name: name.unwrap_or_else(|| unnamed(index as usize)),
+                    unit: effect.text_at(op::GET_PARAM_LABEL, index),
+                    steps: 0,
+                    value,
+                    text: tidy(effect.text_at(op::GET_PARAM_DISPLAY, index)),
+                }
+            })
+            .collect()
+    }
+
+    pub(in super::super) fn read_parameter(&self, parameter: &mut PluginParameter) {
+        let effect = &self.instance.effect;
+        let Some(index) = i32::try_from(parameter.id).ok().filter(|&i| i < effect.parameters()) else { return };
+        parameter.value = f64::from(effect.parameter(index));
+        parameter.text = tidy(effect.text_at(op::GET_PARAM_DISPLAY, index));
+    }
+
+    pub(in super::super) fn mark_edited(&self) {
+        self.instance.effect.shared().mark_edited();
     }
 
     pub(in super::super) fn take_edited(&self) -> bool {

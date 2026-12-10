@@ -35,7 +35,7 @@ pub(super) struct Special {
     pub(super) programs: Option<Programs>,
 }
 
-fn wide(text: &[TChar]) -> String {
+pub(super) fn wide(text: &[TChar]) -> String {
     let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
     String::from_utf16_lossy(&text[..end])
 }

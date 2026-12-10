@@ -16,6 +16,8 @@ const VENDOR: &str = "FM Studio";
 const AMOUNT: ParamID = 0;
 const BYPASS: ParamID = 1;
 const PROGRAM: ParamID = 2;
+const METER: ParamID = 3;
+const HIDDEN: ParamID = 4;
 const REPORT_LATENCY: ParamID = 99;
 const DEFAULT_AMOUNT: f64 = 0.25;
 const PROGRAMS: [(&str, f64); 3] = [("Default", DEFAULT_AMOUNT), ("Smooth", 0.1), ("Open", 0.75)];
@@ -588,22 +590,24 @@ impl IEditControllerTrait for Controller {
     }
 
     unsafe fn getParameterCount(&self) -> i32 {
-        3
+        5
     }
 
     unsafe fn getParameterInfo(&self, param_index: i32, info: *mut ParameterInfo) -> tresult {
-        use ParameterInfo_::ParameterFlags_::{kCanAutomate, kIsBypass, kIsList, kIsProgramChange};
+        use ParameterInfo_::ParameterFlags_::{kCanAutomate, kIsBypass, kIsHidden, kIsList, kIsProgramChange, kIsReadOnly};
         let (id, title, steps, default, flags) = match param_index {
             0 => (AMOUNT, "Amount", 0, DEFAULT_AMOUNT, kCanAutomate),
             1 => (BYPASS, "Bypass", 1, 0.0, kCanAutomate | kIsBypass),
             2 => (PROGRAM, "Program", PROGRAM_STEPS, 0.0, kIsProgramChange | kIsList),
+            3 => (METER, "Meter", 0, 0.0, kIsReadOnly),
+            4 => (HIDDEN, "Hidden", 0, 0.0, kCanAutomate | kIsHidden),
             _ => return kInvalidArgument,
         };
         let info = unsafe { &mut *info };
         info.id = id;
         copy_wstring(title, &mut info.title);
         copy_wstring(title, &mut info.shortTitle);
-        copy_wstring("", &mut info.units);
+        copy_wstring(if id == AMOUNT { "x" } else { "" }, &mut info.units);
         info.stepCount = steps;
         info.defaultNormalizedValue = default;
         info.unitId = if id == PROGRAM { self.program_unit } else { kRootUnitId };

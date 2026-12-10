@@ -229,6 +229,9 @@ unsafe extern "C" fn dispatcher(effect: *mut AEffect, opcode: i32, index: i32, v
             unsafe { (plugin.host)(effect, host_op::AUTOMATE, 0, 0, ptr::null_mut(), 0.0) };
             1
         }
+        op::GET_PARAM_NAME if index == 0 => write_text(data, "Gain"),
+        op::GET_PARAM_LABEL if index == 0 => write_text(data, "x"),
+        op::GET_PARAM_DISPLAY if index == 0 => write_text(data, &format!("{:.2}", plugin.gain)),
         op::CATEGORY => plugin.kind.category(),
         op::EFFECT_NAME => write_text(data, plugin.kind.name()),
         op::VENDOR => write_text(data, "FM Studio"),
