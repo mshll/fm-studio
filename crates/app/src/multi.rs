@@ -678,6 +678,15 @@ impl Multi {
         self.selected = landed;
     }
 
+    pub fn cancel_gesture(&mut self) {
+        match self.gesture {
+            None => {}
+            Some(Gesture::Point { .. }) => self.release_envelope(true),
+            Some(Gesture::Mixer { .. }) => self.release_param(true),
+            Some(Gesture::Clip { .. } | Gesture::Select { .. }) => self.release_lane(true),
+        }
+    }
+
     pub fn press_param(&mut self, param: Param) {
         let Some(from) = self.session().and_then(|s| get_param(s, param)) else { return };
         self.preview = None;
@@ -1867,7 +1876,7 @@ pub fn mixdown_span(session: &Session, selection: Option<Selection>) -> Span {
 }
 
 pub fn poll(s: &mut State) -> bool {
-    let done = s.multi.take_done();
+    let done = if s.multi.gesture.is_some() { Vec::new() } else { s.multi.take_done() };
     let changed = !done.is_empty();
     for d in done {
         match d {

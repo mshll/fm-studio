@@ -1146,6 +1146,54 @@ fn undo_during_a_clip_drag_ends_the_drag() {
 }
 
 #[test]
+fn a_file_added_during_a_point_drag_lands_after_the_drag_and_keeps_it() {
+    let mut s = shell();
+    s.multi = clip_session();
+    let (hit, x, y) = on_line(300.0);
+    s.multi.press_envelope(0, hit, x, y, LANE);
+    s.multi.release_envelope(false);
+    let low = y_of(Line::Volume, 0.5, LANE);
+    s.multi.press_envelope(0, Hit { point: Some(0), ..hit }, x, y, LANE);
+    s.multi.drag_envelope(350.0, low, 50.0, low - y, LANE);
+    let generation = s.multi.generation;
+    deliver(&s, Done::Added { generation, at: 5_000, track: Some(1), files: vec![("Late".into(), Ok(peaks(NEW_RATE, 500)))] });
+
+    poll(&mut s);
+    s.multi.release_envelope(false);
+    poll(&mut s);
+
+    let moved = volume(&s.multi);
+    assert_eq!((moved.len(), moved[0].0), (1, 250), "{moved:?}");
+    assert_eq!(s.multi.session().map(|x| x.tracks[1].clips.len()), Some(2));
+}
+
+#[test]
+fn recording_ends_a_held_point_drag_so_finished_jobs_still_land() {
+    let mut s = shell();
+    s.set_mode(Mode::Multitrack);
+    let mut m = clip_session();
+    if let Some(session) = m.session().cloned() {
+        let mut armed = Session::clone(&session);
+        armed.tracks[1].armed = true;
+        m.set_session(armed, None);
+    }
+    s.multi = m;
+    let (hit, x, y) = on_line(300.0);
+    s.multi.press_envelope(0, hit, x, y, LANE);
+    s.multi.drag_envelope(x + 20.0, y, 20.0, 0.0, LANE);
+
+    s.record();
+    let generation = s.multi.generation;
+    deliver(&s, Done::Added { generation, at: 50_000, track: Some(0), files: vec![("Late".into(), Ok(peaks(NEW_RATE, 500)))] });
+    poll(&mut s);
+
+    assert!(s.rec.is_recording(), "{:?}", s.error);
+    assert_eq!((s.multi.gesture.is_none(), volume(&s.multi).is_empty()), (true, true));
+    assert_eq!(s.multi.session().map(|x| x.tracks[0].clips.len()), Some(2));
+    s.finish_record();
+}
+
+#[test]
 fn delete_while_adding_a_point_drops_the_point_and_keeps_the_clip() {
     let mut s = shell();
     s.multi.set_session(clip_session().session().map(|x| Session::clone(x)).unwrap_or_else(|| session(0)), None);
