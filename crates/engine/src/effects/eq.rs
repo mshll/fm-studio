@@ -1,3 +1,4 @@
+use super::biquad::{Glide, s_curve};
 use super::{Biquad, Effect, Live, Planar, settle};
 use crate::{EffectSettings, db_to_gain};
 use std::f32::consts::FRAC_1_SQRT_2;
@@ -33,6 +34,7 @@ pub struct EqBand {
 struct Lane {
     at: usize,
     used: usize,
+    running: usize,
     level: usize,
 }
 
@@ -40,9 +42,12 @@ struct Lane {
 pub struct Eq {
     pub bands: [EqBand; BANDS],
     pub gain_db: f32,
-    chains: Vec<Vec<Biquad>>,
+    chains: Vec<Vec<Glide>>,
     lanes: [Lane; BANDS],
     fade: usize,
+    gain: f32,
+    gain_from: f32,
+    gain_left: usize,
 }
 
 impl Default for Eq {
@@ -65,6 +70,9 @@ impl Default for Eq {
             chains: Vec::new(),
             lanes: [Lane::default(); BANDS],
             fade: 1,
+            gain: 1.0,
+            gain_from: 1.0,
+            gain_left: 0,
         }
     }
 }
@@ -173,7 +181,7 @@ impl Effect for Eq {
         let mut steady = [0; SECTIONS];
         let mut count = 0;
         for (_, lane) in self.bands.iter().zip(&self.lanes).filter(|(b, l)| b.enabled && l.level == fade) {
-            for i in lane.at..lane.at + lane.used {
+            for i in lane.at..lane.at + lane.running {
                 steady[count] = i;
                 count += 1;
             }
@@ -189,7 +197,7 @@ impl Effect for Eq {
             if lane.level == target {
                 continue;
             }
-            let sections = lane.at..lane.at + lane.used;
+            let sections = lane.at..lane.at + lane.running;
             let mut level = lane.level;
             for (c, chain) in self.chains.iter_mut().enumerate().take(block.channels()) {
                 let chain = &mut chain[sections.clone()];
@@ -206,15 +214,12 @@ impl Effect for Eq {
             }
             lane.level = level;
             if level == 0 {
-                self.chains.iter_mut().flat_map(|c| &mut c[sections.clone()]).for_each(Biquad::reset);
+                self.chains.iter_mut().flat_map(|c| &mut c[sections.clone()]).for_each(Glide::reset);
+                lane.running = lane.used;
             }
         }
-        let gain = db_to_gain(self.gain_db);
-        if gain != 1.0 {
-            for c in 0..block.channels() {
-                block.channel_mut(c).iter_mut().for_each(|v| *v *= gain);
-            }
-        }
+        self.drop_settled();
+        self.apply_gain(block);
     }
 }
 
@@ -222,23 +227,24 @@ impl Live for Eq {
     fn prepare_live(&mut self, rate: u32, channels: usize, _max_block: usize) {
         let mut at = 0;
         for (band, lane) in self.bands.iter().zip(&mut self.lanes) {
-            *lane = Lane { at, used: 0, level: 0 };
+            *lane = Lane { at, used: 0, running: 0, level: 0 };
             at += band.sections();
         }
-        self.chains = vec![vec![Biquad::identity(); at]; channels];
+        self.chains = vec![vec![Glide::new(Biquad::identity()); at]; channels];
         self.fade = (rate / 100).max(1) as usize;
-        self.tune(rate);
+        self.tune(rate, 0);
         self.settle();
     }
 
     fn retune(&mut self, settings: &EffectSettings, rate: u32) {
         let eq = settings.eq();
         (self.bands, self.gain_db) = (eq.bands, eq.gain_db);
-        self.tune(rate);
+        (self.gain_from, self.gain_left) = (self.gain, if db_to_gain(self.gain_db) == self.gain { 0 } else { self.fade });
+        self.tune(rate, self.fade as u32);
     }
 
     fn clear(&mut self) {
-        self.chains.iter_mut().flatten().for_each(Biquad::reset);
+        self.chains.iter_mut().flatten().for_each(Glide::reset);
         self.settle();
     }
 }
@@ -262,20 +268,64 @@ impl Eq {
         for (band, lane) in self.bands.iter().zip(&mut self.lanes) {
             lane.level = if band.enabled { fade } else { 0 };
         }
+        (self.gain, self.gain_left) = (db_to_gain(self.gain_db), 0);
     }
 
-    fn tune(&mut self, rate: u32) {
+    fn tune(&mut self, rate: u32, frames: u32) {
+        let mut designs = [Biquad::identity(); MAX_SECTIONS];
         for (band, lane) in self.bands.iter().zip(&mut self.lanes).filter(|(b, _)| b.enabled) {
             let sections = lane.at..lane.at + band.sections();
-            let mut used = lane.used;
+            let used = band.tune(rate, &mut designs[..sections.len()]);
+            let glide = if lane.level == 0 { 0 } else { frames };
             for chain in &mut self.chains {
                 let chain = &mut chain[sections.clone()];
-                used = band.tune(rate, chain);
-                let fresh = if lane.level == 0 { 0 } else { lane.used };
-                chain[fresh.min(used)..used].iter_mut().for_each(Biquad::reset);
+                for (k, glider) in chain.iter_mut().enumerate().take(used.max(lane.running)) {
+                    match designs.get(k).filter(|_| k < used) {
+                        Some(design) => glider.retune(design, glide),
+                        None => glider.leave(glide),
+                    }
+                    if glide == 0 {
+                        glider.reset();
+                    }
+                }
             }
             lane.used = used;
+            lane.running = if glide == 0 { used } else { used.max(lane.running) };
         }
+    }
+
+    fn drop_settled(&mut self) {
+        for lane in &mut self.lanes {
+            while lane.running > lane.used && self.chains.iter().all(|c| c[lane.at + lane.running - 1].is_settled()) {
+                lane.running -= 1;
+                let k = lane.at + lane.running;
+                self.chains.iter_mut().for_each(|c| c[k].reset());
+            }
+        }
+    }
+
+    fn apply_gain(&mut self, block: &mut Planar) {
+        let target = db_to_gain(self.gain_db);
+        if self.gain_left == 0 {
+            self.gain = target;
+            if target != 1.0 {
+                for c in 0..block.channels() {
+                    block.channel_mut(c).iter_mut().for_each(|v| *v *= target);
+                }
+            }
+            return;
+        }
+        let (from, fade) = (self.gain_from, self.fade as u32);
+        let n = block.frames().min(self.gain_left);
+        let done = fade - self.gain_left as u32;
+        let at = |k: u32| from + (target - from) * s_curve(k, fade) as f32;
+        for c in 0..block.channels() {
+            for (i, v) in block.channel_mut(c).iter_mut().enumerate() {
+                *v *= if i < n { at(done + i as u32 + 1) } else { target };
+            }
+        }
+        self.gain_left -= n;
+        self.gain = if self.gain_left == 0 { target } else { at(done + n as u32) };
     }
 }
 
