@@ -89,3 +89,10 @@ fn a_crash_writes_what_the_culprit_names() {
     assert!(!output.status.success(), "the child should crash: {output:?}");
     assert_eq!(named.expect("culprit written"), "Crashy.vst3\n");
 }
+
+#[test]
+fn free_space_reads_the_volume_of_a_folder_and_fails_for_a_missing_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    assert!(free_space(dir.path()).expect("free space") > 0);
+    assert!(free_space(&dir.path().join("missing")).is_err());
+}

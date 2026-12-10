@@ -1,4 +1,5 @@
 use crate::dialog::{Configure, Dialog, Kind, Values};
+use crate::disk::FreeSpace;
 use crate::editor::{Selection, Side, Viewport, timecode};
 use crate::fx::{self, Done, Fx, Job, Outcome, Work};
 use crate::handles::{self, Edge, FadeDrag};
@@ -199,6 +200,7 @@ pub struct State {
     pub noise_from: Option<String>,
     pub fx: Fx,
     pub repeat: Option<Repeat>,
+    pub free: FreeSpace,
     pub fade_drag: Option<FadeDrag>,
     pub spectral: Spectral,
     pub sheets: Sheets,
@@ -260,6 +262,7 @@ impl State {
             noise_from: None,
             fx: Fx::default(),
             repeat: None,
+            free: FreeSpace::default(),
             fade_drag: None,
             sheets: Sheets::default(),
             plugins: Plugins::new(Arc::new(plugins::scan_child)),

@@ -2,8 +2,9 @@ use crate::{Culprit, Text};
 use libc::{c_int, c_void, siginfo_t};
 use std::ffi::CString;
 use std::fmt::Write;
-use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const SIGNALS: [(c_int, &str); 5] =
@@ -11,6 +12,23 @@ const SIGNALS: [(c_int, &str); 5] =
 
 static REPORT: OnceLock<CString> = OnceLock::new();
 static CULPRIT: OnceLock<(CString, Culprit)> = OnceLock::new();
+
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    let path = CString::new(folder.as_os_str().as_bytes())?;
+    // SAFETY: a zeroed statvfs is a valid out value and `path` is a NUL-terminated string that outlives the call.
+    let stat = unsafe {
+        let mut stat: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(path.as_ptr(), &mut stat) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        stat
+    };
+    Ok(widen(stat.f_bavail) * widen(stat.f_frsize))
+}
+
+fn widen(count: impl Into<u64>) -> u64 {
+    count.into()
+}
 
 pub fn set_culprit(path: PathBuf, culprit: Culprit) {
     let Ok(path) = CString::new(path.into_os_string().into_vec()) else { return };
