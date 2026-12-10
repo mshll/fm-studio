@@ -318,3 +318,47 @@ fn a_live_link_toggle_during_release_keeps_the_release() {
     println!("equal channels, toggle during release: max difference from no toggle {diff:e}");
     assert!(diff < 1e-4, "{diff}");
 }
+
+fn ms_peaks(v: &[f32], frames: std::ops::Range<usize>) -> Vec<f32> {
+    let ms = RATE as usize / 1_000;
+    frames.step_by(ms).map(|at| v[at..at + ms].iter().fold(0.0, |m: f32, s| m.max(s.abs()))).collect()
+}
+
+#[test]
+fn relinking_during_a_release_with_unequal_channels_moves_smoothly_onto_the_linked_gain() {
+    let burst = RATE as usize / 20;
+    let fall = |db: f32| sine(RATE as usize / 2, db).into_iter().enumerate().map(|(i, v)| if i < burst { v } else { v * 0.1 }).collect();
+    let input: Vec<Vec<f32>> = vec![fall(0.0), fall(-4.0)];
+    let relink = (burst + RATE as usize / 100) / BLOCK;
+    let steady = |link| run_live(&mut live(&limiter_settings(-6.0, link, false)), &input, &[]);
+    let (linked, unlinked) = (steady(true), steady(false));
+
+    let got = run_live(&mut live(&limiter_settings(-6.0, false, false)), &input, &[(relink, limiter_settings(-6.0, true, false))]);
+
+    let at = relink * BLOCK;
+    let window = at..at + 2 * RATE as usize / 100;
+    let bound = max_step(&linked, window.clone()).max(max_step(&unlinked, window.clone()));
+    let step = max_step(&got, window.clone());
+    let quiet = 1;
+    let (low, high, now) =
+        (ms_peaks(&linked[quiet], window.clone()), ms_peaks(&unlinked[quiet], window.clone()), ms_peaks(&got[quiet], window));
+    let gap = low.iter().zip(&high).map(|(l, h)| h - l).fold(0.0f32, f32::max);
+    let outside = now.iter().zip(low.iter().zip(&high)).map(|(n, (l, h))| (l - n).max(n - h)).fold(f32::MIN, f32::max);
+    let tail = RATE as usize * 2 / 5..RATE as usize / 2;
+    let settled = got.iter().zip(&linked).flat_map(|(g, l)| tail.clone().map(move |i| (g[i] - l[i]).abs())).fold(0.0f32, f32::max);
+    let faded = at + RATE as usize / 50..at + RATE as usize / 25;
+    let joined = faded.clone().map(|i| (got[quiet][i] - linked[quiet][i]).abs()).fold(0.0f32, f32::max);
+    let apart = faded.map(|i| (unlinked[quiet][i] - linked[quiet][i]).abs()).fold(0.0f32, f32::max);
+    println!("after the fade: quiet channel {joined:e} from linked, unlinked {apart:e} from linked");
+    let peak = got.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
+    println!(
+        "relink at {at}: max step {step:e} (steady {bound:e}), quiet channel unlinked-linked gap {gap:e}, outside it by {outside:e}, tail diff {settled:e}, peak {:.2} dBFS",
+        gain_to_db(peak)
+    );
+    assert!(step <= bound * 1.05, "{step} > {bound}");
+    assert!(gap > 0.01, "{gap}");
+    assert!(apart > 0.01 && joined < apart / 100.0, "joined {joined}, apart {apart}");
+    assert!(outside < 1e-3, "{outside}");
+    assert!(settled < 1e-4, "{settled}");
+    assert!(peak <= db_to_gain(-6.0) * 1.0001, "{peak}");
+}
