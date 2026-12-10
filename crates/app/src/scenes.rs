@@ -68,6 +68,10 @@ pub const SCENES: &[Scene] = &[
     ("crash-record", crash_record),
     ("crash-landed", crash_landed),
     ("crash-recover", crash_recover),
+    ("status-selection", status_selection),
+    ("status-busy", status_busy),
+    ("status-multitrack-selection", status_multitrack_selection),
+    ("status-template", status_template),
 ];
 
 const RATE: u32 = 48_000;
@@ -712,4 +716,35 @@ fn favorites_sheet(s: &mut State) {
     let level = Chain { steps: vec![tuned(Kind::Normalize, &[])] };
     s.settings.favorites = vec![Favorite { name: "Radio voice".into(), chain: voice }, Favorite { name: "Level out".into(), chain: level }];
     favorites::open_edit(s);
+}
+
+fn status_selection(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let Some(take) = generate_at(192_000, Voice::Speech { pitch: 125.0, seed: 6 }, 12.0, 2) else { return };
+    s.load_generated("Friday interview with the mayor, full raw take (final).wav", take);
+    if let Some(doc) = s.doc.as_mut() {
+        doc.format = Some(fm_studio_engine::WavFormat::Float32);
+    }
+    s.selection = Some(crate::editor::Selection::between(192_000, 1_152_000));
+}
+
+fn status_busy(s: &mut State) {
+    status_selection(s);
+    s.sheets.exporting = Some(sheet::Exporting::shown("Friday interview with the mayor, full raw take (final).mp3", 42));
+    s.fx.running = Some("Parametric Equalizer".into());
+    s.error = Some("Could not save \"Friday interview with the mayor.wav\": the disk is full".into());
+}
+
+fn status_multitrack_selection(s: &mut State) {
+    multitrack(s);
+    s.multi.selection = Some(crate::editor::Selection::between(frames(2.0), frames(7.5)));
+}
+
+fn status_template(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let mut session = Session::multitrack(CD_RATE, 2);
+    session.bit_depth = 16;
+    session.tracks = vec![Track::new("Voice Over"), Track::new("Music")];
+    s.multi.set_session(session, Some(PathBuf::from("2026.sesx")));
+    s.set_mode(Mode::Multitrack);
 }
