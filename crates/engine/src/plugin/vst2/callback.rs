@@ -95,6 +95,12 @@ impl Shared {
         self.edited.swap(false, Ordering::AcqRel)
     }
 
+    pub(super) fn end_edits(&self) {
+        if self.edit_depth.swap(0, Ordering::AcqRel) > 0 {
+            self.mark_edited();
+        }
+    }
+
     pub(super) fn set_waker(&self, wake: Waker) {
         match self.waker.lock() {
             Ok(mut waker) => *waker = Some(wake),
@@ -169,6 +175,7 @@ impl Shared {
             host_op::UPDATE_DISPLAY => 1,
             host_op::IO_CHANGED if !effect.is_null() => {
                 self.refresh_latency(effect);
+                self.mark_edited();
                 1
             }
             host_op::SIZE_WINDOW => {
