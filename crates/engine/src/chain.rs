@@ -193,7 +193,7 @@ pub struct EffectSettings {
 impl EffectSettings {
     pub fn of(kind: EffectKind) -> EffectSettings {
         let (choice, values) = match kind {
-            EffectKind::Amplify => (0, vec![0.0]),
+            EffectKind::Amplify => (0, vec![0.0, 0.0, 1.0]),
             EffectKind::Normalize => (0, vec![-1.0, -23.0]),
             EffectKind::Compressor => {
                 let c = Compressor::default();
@@ -301,7 +301,7 @@ impl EffectSettings {
     }
 
     pub(crate) fn amplify(&self) -> Amplify {
-        Amplify { gain_db: self.value(0) }
+        Amplify { gains_db: [self.value(0), self.value(1)] }
     }
 
     pub(crate) fn compressor(&self) -> Compressor {

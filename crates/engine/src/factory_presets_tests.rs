@@ -76,7 +76,7 @@ fn female_voice_deesser_is_multiband() {
 #[test]
 fn compressor_and_amplify_presets_are_read_in_display_units() {
     assert_values(&preset(EffectKind::Compressor, "Brickwall Limiter"), &[-10.0, 20.0, 3.3, 24.0, 10.0], 1e-3);
-    assert_values(&preset(EffectKind::Amplify, "+3dB Boost"), &[3.0], 0.0);
+    assert_values(&preset(EffectKind::Amplify, "+3dB Boost"), &[3.0, 3.0, 1.0], 0.0);
 }
 
 #[test]

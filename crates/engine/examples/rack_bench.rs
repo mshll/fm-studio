@@ -37,7 +37,7 @@ fn source(seed: u64, frames: usize) -> Arc<Peaks> {
 fn settings(kind: EffectKind) -> EffectSettings {
     let mut s = EffectSettings::of(kind);
     match kind {
-        EffectKind::Amplify => s.values = vec![-3.0],
+        EffectKind::Amplify => s.values = vec![-3.0, -3.0, 1.0],
         EffectKind::Compressor => s.values = vec![-24.0, 4.0, 5.0, 120.0, 3.0],
         EffectKind::Limiter => s.values = vec![-3.0, 2.0, 5.0, 50.0],
         EffectKind::Dynamics => s.bands_on[..4].copy_from_slice(&[true; 4]),

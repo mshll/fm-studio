@@ -472,7 +472,7 @@ fn output_latency_is_unknown_until_a_device_callback_reports_it() {
 fn amplified(session: &Session, db: f32) -> Session {
     let mut s = session.clone();
     let mut amplify = crate::EffectSettings::of(crate::EffectKind::Amplify);
-    amplify.values[0] = db;
+    amplify.values[..2].fill(db);
     match s.tracks[0].rack.slots.first_mut() {
         Some(slot) => slot.settings = amplify,
         None => {
@@ -603,7 +603,7 @@ fn reordered_while_playing(target: crate::RackTarget, second: crate::EffectSetti
 #[test]
 fn reordering_rack_slots_while_playing_refills_with_the_new_order() {
     let mut amplify = crate::EffectSettings::of(crate::EffectKind::Amplify);
-    amplify.values[0] = 12.0;
+    amplify.values[..2].fill(12.0);
     for target in [crate::RackTarget::Track(0), crate::RackTarget::Master] {
         reordered_while_playing(target, amplify.clone());
     }

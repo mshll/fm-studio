@@ -17,6 +17,14 @@ const STUDIO_REVERB: &str = "7ea99d31-ca8f-454f-acd7-81a258efb336";
 const MASTERING: &str = "094e8ed0-1fcc-4bec-ac4a-b358c4ce1f27";
 const DYNAMICS_PROCESSING: &str = "f76dad9c-77da-477a-9939-eefefc5c23bd";
 const DEREVERB: &str = "aeb0b5ea-5024-4f02-8097-81f8fd7aba92";
+const AMPLIFY: &str = "f14fee7d-fe5f-4202-b790-f53209e56411";
+const AMPLIFY_LINK: usize = 1;
+const AMPLIFY_GAINS: [usize; 2] = [2, 3];
+const AMPLIFY_DB: (f32, f32) = (-96.0, 48.0);
+const AMPLIFY_CONTROLS: [Control; 2] = [
+    Control { name: "left gain", unit: " dB", min: AMPLIFY_DB.0, max: AMPLIFY_DB.1 },
+    Control { name: "right gain", unit: " dB", min: AMPLIFY_DB.0, max: AMPLIFY_DB.1 },
+];
 const BAND_GAIN_DB: f32 = 96.0;
 const MASTER_GAIN_DB: (f32, f32) = (-96.0, 48.0);
 const Q_SCALE: f32 = 10_000.0;
@@ -220,6 +228,7 @@ pub(crate) fn component_kind(component: Node) -> Option<EffectKind> {
         MASTERING => EffectKind::Mastering,
         DYNAMICS_PROCESSING => EffectKind::DynamicsProcessing,
         DEREVERB => EffectKind::DeReverb,
+        AMPLIFY => EffectKind::Amplify,
         _ => return None,
     })
 }
@@ -236,6 +245,7 @@ pub(crate) fn mapped_effect(component: Node, rate: u32) -> Option<SlotImport> {
         EffectKind::Mastering => mastering(component),
         EffectKind::DynamicsProcessing => dynamics_processing(component, rate),
         EffectKind::DeReverb => dereverb(component),
+        EffectKind::Amplify => amplify(component),
         _ => None,
     }
 }
@@ -499,6 +509,16 @@ fn hard_limiter(component: Node) -> Option<SlotImport> {
     settings.values = within(&scaled, &LIMITER_CONTROLS, &mut unmapped);
     settings.values.push(f32::from(u8::from(param(component, 4)? >= 0.5)));
     settings.choice = usize::from(param(component, 6).is_some_and(|v| v >= 0.5));
+    Some(SlotImport::Mapped { settings, unmapped })
+}
+
+fn amplify(component: Node) -> Option<SlotImport> {
+    let (low, high) = AMPLIFY_DB;
+    let gains = AMPLIFY_GAINS.map(|i| param(component, i).map(|v| low + v * (high - low)));
+    let mut unmapped = Vec::new();
+    let mut settings = EffectSettings::of(EffectKind::Amplify);
+    settings.values = within(&[gains[0]?, gains[1]?], &AMPLIFY_CONTROLS, &mut unmapped);
+    settings.values.push(f32::from(u8::from(param(component, AMPLIFY_LINK)? >= 0.5)));
     Some(SlotImport::Mapped { settings, unmapped })
 }
 

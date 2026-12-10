@@ -281,7 +281,7 @@ fn a_bus_volume_edit_changes_the_bus_gain() {
 
 fn amplify(db: f32) -> fm_studio_engine::EffectSettings {
     let mut settings = fm_studio_engine::EffectSettings::of(fm_studio_engine::EffectKind::Amplify);
-    settings.values[0] = db;
+    settings.values[..2].fill(db);
     settings
 }
 

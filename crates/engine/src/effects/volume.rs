@@ -8,7 +8,13 @@ const BLOCK: usize = 4096;
 
 #[derive(Debug, Clone, Default)]
 pub struct Amplify {
-    pub gain_db: f32,
+    pub gains_db: [f32; 2],
+}
+
+impl Amplify {
+    pub fn by(gain_db: f32) -> Amplify {
+        Amplify { gains_db: [gain_db; 2] }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,8 +31,9 @@ impl Effect for Amplify {
     fn prepare(&mut self, _rate: u32, _channels: usize, _len: u64, _max_block: usize) {}
 
     fn process(&mut self, _pos: u64, block: &mut Planar) {
-        let gain = db_to_gain(self.gain_db);
+        let gains = self.gains_db.map(db_to_gain);
         for c in 0..block.channels() {
+            let gain = gains[c.min(1)];
             for v in block.channel_mut(c) {
                 *v *= gain;
             }
@@ -36,7 +43,7 @@ impl Effect for Amplify {
 
 impl Live for Amplify {
     fn retune(&mut self, settings: &EffectSettings, _rate: u32) {
-        self.gain_db = settings.amplify().gain_db;
+        self.gains_db = settings.amplify().gains_db;
     }
 
     fn clear(&mut self) {}
@@ -56,7 +63,7 @@ pub(crate) fn normalize_cancellable(
         NormalizeTarget::Peak(db) => f64::from(db) - f64::from(peak(session, span, cancel)?),
         NormalizeTarget::Loudness(lufs) => f64::from(lufs) - super::loudness::measure(session, span, cancel)?,
     };
-    Ok(change.is_finite().then_some(Amplify { gain_db: change as f32 }))
+    Ok(change.is_finite().then_some(Amplify::by(change as f32)))
 }
 
 pub fn peak_db(session: &Session, span: Span) -> f32 {

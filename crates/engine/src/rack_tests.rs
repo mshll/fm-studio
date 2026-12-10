@@ -33,7 +33,7 @@ fn print(session: &Session) -> Arc<NoisePrint> {
 fn settings(kind: EffectKind) -> EffectSettings {
     let mut s = EffectSettings::of(kind);
     match kind {
-        EffectKind::Amplify => s.values = vec![-4.5],
+        EffectKind::Amplify => s.values = vec![-4.5, -4.5, 1.0],
         EffectKind::Compressor => s.values = vec![-24.0, 6.0, 2.0, 80.0, 3.0],
         EffectKind::Limiter => s.values = vec![-6.0, 3.0, 7.0, 40.0],
         EffectKind::Dynamics => {
@@ -544,7 +544,7 @@ fn toggling_bypass_crossfades_over_10_ms_with_no_step_above_the_larger_of_the_dr
     let fade = RATE as usize / 100;
     let dry = tone();
     let mut quieter = settings(EffectKind::Amplify);
-    quieter.values = vec![-12.0];
+    quieter.values = vec![-12.0, -12.0, 1.0];
     let rack = one_slot(quieter, false);
     let wet = processed(&mut live(&rack), &dry);
     let (off, on) = (4_812, 12_012);

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(not(debug_assertions), not(feature = "tooling")), windows_subsystem = "windows")]
 
+mod amplify_window;
 mod app;
 #[cfg(windows)]
 mod assoc;

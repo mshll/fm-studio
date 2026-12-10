@@ -55,7 +55,7 @@ for name, row, at in table(FILTERS, 'StudioReverb', 64):
 for name, row, at in table(FILTERS, 'HardLimiter', 40):
     out.append(component('Hard Limiter', name, f'{dll} {at}', row[:7], cid='e0b23f05-f1a7-4ef7-9b50-7ec3e3002058'))
 for name, row, at in table(FILTERS, 'Amplify', 152):
-    out.append(component('amplify', name, f'{dll} {at}', [row[2] * 144 - 96]))
+    out.append(component('Amplify', name, f'{dll} {at}', row[:35], cid='f14fee7d-fe5f-4202-b790-f53209e56411'))
 for name, row, at in table(FILTERS, 'ParametricEQ', 192):
     row = [v / 10 if i in (39, 42) and v >= 1 else v for i, v in enumerate(row[:45])]
     out.append(component('Parametric Equalizer', name, f'{dll} {at}', row, cid='8edcd326-33de-4a4d-985b-f1bf48ed1427'))

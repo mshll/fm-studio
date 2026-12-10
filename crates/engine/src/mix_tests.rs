@@ -510,7 +510,7 @@ fn a_bus_rack_processes_the_bus_sum() {
     track.output = crate::Route::Bus(0);
     let mut session = routed(track, crate::Bus::new("Bus"));
     let mut amplify = crate::EffectSettings::of(crate::EffectKind::Amplify);
-    amplify.values[0] = crate::gain_to_db(2.0);
+    amplify.values[..2].fill(crate::gain_to_db(2.0));
     session.insert_slot(crate::RackTarget::Bus(0), 0, amplify, None).unwrap();
 
     let out = mixed(&session, 2);

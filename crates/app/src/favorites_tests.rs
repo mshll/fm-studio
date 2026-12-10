@@ -3,7 +3,7 @@ use crate::settings::Settings;
 
 fn louder(db: f32) -> Values {
     let mut v = Values::of(Kind::Amplify);
-    v.values[0] = db;
+    v.values[..2].fill(db);
     v
 }
 
