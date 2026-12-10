@@ -130,6 +130,7 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
     let master = elements().find(|t| t.has_tag_name("masterTrack"));
     let master_id = master.and_then(|m| m.attribute("id"));
     let mut out = Session::multitrack(rate, channels);
+    out.min_length = session.attribute("duration").and_then(|d| d.parse::<u64>().ok()).filter(|d| *d <= MAX_FRAMES).unwrap_or(0);
     if let Some(bits) = session.attribute("bitDepth") {
         match bits.parse::<u16>() {
             Ok(depth) if BIT_DEPTHS.contains(&depth) => out.bit_depth = depth,

@@ -169,6 +169,7 @@ pub struct Session {
     pub rate: u32,
     pub channels: usize,
     pub bit_depth: u16,
+    pub min_length: u64,
     pub pan_law: PanLaw,
     pub tracks: Vec<Track>,
     pub buses: Vec<Bus>,
@@ -197,6 +198,7 @@ impl Session {
             rate,
             channels,
             bit_depth: 32,
+            min_length: 0,
             pan_law: PanLaw::Balance,
             tracks: Vec::new(),
             buses: Vec::new(),
@@ -215,6 +217,10 @@ impl Session {
 
     pub fn frames(&self) -> u64 {
         self.tracks.iter().flat_map(|t| t.clips.iter().map(Clip::end)).max().unwrap_or(0)
+    }
+
+    pub fn length(&self) -> u64 {
+        self.frames().max(self.min_length)
     }
 
     pub fn columns(&self, channel: usize, start: f64, frames_per_px: f64, n: usize) -> Vec<Peak> {

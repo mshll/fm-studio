@@ -171,7 +171,7 @@ fn json_follows_the_version_5_shape() {
     assert_eq!(v["tracks"][0]["clips"][0]["fade_in"], serde_json::json!({"len": 0, "shape": "linear", "skip": 0}));
     assert_eq!(v["tracks"][0]["clips"][0]["fade_out"], serde_json::json!({"len": 4, "shape": "s_curve", "skip": 0}));
     let absent = |o: &serde_json::Value, keys: &[&str]| keys.iter().all(|k| o.get(k).is_none());
-    assert!(absent(&v, &["pan_law", "master_rack", "markers", "master_height", "master_collapsed"]));
+    assert!(absent(&v, &["pan_law", "min_length", "master_rack", "markers", "master_height", "master_collapsed"]));
     assert!(absent(&v["tracks"][0], &["rack", "height", "collapsed"]));
     assert!(absent(&v["tracks"][0]["clips"][0], &["volume", "pan"]));
 }
@@ -1086,4 +1086,30 @@ fn the_bit_depth_round_trips_and_an_odd_one_is_a_parse_error() {
 
     assert_eq!(load_session(&path).unwrap().bit_depth, 16);
     assert!(parse_error("bits", &header(48_000, 2).replace(r#""bit_depth":32"#, r#""bit_depth":20"#)));
+}
+
+#[test]
+fn the_session_length_round_trips() {
+    let dir = Dir::new("length");
+    let mut s = Session::multitrack(44_100, 2);
+    s.add_track("Voice Over");
+    s.min_length = 1_323_000;
+    let path = dir.0.path().join("template.fmsession");
+
+    save_session(&s, &path).unwrap();
+
+    assert_eq!(json(&path)["min_length"], 1_323_000);
+    assert_eq!(load_session(&path).unwrap().length(), 1_323_000);
+}
+
+#[test]
+fn a_session_length_past_2_pow_40_frames_is_a_parse_error() {
+    let length = |frames: u64| {
+        format!(
+            r#"{{"format":"fm-studio-session","version":5,"rate":48000,"channels":1,"bit_depth":32,"min_length":{frames},"master_db":0.0,"sources":[],"tracks":[]}}"#
+        )
+    };
+
+    assert!(parse_error("long", &length((1 << 40) + 1)));
+    assert!(!parse_error("long", &length(1 << 40)));
 }
