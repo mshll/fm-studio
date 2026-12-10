@@ -161,6 +161,31 @@ fn a_mixer_drag_previews_then_commits_once() {
 }
 
 #[test]
+fn a_rack_output_drag_previews_then_commits_once() {
+    let mut m = multi(session(1));
+    let output = Param::RackOutput(RackTarget::Track(0));
+
+    m.press_param(output);
+    m.drag_param(-60.0);
+    assert!(!m.can_undo());
+    m.release_param(false);
+
+    assert!(m.can_undo());
+    assert_eq!(m.session().and_then(|s| get_param(s, output)), Some(-6.0));
+}
+
+#[test]
+fn a_slotless_rack_with_an_output_gain_is_custom() {
+    let mut m = multi(session(1));
+    let output = Param::RackOutput(RackTarget::Track(0));
+    assert_eq!(m.rack_preset_name(RackTarget::Track(0)), crate::dialog::DEFAULT_PRESET);
+
+    m.set_param(output, -6.0);
+
+    assert_eq!(m.rack_preset_name(RackTarget::Track(0)), crate::dialog::CUSTOM_PRESET);
+}
+
+#[test]
 fn a_cancelled_mixer_drag_leaves_the_session_alone() {
     let mut m = multi(session(1));
 
