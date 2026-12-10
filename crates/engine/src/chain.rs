@@ -283,8 +283,9 @@ impl EffectSettings {
         EffectSettings { kind, values, choice, bands_on }
     }
 
+    /// A value missing from a short list reads as the effect's default, as the effect window shows it.
     pub fn value(&self, i: usize) -> f32 {
-        self.values.get(i).copied().unwrap_or(0.0)
+        self.values.get(i).copied().unwrap_or_else(|| EffectSettings::of(self.kind).values.get(i).copied().unwrap_or(0.0))
     }
 
     pub fn eq(&self) -> Eq {
