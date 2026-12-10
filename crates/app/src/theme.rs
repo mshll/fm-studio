@@ -337,6 +337,7 @@ pub const SPACE_XL: f32 = 20.0;
 pub const BAR_H: f32 = 44.0;
 pub const RULER_H: f32 = 24.0;
 pub const STATUS_H: f32 = 26.0;
+pub const WINDOW_MIN: (f32, f32) = (640.0, 360.0);
 pub const OVERVIEW_H: f32 = 32.0;
 pub const GUTTER_W: f32 = 32.0;
 

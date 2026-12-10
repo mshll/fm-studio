@@ -1,20 +1,35 @@
 use super::*;
 
-#[test]
-fn a_wide_window_names_the_ready_version() {
-    assert_eq!(update_line("0.1.1", 1280.0, false), UpdateLine::Note("FM Studio 0.1.1 is ready".into()));
-    assert_eq!(update_line("0.1.1", 1280.0, true), UpdateLine::Note("FM Studio 0.1.1 is ready".into()));
+fn need(fixed: f32, rank: Option<Rank>) -> Need {
+    Need { fixed, floor: 0.0, rank }
 }
 
 #[test]
-fn the_minimum_window_keeps_only_the_restart_button() {
-    assert_eq!(update_line("0.1.1", 640.0, false), UpdateLine::Button);
+fn a_status_bar_with_room_shows_every_field() {
+    let needs = [need(100.0, None), need(50.0, Some(Rank::Free)), need(50.0, Some(Rank::Format))];
+    assert_eq!(status_fit(200.0, &needs), Fit { shown: vec![true; 3], scale: 1.0 });
 }
 
 #[test]
-fn selection_facts_push_the_note_out_first_then_the_button() {
-    assert_eq!(update_line("0.1.1", 1000.0, true), UpdateLine::Button);
-    assert_eq!(update_line("0.1.1", 880.0, true), UpdateLine::Hidden);
+fn fields_drop_in_rank_order_until_the_rest_fits() {
+    let needs = [need(100.0, None), need(50.0, Some(Rank::Format)), need(50.0, Some(Rank::Free)), need(50.0, Some(Rank::Size))];
+    assert_eq!(status_fit(220.0, &needs).shown, [true, true, false, true]);
+    assert_eq!(status_fit(160.0, &needs).shown, [true, true, false, false]);
+    assert_eq!(status_fit(10.0, &needs).shown, [true, false, false, false]);
+}
+
+#[test]
+fn fields_of_one_rank_drop_together() {
+    let needs = [need(100.0, None), need(50.0, Some(Rank::SelectionEnds)), need(50.0, Some(Rank::SelectionEnds))];
+    assert_eq!(status_fit(160.0, &needs).shown, [true, false, false]);
+}
+
+#[test]
+fn cut_text_keeps_its_floor_and_shares_what_is_left_when_even_that_does_not_fit() {
+    let name = Need { fixed: 20.0, floor: 120.0, rank: None };
+    let error = Need { fixed: 20.0, floor: 200.0, rank: None };
+    assert_eq!(status_fit(400.0, &[name, error, need(100.0, Some(Rank::Size))]), Fit { shown: vec![true, true, false], scale: 1.0 });
+    assert_eq!(status_fit(200.0, &[name, error]), Fit { shown: vec![true, true], scale: 0.5 });
 }
 
 #[test]
@@ -607,10 +622,22 @@ fn worst_wave() -> State {
 }
 
 fn worst_multi() -> State {
-    long_device(scene("multitrack"))
+    let mut s = State::new();
+    s.audio = crate::app::AudioMode::Simulated;
+    let mut session = fm_studio_engine::Session::multitrack(48_000, 2);
+    session.add_track("Track 1");
+    session.tracks[0].clips.push(fm_studio_engine::Clip::silence(66 * 48_000, 0));
+    s.multi.set_session(session, None);
+    s.set_mode(Mode::Multitrack);
+    s.ensure_player(48_000);
+    long_device(s)
 }
 
-fn status_texts(mut s: State, width: f32, selecting: bool, updating: bool) -> Vec<(String, [f32; 4])> {
+fn status_texts(s: State, width: f32, selecting: bool, updating: bool) -> Vec<(String, [f32; 4])> {
+    status_texts_at(s, width, selecting, updating, 1.0)
+}
+
+fn status_texts_at(mut s: State, width: f32, selecting: bool, updating: bool, scale: f32) -> Vec<(String, [f32; 4])> {
     s.free = crate::disk::FreeSpace::showing(crate::disk::folder(&s).expect("folder"), 1_099_500_795_658);
     if selecting {
         match s.mode {
@@ -620,7 +647,7 @@ fn status_texts(mut s: State, width: f32, selecting: bool, updating: bool) -> Ve
     }
     s.window_w = width;
     let view = if updating { status_updating } else { status_only };
-    let mut rt = rune::Runtime::new(s, view, (width, 26.0), rune::Env::new(true, 1.0));
+    let mut rt = rune::Runtime::new(s, view, (width, 26.0), rune::Env::new(true, scale));
     rt.frame(0.0);
     let out = rt.elements().into_iter().filter_map(|e| Some((e.text?, e.rect))).collect();
     rt.state.stop();
@@ -643,36 +670,57 @@ fn an_empty_template_reads_its_own_length_and_size_as_in_audition() {
     assert!(texts.iter().any(|t| t == "5.05 MB"), "{texts:?}");
 }
 
-#[test]
-fn the_size_and_free_space_drop_first_as_the_window_narrows() {
-    assert_eq!(status_shown(780.0, false, false), StatusShown { size: true, free: true });
-    assert_eq!(status_shown(779.0, false, false), StatusShown { size: true, free: false });
-    assert_eq!(status_shown(659.0, false, false), StatusShown { size: false, free: false });
-    let hidden = StatusShown { size: false, free: false };
-    assert_eq!(status_shown(STATUS_UPDATE_NOTE_MIN_W, false, true), hidden);
-    assert_eq!(status_shown(STATUS_UPDATE_SELECTION_NOTE_MIN_W, true, true), hidden);
+const LONG_ERROR: &str = "Could not save \"Friday interview with the mayor.wav\": the disk is full";
+
+fn busy(mut s: State) -> State {
+    s.sheets.exporting = Some(crate::sheet::Exporting::shown(LONG_NAME, 42));
+    s.fx.running = Some("Parametric Equalizer".into());
+    s.error = Some(LONG_ERROR.into());
+    s.saving = true;
+    s.multi.adding = 1;
+    s
+}
+
+fn rank_of(t: &str, length: &str) -> Option<Rank> {
+    match t {
+        _ if t.ends_with(" free") => Some(Rank::Free),
+        _ if t.ends_with(" KB") || t.ends_with(" MB") => Some(Rank::Size),
+        _ if t.ends_with(" is ready") => Some(Rank::UpdateNote),
+        LONG_DEVICE => Some(Rank::Device),
+        "Restart to update" => Some(Rank::UpdateButton),
+        _ if t.contains(" Hz") => Some(Rank::Format),
+        "Start" | "End" => Some(Rank::SelectionEnds),
+        _ if t == length => Some(Rank::Length),
+        _ => None,
+    }
 }
 
 #[test]
-fn the_status_bar_fits_at_every_breakpoint_without_overlap() {
-    let cases = [
-        (false, false, STATUS_SIZE_MIN_W, STATUS_FREE_MIN_W),
-        (false, true, STATUS_UPDATE_SIZE_MIN_W, STATUS_UPDATE_FREE_MIN_W),
-        (true, false, STATUS_SELECTION_SIZE_MIN_W, STATUS_SELECTION_FREE_MIN_W),
-        (true, true, STATUS_UPDATE_SELECTION_SIZE_MIN_W, STATUS_UPDATE_SELECTION_FREE_MIN_W),
+fn the_status_bar_fits_every_state_from_the_minimum_width_without_overlap() {
+    let exporting = format!("Exporting {LONG_NAME}");
+    let truncating = [
+        LONG_NAME,
+        "Untitled Session",
+        LONG_DEVICE,
+        LONG_ERROR,
+        "Saving…",
+        "Adding files…",
+        "Applying Parametric Equalizer…",
+        exporting.as_str(),
     ];
-    let truncating = [LONG_NAME, "Untitled Session", LONG_DEVICE];
-    for (name, make) in [("wave", worst_wave as fn() -> State), ("multi", worst_multi as fn() -> State)] {
-        for (selecting, updating, size_min, free_min) in cases {
+    let makes = [("wave", worst_wave as fn() -> State, "0:02.000"), ("multi", worst_multi as fn() -> State, "1:06.000")];
+    for (name, make, length) in makes {
+        for (i, scale) in (0..24).map(|i| (i % 8, [1.0, 1.25, 1.5][i / 8])) {
+            let (selecting, updating, busied) = (i & 1 == 1, i & 2 == 2, i & 4 == 4);
+            let state = || if busied { busy(make()) } else { make() };
             let natural: std::collections::HashMap<String, f32> =
-                status_texts(make(), 3000.0, selecting, updating).into_iter().map(|(t, r)| (t, r[2])).collect();
-            for width in [size_min - 1.0, size_min, free_min - 1.0, free_min] {
-                let case = format!("{name} at {width} pt, selecting {selecting}, updating {updating}");
-                let mut texts = status_texts(make(), width, selecting, updating);
+                status_texts_at(state(), 3000.0, selecting, updating, scale).into_iter().map(|(t, r)| (t, r[2])).collect();
+            let present: std::collections::BTreeSet<Rank> = natural.keys().filter_map(|t| rank_of(t, length)).collect();
+            let mut before = std::collections::BTreeSet::new();
+            for width in (crate::theme::WINDOW_MIN.0 as u32..=1640).step_by(20).map(|w| w as f32) {
+                let case = format!("{name} at {width} pt x{scale}, selecting {selecting}, updating {updating}, busy {busied}");
+                let mut texts = status_texts_at(state(), width, selecting, updating, scale);
                 texts.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
-                let has = |suffix: &str| texts.iter().any(|(t, _)| t.ends_with(suffix));
-                assert_eq!(has(" free"), width >= free_min, "{case}: free space");
-                assert_eq!(texts.iter().any(|(t, _)| t.ends_with(" KB") || t.ends_with(" MB")), width >= size_min, "{case}: size");
                 for pair in texts.windows(2) {
                     let ((a, ra), (b, rb)) = (&pair[0], &pair[1]);
                     assert!(ra[0] + ra[2] <= rb[0] + 0.5, "{case}: {a} runs into {b}");
@@ -683,7 +731,36 @@ fn the_status_bar_fits_at_every_breakpoint_without_overlap() {
                         assert!((r[2] - natural[t]).abs() < 0.5, "{case} squeezes {t}: {} of {}", r[2], natural[t]);
                     }
                 }
+                let shown: std::collections::BTreeSet<Rank> = texts.iter().filter_map(|(t, _)| rank_of(t, length)).collect();
+                for (rank, later) in present.iter().zip(present.iter().skip(1)) {
+                    assert!(!shown.contains(rank) || shown.contains(later), "{case}: {rank:?} shows without {later:?}");
+                }
+                assert!(before.is_subset(&shown), "{case}: {before:?} narrows to {shown:?}");
+                before = shown;
+            }
+            if !busied {
+                assert_eq!(before, present, "{name}, selecting {selecting}, updating {updating}: 1640 pt");
             }
         }
+    }
+}
+
+#[test]
+fn at_the_minimum_width_the_name_and_an_error_keep_their_floors() {
+    let mut s = worst_wave();
+    s.error = Some(LONG_ERROR.into());
+    let texts = status_texts(s, crate::theme::WINDOW_MIN.0, true, true);
+    let w = |t: &str| texts.iter().find(|(x, _)| x == t).map(|(_, r)| r[2]).expect(t);
+
+    assert!(w(LONG_NAME) >= NAME_FLOOR - 0.5, "{}", w(LONG_NAME));
+    assert!(w(LONG_ERROR) >= ERROR_FLOOR - 0.5, "{}", w(LONG_ERROR));
+    assert!(texts.iter().any(|(t, _)| t == "Duration"));
+}
+
+#[test]
+fn the_restart_button_stays_at_the_minimum_width() {
+    for s in [worst_wave(), worst_multi()] {
+        let texts = status_texts(s, crate::theme::WINDOW_MIN.0, false, true);
+        assert!(texts.iter().any(|(t, _)| t == "Restart to update"), "{texts:?}");
     }
 }

@@ -258,7 +258,7 @@ fn main() {
     #[cfg(windows)]
     rune::set_app_icon_resource(1);
     let app = App::new(AppSpec::<State> {
-        min_size: Some((640.0, 360.0)),
+        min_size: Some(theme::WINDOW_MIN),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
