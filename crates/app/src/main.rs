@@ -192,7 +192,7 @@ fn handle_plain_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         _ if e.mods.cmd || e.mods.ctrl || e.mods.alt => return false,
         _ if space && (e.mods.shift || s.rec.is_recording()) => s.toggle_record(tx),
         _ if s.rec.is_recording() => return false,
-        _ if let Some(mode) = keys::view(e) => s.set_mode(mode),
+        _ if let Some(mode) = keys::view(e).filter(|_| !keys::typing(s)) => s.set_mode(mode),
         _ if s.mode == Mode::Multitrack && multi::on_key(s, e) => {}
         Key::Text(t) if t.eq_ignore_ascii_case("d") && e.mods.shift && s.mode == Mode::Waveform => s.spectral.toggle(),
         _ if s.doc.is_none() && s.mode == Mode::Waveform => return false,
