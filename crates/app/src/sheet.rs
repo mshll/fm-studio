@@ -677,6 +677,10 @@ pub fn confirm_export(s: &mut State) {
 }
 
 fn replace(path: &Path) -> bool {
+    // Unit tests run without a rune runtime, so rune cannot tell they are headless and would open a real dialog.
+    if cfg!(test) {
+        return false;
+    }
     let answer = MessageDialog::warning(format!("{} already exists. Replace it?", file_name(path)))
         .button(MessageButton::destructive("Replace"))
         .button(MessageButton::cancel("Cancel"))
