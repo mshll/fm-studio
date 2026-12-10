@@ -14,7 +14,6 @@ const AXES: Axes = Axes { w: GRAPH, h: GRAPH };
 const DB_LABEL_W: f32 = 32.0;
 const DB_LABEL_H: f32 = 13.0;
 const IN_LABEL_H: f32 = 16.0;
-const INDENT: f32 = DIALOG.label_w + 12.0;
 const TAB_RULE: f32 = 2.0;
 const CURVE_SAMPLES: usize = 241;
 const HANDLE: f32 = 8.0;
@@ -81,17 +80,12 @@ fn tabs(picked: usize) -> El {
 
 fn settings(d: &Dialog) -> El {
     SECTIONS.iter().fold(col().gap(theme::SPACE_XL), |c, section| {
-        let head = col().gap(theme::SPACE_XL).child(text(section.title).font(theme::LABEL).color(theme::INK_DIM));
+        let head = col().gap(theme::SPACE_L).child(text(section.title).font(theme::LABEL).color(theme::INK_DIM));
         c.child(section.groups.iter().fold(head, |c, g| c.child(group(d, g))))
     })
 }
 
 fn group(d: &Dialog, g: &Group) -> El {
-    let head = col().role("group").label(g.title).gap(theme::SPACE_M).child(text(g.title).font(theme::LABEL).color(theme::INK));
-    let c = g.sliders.iter().fold(head, |c, &i| match d.params.get(i) {
-        Some(p) => c.child(control(DIALOG, i, p, d.typing == Some(i))),
-        None => c,
-    });
     let toggle = match g.toggle {
         Some(RMS) => Some(detection(on(d, RMS))),
         Some(i) => {
@@ -99,7 +93,12 @@ fn group(d: &Dialog, g: &Group) -> El {
         }
         None => None,
     };
-    c.children(toggle.map(|t| row().pl(INDENT).child(t)))
+    let title = row().items_center().child(text(g.title).font(theme::LABEL).color(theme::INK)).child(el().grow(1.0)).children(toggle);
+    let head = col().role("group").label(g.title).gap(theme::SPACE_S).child(title);
+    g.sliders.iter().fold(head, |c, &i| match d.params.get(i) {
+        Some(p) => c.child(control(DIALOG, i, p, d.typing == Some(i))),
+        None => c,
+    })
 }
 
 fn detection(rms: bool) -> El {

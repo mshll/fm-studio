@@ -317,3 +317,23 @@ fn the_peak_rms_switch_is_only_as_wide_as_its_options() {
 
     assert!((switch[0] + switch[2] - (rms[0] + rms[2] + theme::SEGMENT_PAD)).abs() < 0.5, "{switch:?} vs {rms:?}");
 }
+
+#[test]
+fn the_settings_tab_shows_whole_in_the_default_window() {
+    let mut rt = runtime();
+    rt.update(|s, _| {
+        if let Some(d) = &mut s.dialog {
+            d.tab = 1;
+        }
+    });
+    for t in [0.0, 1.0, 2.0] {
+        rt.frame(t);
+    }
+    let elements = rt.elements();
+    let rect = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect;
+    let (body, settings) = (rect("effect-body"), rect("dp-settings"));
+
+    let (bottom, room) = (settings[1] + settings[3], body[1] + body[3]);
+    println!("settings tab ends at {bottom}, body ends at {room}");
+    assert!(bottom + theme::SPACE_L <= room, "settings tab ends {} pt below the body", bottom + theme::SPACE_L - room);
+}
