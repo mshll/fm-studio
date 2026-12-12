@@ -15,6 +15,7 @@ mod host;
 mod marker;
 mod markers;
 mod mix;
+mod overlap;
 mod peaks;
 mod player;
 mod plugin;
@@ -55,6 +56,7 @@ pub use fade::{FadeShape, db_to_gain, fade_in_gain, fade_out_gain, gain_to_db};
 pub use host::{AudioHost, set_driver_marker};
 pub use markers::{markers_path, read_markers, write_markers};
 pub use mix::{Renderer, render, render_all};
+pub use overlap::Crossfade;
 pub use peaks::{Peak, PeakBuilder, Peaks};
 pub use player::{CallbackStats, Output, Player, PlayerError, PluginEvent, Pull};
 pub use plugin::{

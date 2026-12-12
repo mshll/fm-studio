@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const FORMAT: &str = "fm-studio-session";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const MAX_CHANNELS: usize = 32;
 const PLUGIN_FORMAT: &str = "vst3";
 pub(crate) const MAX_RATE: u32 = 768_000;
@@ -146,6 +146,9 @@ struct ClipJson {
     volume: Vec<PointJson>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pan: Vec<PointJson>,
+    z: u64,
+    crossfade: bool,
+    asymmetric: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -397,6 +400,9 @@ pub fn write_session(
                 gain_db: to_db(clip.gain),
                 volume: points_json(&clip.volume),
                 pan: points_json(&clip.pan),
+                z: clip.z,
+                crossfade: clip.crossfade,
+                asymmetric: clip.asymmetric,
             });
         }
         tracks.push(TrackJson {
@@ -635,13 +641,13 @@ fn track(t: TrackJson, sources: &[Arc<Peaks>], buses: usize) -> Result<Track, Se
                 gain: from_db(c.gain_db),
                 volume: envelope(c.volume, &t.name)?,
                 pan: envelope(c.pan, &t.name)?,
+                z: c.z,
+                crossfade: c.crossfade,
+                asymmetric: c.asymmetric,
             })
         })
         .collect::<Result<Vec<Clip>, SessionError>>()?;
     clips.sort_by_key(|c| c.at);
-    if clips.windows(2).any(|w| w[0].end() > w[1].at) {
-        return Err(SessionError::Parse(format!("clips on \"{}\" overlap", t.name)));
-    }
     let owner = format!("\"{}\"", t.name);
     let rack = rack(t.rack, t.rack_output_db, &owner)?;
     let height = height(t.height, t.collapsed, &owner)?;

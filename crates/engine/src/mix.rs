@@ -1,6 +1,8 @@
+use crate::overlap::{self, Heard};
 use crate::rack::{BusLane, Fitted, Lag, LiveRack, Racks, plugin_width};
+use crate::session::fade_gain;
 use crate::{
-    BusSend, Clip, EffectSettings, ExportError, PanLaw, Planar, Plugin, ProcessMode, RackEffect, Route, Session, Slot, Track,
+    BusSend, Clip, EffectSettings, ExportError, Fade, PanLaw, Planar, Plugin, ProcessMode, RackEffect, Route, Session, Slot, Track,
     max_envelope_gain,
 };
 use std::f32::consts::SQRT_2;
@@ -106,36 +108,38 @@ pub(crate) fn layer(track: &Track, start: u64, out: &mut [f32], channels: usize,
 pub(crate) fn layer_panned(track: &Track, start: u64, out: &mut [f32], channels: usize, used: usize, stereo: bool) {
     out.fill(0.0);
     let end = start + (out.len() / channels) as u64;
-    // WARNING: assumes the track's clips are sorted by `at` and do not overlap; others are skipped silently.
-    let first = track.clips.partition_point(|c| c.end() <= start);
-    for clip in track.clips[first..].iter().take_while(|c| c.at < end) {
-        if clip.source.is_none() {
-            continue;
+    for heard in overlap::heard(&track.clips, start, end) {
+        let clip = &track.clips[heard.clip];
+        if clip.source.is_some() {
+            layer_clip(clip, &heard, start, out, (channels, used), stereo);
         }
-        let from = clip.at.max(start);
-        let to = clip.end().min(end);
-        if clip.volume.is_empty() && (clip.pan.is_empty() || !stereo) {
-            add_clip(clip, start, from..to, out, channels, used, Envelopes::default());
-            continue;
-        }
-        let mut volume = [1.0; ENVELOPE_CHUNK];
-        let mut pan = [0.0; ENVELOPE_CHUNK];
-        let panned = stereo && !clip.pan.is_empty();
-        let mut t = from;
-        while t < to {
-            let n = (to - t).min(ENVELOPE_CHUNK as u64) as usize;
-            let pos = clip.offset + t - clip.at;
-            let volume = (!clip.volume.is_empty()).then(|| {
-                clip.volume.fill(pos, &mut volume[..n], 1.0);
-                &volume[..n]
-            });
-            let pan = panned.then(|| {
-                clip.pan.fill(pos, &mut pan[..n], 0.0);
-                &pan[..n]
-            });
-            add_clip(clip, start, t..t + n as u64, out, channels, used, Envelopes { volume, pan });
-            t += n as u64;
-        }
+    }
+}
+
+fn layer_clip(clip: &Clip, heard: &Heard, start: u64, out: &mut [f32], (channels, used): (usize, usize), stereo: bool) {
+    let fades = (heard.fade_in, heard.fade_out);
+    let (from, to) = (heard.from, heard.to);
+    if clip.volume.is_empty() && (clip.pan.is_empty() || !stereo) {
+        add_clip(clip, fades, start, from..to, out, (channels, used), Envelopes::default());
+        return;
+    }
+    let mut volume = [1.0; ENVELOPE_CHUNK];
+    let mut pan = [0.0; ENVELOPE_CHUNK];
+    let panned = stereo && !clip.pan.is_empty();
+    let mut t = from;
+    while t < to {
+        let n = (to - t).min(ENVELOPE_CHUNK as u64) as usize;
+        let pos = clip.offset + t - clip.at;
+        let volume = (!clip.volume.is_empty()).then(|| {
+            clip.volume.fill(pos, &mut volume[..n], 1.0);
+            &volume[..n]
+        });
+        let pan = panned.then(|| {
+            clip.pan.fill(pos, &mut pan[..n], 0.0);
+            &pan[..n]
+        });
+        add_clip(clip, fades, start, t..t + n as u64, out, (channels, used), Envelopes { volume, pan });
+        t += n as u64;
     }
 }
 
@@ -147,23 +151,23 @@ struct Envelopes<'a> {
 
 fn add_clip(
     clip: &Clip,
+    (fade_in, fade_out): (Fade, Fade),
     start: u64,
     frames: Range<u64>,
     out: &mut [f32],
-    channels: usize,
-    used: usize,
+    (channels, used): (usize, usize),
     Envelopes { volume, pan }: Envelopes,
 ) {
     let Some(source) = &clip.source else { return };
     let data = source.data();
     let src_channels = data.channels.len();
-    let faded = clip.is_faded();
+    let faded = fade_in.len > 0 || fade_out.len > 0;
     let max = max_envelope_gain();
     for (k, t) in frames.enumerate() {
         let i = t - clip.at;
         let src = (clip.offset + i) as usize;
         let dst = (t - start) as usize * channels;
-        let mut gain = if faded { clip.fade_gain(i) * clip.gain } else { clip.gain };
+        let mut gain = if faded { fade_gain(fade_in, fade_out, clip.len, i) * clip.gain } else { clip.gain };
         if let Some(volume) = volume {
             gain *= volume[k].clamp(0.0, max);
         }

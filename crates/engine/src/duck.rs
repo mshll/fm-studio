@@ -1,4 +1,5 @@
-use crate::{Clip, Envelope, Point, Session, Span, db_to_gain, max_envelope_gain};
+use crate::mix::layer_panned;
+use crate::{Clip, Envelope, Point, Session, Span, Track, db_to_gain, max_envelope_gain};
 
 const WINDOW_MS: f32 = 10.0;
 const BLOCK: usize = 4096;
@@ -27,10 +28,7 @@ pub fn duck_regions(session: &Session, voice: usize, duck: &Duck) -> Vec<Span> {
     let window = frames(session.rate, WINDOW_MS).max(1);
     let end = track.clips.iter().map(Clip::end).max().unwrap_or(0);
     let channels = session.channels.max(1);
-    let mut energy = vec![0.0f64; end.div_ceil(window) as usize];
-    for clip in &track.clips {
-        add_energy(clip, channels, window, &mut energy);
-    }
+    let energy = energy(track, channels, window, end);
     let limit = f64::from(db_to_gain(duck.threshold_db)).powi(2);
     let hold = frames(session.rate, duck.hold_ms).max(1);
     let mut regions: Vec<Span> = Vec::new();
@@ -48,40 +46,21 @@ pub fn duck_regions(session: &Session, voice: usize, duck: &Duck) -> Vec<Span> {
     regions
 }
 
-fn add_energy(clip: &Clip, channels: usize, window: u64, energy: &mut [f64]) {
-    let Some(source) = &clip.source else { return };
-    let data = source.data();
-    let src_channels = data.channels.len();
-    let stereo = channels >= 2;
-    let faded = clip.is_faded();
-    let max = max_envelope_gain();
-    let mut volume = [0.0; BLOCK];
-    let mut pan = [0.0; BLOCK];
-    let mut i = 0;
-    while i < clip.len {
-        let n = (clip.len - i).min(BLOCK as u64) as usize;
-        clip.volume.fill(clip.offset + i, &mut volume[..n], 1.0);
-        clip.pan.fill(clip.offset + i, &mut pan[..n], 0.0);
-        for k in 0..n {
-            let j = i + k as u64;
-            let src = (clip.offset + j) as usize;
-            let fade = if faded { clip.fade_gain(j) } else { 1.0 };
-            let gain = clip.gain * fade * volume[k].clamp(0.0, max);
-            let p = pan[k].clamp(-1.0, 1.0);
-            let mut sum = 0.0;
-            for c in 0..channels {
-                let balance = match c {
-                    0 if stereo => (1.0 - p).min(1.0),
-                    1 if stereo => (1.0 + p).min(1.0),
-                    _ => 1.0,
-                };
-                let v = data.channels[c % src_channels][src] * gain * balance;
-                sum += v * v;
-            }
-            energy[((clip.at + j) / window) as usize] += f64::from(sum);
+fn energy(track: &Track, channels: usize, window: u64, end: u64) -> Vec<f64> {
+    let mut energy = vec![0.0f64; end.div_ceil(window) as usize];
+    let mut block = vec![0.0; BLOCK * channels];
+    let mut pos = 0;
+    while pos < end {
+        let n = (end - pos).min(BLOCK as u64) as usize;
+        let out = &mut block[..n * channels];
+        layer_panned(track, pos, out, channels, channels, channels >= 2);
+        for (k, frame) in out.chunks_exact(channels).enumerate() {
+            let sum: f32 = frame.iter().map(|v| v * v).sum();
+            energy[((pos + k as u64) / window) as usize] += f64::from(sum);
         }
-        i += n as u64;
+        pos += n as u64;
     }
+    energy
 }
 
 pub fn auto_duck(session: &Session, music: usize, voice: usize, duck: &Duck) -> Session {

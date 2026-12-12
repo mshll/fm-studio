@@ -210,6 +210,9 @@ pub(crate) fn pieces(clips: &[Clip], from: u64, to: u64) -> impl Iterator<Item =
             gain: c.gain,
             volume: c.volume.clone(),
             pan: c.pan.clone(),
+            z: c.z,
+            crossfade: c.crossfade,
+            asymmetric: c.asymmetric,
         })
     })
 }

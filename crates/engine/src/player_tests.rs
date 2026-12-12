@@ -69,6 +69,50 @@ fn playback_equals_the_offline_render_sample_for_sample() {
     assert_eq!(player.underruns(), 0);
 }
 
+fn layered() -> Session {
+    let tone = |n: usize, k: usize| (0..n).map(|i| ((i * k) % 1_999) as f32 / 1_999.0 - 0.5).collect::<Vec<f32>>();
+    let mut s = Session::empty(48_000, 2);
+    let a = s.add_track("a");
+    s.add_clip(a, Clip::whole(source(vec![tone(3_000, 7_919), tone(3_000, 104_729)]), 100));
+    let mut crossing = Clip::whole(source(vec![tone(3_000, 3_571)]), 2_000);
+    crossing.fade_in.shape = FadeShape::SCurve;
+    crossing.fade_out = Fade { len: 900, shape: FadeShape::Logarithmic, skip: 0 };
+    s.add_clip(a, crossing);
+    s.add_clip(a, Clip::whole(source(vec![tone(100, 211)]), 2_600));
+    let b = s.add_track("b");
+    s.add_clip(b, Clip::whole(source(vec![tone(4_000, 997)]), 0));
+    s.add_clip(b, Clip { crossfade: false, ..Clip::whole(source(vec![tone(1_000, 6_007)]), 1_500) });
+    s.tracks[b].pan = 0.4;
+    s
+}
+
+#[test]
+fn layered_clips_play_exactly_like_their_offline_render_and_export() {
+    let session = Arc::new(layered());
+    assert_eq!(session.tracks[0].crossfades().len(), 1);
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play(37);
+
+    let mut at = 37;
+    let mut played = Vec::new();
+    while at < session.frames() + STEP as u64 {
+        let block = pulled(&mut pull);
+        assert_eq!(bits(&block), bits(&offline(&session, at)), "block at {at}");
+        played.extend(block);
+        at += STEP as u64;
+    }
+    let mut exported = vec![0.0; played.len()];
+    crate::Renderer::new(&session, 37, CHANNELS).expect("renders").render(&mut exported);
+    assert_eq!(bits(&exported), bits(&played));
+
+    let span = Span { start: 1_950, end: 2_750 };
+    player.play_span(2_500, span, true);
+    assert_eq!(bits(&pulled(&mut pull)), bits(&spanned(&session, span, 2_500, true)));
+    assert_eq!(bits(&pulled(&mut pull)), bits(&spanned(&session, span, 2_212, true)));
+    assert_eq!(player.underruns(), 0);
+}
+
 fn spanned(session: &Session, span: Span, mut at: u64, looping: bool) -> Vec<f32> {
     let mut out = vec![0.0; STEP * CHANNELS];
     let mut done = 0;
@@ -294,6 +338,25 @@ fn a_clip_change_while_playing_refills_from_the_current_position() {
     assert_eq!(player.position(), 3_024);
     assert_eq!(bits(&pulled(&mut pull)), bits(&offline(&moved, 3_024)));
     assert_eq!(player.generation, 2);
+}
+
+#[test]
+fn restacking_or_turning_off_a_crossfade_while_playing_refills() {
+    let session = Arc::new(layered());
+    let (mut player, mut pull) = Player::manual(48_000, CHANNELS);
+    player.set_session(session.clone());
+    player.play(1_900);
+    pulled(&mut pull);
+    let mut sent_back = Session::clone(&session);
+    sent_back.restack(0, 2, false);
+    let mut hard = Session::clone(&sent_back);
+    hard.tracks[0].clips[1].crossfade = false;
+
+    for (next, at) in [(sent_back, 2_412), (hard, 2_924)] {
+        let next = Arc::new(next);
+        player.set_session(next.clone());
+        assert_eq!(bits(&pulled(&mut pull)), bits(&offline(&next, at)), "at {at}");
+    }
 }
 
 #[test]
