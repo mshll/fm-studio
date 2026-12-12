@@ -18,6 +18,18 @@ fn saved_settings_load_back() {
 }
 
 #[test]
+fn automatic_crossfades_default_on_and_an_off_choice_loads_back() {
+    let dir = temp("crossfades");
+    assert!(Settings::default().auto_crossfade);
+    std::fs::write(dir.path().join("settings.json"), br#"{"latency_ms": 0}"#).expect("write");
+    assert!(Settings::load(dir.path()).auto_crossfade);
+
+    Settings { auto_crossfade: false, ..Settings::default() }.save(dir.path()).expect("save");
+
+    assert!(!Settings::load(dir.path()).auto_crossfade);
+}
+
+#[test]
 fn a_damaged_file_gives_the_defaults() {
     let dir = temp("damaged");
     std::fs::write(dir.path().join("settings.json"), b"{ latency").expect("write");

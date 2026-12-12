@@ -9,7 +9,7 @@ use crate::settings::Favorite;
 use envelope_edit::{Hit, Line, pos_at, value_at_y, y_of};
 use fm_studio_engine::{
     CallbackStats, Chain, Clip, Document, Duck, Edge, Fade, FadeShape, Height, ImportNote, Imported, Marker, NoisePrint, Opened, Peaks,
-    PluginSlot, RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB, Rack, RackTarget, Session, Slot, Span, auto_duck, db_to_gain, duck_regions,
+    PluginSlot, RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB, Rack, RackTarget, Session, Slot, Span, Track, auto_duck, db_to_gain, duck_regions,
     gain_to_db, import_sesx, load_session_with_notes, resample, save_session,
 };
 use rune::{Drag, FileDialogOptions, Key, KeyEvent, Live, MessageDialog, MessageResult, Phase, PopupItem, PopupMenu, TextEdit, Tx};
@@ -501,10 +501,10 @@ impl Multi {
         }
     }
 
-    pub fn record(&mut self, take: Arc<Peaks>, at: u64, tracks: &[usize], latency_ms: f64) -> Result<(), String> {
+    pub fn record(&mut self, take: Arc<Peaks>, at: u64, tracks: &[usize], latency_ms: f64, crossfade: bool) -> Result<(), String> {
         let Some(mut next) = self.edited() else { return Ok(()) };
         let before = next.rate;
-        if !place_take(&mut next, take, at, tracks, latency_ms)? {
+        if !place_take(&mut next, take, at, tracks, latency_ms, crossfade)? {
             return Ok(());
         }
         let rate = next.rate;
@@ -568,23 +568,48 @@ impl Multi {
         true
     }
 
-    pub fn nudge_clip(&mut self, right: bool) -> bool {
+    pub fn restack(&mut self, to_front: bool) -> bool {
         let Some((t, c)) = self.selected else { return false };
         let Some(mut next) = self.edited() else { return false };
-        let Some(clips) = next.tracks.get(t).map(|t| &t.clips) else { return false };
-        let Some(clip) = clips.get(c) else { return false };
+        if !next.restack(t, c, to_front) {
+            return false;
+        }
+        self.commit(next);
+        true
+    }
+
+    pub fn shape_fade(&mut self, edge: Edge, shape: FadeShape) -> bool {
+        let Some((t, c)) = self.selected else { return false };
+        let Some(mut next) = self.edited() else { return false };
+        next.set_fade_shape(t, c, edge, shape);
+        self.commit_if_changed(next)
+    }
+
+    pub fn set_asymmetric(&mut self, edge: Edge, asymmetric: bool) -> bool {
+        let Some((t, c)) = self.selected else { return false };
+        let Some(mut next) = self.edited() else { return false };
+        next.set_asymmetric(t, c, edge, asymmetric);
+        self.commit_if_changed(next)
+    }
+
+    fn commit_if_changed(&mut self, next: Session) -> bool {
+        if self.session().is_some_and(|base| same_clips(base, &next)) {
+            return false;
+        }
+        self.commit(next);
+        true
+    }
+
+    pub fn nudge_clip(&mut self, right: bool, crossfade: bool) -> bool {
+        let Some((t, c)) = self.selected else { return false };
+        let Some(mut next) = self.edited() else { return false };
+        let Some(clip) = next.tracks.get(t).and_then(|t| t.clips.get(c)) else { return false };
         let step = self.viewport.frames_per_point.round().max(1.0) as u64;
-        let to = if right {
-            let limit = clips.get(c + 1).map_or(u64::MAX, |n| n.at) - clip.len;
-            clip.at.saturating_add(step).min(limit)
-        } else {
-            let limit = c.checked_sub(1).map_or(0, |i| clips[i].end());
-            clip.at.saturating_sub(step).max(limit)
-        };
+        let to = if right { clip.at.saturating_add(step) } else { clip.at.saturating_sub(step) };
         if to == clip.at {
             return false;
         }
-        let moved = next.move_clip(t, c, t, to, true);
+        let moved = next.move_clip(t, c, t, to, crossfade);
         self.commit(next);
         self.selected = Some((t, moved));
         true
@@ -646,7 +671,7 @@ impl Multi {
         self.point = None;
         match hit {
             Some((clip, part)) => {
-                let held = self.session().and_then(|s| s.tracks.get(track)?.clips.get(clip)).map_or(0, |c| held_at(c, part));
+                let held = self.session().and_then(|s| held_at(s.tracks.get(track)?, clip, part)).unwrap_or(0);
                 let row_h = self.session().map_or(track_height::TRACK_H, |s| self.row_h(s, Row::Track(track)));
                 self.selected = Some((track, clip));
                 if part == Part::Body {
@@ -670,7 +695,7 @@ impl Multi {
         }
     }
 
-    pub fn drag_lane(&mut self, x: f32, dx: f32, dy: f32) {
+    pub fn drag_lane(&mut self, x: f32, dx: f32, dy: f32, crossfade: bool) {
         let frame = self.frame_at(x);
         match self.gesture {
             Some(Gesture::Select { anchor }) => {
@@ -689,7 +714,7 @@ impl Multi {
                 match part {
                     Part::Body => {
                         let dest = target_track(track, dy + lift, &track_height::track_heights(&next));
-                        landed = Some((dest, next.move_clip(track, clip, dest, to, true)));
+                        landed = Some((dest, next.move_clip(track, clip, dest, to, crossfade)));
                     }
                     Part::Start => landed = Some((track, next.trim_clip(track, clip, Edge::Start, to))),
                     Part::End => landed = Some((track, next.trim_clip(track, clip, Edge::End, to))),
@@ -698,7 +723,11 @@ impl Multi {
                         let current = if edge == Edge::Start { original.fade_in } else { original.fade_out };
                         let (shape, now) = fade_shape(dy, shaped, current.shape);
                         shaped = now;
-                        next.set_fade(track, clip, edge, Fade { len: fade_len(original, edge, to), shape, skip: 0 });
+                        if base.tracks[track].partner(clip, edge).is_some() {
+                            next.set_fade_shape(track, clip, edge, shape);
+                        } else {
+                            next.set_fade(track, clip, edge, Fade { len: fade_len(original, edge, to), shape, skip: 0 });
+                        }
                     }
                 }
                 self.preview = Some(Arc::new(next));
@@ -1044,13 +1073,13 @@ impl Multi {
         self.inbox.lock().map(|mut i| std::mem::take(&mut *i)).unwrap_or_default()
     }
 
-    fn place_files(&mut self, at: u64, track: Option<usize>, files: Vec<(String, Arc<Peaks>)>) -> Vec<String> {
+    fn place_files(&mut self, at: u64, track: Option<usize>, files: Vec<(String, Arc<Peaks>)>, crossfade: bool) -> Vec<String> {
         if self.document.is_none() {
             self.install(Session::multitrack(NEW_RATE, NEW_CHANNELS), None);
         }
         let Some(mut next) = self.edited() else { return Vec::new() };
         let before = next.rate;
-        let (placed, errors) = arrange(&mut next, at, track, files);
+        let (placed, errors) = arrange(&mut next, at, track, files, crossfade);
         if placed {
             let (frames, rate) = (extent(&next), next.rate);
             self.commit(next);
@@ -1393,7 +1422,14 @@ pub fn shifted(mut clip: Clip, shift: i64) -> Option<Clip> {
     Some(clip)
 }
 
-pub fn place_take(session: &mut Session, take: Arc<Peaks>, at: u64, tracks: &[usize], latency_ms: f64) -> Result<bool, String> {
+pub fn place_take(
+    session: &mut Session,
+    take: Arc<Peaks>,
+    at: u64,
+    tracks: &[usize],
+    latency_ms: f64,
+    crossfade: bool,
+) -> Result<bool, String> {
     let tracks: Vec<usize> = tracks.iter().copied().filter(|&t| t < session.tracks.len()).collect();
     if tracks.is_empty() {
         return Ok(false);
@@ -1409,7 +1445,7 @@ pub fn place_take(session: &mut Session, take: Arc<Peaks>, at: u64, tracks: &[us
     };
     let Some(clip) = shifted(Clip::whole(take, at), latency_frames(latency_ms, rate)) else { return Err(TOO_SHORT.into()) };
     for t in tracks {
-        session.place(t, clip.clone());
+        session.add_clip(t, Clip { crossfade, ..clip.clone() });
     }
     Ok(true)
 }
@@ -1438,15 +1474,19 @@ fn same_mix(a: &Session, b: &Session) -> bool {
         && a.buses.iter().zip(&b.buses).all(|(x, y)| x.gain == y.gain && x.pan == y.pan && x.mute == y.mute)
 }
 
-type ClipKey = (usize, u64, u64);
+type ClipKey = (usize, u64, u64, u64);
 
 fn clip_key(clip: &Clip) -> Option<ClipKey> {
-    clip.source.as_ref().map(|s| (Arc::as_ptr(s) as usize, clip.at, clip.offset))
+    clip.source.as_ref().map(|s| (Arc::as_ptr(s) as usize, clip.at, clip.offset, clip.z))
 }
 
 fn locate(session: &Session, track: usize, key: ClipKey) -> Option<(usize, usize)> {
-    let find = |t: usize| session.tracks.get(t)?.clips.iter().position(|c| clip_key(c) == Some(key)).map(|c| (t, c));
-    find(track).or_else(|| (0..session.tracks.len()).find_map(find))
+    let find = |same: &dyn Fn(ClipKey) -> bool| {
+        std::iter::once(track)
+            .chain(0..session.tracks.len())
+            .find_map(|t| Some((t, session.tracks.get(t)?.clips.iter().position(|c| clip_key(c).is_some_and(same))?)))
+    };
+    find(&|k| k == key).or_else(|| find(&|k| k.0 == key.0 && k.1 == key.1 && k.2 == key.2))
 }
 
 fn same_clips(a: &Session, b: &Session) -> bool {
@@ -1470,15 +1510,18 @@ fn same_clip(a: &Clip, b: &Clip) -> bool {
         && a.fade_in == b.fade_in
         && a.fade_out == b.fade_out
         && a.gain == b.gain
+        && (a.z, a.crossfade, a.asymmetric) == (b.z, b.crossfade, b.asymmetric)
 }
 
-fn held_at(clip: &Clip, part: Part) -> u64 {
-    match part {
-        Part::Body | Part::Start => clip.at,
-        Part::End => clip.end(),
-        Part::FadeIn => clip.at + visible(clip.fade_in, clip.len),
-        Part::FadeOut => clip.end() - visible(clip.fade_out, clip.len),
-    }
+fn held_at(track: &Track, clip: usize, part: Part) -> Option<u64> {
+    let c = track.clips.get(clip)?;
+    let (fade_in, fade_out) = track.fades(clip)?;
+    Some(match part {
+        Part::Body | Part::Start => c.at,
+        Part::End => c.end(),
+        Part::FadeIn => c.at + visible(fade_in, c.len),
+        Part::FadeOut => c.end() - visible(fade_out, c.len),
+    })
 }
 
 pub fn visible(fade: Fade, len: u64) -> u64 {
@@ -1649,7 +1692,7 @@ pub fn rate_for(session: &Session, rate: u32) -> Result<u32, u32> {
     if !has_audio(session) || session.rate == rate { Ok(rate) } else { Err(session.rate) }
 }
 
-fn arrange(session: &mut Session, at: u64, track: Option<usize>, files: Vec<(String, Arc<Peaks>)>) -> (bool, Vec<String>) {
+fn arrange(session: &mut Session, at: u64, track: Option<usize>, files: Vec<(String, Arc<Peaks>)>, crossfade: bool) -> (bool, Vec<String>) {
     let mut errors = Vec::new();
     let mut placed = false;
     let mut next_at = at;
@@ -1665,15 +1708,15 @@ fn arrange(session: &mut Session, at: u64, track: Option<usize>, files: Vec<(Str
                 continue;
             }
         }
-        let clip = Clip::whole(peaks, next_at);
+        let clip = Clip { crossfade, ..Clip::whole(peaks, next_at) };
         match track.filter(|&t| t < session.tracks.len()) {
             Some(t) => {
                 next_at = clip.end();
-                session.place(t, clip);
+                session.add_clip(t, clip);
             }
             None => {
                 let t = session.add_track(stem(&name));
-                session.place(t, clip);
+                session.add_clip(t, clip);
             }
         }
         placed = true;
@@ -1836,7 +1879,7 @@ pub fn add_dialog(tx: &mut Tx) {
 
 pub fn add_recording(s: &mut State, take: Arc<Peaks>, at: u64, tracks: &[usize]) {
     let latency_ms = s.latency_report().total_ms;
-    match s.multi.record(take, at, tracks, latency_ms) {
+    match s.multi.record(take, at, tracks, latency_ms, s.settings.auto_crossfade) {
         Ok(()) => s.last_take_ms = Some(latency_ms),
         Err(e) => s.error = Some(e),
     }
@@ -1886,11 +1929,78 @@ pub fn split_all(s: &mut State) {
 }
 
 pub fn nudge_clip(s: &mut State, right: bool) -> bool {
-    let moved = editable(s) && s.multi.duck.is_none() && s.multi.nudge_clip(right);
+    let moved = editable(s) && s.multi.duck.is_none() && s.multi.nudge_clip(right, s.settings.auto_crossfade);
     if moved {
         sync_player(s);
     }
     moved
+}
+
+pub fn clip_menu(s: &State) -> PopupMenu {
+    let on = editable(s) && s.multi.duck.is_none();
+    let found = s.multi.selected.filter(|_| on).and_then(|(t, c)| Some((s.multi.session()?.tracks.get(t)?, c)));
+    let fades = |edge: Edge, id: &str| {
+        let state = found.and_then(|(track, c)| {
+            let (fade_in, fade_out) = track.fades(c)?;
+            let fade = if edge == Edge::Start { fade_in } else { fade_out };
+            let partner = track.partner(c, edge);
+            let later = if edge == Edge::Start { Some(c) } else { partner };
+            let asymmetric = later.is_some_and(|l| track.clips[l].asymmetric);
+            Some((fade.shape, visible(fade, track.clips[c].len) > 0, partner.is_some(), asymmetric))
+        });
+        let (shape, faded, crossfaded, asymmetric) = state.unwrap_or((FadeShape::Linear, false, false, false));
+        let item = |suffix: &str, label: &str, checked: bool, enabled: bool| {
+            PopupItem::new(format!("{id}-{suffix}"), label).checked(checked && enabled).enabled(enabled)
+        };
+        PopupMenu::new()
+            .item(item("symmetric", "Symmetrical", !asymmetric, crossfaded))
+            .item(item("asymmetric", "Asymmetrical", asymmetric, crossfaded))
+            .separator()
+            .item(item("linear", "Linear", shape == FadeShape::Linear, faded))
+            .item(item("cosine", "Cosine", shape == FadeShape::SCurve, faded))
+    };
+    let rank = found.map(|(track, c)| {
+        let order = track.front_order();
+        let at = order.iter().position(|&i| i == c).unwrap_or(0);
+        let over = |i: usize| track.clips[i].at < track.clips[c].end() && track.clips[c].at < track.clips[i].end();
+        (order[at + 1..].iter().any(|&i| over(i)), order[..at].iter().any(|&i| over(i)))
+    });
+    let (behind, ahead) = rank.unwrap_or((false, false));
+    PopupMenu::new()
+        .submenu_enabled("Fade In", fades(Edge::Start, "fade-in"), found.is_some())
+        .submenu_enabled("Fade Out", fades(Edge::End, "fade-out"), found.is_some())
+        .separator()
+        .item(PopupItem::new("auto-crossfade", "Automatic Crossfades Enabled").checked(s.settings.auto_crossfade))
+        .separator()
+        .item(PopupItem::new("front", "Bring Clip to Front").enabled(behind))
+        .item(PopupItem::new("back", "Send Clip to Back").enabled(ahead))
+}
+
+pub fn clip_command(s: &mut State, id: &str) {
+    if id == "auto-crossfade" {
+        s.set_auto_crossfade(!s.settings.auto_crossfade);
+        return;
+    }
+    if !editable(s) || s.multi.duck.is_some() {
+        return;
+    }
+    let (edge, what) = match id.split_once('-').and_then(|(a, rest)| Some((a, rest.split_once('-')?))) {
+        Some(("fade", ("in", what))) => (Edge::Start, what),
+        Some(("fade", ("out", what))) => (Edge::End, what),
+        _ => (Edge::Start, id),
+    };
+    let changed = match what {
+        "symmetric" => s.multi.set_asymmetric(edge, false),
+        "asymmetric" => s.multi.set_asymmetric(edge, true),
+        "linear" => s.multi.shape_fade(edge, FadeShape::Linear),
+        "cosine" => s.multi.shape_fade(edge, FadeShape::SCurve),
+        "front" => s.multi.restack(true),
+        "back" => s.multi.restack(false),
+        _ => false,
+    };
+    if changed {
+        sync_player(s);
+    }
 }
 
 pub fn undo(s: &mut State) {
@@ -1915,9 +2025,9 @@ pub fn lane_drag(s: &mut State, track: usize, hit: Option<(usize, Part)>, d: &Dr
     }
     match d.phase {
         Phase::Down => s.multi.press_lane(track, hit, d.x, d.y),
-        Phase::Move => s.multi.drag_lane(d.x, d.dx, d.dy),
+        Phase::Move => s.multi.drag_lane(d.x, d.dx, d.dy, s.settings.auto_crossfade),
         Phase::Up => {
-            s.multi.drag_lane(d.x, d.dx, d.dy);
+            s.multi.drag_lane(d.x, d.dx, d.dy, s.settings.auto_crossfade);
             s.multi.release_lane(d.cancelled());
             sync_player(s);
         }
@@ -1952,9 +2062,9 @@ pub fn ground_drag(s: &mut State, d: &Drag, x: f32) {
             s.multi.cursor = frame;
             s.multi.gesture = Some(Gesture::Select { anchor: frame });
         }
-        Phase::Move => s.multi.drag_lane(x, d.dx, d.dy),
+        Phase::Move => s.multi.drag_lane(x, d.dx, d.dy, s.settings.auto_crossfade),
         Phase::Up => {
-            s.multi.drag_lane(x, d.dx, d.dy);
+            s.multi.drag_lane(x, d.dx, d.dy, s.settings.auto_crossfade);
             s.multi.gesture = None;
         }
     }
@@ -2086,7 +2196,7 @@ pub fn poll(s: &mut State) -> bool {
                     Some(rate) if decoded.iter().any(|(_, p)| p.data().rate != rate) => {
                         resample_files(s, generation, at, track, decoded, rate)
                     }
-                    _ => errors.extend(s.multi.place_files(at, track, decoded)),
+                    _ => errors.extend(s.multi.place_files(at, track, decoded, s.settings.auto_crossfade)),
                 }
                 s.error = (!errors.is_empty()).then(|| errors.join("; "));
                 sync_player(s);

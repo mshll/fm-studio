@@ -98,6 +98,7 @@ fn breakpoints() -> Vec<f32> {
         TOOLBAR_ZOOM_MIN_W,
         TOOLBAR_INPUT_MIN_W,
         TOOLBAR_SPECTRAL_MIN_W,
+        TOOLBAR_MULTI_CLIP_MIN_W,
         TOOLBAR_MULTI_UNDO_MIN_W,
         TOOLBAR_MULTI_MIXDOWN_MIN_W,
         TOOLBAR_MULTI_SAVE_SESSION_MIN_W,
@@ -132,9 +133,9 @@ fn the_toolbar_fits_every_width_and_keeps_the_view_switch() {
 #[test]
 fn narrow_windows_drop_controls_that_the_file_menu_or_a_shortcut_still_reach() {
     let narrow = shown(Mode::Multitrack, 640.0);
-    assert!(!narrow.undo && !narrow.mixdown && !narrow.save_session && !narrow.time);
+    assert!(!narrow.clip && !narrow.undo && !narrow.mixdown && !narrow.save_session && !narrow.time);
     let wide = shown(Mode::Multitrack, 1400.0);
-    assert!(wide.undo && wide.mixdown && wide.save_session && wide.time && wide.zoom && wide.input);
+    assert!(wide.clip && wide.undo && wide.mixdown && wide.save_session && wide.time && wide.zoom && wide.input);
     let wave = shown(Mode::Waveform, 640.0);
     assert!(!wave.undo && !wave.clipboard && !wave.delete && !wave.time && !wave.zoom && !wave.input);
     let default = shown(Mode::Waveform, 1280.0);

@@ -29,12 +29,13 @@ const TOOLBAR_ZOOM_MIN_W: f32 = 1120.0;
 const TOOLBAR_SPECTRAL_MIN_W: f32 = 1020.0;
 const TOOLBAR_CLIPBOARD_MIN_W: f32 = 1280.0;
 const TOOLBAR_DELETE_MIN_W: f32 = 1340.0;
-const TOOLBAR_MULTI_UNDO_MIN_W: f32 = 772.0;
-const TOOLBAR_MULTI_MIXDOWN_MIN_W: f32 = 832.0;
-const TOOLBAR_MULTI_SAVE_SESSION_MIN_W: f32 = 932.0;
-const TOOLBAR_MULTI_TIME_MIN_W: f32 = 1092.0;
-const TOOLBAR_MULTI_ZOOM_MIN_W: f32 = 1352.0;
-const TOOLBAR_MULTI_INPUT_MIN_W: f32 = 1232.0;
+const TOOLBAR_MULTI_CLIP_MIN_W: f32 = 690.0;
+const TOOLBAR_MULTI_UNDO_MIN_W: f32 = 818.0;
+const TOOLBAR_MULTI_MIXDOWN_MIN_W: f32 = 878.0;
+const TOOLBAR_MULTI_SAVE_SESSION_MIN_W: f32 = 978.0;
+const TOOLBAR_MULTI_TIME_MIN_W: f32 = 1138.0;
+const TOOLBAR_MULTI_ZOOM_MIN_W: f32 = 1398.0;
+const TOOLBAR_MULTI_INPUT_MIN_W: f32 = 1278.0;
 const STATUS_PAD: f32 = 12.0;
 const STATUS_GAP: f32 = 20.0;
 const FACT_GAP: f32 = 6.0;
@@ -204,6 +205,7 @@ pub(crate) fn group(children: impl IntoIterator<Item = El>) -> El {
 pub struct Shown {
     pub clipboard: bool,
     pub delete: bool,
+    pub clip: bool,
     pub undo: bool,
     pub mixdown: bool,
     pub save_session: bool,
@@ -218,6 +220,7 @@ pub fn shown(mode: Mode, width: f32) -> Shown {
     Shown {
         clipboard: wave && width >= TOOLBAR_CLIPBOARD_MIN_W,
         delete: wave && width >= TOOLBAR_DELETE_MIN_W,
+        clip: !wave && width >= TOOLBAR_MULTI_CLIP_MIN_W,
         undo: width >= if wave { TOOLBAR_UNDO_MIN_W } else { TOOLBAR_MULTI_UNDO_MIN_W },
         mixdown: !wave && width >= TOOLBAR_MULTI_MIXDOWN_MIN_W,
         save_session: !wave && width >= TOOLBAR_MULTI_SAVE_SESSION_MIN_W,
@@ -235,6 +238,7 @@ fn toolbar(s: &State) -> El {
     let file = file_button();
     bar = match s.mode {
         Mode::Waveform => bar.child(strip([file, edit_button(), save_button(s)]).key("file-group")),
+        Mode::Multitrack if shown.clip => bar.child(strip([file, view_button(s), clip_button(s)]).key("file-group")),
         Mode::Multitrack => bar.child(strip([file, view_button(s)]).key("file-group")),
     };
     bar = bar.child(views(s)).child(transport(s, shown.time));
@@ -324,6 +328,17 @@ fn view_button(s: &State) -> El {
         tx.popup_menu(view_menu(s), "view", |s: &mut State, picked, tx| {
             if let Some((.., zoom)) = VERTICAL_ZOOM.iter().find(|x| Some(x.0) == picked) {
                 s.multi.vertical_zoom(*zoom);
+                s.sync_title(tx);
+            }
+        });
+    })
+}
+
+fn clip_button(s: &State) -> El {
+    segment_button("clip", "Clip", s.multi.session().is_some(), |s, tx| {
+        tx.popup_menu(multi::clip_menu(s), "clip", |s: &mut State, picked, tx| {
+            if let Some(id) = picked {
+                multi::clip_command(s, id);
                 s.sync_title(tx);
             }
         });
