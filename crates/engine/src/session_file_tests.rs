@@ -96,6 +96,28 @@ fn round_trip_keeps_the_mix() {
 }
 
 #[test]
+fn round_trip_keeps_overlapping_clips_their_stacking_and_crossfades() {
+    let dir = Dir::new("layered");
+    let a = write_wav(&dir.0.path().join("a.wav"), 48_000, &[wave(400, 0.05)]);
+    let mut s = Session::multitrack(48_000, 1);
+    s.add_track("Vox");
+    s.add_clip(0, clip(&a, 0, 300, 0));
+    s.add_clip(0, Clip { crossfade: false, ..clip(&a, 0, 100, 50) });
+    s.add_clip(0, Clip { asymmetric: true, ..clip(&a, 0, 300, 250) });
+    s.restack(0, 0, true);
+    let path = dir.0.path().join("layered.fmsession");
+
+    save_session(&s, &path).unwrap();
+    let loaded = load_session(&path).unwrap();
+
+    let stacking = |s: &Session| s.tracks[0].clips.iter().map(|c| (c.at, c.z, c.crossfade, c.asymmetric)).collect::<Vec<_>>();
+    assert_eq!(stacking(&loaded), stacking(&s));
+    assert_eq!(loaded.tracks[0].crossfades(), s.tracks[0].crossfades());
+    assert_eq!(loaded.tracks[0].crossfades().len(), 1);
+    assert_close(&rendered(&loaded), &rendered(&s));
+}
+
+#[test]
 fn round_trip_keeps_solo() {
     let dir = Dir::new("solo");
     let a = write_wav(&dir.0.path().join("a.wav"), 48_000, &[wave(100, 0.2)]);
@@ -148,7 +170,7 @@ fn zero_gain_round_trips_as_silence() {
 }
 
 #[test]
-fn json_follows_the_version_5_shape() {
+fn json_follows_the_version_6_shape() {
     let dir = Dir::new("shape");
     let a = write_wav(&dir.0.path().join("a.wav"), 48_000, &[wave(10, 0.2)]);
     let mut s = Session::multitrack(48_000, 2);
@@ -162,7 +184,7 @@ fn json_follows_the_version_5_shape() {
 
     let v = json(&path);
     assert_eq!(v["format"], "fm-studio-session");
-    assert_eq!(v["version"], 5);
+    assert_eq!(v["version"], 6);
     assert_eq!(v["rate"], 48_000);
     assert_eq!(v["channels"], 2);
     assert_eq!(v["master_db"], 0.0);
@@ -170,6 +192,8 @@ fn json_follows_the_version_5_shape() {
     assert_eq!(v["tracks"][0]["clips"][0]["source"], 0);
     assert_eq!(v["tracks"][0]["clips"][0]["fade_in"], serde_json::json!({"len": 0, "shape": "linear", "skip": 0}));
     assert_eq!(v["tracks"][0]["clips"][0]["fade_out"], serde_json::json!({"len": 4, "shape": "s_curve", "skip": 0}));
+    let stacking = ["z", "crossfade", "asymmetric"].map(|k| v["tracks"][0]["clips"][0][k].clone());
+    assert_eq!(stacking, [serde_json::json!(0), serde_json::json!(true), serde_json::json!(false)]);
     let absent = |o: &serde_json::Value, keys: &[&str]| keys.iter().all(|k| o.get(k).is_none());
     assert!(absent(&v, &["pan_law", "min_length", "master_rack", "markers", "master_height", "master_collapsed"]));
     assert!(absent(&v["tracks"][0], &["rack", "height", "collapsed"]));
@@ -303,7 +327,7 @@ fn fade_skip_round_trips() {
 fn missing_source_names_the_file() {
     let dir = Dir::new("missing");
     let path = dir.0.path().join("s.fmsession");
-    let body = r#"{"format":"fm-studio-session","version":5,"rate":48000,"channels":1,"bit_depth":32,"master_db":0.0,
+    let body = r#"{"format":"fm-studio-session","version":6,"rate":48000,"channels":1,"bit_depth":32,"master_db":0.0,
         "sources":[{"path":"gone.wav"}],"tracks":[]}"#;
     std::fs::write(&path, body).unwrap();
     match load_session(&path).err().unwrap() {
@@ -328,11 +352,11 @@ fn malformed_json_is_a_parse_error() {
 fn wrong_format_or_version_is_a_parse_error() {
     assert!(parse_error(
         "format",
-        r#"{"format":"other","version":5,"rate":48000,"channels":1,"bit_depth":32,"master_db":0.0,"sources":[],"tracks":[]}"#
+        r#"{"format":"other","version":6,"rate":48000,"channels":1,"bit_depth":32,"master_db":0.0,"sources":[],"tracks":[]}"#
     ));
     assert!(parse_error(
         "version",
-        r#"{"format":"fm-studio-session","version":6,"rate":48000,"channels":1,"bit_depth":32,"master_db":0.0,"sources":[],"tracks":[]}"#
+        r#"{"format":"fm-studio-session","version":7,"rate":48000,"channels":1,"bit_depth":32,"master_db":0.0,"sources":[],"tracks":[]}"#
     ));
 }
 
@@ -354,14 +378,14 @@ fn clips_that_cannot_render_are_a_parse_error() {
     write_wav(&dir.0.path().join("a.wav"), 48_000, &[wave(10, 0.2)]);
     let session = |clips: &str| {
         format!(
-            r#"{{"format":"fm-studio-session","version":5,"rate":48000,"channels":1,"bit_depth":32,"master_db":0.0,
+            r#"{{"format":"fm-studio-session","version":6,"rate":48000,"channels":1,"bit_depth":32,"master_db":0.0,
             "sources":[{{"path":"a.wav"}}],"tracks":[{{"name":"t","gain_db":0.0,"pan":0.0,"mute":false,"solo":false,
             "armed":false,"clips":[{clips}]}}]}}"#
         )
     };
     let clip = |source: &str, offset: u64, len: u64, at: u64| {
         format!(
-            r#"{{"source":{source},"offset":{offset},"len":{len},"at":{at},"fade_in":{{"len":0,"shape":"linear","skip":0}},"fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0}}"#
+            r#"{{"source":{source},"offset":{offset},"len":{len},"at":{at},"fade_in":{{"len":0,"shape":"linear","skip":0}},"fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0,"z":0,"crossfade":true,"asymmetric":false}}"#
         )
     };
     let path = dir.0.path().join("s.fmsession");
@@ -381,14 +405,14 @@ fn clips_that_cannot_render_are_a_parse_error() {
     let longer = check(faded(r#""len":8,"shape":"linear","skip":0"#)).unwrap().tracks[0].clips[0].fade_in;
     assert_eq!(longer, Fade { len: 8, shape: FadeShape::Linear, skip: 0 });
     assert_eq!(check(faded(r#""len":0,"shape":"linear","skip":0"#)).unwrap().tracks[0].clips[0].fade_in, Fade::NONE);
-    assert!(matches!(check(format!("{},{}", clip("0", 0, 5, 0), clip("null", 0, 5, 4))), Err(SessionError::Parse(_))));
+    assert_eq!(check(format!("{},{}", clip("0", 0, 5, 0), clip("null", 0, 5, 4))).unwrap().tracks[0].clips.len(), 2);
     let sorted = check(format!("{},{}", clip("0", 0, 5, 20), clip("null", 0, 5, 0))).unwrap();
     assert_eq!(sorted.tracks[0].clips.iter().map(|c| c.at).collect::<Vec<_>>(), [0, 20]);
 }
 
 fn header(rate: u32, channels: usize) -> String {
     format!(
-        r#"{{"format":"fm-studio-session","version":5,"rate":{rate},"channels":{channels},"bit_depth":32,"master_db":0.0,"sources":[],"tracks":[]}}"#
+        r#"{{"format":"fm-studio-session","version":6,"rate":{rate},"channels":{channels},"bit_depth":32,"master_db":0.0,"sources":[],"tracks":[]}}"#
     )
 }
 
@@ -404,9 +428,9 @@ fn a_channel_count_or_rate_out_of_range_is_a_parse_error() {
 fn a_clip_ending_past_2_pow_40_frames_is_a_parse_error() {
     let track = |at: u64| {
         format!(
-            r#"{{"format":"fm-studio-session","version":5,"rate":48000,"channels":1,"bit_depth":32,"master_db":0.0,"sources":[],
+            r#"{{"format":"fm-studio-session","version":6,"rate":48000,"channels":1,"bit_depth":32,"master_db":0.0,"sources":[],
             "tracks":[{{"name":"t","gain_db":0.0,"pan":0.0,"mute":false,"solo":false,"armed":false,
-            "clips":[{{"source":null,"offset":0,"len":10,"at":{at},"fade_in":{{"len":0,"shape":"linear","skip":0}},"fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0}}]}}]}}"#
+            "clips":[{{"source":null,"offset":0,"len":10,"at":{at},"fade_in":{{"len":0,"shape":"linear","skip":0}},"fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0,"z":0,"crossfade":true,"asymmetric":false}}]}}]}}"#
         )
     };
 
@@ -597,7 +621,7 @@ fn racks_envelopes_and_markers_round_trip() {
 
 fn v5(tracks: &str, rest: &str) -> String {
     format!(
-        r#"{{"format":"fm-studio-session","version":5,"rate":48000,"channels":2,"bit_depth":32,"master_db":0.0,"sources":[],
+        r#"{{"format":"fm-studio-session","version":6,"rate":48000,"channels":2,"bit_depth":32,"master_db":0.0,"sources":[],
         "tracks":[{tracks}]{rest}}}"#
     )
 }
@@ -606,7 +630,7 @@ fn track_json(extra: &str, volume: &str) -> String {
     format!(
         r#"{{"name":"t","gain_db":0.0,"pan":0.0,"mute":false,"solo":false,"armed":false{extra},
         "clips":[{{"source":null,"offset":0,"len":10,"at":0,"fade_in":{{"len":0,"shape":"linear","skip":0}},
-        "fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0,"volume":[{volume}]}}]}}"#
+        "fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0,"volume":[{volume}],"z":0,"crossfade":true,"asymmetric":false}}]}}"#
     )
 }
 
@@ -641,7 +665,7 @@ fn damaged_fields_are_parse_errors() {
         ("print", v5(&track_json(&rack(&[slot(1, "0.0", r#","print":{"rate":48000,"power":[[1.0,2.0]]}"#)]), ""), "")),
         ("marker-far", v5(&plain, r#","markers":[{"id":1,"name":"a","at":1099511627776,"len":1}]"#)),
         ("marker-ids", v5(&plain, twins)),
-        ("version-0", v5(&plain, "").replace(r#""version":5"#, r#""version":0"#)),
+        ("version-0", v5(&plain, "").replace(r#""version":6"#, r#""version":0"#)),
         ("slot-id-huge", v5(&track_json(&rack(&[slot(9_007_199_254_740_993, "0.0", "")]), ""), "")),
         ("marker-id-huge", v5(&plain, r#","markers":[{"id":9007199254740993,"name":"a","at":0,"len":0}]"#)),
         ("slot-counter-huge", v5(&plain, r#","last_slot_id":9007199254740993"#)),
@@ -1106,7 +1130,7 @@ fn the_session_length_round_trips() {
 fn a_session_length_past_2_pow_40_frames_is_a_parse_error() {
     let length = |frames: u64| {
         format!(
-            r#"{{"format":"fm-studio-session","version":5,"rate":48000,"channels":1,"bit_depth":32,"min_length":{frames},"master_db":0.0,"sources":[],"tracks":[]}}"#
+            r#"{{"format":"fm-studio-session","version":6,"rate":48000,"channels":1,"bit_depth":32,"min_length":{frames},"master_db":0.0,"sources":[],"tracks":[]}}"#
         )
     };
 

@@ -23,6 +23,9 @@ pub struct Clip {
     pub gain: f32,
     pub volume: Envelope,
     pub pan: Envelope,
+    pub z: u64,
+    pub crossfade: bool,
+    pub asymmetric: bool,
 }
 
 impl Clip {
@@ -42,31 +45,28 @@ impl Clip {
             gain: 1.0,
             volume: Envelope::default(),
             pan: Envelope::default(),
+            z: 0,
+            crossfade: true,
+            asymmetric: false,
         }
     }
 
     pub fn end(&self) -> u64 {
         self.at + self.len
     }
+}
 
-    pub(crate) fn is_faded(&self) -> bool {
-        self.fade_in.len > 0 || self.fade_out.len > 0
+pub(crate) fn fade_gain(fade_in: Fade, fade_out: Fade, len: u64, i: u64) -> f32 {
+    let mut gain = 1.0;
+    let j = i + fade_in.skip;
+    if j < fade_in.len {
+        gain *= fade_in_gain(fade_in.shape, j, fade_in.len);
     }
-
-    pub(crate) fn fade_gain(&self, i: u64) -> f32 {
-        let mut gain = 1.0;
-        let fade_in = self.fade_in;
-        let j = i + fade_in.skip;
-        if j < fade_in.len {
-            gain *= fade_in_gain(fade_in.shape, j, fade_in.len);
-        }
-        let fade_out = self.fade_out;
-        let visible = fade_out.len.saturating_sub(fade_out.skip);
-        if visible > 0 && i + visible >= self.len {
-            gain *= fade_out_gain(fade_out.shape, i + visible - self.len, fade_out.len);
-        }
-        gain
+    let visible = fade_out.len.saturating_sub(fade_out.skip);
+    if visible > 0 && i + visible >= len {
+        gain *= fade_out_gain(fade_out.shape, i + visible - len, fade_out.len);
     }
+    gain
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

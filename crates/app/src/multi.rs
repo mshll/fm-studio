@@ -584,7 +584,7 @@ impl Multi {
         if to == clip.at {
             return false;
         }
-        let moved = next.move_clip(t, c, t, to);
+        let moved = next.move_clip(t, c, t, to, true);
         self.commit(next);
         self.selected = Some((t, moved));
         true
@@ -689,10 +689,10 @@ impl Multi {
                 match part {
                     Part::Body => {
                         let dest = target_track(track, dy + lift, &track_height::track_heights(&next));
-                        landed = Some((dest, next.move_clip(track, clip, dest, to)));
+                        landed = Some((dest, next.move_clip(track, clip, dest, to, true)));
                     }
-                    Part::Start => next.trim_clip(track, clip, Edge::Start, to),
-                    Part::End => next.trim_clip(track, clip, Edge::End, to),
+                    Part::Start => landed = Some((track, next.trim_clip(track, clip, Edge::Start, to))),
+                    Part::End => landed = Some((track, next.trim_clip(track, clip, Edge::End, to))),
                     Part::FadeIn | Part::FadeOut => {
                         let edge = if part == Part::FadeIn { Edge::Start } else { Edge::End };
                         let current = if edge == Edge::Start { original.fade_in } else { original.fade_out };

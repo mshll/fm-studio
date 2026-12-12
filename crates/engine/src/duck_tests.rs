@@ -50,6 +50,16 @@ fn defaults_follow_the_contract() {
 }
 
 #[test]
+fn a_voice_burst_covered_by_a_clip_in_front_does_not_duck() {
+    let mut s = session(&[(500, 800), (2_000, 2_300)], Vec::new());
+    s.add_clip(1, Clip::whole(voice(1_000, &[]), 1_800));
+
+    let regions = duck_regions(&s, 1, &duck(500.0));
+
+    assert_eq!(regions, [Span { start: 500, end: 800 }]);
+}
+
+#[test]
 fn two_bursts_give_two_regions() {
     let s = session(&[(500, 800), (2_000, 2_300)], Vec::new());
 
