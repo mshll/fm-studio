@@ -23,7 +23,6 @@ pub enum ImportNote {
     Shortened { path: PathBuf, clips: usize },
     MutedClips { track: String, clips: usize },
     TooLate { track: String, clips: usize },
-    Overlaps { track: String, to: String, clips: usize },
     Unsupported { feature: String, place: String },
     Placeholder { effect: String, place: String, decoded: Option<String> },
     Clamped { effect: String, setting: String, place: String, value: f32, used: f32, unit: String },
@@ -51,9 +50,6 @@ impl fmt::Display for ImportNote {
             ImportNote::MutedClips { track, clips } => write!(f, "{} left out on {track}", count_of("muted", *clips)),
             ImportNote::TooLate { track, clips } => {
                 write!(f, "{} left out on {track}: past the end of the supported timeline", count(*clips))
-            }
-            ImportNote::Overlaps { track, to, clips } => {
-                write!(f, "Crossfaded clips moved from {track} to {to} ({})", count(*clips))
             }
             ImportNote::Unsupported { feature, place } => write!(f, "{feature} not imported ({place})"),
             ImportNote::Placeholder { effect, place, decoded } => {
@@ -86,6 +82,13 @@ struct Raw {
     file: String,
     clip: Clip,
     z: i64,
+    link: Link,
+}
+
+struct Link {
+    id: String,
+    head: String,
+    tail: String,
 }
 
 struct RawTrack {
@@ -169,7 +172,7 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
     let mut sources = decode(root, path, rate, &raw, &mut notes);
     for t in raw {
         let mut late = 0;
-        let mut clips: Vec<(Clip, i64)> = Vec::new();
+        let mut clips: Vec<Placed> = Vec::new();
         for r in t.clips {
             let Some(source) = sources.iter_mut().find(|s| s.id == r.file) else { continue };
             let len = r.clip.len;
@@ -184,25 +187,15 @@ pub fn import_sesx(path: &Path) -> Result<Imported, SessionError> {
             if fitted.as_ref().is_none_or(|c| c.len < len) {
                 source.shortened += 1;
             }
-            clips.extend(fitted.map(|c| (c, r.z)));
+            clips.extend(fitted.map(|clip| Placed { clip, z: r.z, link: r.link }));
         }
         if late > 0 {
             notes.push(ImportNote::TooLate { track: t.track.name.clone(), clips: late });
         }
-        let (main, side) = lanes(clips);
-        let name = t.track.name.clone();
-        let sibling = Track { name: format!("{name} 2"), ..t.track.clone() };
         out.tracks.push(t.track);
-        let target = RackTarget::Track(out.tracks.len() - 1);
-        fill(&mut out, target, &t.effects);
-        place(&mut out, main);
-        if !side.is_empty() {
-            notes.push(ImportNote::Overlaps { track: name, to: sibling.name.clone(), clips: side.len() });
-            out.tracks.push(sibling);
-            let target = RackTarget::Track(out.tracks.len() - 1);
-            fill(&mut out, target, &t.effects);
-            place(&mut out, side);
-        }
+        let track = out.tracks.len() - 1;
+        fill(&mut out, RackTarget::Track(track), &t.effects);
+        stack(&mut out, track, clips);
     }
     fill(&mut out, RackTarget::Master, &master_effects);
     notes.extend(sources.into_iter().filter(|s| s.shortened > 0).map(|s| ImportNote::Shortened { path: s.path, clips: s.shortened }));
@@ -477,18 +470,24 @@ fn audio_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>
             unsupported(notes, "Looped clip", name);
         }
         let at = frames(c, "startPoint");
+        let fade_in = child(c, "fadeIn");
+        let asymmetric = fade_in.and_then(|f| f.attribute("crossFadeLinkType")).is_some_and(|l| l.contains("Asymmetric"));
         let clip = Clip {
             source: None,
             offset: frames(c, "sourceInPoint"),
             len: frames(c, "endPoint").saturating_sub(at),
             at,
-            fade_in: fade(child(c, "fadeIn"), name, notes),
+            fade_in: fade(fade_in, name, notes),
             fade_out: fade(child(c, "fadeOut"), name, notes),
             gain: clip_mix.gain,
+            crossfade: c.attribute("clipAutoCrossfade") != Some("false"),
+            asymmetric,
             ..Clip::silence(0, 0)
         };
         let z = c.attribute("zOrder").and_then(|z| z.parse().ok()).unwrap_or(0);
-        clips.push(Raw { file: c.attribute("fileID").unwrap_or_default().to_string(), clip, z });
+        let attr = |name| c.attribute(name).unwrap_or_default().to_string();
+        let link = Link { id: attr("id"), head: attr("crossFadeHeadClipID"), tail: attr("crossFadeTailClipID") };
+        clips.push(Raw { file: c.attribute("fileID").unwrap_or_default().to_string(), clip, z, link });
     }
     if muted > 0 {
         notes.push(ImportNote::MutedClips { track: name.into(), clips: muted });
@@ -568,29 +567,51 @@ fn fit(clip: Clip, source: Arc<Peaks>) -> Option<Clip> {
     (len > 0).then_some(Clip { source: Some(source), len, fade_in, fade_out, ..clip })
 }
 
-fn crossfades(a: &Clip, b: &Clip) -> bool {
-    let overlap = a.end().saturating_sub(b.at);
-    overlap > 0 && b.end() >= a.end() && a.fade_out.len >= overlap && b.fade_in.len >= overlap
+struct Placed {
+    clip: Clip,
+    z: i64,
+    link: Link,
 }
 
-type Lane = Vec<(Clip, i64)>;
+fn crossfaded(a: &Placed, b: &Placed) -> bool {
+    let overlap = a.clip.end().saturating_sub(b.clip.at);
+    let faded = a.clip.fade_out.len >= overlap && b.clip.fade_in.len >= overlap;
+    let linked = (!a.link.id.is_empty() && b.link.head == a.link.id) || (!b.link.id.is_empty() && a.link.tail == b.link.id);
+    faded || linked
+}
 
-fn lanes(mut clips: Lane) -> (Lane, Lane) {
-    clips.sort_by_key(|(c, _)| c.at);
-    let (mut main, mut side): (Lane, Lane) = (Vec::new(), Vec::new());
-    for item in clips {
-        let crossfaded = main.last().is_some_and(|(prev, _)| crossfades(prev, &item.0));
-        let free = side.last().is_none_or(|(prev, _)| prev.end() <= item.0.at);
-        if crossfaded && free { side.push(item) } else { main.push(item) }
+fn partial(a: &Clip, b: &Clip) -> bool {
+    a.at < b.at && b.at < a.end() && a.end() < b.end()
+}
+
+fn stack(session: &mut Session, track: usize, mut clips: Vec<Placed>) {
+    clips.sort_by_key(|p| p.z);
+    let mut front: Vec<Option<bool>> = vec![None; clips.len()];
+    let mut faded = vec![[false; 2]; clips.len()];
+    for i in 0..clips.len() {
+        for j in i + 1..clips.len() {
+            let (out, into) = if clips[i].clip.at <= clips[j].clip.at { (i, j) } else { (j, i) };
+            if !partial(&clips[out].clip, &clips[into].clip) {
+                continue;
+            }
+            let crossfaded = crossfaded(&clips[out], &clips[into]);
+            front[j] = Some(front[j].unwrap_or(false) || crossfaded);
+            if crossfaded {
+                faded[out][1] = true;
+                faded[into][0] = true;
+            }
+        }
     }
-    (main, side)
-}
-
-fn place(session: &mut Session, mut lane: Lane) {
-    let track = session.tracks.len() - 1;
-    lane.sort_by_key(|(_, z)| *z);
-    for (clip, _) in lane {
-        session.place(track, clip);
+    for ((placed, front), [head, tail]) in clips.into_iter().zip(front).zip(faded) {
+        let mut clip = placed.clip;
+        clip.crossfade = front.unwrap_or(clip.crossfade);
+        if head {
+            clip.fade_in = Fade { len: 0, ..clip.fade_in };
+        }
+        if tail {
+            clip.fade_out = Fade { len: 0, ..clip.fade_out };
+        }
+        session.add_clip(track, clip);
     }
 }
 
