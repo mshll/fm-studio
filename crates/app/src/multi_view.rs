@@ -575,8 +575,12 @@ fn lane(s: &State, t: usize, track: &Track, stereo: bool, size: Lane) -> El {
             }
         })
         .on_secondary_press_local(move |s: &mut State, p, tx: &mut Tx| {
+            if !multi::editable(s) || s.multi.duck.is_some() || s.multi.gesture.is_some() {
+                return;
+            }
             let Target::Clip(Some((clip, _))) = lane_target(s, t, p.x, p.y) else { return };
             s.multi.selected = Some((t, clip));
+            s.multi.selection = None;
             s.multi.point = None;
             tx.popup_menu(multi::clip_menu(s), p.window(), |s: &mut State, picked, tx| {
                 if let Some(id) = picked {

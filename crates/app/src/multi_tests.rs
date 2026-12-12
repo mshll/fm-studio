@@ -2462,3 +2462,51 @@ fn turning_automatic_crossfades_off_makes_the_next_move_cover_instead() {
     assert!(track.crossfades().is_empty());
     assert_eq!(track.clips.iter().map(|c| (c.at, c.z)).collect::<Vec<_>>(), [(100, 0), (151, 1)]);
 }
+
+fn crossfaded_multi(asymmetric: bool) -> Multi {
+    let mut s = session(1);
+    s.add_clip(0, clip(peaks(NEW_RATE, 100), 100));
+    s.add_clip(0, Clip { asymmetric, ..clip(peaks(NEW_RATE, 100), 150) });
+    multi(s)
+}
+
+fn drag_handle(m: &mut Multi, clip: usize, part: Part, at: u64) {
+    let x = m.viewport.x_of(at as f64);
+    m.press_lane(0, Some((clip, part)), x, 5.0);
+    m.drag_lane(x - 30.0, -30.0, SHAPE_DY + 1.0, true);
+    m.release_lane(false);
+}
+
+fn fades(m: &Multi) -> Vec<(Fade, Fade)> {
+    m.session().map_or_else(Vec::new, |s| s.tracks[0].clips.iter().map(|c| (c.fade_in, c.fade_out)).collect())
+}
+
+fn crossfade_spans(m: &Multi) -> Vec<(u64, u64)> {
+    m.session().map_or_else(Vec::new, |s| s.tracks[0].crossfades().into_iter().map(|x| (x.span.start, x.span.end)).collect())
+}
+
+#[test]
+fn dragging_a_crossfade_handle_reshapes_both_sides_in_one_undo_step_and_keeps_its_length() {
+    let mut m = crossfaded_multi(false);
+    let before = fades(&m);
+
+    drag_handle(&mut m, 1, Part::FadeIn, 200);
+
+    assert_eq!(crossfade_spans(&m), [(150, 200)]);
+    let after = fades(&m);
+    assert_eq!((after[0].1.shape, after[1].0.shape), (FadeShape::SCurve, FadeShape::SCurve));
+    assert_eq!((after[0].1.len, after[1].0.len), (before[0].1.len, before[1].0.len));
+    m.undo();
+    assert_eq!(fades(&m), before);
+}
+
+#[test]
+fn dragging_the_back_clips_handle_of_an_asymmetric_crossfade_reshapes_only_that_side() {
+    let mut m = crossfaded_multi(true);
+
+    drag_handle(&mut m, 0, Part::FadeOut, 150);
+
+    assert_eq!(crossfade_spans(&m), [(150, 200)]);
+    let after = fades(&m);
+    assert_eq!((after[0].1.shape, after[1].0.shape), (FadeShape::SCurve, FadeShape::Linear));
+}
