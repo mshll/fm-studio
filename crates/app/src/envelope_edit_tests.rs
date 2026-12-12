@@ -100,3 +100,18 @@ fn a_press_between_the_lines_or_outside_a_clip_misses() {
     assert_eq!(hit(&t, &viewport(), 150.0, 40.0, LANE, true), None);
     assert_eq!(hit(&t, &viewport(), 50.0, y_of(Line::Pan, 0.0, LANE), LANE, true), None);
 }
+
+#[test]
+fn a_press_over_overlapping_clips_edits_the_front_clips_line() {
+    let mut t = track(&[]);
+    let back = t.clips[0].clone();
+    t.clips.insert(0, Clip { z: 1, ..back });
+
+    let volume = hit(&t, &viewport(), 150.0, y_of(Line::Volume, 1.0, LANE) - 3.0, LANE, true);
+
+    assert_eq!(volume, Some(Hit { clip: 0, line: Line::Volume, point: None }));
+    t.clips[0].z = 0;
+    t.clips[1].z = 1;
+    let volume = hit(&t, &viewport(), 150.0, y_of(Line::Volume, 1.0, LANE) - 3.0, LANE, true);
+    assert_eq!(volume, Some(Hit { clip: 1, line: Line::Volume, point: None }));
+}

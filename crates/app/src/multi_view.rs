@@ -6,7 +6,7 @@ use crate::multi::track_height::{self, Row};
 use crate::multi::{self, Gesture, MAX_DB, MIN_DB, Param, Part, Toggle};
 use crate::view::{Shown, segment_button, shortcut_tip, strip, tip};
 use crate::{marker_view, ruler, sheet, theme};
-use fm_studio_engine::{Bus, Clip, Envelope, Fade, Peaks, RackTarget, Route, Session, Track, fade_in_gain, fade_out_gain};
+use fm_studio_engine::{Bus, Clip, Crossfade, Edge, Envelope, Fade, Peaks, RackTarget, Route, Session, Track, fade_in_gain, fade_out_gain};
 use rune::{
     Color, Cursor, Drag, El, LineCap, Phase, PopupItem, PopupMenu, ScrollSpec, Shape, Tx, WheelEvent, canvas, canvas_with, col, el, memo,
     row, text, text_input,
@@ -41,32 +41,36 @@ pub fn hit(track: &Track, v: &Viewport, x: f32, y: f32, lane_h: f32) -> Option<(
     if y < PAD || y > lane_h - PAD {
         return None;
     }
-    track.clips.iter().enumerate().filter(|(_, c)| c.source.is_some()).find_map(|(i, c)| {
-        let x0 = v.x_of(c.at as f64);
-        let x1 = v.x_of(c.end() as f64);
-        if x < x0 || x > x1 {
-            return None;
-        }
-        if !track_height::is_strip(lane_h) && y <= PAD + HANDLE + HANDLE_SLOP {
-            let [a, b] = handles(c, v);
-            if (x - a).abs() <= HANDLE / 2.0 + HANDLE_SLOP {
+    let order: Vec<usize> = track.front_order().into_iter().rev().filter(|&i| track.clips[i].source.is_some()).collect();
+    let span = |i: usize| (v.x_of(track.clips[i].at as f64), v.x_of(track.clips[i].end() as f64));
+    let within = |i: usize| {
+        let (x0, x1) = span(i);
+        x >= x0 && x <= x1
+    };
+    if !track_height::is_strip(lane_h) && y <= PAD + HANDLE + HANDLE_SLOP {
+        let near = |h: f32| (x - h).abs() <= HANDLE / 2.0 + HANDLE_SLOP;
+        for &i in order.iter().filter(|&&i| within(i)) {
+            let [a, b] = handles(track, i, v);
+            if near(a) {
                 return Some((i, Part::FadeIn));
             }
-            if (x - b).abs() <= HANDLE / 2.0 + HANDLE_SLOP {
+            if near(b) {
                 return Some((i, Part::FadeOut));
             }
         }
-        let part = if x1 - x0 < EDGE * 3.0 {
-            Part::Body
-        } else if x - x0 <= EDGE {
-            Part::Start
-        } else if x1 - x <= EDGE {
-            Part::End
-        } else {
-            Part::Body
-        };
-        Some((i, part))
-    })
+    }
+    let i = order.into_iter().find(|&i| within(i))?;
+    let (x0, x1) = span(i);
+    let part = if x1 - x0 < EDGE * 3.0 {
+        Part::Body
+    } else if x - x0 <= EDGE {
+        Part::Start
+    } else if x1 - x <= EDGE {
+        Part::End
+    } else {
+        Part::Body
+    };
+    Some((i, part))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,13 +93,18 @@ pub fn target(track: &Track, v: &Viewport, x: f32, y: f32, lane_h: f32, stereo: 
     }
 }
 
-pub fn handles(clip: &Clip, v: &Viewport) -> [f32; 2] {
-    let x0 = v.x_of(clip.at as f64);
-    let x1 = v.x_of(clip.end() as f64);
+pub fn handles(track: &Track, clip: usize, v: &Viewport) -> [f32; 2] {
+    let c = &track.clips[clip];
+    handle_xs(c.at, c.len, track.fades(clip).unwrap_or((c.fade_in, c.fade_out)), v)
+}
+
+fn handle_xs(at: u64, len: u64, (fade_in, fade_out): (Fade, Fade), v: &Viewport) -> [f32; 2] {
+    let x0 = v.x_of(at as f64);
+    let x1 = v.x_of((at + len) as f64);
     let half = HANDLE / 2.0;
     let px = |frames: u64| (frames as f64 / v.frames_per_point) as f32;
     let clamp = |x: f32| if x1 - x0 < HANDLE { (x0 + x1) / 2.0 } else { x.clamp(x0 + half, x1 - half) };
-    [clamp(x0 + px(visible(clip.fade_in, clip.len))), clamp(x1 - px(visible(clip.fade_out, clip.len)))]
+    [clamp(x0 + px(visible(fade_in, len))), clamp(x1 - px(visible(fade_out, len)))]
 }
 
 pub fn visible(fade: Fade, clip_len: u64) -> u64 {
@@ -565,6 +574,17 @@ fn lane(s: &State, t: usize, track: &Track, stereo: bool, size: Lane) -> El {
                 s.multi.hover_line = line;
             }
         })
+        .on_secondary_press_local(move |s: &mut State, p, tx: &mut Tx| {
+            let Target::Clip(Some((clip, _))) = lane_target(s, t, p.x, p.y) else { return };
+            s.multi.selected = Some((t, clip));
+            s.multi.point = None;
+            tx.popup_menu(multi::clip_menu(s), p.window(), |s: &mut State, picked, tx| {
+                if let Some(id) = picked {
+                    multi::clip_command(s, id);
+                    s.sync_title(tx);
+                }
+            });
+        })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             let pressed = match d.phase {
                 Phase::Down => lane_target(s, t, d.x, d.y),
@@ -586,13 +606,15 @@ fn lane(s: &State, t: usize, track: &Track, stereo: bool, size: Lane) -> El {
         })
         .on_wheel(wheel)
         .on_drop_files(move |s: &mut State, paths: &[PathBuf], _: &mut Tx| multi::add_files_to(s, paths.to_vec(), Some(t)));
-    for (c, clip) in track.clips.iter().enumerate() {
+    let order = track.front_order();
+    let layers = Layers { order: &order, crossfades: track.crossfades(), highlighted: m.highlighted() };
+    for &c in &order {
         let marks = Marks {
             stereo,
             selected: m.point.filter(|p| p.track == t && p.clip == c).map(|p| (p.line, p.index)),
             hover: m.hover_line.filter(|(h, x)| *h == t && x.clip == c).map(|(_, x)| (x.line, x.point)),
         };
-        if let Some(view) = clip_el(clip, (t, c), track, v, m.highlighted() == Some((t, c)), marks, size) {
+        if let Some(view) = clip_el((t, c), track, v, &layers, marks, size) {
             lane = lane.child(view);
         }
     }
@@ -645,7 +667,75 @@ struct Marks {
     hover: Option<(Line, Option<usize>)>,
 }
 
+struct Layers<'a> {
+    order: &'a [usize],
+    crossfades: Vec<Crossfade>,
+    highlighted: Option<(usize, usize)>,
+}
+
+impl Layers<'_> {
+    fn rank(&self, clip: usize) -> usize {
+        self.order.iter().position(|&i| i == clip).unwrap_or(0)
+    }
+}
+
+struct Under {
+    source: Arc<Peaks>,
+    offset: u64,
+    at: u64,
+    gain: f32,
+    from: u64,
+    to: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Partner {
+    at: u64,
+    len: u64,
+    fade: Fade,
+    edge: Edge,
+    handle: f32,
+    selected: bool,
+}
+
+fn under(track: &Track, clip: usize, layers: &Layers) -> Vec<Under> {
+    let c = &track.clips[clip];
+    let rank = layers.rank(clip);
+    layers.order[..rank]
+        .iter()
+        .filter_map(|&j| {
+            let b = &track.clips[j];
+            let (from, to) = (b.at.max(c.at), b.end().min(c.end()));
+            let source = b.source.clone().filter(|_| from < to)?;
+            Some(Under { source, offset: b.offset, at: b.at, gain: b.gain, from, to })
+        })
+        .collect()
+}
+
+fn partners(track: &Track, (t, clip): (usize, usize), v: &Viewport, layers: &Layers) -> Vec<Partner> {
+    let rank = layers.rank(clip);
+    layers
+        .crossfades
+        .iter()
+        .filter_map(|x| {
+            let (other, edge) = match (x.out, x.into) {
+                (out, into) if into == clip => (out, Edge::End),
+                (out, into) if out == clip => (into, Edge::Start),
+                _ => return None,
+            };
+            let o = &track.clips[other];
+            let (fade_in, fade_out) = track.fades(other)?;
+            let [a, b] = handles(track, other, v);
+            let (fade, handle) = if edge == Edge::Start { (fade_in, a) } else { (fade_out, b) };
+            let selected = layers.highlighted == Some((t, other));
+            (layers.rank(other) < rank).then_some(Partner { at: o.at, len: o.len, fade, edge, handle, selected })
+        })
+        .collect()
+}
+
 struct ClipView {
+    under: Vec<Under>,
+    partners: Vec<Partner>,
     volume: Envelope,
     pan: Envelope,
     marks: Marks,
@@ -673,13 +763,22 @@ fn envelope_key(env: &Envelope) -> Vec<(u64, u32)> {
     env.points.iter().map(|p| (p.pos, p.value.to_bits())).collect()
 }
 
-fn clip_el(clip: &Clip, (t, c): (usize, usize), track: &Track, v: &Viewport, selected: bool, marks: Marks, lane: Lane) -> Option<El> {
+fn fade_key(f: Fade) -> (u64, u64, u8) {
+    (f.len, f.skip, f.shape as u8)
+}
+
+fn clip_el((t, c): (usize, usize), track: &Track, v: &Viewport, layers: &Layers, marks: Marks, lane: Lane) -> Option<El> {
+    let clip = &track.clips[c];
     let source = clip.source.clone()?;
     let x0 = v.x_of(clip.at as f64);
     let x1 = v.x_of(clip.end() as f64);
     if x1 < 0.0 || x0 > v.width {
         return None;
     }
+    let selected = layers.highlighted == Some((t, c));
+    let (fade_in, fade_out) = track.fades(c).unwrap_or((clip.fade_in, clip.fade_out));
+    let under = under(track, c, layers);
+    let partners = partners(track, (t, c), v, layers);
     let left = x0.max(-theme::RADIUS_SM);
     let right = x1.min(v.width + theme::RADIUS_SM);
     let w = (right - left).max(1.0);
@@ -690,16 +789,19 @@ fn clip_el(clip: &Clip, (t, c): (usize, usize), track: &Track, v: &Viewport, sel
         clip.offset,
         clip.len,
         clip.at,
-        (clip.fade_in.len, clip.fade_in.skip, clip.fade_in.shape as u8),
-        (clip.fade_out.len, clip.fade_out.skip, clip.fade_out.shape as u8),
+        (fade_key(fade_in), fade_key(fade_out)),
         clip.gain.to_bits(),
         selected,
         (v.start.to_bits(), v.frames_per_point.to_bits(), v.width.to_bits()),
         (envelope_key(&clip.volume), envelope_key(&clip.pan), marks),
         (lane.h.to_bits(), lane.collapsed),
+        under.iter().map(|u| (Arc::as_ptr(&u.source) as usize, u.offset, u.at, u.gain.to_bits(), u.from, u.to)).collect::<Vec<_>>(),
+        partners.iter().map(|p| (p.at, p.len, fade_key(p.fade), p.edge == Edge::Start, p.handle.to_bits(), p.selected)).collect::<Vec<_>>(),
     );
     let name = clip_name(clip, track);
     let view = ClipView {
+        under,
+        partners,
         volume: clip.volume.clone(),
         pan: clip.pan.clone(),
         marks,
@@ -707,15 +809,15 @@ fn clip_el(clip: &Clip, (t, c): (usize, usize), track: &Track, v: &Viewport, sel
         offset: clip.offset,
         len: clip.len,
         at: clip.at,
-        fade_in: clip.fade_in,
-        fade_out: clip.fade_out,
+        fade_in,
+        fade_out,
         gain: clip.gain,
         selected,
         viewport: v.clone(),
         left,
         lane,
     };
-    let [fade_in, fade_out] = if strip { [x0, x1] } else { handles(clip, v) };
+    let [fade_in, fade_out] = if strip { [x0, x1] } else { handles(track, c, v) };
     let inset = if strip { 6.0 } else { HANDLE / 2.0 + 6.0 };
     let name_x = x0.max(0.0).max(fade_in) - left + inset;
     let name_w = x1.min(v.width).min(fade_out) - left - name_x - inset;
@@ -765,6 +867,18 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
         let mid = top + lane_h * (ch as f32 + 0.5);
         let amp = lane_h / 2.0 - 1.0;
         s = s.line([from, mid], [to, mid], step, LineCap::Butt, theme::CENTER_LINE);
+        for u in &c.under {
+            let from = (v.x_of(u.from as f64) - c.left).max(from);
+            let to = (v.x_of(u.to as f64) - c.left).min(to);
+            let columns = ((to - from) * scale).ceil().max(0.0) as usize;
+            let start = u.offset as f64 + (v.frame_at(from + c.left) - u.at as f64);
+            let ch = ch.min(u.source.data().channels.len().saturating_sub(1));
+            for (i, p) in u.source.columns(ch, start, frames_per_px, columns).iter().enumerate() {
+                let hi = mid - (p.max * u.gain).clamp(-1.0, 1.0) * amp;
+                let lo = (mid - (p.min * u.gain).clamp(-1.0, 1.0) * amp).max(hi + step);
+                s = s.rect([from + i as f32 * step, hi, step, lo - hi], theme::WAVE_DIM);
+            }
+        }
         for (i, p) in c.source.columns(ch, start, frames_per_px, columns).iter().enumerate() {
             let hi = mid - (p.max * c.gain).clamp(-1.0, 1.0) * amp;
             let lo = (mid - (p.min * c.gain).clamp(-1.0, 1.0) * amp).max(hi + step);
@@ -792,6 +906,17 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
         shade.push([start, 0.0]);
         s = s.fill(shade, theme::FADE_SHADE).stroke(curve, step, line);
     }
+    for p in &c.partners {
+        let px0 = v.x_of(p.at as f64) - c.left;
+        let point = |[i, g]: [f64; 2]| [px0 + (i / v.frames_per_point) as f32, h - g as f32 * h];
+        let curve = match p.edge {
+            Edge::Start => fade_in_curve(p.fade, p.len, FADE_STEPS),
+            Edge::End => fade_out_curve(p.fade, p.len, FADE_STEPS),
+        };
+        s = s.stroke(curve.into_iter().map(point).collect::<Vec<_>>(), step, line);
+        let x = p.handle - c.left;
+        s = s.rect([x - HANDLE / 2.0, 0.0, HANDLE, HANDLE], if p.selected { theme::INK } else { theme::INK_DIM });
+    }
 
     let handle = if c.selected { theme::INK } else { theme::INK_DIM };
     let clip = Clip {
@@ -805,7 +930,7 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
         pan: c.pan.clone(),
         ..Clip::silence(0, 0)
     };
-    for x in handles(&clip, v) {
+    for x in handle_xs(c.at, c.len, (c.fade_in, c.fade_out), v) {
         let x = x - c.left;
         s = s.rect([x - HANDLE / 2.0, 0.0, HANDLE, HANDLE], handle);
     }

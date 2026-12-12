@@ -41,7 +41,7 @@ fn the_top_corners_hold_the_fade_handles() {
 fn a_fade_handle_sits_at_the_end_of_its_fade() {
     let t = track(50, 20);
 
-    assert_eq!(handles(&t.clips[0], &viewport()), [150.0, 280.0]);
+    assert_eq!(handles(&t, 0, &viewport()), [150.0, 280.0]);
     assert_eq!(hit(&t, &viewport(), 150.0, 5.0, LANE_H), Some((0, Part::FadeIn)));
     assert_eq!(hit(&t, &viewport(), 104.0, 5.0, LANE_H), Some((0, Part::Start)));
 }
@@ -154,7 +154,7 @@ fn a_fade_handle_sits_where_the_visible_curve_ends() {
     let mut t = track(0, 0);
     t.clips[0].fade_in = fade(80, 30);
     t.clips[0].fade_out = fade(500, 400);
-    assert_eq!(handles(&t.clips[0], &viewport()), [150.0, 200.0]);
+    assert_eq!(handles(&t, 0, &viewport()), [150.0, 200.0]);
 }
 
 fn mixing_runtime() -> rune::Runtime<State> {
@@ -980,4 +980,45 @@ fn a_tiny_meter_keeps_zero_without_overlap() {
 
     assert_eq!(texts(&labels), ["-48", "0"]);
     assert!(!label_overlaps(&labels));
+}
+
+fn layered(crossfade: bool) -> Track {
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.0; 200]]))));
+    let mut t = Track::new("Voice");
+    t.clips.push(Clip::whole(source.clone(), 100));
+    t.clips.push(Clip { z: 1, crossfade, ..Clip::whole(source, 250) });
+    t
+}
+
+#[test]
+fn the_front_clip_takes_presses_where_clips_overlap() {
+    let t = layered(false);
+
+    assert_eq!(hit(&t, &viewport(), 275.0, 40.0, LANE_H), Some((1, Part::Body)));
+    assert_eq!(hit(&t, &viewport(), 200.0, 40.0, LANE_H), Some((0, Part::Body)));
+}
+
+#[test]
+fn both_crossfade_handles_stay_reachable_over_the_overlap() {
+    let t = layered(true);
+
+    assert_eq!(handles(&t, 0, &viewport())[1], 250.0);
+    assert_eq!(handles(&t, 1, &viewport())[0], 300.0);
+    assert_eq!(hit(&t, &viewport(), 300.0, 5.0, LANE_H), Some((1, Part::FadeIn)));
+    assert_eq!(hit(&t, &viewport(), 250.0, 5.0, LANE_H), Some((0, Part::FadeOut)));
+}
+
+#[test]
+fn the_front_clip_draws_the_back_clips_curve_and_audio_over_the_crossfade() {
+    let t = layered(true);
+    let order = t.front_order();
+    let layers = Layers { order: &order, crossfades: t.crossfades(), highlighted: None };
+
+    let front = partners(&t, (0, 1), &viewport(), &layers);
+    let below = under(&t, 1, &layers);
+
+    assert_eq!(front.iter().map(|p| (p.at, p.fade.len, p.edge, p.handle)).collect::<Vec<_>>(), [(100, 50, Edge::End, 250.0)]);
+    assert_eq!(below.iter().map(|u| (u.at, u.from, u.to)).collect::<Vec<_>>(), [(100, 250, 300)]);
+    assert!(partners(&t, (0, 0), &viewport(), &layers).is_empty());
+    assert!(under(&t, 0, &layers).is_empty());
 }

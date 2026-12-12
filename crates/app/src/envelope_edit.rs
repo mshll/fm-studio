@@ -105,11 +105,11 @@ pub fn lines(stereo: bool) -> &'static [Line] {
 }
 
 pub fn hit(track: &Track, v: &Viewport, x: f32, y: f32, lane_h: f32, stereo: bool) -> Option<Hit> {
-    let (c, clip) = track.clips.iter().enumerate().filter(|(_, c)| c.source.is_some()).find(|(_, c)| {
-        let x0 = v.x_of(c.at as f64);
-        let x1 = v.x_of(c.end() as f64);
-        x >= x0 && x <= x1
+    let c = track.front_order().into_iter().rev().find(|&i| {
+        let c = &track.clips[i];
+        c.source.is_some() && x >= v.x_of(c.at as f64) && x <= v.x_of(c.end() as f64)
     })?;
+    let clip = &track.clips[c];
     let near = |p: [f32; 2]| (p[0] - x).abs() <= POINT_SLOP && (p[1] - y).abs() <= POINT_SLOP;
     for &line in lines(stereo) {
         if let Some((i, _)) = points(line, clip, v, lane_h).into_iter().find(|(_, p)| near(*p)) {

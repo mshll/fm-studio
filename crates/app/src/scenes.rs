@@ -10,7 +10,7 @@ use crate::settings::Favorite;
 use crate::sheet;
 use crate::spectral::{Marquee, Tool};
 use fm_studio_engine::{
-    Band, BatchProgress, Chain, Clip, Duck, Envelope, Fade, FadeShape, Height, PeakBuilder, Peaks, PluginError, PluginInfo,
+    Band, BatchProgress, Chain, Clip, Duck, Edge, Envelope, Fade, FadeShape, Height, PeakBuilder, Peaks, PluginError, PluginInfo,
     PluginParameter, PluginSlot, RackTarget, SampleWriter, Session, Span, Track, auto_duck,
 };
 use std::f32::consts::TAU;
@@ -42,6 +42,7 @@ pub const SCENES: &[Scene] = &[
     ("multitrack", multitrack),
     ("multitrack-tall", multitrack_tall),
     ("multitrack-collapsed", multitrack_collapsed),
+    ("multitrack-crossfades", multitrack_crossfades),
     ("mixing", mixing),
     ("mixing-rack", mixing_rack),
     ("mixing-rack-plugins", mixing_rack_plugins),
@@ -428,6 +429,28 @@ fn multitrack_shaped(s: &mut State, guest: Height) {
     s.set_mode(Mode::Multitrack);
     s.multi.cursor = 4 * u64::from(RATE);
     s.toggle_play();
+}
+
+fn multitrack_crossfades(s: &mut State) {
+    s.audio = AudioMode::Simulated;
+    let mut session = Session::multitrack(RATE, 2);
+    let lanes: [(&str, Voice, f32, Voice, f32, f32); 3] = [
+        ("Host", Voice::Speech { pitch: 120.0, seed: 1 }, 10.0, Voice::Speech { pitch: 140.0, seed: 7 }, 7.0, 6.0),
+        ("Music bed", Voice::Music { root: 220.0 }, 12.0, Voice::Music { root: 330.0 }, 8.5, 7.5),
+        ("Guest", Voice::Speech { pitch: 190.0, seed: 4 }, 16.0, Voice::Tone { level: 0.3 }, 5.0, 3.0),
+    ];
+    for (t, (name, back, back_len, front, at, front_len)) in lanes.into_iter().enumerate() {
+        session.tracks.push(Track::new(name));
+        let (Some(back), Some(front)) = (generate(back, back_len, 2), generate(front, front_len, 2)) else { continue };
+        session.add_clip(t, clip(&back, 0.5, 0.0, 0.0));
+        let inside = t == 2;
+        session.add_clip(t, Clip { crossfade: !inside, ..clip(&front, at, 0.0, 0.0) });
+    }
+    session.set_fade_shape(1, 1, Edge::Start, FadeShape::SCurve);
+    s.multi.set_session(session, None);
+    s.set_mode(Mode::Multitrack);
+    s.multi.selected = Some((0, 1));
+    s.multi.cursor = frames(8.0);
 }
 
 fn frames(seconds: f32) -> u64 {

@@ -48,7 +48,7 @@ fn armed_lists_the_armed_tracks_in_order() {
 fn a_recording_lands_on_every_listed_track_in_one_undo_step() {
     let mut m = multi(session(3));
 
-    m.record(peaks(NEW_RATE, 100), 50, &[0, 2], 0.0).expect("placed");
+    m.record(peaks(NEW_RATE, 100), 50, &[0, 2], 0.0, true).expect("placed");
 
     let s = m.session().cloned().unwrap_or_else(|| Arc::new(session(0)));
     assert_eq!(s.tracks[0].clips.iter().filter(|c| c.source.is_some()).map(|c| (c.at, c.len)).collect::<Vec<_>>(), vec![(50, 100)]);
@@ -63,7 +63,7 @@ fn a_recording_lands_on_every_listed_track_in_one_undo_step() {
 fn a_recording_ignores_tracks_that_do_not_exist() {
     let mut m = multi(session(1));
 
-    m.record(peaks(NEW_RATE, 10), 0, &[4], 0.0).expect("placed");
+    m.record(peaks(NEW_RATE, 10), 0, &[4], 0.0, true).expect("placed");
 
     assert!(!m.can_undo());
 }
@@ -102,7 +102,7 @@ fn deleting_with_no_selected_clip_does_nothing() {
 #[test]
 fn undo_drops_a_selected_clip_that_no_longer_exists() {
     let mut m = multi(session(1));
-    m.record(peaks(NEW_RATE, 10), 0, &[0], 0.0).expect("placed");
+    m.record(peaks(NEW_RATE, 10), 0, &[0], 0.0, true).expect("placed");
     m.selected = Some((0, 0));
 
     m.undo();
@@ -333,7 +333,7 @@ fn files_dropped_on_a_track_go_end_to_end_from_the_cursor() {
     let mut s = session(2);
 
     let (placed, errors) =
-        arrange(&mut s, 100, Some(1), vec![("a.wav".into(), peaks(NEW_RATE, 50)), ("b.wav".into(), peaks(NEW_RATE, 30))]);
+        arrange(&mut s, 100, Some(1), vec![("a.wav".into(), peaks(NEW_RATE, 50)), ("b.wav".into(), peaks(NEW_RATE, 30))], true);
 
     assert!(placed);
     assert!(errors.is_empty());
@@ -346,7 +346,7 @@ fn a_file_at_another_rate_is_refused_by_name() {
     let mut s = session(1);
     s.place(0, clip(peaks(NEW_RATE, 10), 0));
 
-    let (placed, errors) = arrange(&mut s, 0, Some(0), vec![("talk.wav".into(), peaks(44_100, 10))]);
+    let (placed, errors) = arrange(&mut s, 0, Some(0), vec![("talk.wav".into(), peaks(44_100, 10))], true);
 
     assert!(!placed);
     assert_eq!(errors, vec!["talk.wav is 44100 Hz and the session is 48000 Hz".to_string()]);
@@ -402,7 +402,7 @@ fn a_click_on_a_clip_selects_it_without_an_undo_step() {
     m.viewport.width = 100.0;
 
     m.press_lane(0, Some((0, Part::Body)), 10.0, 38.0);
-    m.drag_lane(11.0, 1.0, 1.0);
+    m.drag_lane(11.0, 1.0, 1.0, true);
     m.release_lane(false);
 
     assert_eq!(m.selected, Some((0, 0)));
@@ -416,7 +416,7 @@ fn a_drag_on_an_empty_lane_selects_time() {
     m.viewport.width = 100.0;
 
     m.press_lane(0, None, 20.0, 38.0);
-    m.drag_lane(5.0, -15.0, 0.0);
+    m.drag_lane(5.0, -15.0, 0.0, true);
     m.release_lane(false);
 
     assert_eq!(m.selection, Some(Selection::between(5, 20)));
@@ -473,10 +473,10 @@ fn dragging_a_clip_body_moves_it_to_another_track_in_one_step() {
     let mut m = one_clip(2);
 
     m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
-    m.drag_lane(170.0, 20.0, 40.0);
+    m.drag_lane(170.0, 20.0, 40.0, true);
     assert!(!m.can_undo());
     assert_eq!(m.shown().map(|s| s.tracks[1].clips.len()), Some(1));
-    m.drag_lane(200.0, 50.0, 80.0);
+    m.drag_lane(200.0, 50.0, 80.0, true);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![]);
@@ -491,7 +491,7 @@ fn a_cancelled_clip_drag_changes_nothing() {
     let mut m = one_clip(2);
 
     m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
-    m.drag_lane(200.0, 50.0, 80.0);
+    m.drag_lane(200.0, 50.0, 80.0, true);
     m.release_lane(true);
 
     assert!(!m.can_undo());
@@ -503,7 +503,7 @@ fn dragging_an_edge_trims_the_clip() {
     let mut m = one_clip(2);
 
     m.press_lane(0, Some((0, Part::End)), 200.0, 38.0);
-    m.drag_lane(160.0, -40.0, 0.0);
+    m.drag_lane(160.0, -40.0, 0.0, true);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![(100, 60)]);
@@ -514,7 +514,7 @@ fn dragging_a_fade_handle_sets_length_and_shape() {
     let mut m = one_clip(2);
 
     m.press_lane(0, Some((0, Part::FadeIn)), 104.0, 38.0);
-    m.drag_lane(134.0, 30.0, -20.0);
+    m.drag_lane(134.0, 30.0, -20.0, true);
     m.release_lane(false);
 
     let fade = m.session().map(|s| s.tracks[0].clips.iter().find(|c| c.source.is_some()).map(|c| c.fade_in));
@@ -572,9 +572,9 @@ fn nudge_moves_the_selected_clip_one_point_in_its_own_undo_step() {
     let mut m = two_clips();
     m.selected = Some((0, 0));
 
-    assert!(m.nudge_clip(false));
-    assert!(m.nudge_clip(true));
-    assert!(m.nudge_clip(true));
+    assert!(m.nudge_clip(false, true));
+    assert!(m.nudge_clip(true, true));
+    assert!(m.nudge_clip(true, true));
 
     assert_eq!(audio(&m, 0), vec![(130, 100), (250, 100)]);
     assert_eq!(m.selected, Some((0, 0)));
@@ -583,38 +583,41 @@ fn nudge_moves_the_selected_clip_one_point_in_its_own_undo_step() {
 }
 
 #[test]
-fn nudge_stops_at_the_next_clip_and_at_the_session_start() {
+fn nudge_runs_over_the_next_clip_into_a_crossfade_and_stops_at_the_session_start() {
     let mut m = two_clips();
     m.selected = Some((0, 0));
-    for _ in 0..4 {
-        m.nudge_clip(true);
+    for _ in 0..5 {
+        assert!(m.nudge_clip(true, true));
     }
-    assert_eq!(audio(&m, 0), vec![(150, 100), (250, 100)]);
-    assert!(!m.nudge_clip(true));
+    assert_eq!(audio(&m, 0), vec![(250, 100), (250, 100)]);
+    m.nudge_clip(false, true);
+    assert_eq!(audio(&m, 0), vec![(220, 100), (250, 100)]);
+    let crossfades = m.session().map(|s| s.tracks[0].crossfades().into_iter().map(|x| (x.span.start, x.span.end)).collect::<Vec<_>>());
+    assert_eq!(crossfades, Some(vec![(250, 320)]));
 
     m.selected = Some((0, 1));
     for _ in 0..4 {
-        m.nudge_clip(false);
+        m.nudge_clip(false, true);
     }
-    assert_eq!(audio(&m, 0), vec![(150, 100), (250, 100)]);
+    assert_eq!(audio(&m, 0), vec![(130, 100), (220, 100)]);
 
     m.selected = Some((0, 0));
     for _ in 0..8 {
-        m.nudge_clip(false);
+        m.nudge_clip(false, true);
     }
-    assert_eq!(audio(&m, 0), vec![(0, 100), (250, 100)]);
+    assert_eq!(audio(&m, 0), vec![(0, 100), (220, 100)]);
 }
 
 #[test]
 fn nudge_passes_over_silence_left_by_a_take() {
     let mut m = multi(session(1));
     m.viewport.frames_per_point = 30.0;
-    m.record(peaks(NEW_RATE, 100), 50, &[0], 0.0).expect("placed");
+    m.record(peaks(NEW_RATE, 100), 50, &[0], 0.0, true).expect("placed");
     let clips = m.session().map(|s| s.tracks[0].clips.iter().map(|c| (c.at, c.source.is_some())).collect::<Vec<_>>());
     let take = m.session().and_then(|s| s.tracks[0].clips.iter().position(|c| c.source.is_some()));
     m.selected = take.map(|c| (0, c));
 
-    assert!(m.nudge_clip(false), "{clips:?}");
+    assert!(m.nudge_clip(false, true), "{clips:?}");
 
     assert_eq!(audio(&m, 0), vec![(20, 100)]);
 }
@@ -622,7 +625,7 @@ fn nudge_passes_over_silence_left_by_a_take() {
 #[test]
 fn nudge_without_a_selected_clip_does_nothing() {
     let mut m = two_clips();
-    assert!(!m.nudge_clip(true));
+    assert!(!m.nudge_clip(true, true));
     assert!(!m.can_undo());
 }
 
@@ -631,7 +634,7 @@ fn an_empty_session_takes_the_takes_rate_in_the_takes_undo_step() {
     let mut m = multi(session(1));
     m.cursor = 48_000;
 
-    m.record(peaks(44_100, 100), 48_000, &[0], 0.0).expect("placed");
+    m.record(peaks(44_100, 100), 48_000, &[0], 0.0, true).expect("placed");
 
     assert_eq!(m.session().map(|s| s.rate), Some(44_100));
     assert_eq!(audio(&m, 0), vec![(44_100, 100)]);
@@ -655,7 +658,7 @@ fn marks(m: &Multi) -> Vec<(u64, u64)> {
 fn markers_keep_their_time_when_the_first_file_sets_the_rate() {
     let mut m = multi(marked(0));
 
-    m.place_files(0, None, vec![("a.wav".into(), peaks(44_100, 100))]);
+    m.place_files(0, None, vec![("a.wav".into(), peaks(44_100, 100))], true);
 
     assert_eq!(m.session().map(|s| s.rate), Some(44_100));
     assert_eq!(marks(&m), vec![(441_000, 44_100)]);
@@ -665,7 +668,7 @@ fn markers_keep_their_time_when_the_first_file_sets_the_rate() {
 fn markers_keep_their_time_when_the_first_take_sets_the_rate() {
     let mut m = multi(marked(1));
 
-    m.record(peaks(44_100, 100), 0, &[0], 0.0).expect("placed");
+    m.record(peaks(44_100, 100), 0, &[0], 0.0, true).expect("placed");
 
     assert_eq!(marks(&m), vec![(441_000, 44_100)]);
 }
@@ -676,7 +679,7 @@ fn a_session_with_audio_refuses_a_take_at_another_rate() {
     s.place(0, clip(peaks(NEW_RATE, 10), 0));
     let mut m = multi(s);
 
-    assert!(m.record(peaks(44_100, 10), 100, &[0], 0.0).is_err());
+    assert!(m.record(peaks(44_100, 10), 100, &[0], 0.0, true).is_err());
 
     assert!(!m.can_undo());
 }
@@ -710,8 +713,9 @@ fn a_fade_handle_sits_at_the_end_of_the_visible_curve() {
     c.fade_in = Fade { len: 30, shape: FadeShape::Linear, skip: 10 };
     c.fade_out = Fade { len: 300, shape: FadeShape::Linear, skip: 250 };
 
-    assert_eq!(held_at(&c, Part::FadeIn), 1020);
-    assert_eq!(held_at(&c, Part::FadeOut), 1050);
+    let track = Track { clips: vec![c], ..Track::new("A") };
+    assert_eq!(held_at(&track, 0, Part::FadeIn), Some(1020));
+    assert_eq!(held_at(&track, 0, Part::FadeOut), Some(1050));
 }
 
 #[test]
@@ -746,7 +750,7 @@ fn a_click_on_an_edge_changes_nothing() {
     let before = first(&m);
 
     m.press_lane(0, Some((0, Part::Start)), 103.0, 38.0);
-    m.drag_lane(103.0, 0.0, 0.0);
+    m.drag_lane(103.0, 0.0, 0.0, true);
     m.release_lane(false);
 
     assert_eq!(first(&m), before);
@@ -759,7 +763,7 @@ fn a_click_on_a_fade_handle_changes_nothing() {
     let before = first(&m);
 
     m.press_lane(0, Some((0, Part::FadeIn)), 136.0, 38.0);
-    m.drag_lane(136.0, 0.0, 0.0);
+    m.drag_lane(136.0, 0.0, 0.0, true);
     m.release_lane(false);
 
     assert_eq!(first(&m), before);
@@ -771,7 +775,7 @@ fn an_edge_follows_the_pointer_from_where_it_was_grabbed() {
     let mut m = one_clip(2);
 
     m.press_lane(0, Some((0, Part::End)), 197.0, 38.0);
-    m.drag_lane(157.0, -40.0, 0.0);
+    m.drag_lane(157.0, -40.0, 0.0, true);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![(100, 60)]);
@@ -782,7 +786,7 @@ fn a_fade_handle_follows_the_pointer_from_where_it_was_grabbed() {
     let mut m = faded();
 
     m.press_lane(0, Some((0, Part::FadeIn)), 136.0, 38.0);
-    m.drag_lane(146.0, 10.0, 0.0);
+    m.drag_lane(146.0, 10.0, 0.0, true);
     m.release_lane(false);
 
     assert_eq!(first(&m).map(|c| c.3.len), Some(40));
@@ -793,8 +797,8 @@ fn a_drag_that_returns_to_its_start_adds_no_undo_step() {
     let mut m = one_clip(2);
 
     m.press_lane(0, Some((0, Part::End)), 197.0, 38.0);
-    m.drag_lane(157.0, -40.0, 0.0);
-    m.drag_lane(197.0, 0.0, 0.0);
+    m.drag_lane(157.0, -40.0, 0.0, true);
+    m.drag_lane(197.0, 0.0, 0.0, true);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![(100, 100)]);
@@ -810,7 +814,7 @@ fn undo_after_a_move_does_not_leave_another_clip_selected() {
     let mut m = multi(s);
     m.viewport.width = 400.0;
     m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
-    m.drag_lane(200.0, 50.0, 80.0);
+    m.drag_lane(200.0, 50.0, 80.0, true);
     m.release_lane(false);
 
     m.undo();
@@ -827,7 +831,7 @@ fn a_recording_before_the_selected_clip_keeps_it_selected() {
     let mut m = multi(s);
     m.selected = Some((0, 0));
 
-    m.record(peaks(NEW_RATE, 100), 0, &[0], 0.0).expect("placed");
+    m.record(peaks(NEW_RATE, 100), 0, &[0], 0.0, true).expect("placed");
 
     assert_eq!(m.selected, Some((0, 1)));
 }
@@ -837,7 +841,7 @@ fn redo_keeps_the_selected_clip_when_it_still_exists() {
     let mut s = session(2);
     s.place(0, clip(peaks(NEW_RATE, 100), 500));
     let mut m = multi(s);
-    m.record(peaks(NEW_RATE, 100), 0, &[0], 0.0).expect("placed");
+    m.record(peaks(NEW_RATE, 100), 0, &[0], 0.0, true).expect("placed");
     m.undo();
     m.selected = Some((0, 0));
 
@@ -855,7 +859,7 @@ fn a_cross_track_drag_highlights_the_clip_where_it_lands() {
     m.viewport.width = 400.0;
 
     m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
-    m.drag_lane(200.0, 50.0, 80.0);
+    m.drag_lane(200.0, 50.0, 80.0, true);
 
     assert_eq!(m.highlighted(), Some((1, 1)));
     m.release_lane(false);
@@ -872,12 +876,12 @@ fn a_clip_on_a_one_track_session_trims_into_the_gap_before_it() {
     m.selected = Some((0, 0));
     m.split();
     m.press_lane(0, Some((1, Part::Body)), 60.0, 38.0);
-    m.drag_lane(210.0, 150.0, 0.0);
+    m.drag_lane(210.0, 150.0, 0.0, true);
     m.release_lane(false);
     let Some((t, c)) = m.selected else { panic!("the moved clip is not selected") };
 
     m.press_lane(t, Some((c, Part::Start)), 201.0, 38.0);
-    m.drag_lane(171.0, -30.0, 0.0);
+    m.drag_lane(171.0, -30.0, 0.0, true);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![(0, 50), (170, 80)]);
@@ -1304,10 +1308,10 @@ fn undo_during_a_clip_drag_ends_the_drag() {
     let mut m = one_clip(2);
     m.add_track();
     m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
-    m.drag_lane(250.0, 100.0, 0.0);
+    m.drag_lane(250.0, 100.0, 0.0, true);
 
     m.undo();
-    m.drag_lane(300.0, 150.0, 0.0);
+    m.drag_lane(300.0, 150.0, 0.0, true);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![(100, 100)]);
@@ -2096,7 +2100,7 @@ fn heights_survive_a_save_and_reopen() {
 fn a_resize_carried_back_onto_the_saved_session_by_undo_stays_unsaved() {
     let mut m = one_clip(2);
     m.press_lane(0, Some((0, Part::Body)), 150.0, 38.0);
-    m.drag_lane(200.0, 50.0, 0.0);
+    m.drag_lane(200.0, 50.0, 0.0, true);
     m.release_lane(false);
     resize(&mut m, Row::Track(0), 40.0);
 
@@ -2116,9 +2120,9 @@ fn a_clip_grabbed_near_the_top_of_a_tall_row_stays_while_the_pointer_does() {
     m.viewport.width = 400.0;
 
     m.press_lane(0, Some((0, Part::Body)), 150.0, 10.0);
-    m.drag_lane(150.0, 0.0, 220.0);
+    m.drag_lane(150.0, 0.0, 220.0, true);
     assert_eq!(m.shown().map(|s| s.tracks[0].clips.iter().filter(|c| c.source.is_some()).count()), Some(1));
-    m.drag_lane(150.0, 0.0, 400.0);
+    m.drag_lane(150.0, 0.0, 400.0, true);
     m.release_lane(false);
 
     assert_eq!(audio(&m, 0), vec![]);
@@ -2376,4 +2380,85 @@ fn a_noise_reduction_slot_with_no_print_says_so_and_offers_the_current_one() {
 
     assert_eq!(s.dialog.as_ref().and_then(|d| d.note.clone()).as_deref(), Some(NO_PRINT));
     assert!(can_take_print(&s));
+}
+
+fn crossfaded() -> State {
+    let mut s = shell();
+    let mut next = session(1);
+    next.add_clip(0, clip(peaks(NEW_RATE, 100), 100));
+    next.add_clip(0, clip(peaks(NEW_RATE, 100), 150));
+    replace_session(&mut s, next, None);
+    s.multi.selected = Some((0, 1));
+    s
+}
+
+fn shapes(s: &State) -> Vec<(FadeShape, FadeShape)> {
+    s.multi.session().map_or_else(Vec::new, |x| x.tracks[0].clips.iter().map(|c| (c.fade_in.shape, c.fade_out.shape)).collect())
+}
+
+#[test]
+fn the_clip_menu_offers_crossfade_symmetry_only_on_a_crossfaded_edge_and_stacking_only_over_another_clip() {
+    let s = crossfaded();
+    let menu = clip_menu(&s);
+    let on = |id: &str| menu.find(id).is_some_and(|i| i.is_enabled());
+    let checked = |id: &str| menu.find(id).is_some_and(|i| i.is_checked());
+
+    assert!(on("fade-in-symmetric") && checked("fade-in-symmetric") && on("fade-in-asymmetric"));
+    assert!(!on("fade-out-symmetric") && !on("fade-out-linear"));
+    assert!(on("fade-in-linear") && checked("fade-in-linear") && !checked("fade-in-cosine"));
+    assert!(checked("auto-crossfade"));
+    assert!(!on("front") && on("back"));
+}
+
+#[test]
+fn a_symmetric_crossfade_shapes_both_clips_and_an_asymmetric_one_only_the_picked_side() {
+    let mut s = crossfaded();
+
+    clip_command(&mut s, "fade-in-cosine");
+    assert_eq!(shapes(&s), [(FadeShape::Linear, FadeShape::SCurve), (FadeShape::SCurve, FadeShape::Linear)]);
+
+    clip_command(&mut s, "fade-in-asymmetric");
+    clip_command(&mut s, "fade-in-linear");
+    assert_eq!(shapes(&s), [(FadeShape::Linear, FadeShape::SCurve), (FadeShape::Linear, FadeShape::Linear)]);
+    assert!(clip_menu(&s).find("fade-in-asymmetric").is_some_and(|i| i.is_checked()));
+
+    s.multi.undo();
+    assert_eq!(shapes(&s), [(FadeShape::Linear, FadeShape::SCurve), (FadeShape::SCurve, FadeShape::Linear)]);
+}
+
+#[test]
+fn restacking_moves_which_clip_covers_the_overlap() {
+    let mut s = shell();
+    let mut next = session(1);
+    next.add_clip(0, Clip { crossfade: false, ..clip(peaks(NEW_RATE, 100), 100) });
+    next.add_clip(0, Clip { crossfade: false, ..clip(peaks(NEW_RATE, 100), 150) });
+    replace_session(&mut s, next, None);
+    s.multi.selected = Some((0, 1));
+
+    clip_command(&mut s, "back");
+
+    let track = s.multi.session().map(|x| x.tracks[0].clone()).expect("session");
+    assert_eq!(track.front_order(), [1, 0]);
+    assert!(track.crossfades().is_empty());
+    let menu = clip_menu(&s);
+    assert!(menu.find("front").is_some_and(|i| i.is_enabled()) && !menu.find("back").is_some_and(|i| i.is_enabled()));
+
+    clip_command(&mut s, "front");
+    assert_eq!(s.multi.session().map(|x| x.tracks[0].front_order()), Some(vec![0, 1]));
+    s.multi.undo();
+    assert_eq!(s.multi.selected, Some((0, 1)));
+}
+
+#[test]
+fn turning_automatic_crossfades_off_makes_the_next_move_cover_instead() {
+    let mut s = crossfaded();
+    clip_command(&mut s, "auto-crossfade");
+    assert!(!s.settings.auto_crossfade);
+    assert!(!clip_menu(&s).find("auto-crossfade").is_some_and(|i| i.is_checked()));
+
+    assert!(nudge_clip(&mut s, true));
+
+    let track = s.multi.session().map(|x| x.tracks[0].clone()).expect("session");
+    assert!(track.crossfades().is_empty());
+    assert_eq!(track.clips.iter().map(|c| (c.at, c.z)).collect::<Vec<_>>(), [(100, 0), (151, 1)]);
 }

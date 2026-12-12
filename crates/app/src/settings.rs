@@ -11,13 +11,27 @@ pub const MIN_LATENCY_MS: i32 = -1000;
 pub const MAX_LATENCY_MS: i32 = 1000;
 const FILE: &str = "settings.json";
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub latency_ms: i32,
     pub audio_host: AudioHost,
     pub favorites: Vec<Favorite>,
     pub plugin_folders: Option<Vec<PathBuf>>,
+    pub auto_crossfade: bool,
     unreadable: Vec<Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            latency_ms: 0,
+            audio_host: AudioHost::default(),
+            favorites: Vec::new(),
+            plugin_folders: None,
+            auto_crossfade: true,
+            unreadable: Vec::new(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -27,6 +41,7 @@ struct Stored {
     favorites: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plugin_folders: Option<Value>,
+    auto_crossfade: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,13 +85,20 @@ impl Settings {
                 .map_err(|e| log::warn!("settings: the plugin folders could not be read ({e}); using the defaults"))
                 .ok()
         });
+        let auto_crossfade = field("auto_crossfade").is_none_or(|raw| {
+            bool::deserialize(raw).unwrap_or_else(|e| {
+                log::warn!("settings: automatic crossfades could not be read ({e}); using the default");
+                true
+            })
+        });
         let favorites = field("favorites").map_or_else(Vec::new, |raw| {
             Vec::<Value>::deserialize(raw).unwrap_or_else(|e| {
                 log::warn!("settings: the favorites could not be read ({e}); none are loaded");
                 Vec::new()
             })
         });
-        let mut settings = Settings { latency_ms: clamp_latency(latency_ms), audio_host, plugin_folders, ..Settings::default() };
+        let mut settings =
+            Settings { latency_ms: clamp_latency(latency_ms), audio_host, plugin_folders, auto_crossfade, ..Settings::default() };
         for raw in favorites {
             match Favorite::deserialize(&raw) {
                 Ok(favorite) => settings.favorites.push(favorite),
@@ -97,6 +119,7 @@ impl Settings {
             audio_host: Some(serde_json::to_value(self.audio_host).map_err(io::Error::other)?),
             favorites: readable.into_iter().chain(self.unreadable.iter().cloned()).collect(),
             plugin_folders: self.plugin_folders.as_ref().map(serde_json::to_value).transpose().map_err(io::Error::other)?,
+            auto_crossfade: self.auto_crossfade,
         };
         let json = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
         write_atomic(&dir.join(FILE), &json)

@@ -395,7 +395,7 @@ impl State {
                 (TakeTarget::Multitrack, _, Some((_, m))) if !belongs(m.path.as_deref()) => Err(elsewhere(&meta)),
                 (TakeTarget::Waveform, Some((session, _)), _) => place_wave_take(session, peaks, meta.at, meta.limit).map(|_| ()),
                 (TakeTarget::Multitrack, _, Some((session, _))) => {
-                    multi::place_take(session, peaks, meta.at, &meta.tracks, meta.latency_ms).map(|_| ())
+                    multi::place_take(session, peaks, meta.at, &meta.tracks, meta.latency_ms, self.settings.auto_crossfade).map(|_| ())
                 }
                 (_, None, _) => {
                     let meta = WaveMeta { name: RECOVERED_TAKE.into(), path: PathBuf::from(RECOVERED_TAKE), format: None, rate: meta.rate };
@@ -553,6 +553,11 @@ impl State {
         self.settings.plugin_folders = folders;
         self.save_settings();
         plugins::scan(self, false);
+    }
+
+    pub fn set_auto_crossfade(&mut self, on: bool) {
+        self.settings.auto_crossfade = on;
+        self.save_settings();
     }
 
     fn save_settings(&mut self) {
