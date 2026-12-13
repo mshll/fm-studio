@@ -425,3 +425,35 @@ fn shaping_an_edge_without_a_crossfade_changes_only_that_edge() {
     assert_eq!(shapes(&s), (FadeShape::SCurve, FadeShape::Linear));
     assert!(s.tracks[0].clips[1].head.asymmetric);
 }
+
+#[test]
+fn nudging_a_clip_keeps_its_stacking_and_crossfades_and_nudging_back_restores_the_render() {
+    let mut s = Session::empty(48_000, 1);
+    let t = s.add_track("t");
+    s.add_clip(t, Clip::whole(ramp(1, 100), 0));
+    s.add_clip(t, Clip::whole(ramp(200, 100), 80));
+    s.add_clip(t, Clip::whole(ramp(400, 100), 150));
+    s.tracks[t].clips[2].tail.asymmetric = false;
+    s.split_at(120, Some((t, 1)));
+    s.restack(t, 0, true);
+    let before = s.tracks[t].clone();
+    let render = |s: &Session| {
+        let mut out = vec![0.0; 260];
+        render_all(s, 0, &mut out, 1);
+        out.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    };
+    let want = render(&s);
+
+    for piece in 0..before.clips.len() {
+        let mut nudged = s.clone();
+        let c = nudged.tracks[t].clips[piece].clone();
+        let right = nudged.nudge_clip(t, piece, c.at + 40);
+        assert_eq!(
+            (nudged.tracks[t].clips[right].z, nudged.tracks[t].clips[right].head, nudged.tracks[t].clips[right].tail),
+            (c.z, c.head, c.tail)
+        );
+        let back = nudged.nudge_clip(t, right, c.at);
+        assert_eq!(back, piece);
+        assert_eq!(render(&nudged), want, "piece {piece}");
+    }
+}

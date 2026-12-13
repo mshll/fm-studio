@@ -58,6 +58,17 @@ impl Session {
         self.add_clip(to_track, moved).unwrap_or(clip)
     }
 
+    pub fn nudge_clip(&mut self, track: usize, clip: usize, at: u64) -> usize {
+        let Some(t) = self.tracks.get_mut(track) else { return clip };
+        if clip >= t.clips.len() {
+            return clip;
+        }
+        let nudged = Clip { at, ..t.clips.remove(clip) };
+        let i = t.clips.partition_point(|c| c.at <= nudged.at);
+        t.clips.insert(i, nudged);
+        i
+    }
+
     pub fn trim_clip(&mut self, track: usize, clip: usize, edge: Edge, frame: u64) -> usize {
         let Some(t) = self.tracks.get_mut(track) else { return clip };
         let Some(c) = t.clips.get_mut(clip) else { return clip };
