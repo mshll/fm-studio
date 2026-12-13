@@ -2503,6 +2503,18 @@ fn dragging_a_crossfade_handle_reshapes_both_sides_in_one_undo_step_and_keeps_it
 }
 
 #[test]
+fn the_clip_menu_checks_the_shape_a_crossfade_handle_drag_gave() {
+    let mut s = crossfaded();
+
+    drag_handle(&mut s.multi, 1, Part::FadeIn, 200);
+
+    let menu = clip_menu(&s);
+    let checked = |id: &str| menu.find(id).is_some_and(|i| i.is_checked());
+    assert_eq!(shapes(&s)[1].0, FadeShape::Linear);
+    assert!(checked("fade-in-linear") && !checked("fade-in-cosine") && checked("fade-in-asymmetric"));
+}
+
+#[test]
 fn dragging_the_back_clips_handle_of_an_asymmetric_crossfade_reshapes_only_that_side() {
     let mut m = crossfaded_multi(true);
 
