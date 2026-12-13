@@ -2,8 +2,8 @@ use crate::rack::{RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB};
 use crate::session_file::{BIT_DEPTHS, MAX_FRAMES, MAX_RATE};
 use crate::sesx_effects::{RackEntry, SlotImport, Unmapped, entry, mapped_effect, named_preset, param};
 use crate::{
-    Bus, BusSend, Clip, Edge, EffectSettings, Fade, FadeShape, Height, Join, Peaks, RackTarget, Route, Session, SessionError, Slot, Track,
-    gain_to_db, load,
+    Bus, BusSend, Clip, Crossfade, Edge, EffectSettings, Fade, FadeShape, Height, Join, Peaks, RackTarget, Route, Session, SessionError,
+    Slot, Track, gain_to_db, load,
 };
 use roxmltree::{Document, Node, ParsingOptions};
 use std::fmt;
@@ -585,17 +585,23 @@ fn partial(a: &Clip, b: &Clip) -> bool {
 fn stack(session: &mut Session, track: usize, mut clips: Vec<Placed>) {
     clips.sort_by_key(|p| p.z);
     let mut joins: Vec<[Option<bool>; 2]> = vec![[None; 2]; clips.len()];
+    let mut faded: Vec<(usize, usize)> = Vec::new();
     for i in 0..clips.len() {
         for j in i + 1..clips.len() {
             let (out, into) = if clips[i].clip.at <= clips[j].clip.at { (i, j) } else { (j, i) };
             if !partial(&clips[out].clip, &clips[into].clip) {
                 continue;
             }
+            let crossfade = crossfaded(&clips[out], &clips[into]);
+            if crossfade {
+                faded.push((i, j));
+            }
             let facing = if j == into { Edge::Start } else { Edge::End };
             let slot = &mut joins[j][facing.index()];
-            *slot = Some(slot.unwrap_or(false) || crossfaded(&clips[out], &clips[into]));
+            *slot = Some(slot.unwrap_or(false) || crossfade);
         }
     }
+    let mut zs = Vec::with_capacity(clips.len());
     for (placed, flags) in clips.into_iter().zip(joins) {
         let mut clip = placed.clip;
         for edge in Edge::BOTH {
@@ -603,10 +609,19 @@ fn stack(session: &mut Session, track: usize, mut clips: Vec<Placed>) {
                 clip.join_mut(edge).crossfade = crossfade;
             }
         }
-        session.add_clip(track, clip);
+        zs.push(session.add_clip(track, clip).and_then(|i| Some(session.tracks.get(track)?.clips[i].z)));
     }
+    let pairs: Vec<(u64, u64)> = faded.iter().filter_map(|&(i, j)| Some((zs[i]?, zs[j]?))).collect();
     let Some(t) = session.tracks.get_mut(track) else { return };
-    let overlaps = t.overlaps();
+    let imported = |t: &Track, x: &Crossfade| {
+        let (a, b) = (t.clips[x.out].z, t.clips[x.into].z);
+        pairs.contains(&(a.min(b), a.max(b)))
+    };
+    let overlaps = loop {
+        let overlaps = t.overlaps();
+        let Some(x) = overlaps.crossfades().iter().find(|x| !imported(t, x)).copied() else { break overlaps };
+        t.clips[x.front].join_mut(x.front_edge()).crossfade = false;
+    };
     for (i, clip) in t.clips.iter_mut().enumerate() {
         for edge in Edge::BOTH {
             if overlaps.crossfade(i, edge).is_some() {
