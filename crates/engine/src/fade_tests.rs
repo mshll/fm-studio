@@ -57,3 +57,17 @@ fn shapes_serialise_in_snake_case() {
     assert_eq!(serde_json::to_string(&FadeShape::Logarithmic).unwrap(), "\"logarithmic\"");
     assert_eq!(serde_json::from_str::<FadeShape>("\"linear\"").unwrap(), FadeShape::Linear);
 }
+
+#[test]
+fn the_two_sides_of_a_linear_or_cosine_crossfade_sum_to_one_at_every_length() {
+    for shape in [FadeShape::Linear, FadeShape::SCurve] {
+        for n in [1, 2, 3, 7, 480] {
+            for i in 0..n {
+                let sum = crossfade_gain(shape, i, n, true) + crossfade_gain(shape, i, n, false);
+                assert!((sum - 1.0).abs() < 1e-12, "{shape:?} {i}/{n}: {sum}");
+            }
+        }
+    }
+    assert_eq!(crossfade_gain(FadeShape::Linear, 0, 1, true), 0.5);
+    assert_eq!((crossfade_gain(FadeShape::Linear, 0, 2, true), crossfade_gain(FadeShape::Linear, 1, 2, true)), (1.0 / 3.0, 2.0 / 3.0));
+}

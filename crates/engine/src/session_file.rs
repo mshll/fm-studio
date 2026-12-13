@@ -1,6 +1,6 @@
 use crate::sesx::resolve_kept;
 use crate::{
-    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, Height, ImportNote, ImportedEffect, LoadError, Marker,
+    Bus, BusSend, Clip, EffectKind, EffectSettings, Envelope, Fade, FadeShape, Height, ImportNote, ImportedEffect, Join, LoadError, Marker,
     NoisePrint, Peaks, PluginInfo, PluginSlot, PluginState, Point, RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB, Rack, Route, Session, Slot,
     Track, WavFormat, db_to_gain, gain_to_db, load, resample, save_wav,
 };
@@ -147,8 +147,26 @@ struct ClipJson {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pan: Vec<PointJson>,
     z: u64,
+    head: JoinJson,
+    tail: JoinJson,
+}
+
+#[derive(Serialize, Deserialize)]
+struct JoinJson {
     crossfade: bool,
     asymmetric: bool,
+}
+
+impl From<Join> for JoinJson {
+    fn from(j: Join) -> JoinJson {
+        JoinJson { crossfade: j.crossfade, asymmetric: j.asymmetric }
+    }
+}
+
+impl From<JoinJson> for Join {
+    fn from(j: JoinJson) -> Join {
+        Join { crossfade: j.crossfade, asymmetric: j.asymmetric }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -401,8 +419,8 @@ pub fn write_session(
                 volume: points_json(&clip.volume),
                 pan: points_json(&clip.pan),
                 z: clip.z,
-                crossfade: clip.crossfade,
-                asymmetric: clip.asymmetric,
+                head: clip.head.into(),
+                tail: clip.tail.into(),
             });
         }
         tracks.push(TrackJson {
@@ -642,8 +660,8 @@ fn track(t: TrackJson, sources: &[Arc<Peaks>], buses: usize) -> Result<Track, Se
                 volume: envelope(c.volume, &t.name)?,
                 pan: envelope(c.pan, &t.name)?,
                 z: c.z,
-                crossfade: c.crossfade,
-                asymmetric: c.asymmetric,
+                head: c.head.into(),
+                tail: c.tail.into(),
             })
         })
         .collect::<Result<Vec<Clip>, SessionError>>()?;

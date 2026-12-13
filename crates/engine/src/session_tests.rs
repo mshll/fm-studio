@@ -130,8 +130,8 @@ fn place_cuts_away_what_the_new_clip_covers() {
 
     assert_eq!(layout(&session.tracks[0]), vec![(0, 3, 0, true), (3, 4, 0, true), (7, 3, 7, true)]);
     let clips = &session.tracks[0].clips;
-    assert_eq!((clips[0].fade_in.len, clips[0].fade_out), (2, Fade::NONE));
-    assert_eq!((clips[2].fade_in, clips[2].fade_out.len), (Fade::NONE, 3));
+    assert_eq!((clips[0].fade_in.len, clips[0].fade_out.len), (2, 0));
+    assert_eq!((clips[2].fade_in.len, clips[2].fade_out.len), (0, 3));
     assert!(session.tracks[1].clips.is_empty());
 }
 

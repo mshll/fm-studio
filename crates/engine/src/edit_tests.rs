@@ -213,9 +213,8 @@ fn deleting_outside_the_fades_leaves_them_on_the_outer_pieces() {
     session.delete(Span::between(4, 6));
 
     let clips = &session.tracks[0].clips;
-    assert_eq!((clips[0].fade_in.len, clips[0].fade_out), (3, Fade::NONE));
-    assert_eq!((clips[1].fade_in, clips[1].fade_out.len), (Fade::NONE, 2));
-    assert_eq!((clips[2].fade_in, clips[2].fade_out), (Fade::NONE, Fade::NONE));
+    let lens = |c: &Clip| (c.fade_in.len, c.fade_out.len);
+    assert_eq!([lens(&clips[0]), lens(&clips[1]), lens(&clips[2])], [(3, 0), (0, 2), (0, 0)]);
 }
 
 #[test]
@@ -297,7 +296,7 @@ fn a_resampled_clipboard_renders_each_track_with_its_fades_at_the_new_rate() {
     assert!(resampled.tracks[1].is_empty());
     let [whole] = &resampled.tracks[0][..] else { panic!("expected one clip") };
     assert_eq!((whole.at, whole.len, whole.offset), (0, len, 0));
-    assert_eq!((whole.fade_in, whole.fade_out), (Fade::NONE, Fade::NONE));
+    assert_eq!((whole.fade_in.len, whole.fade_out.len), (0, 0));
     let got = rendered_clipboard(&resampled);
     let want: Vec<f32> = (0..len as usize)
         .map(|i| {

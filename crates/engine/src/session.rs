@@ -1,4 +1,4 @@
-use crate::{Envelope, FadeShape, Peak, Peaks, Rack, fade_in_gain, fade_out_gain};
+use crate::{Edge, Envelope, FadeShape, Peak, Peaks, Rack, fade_in_gain, fade_out_gain};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -10,6 +10,21 @@ pub struct Fade {
 
 impl Fade {
     pub const NONE: Fade = Fade { len: 0, shape: FadeShape::Linear, skip: 0 };
+    pub const CLIP: Fade = Fade { len: 0, shape: FadeShape::SCurve, skip: 0 };
+
+    pub fn emptied(self) -> Fade {
+        Fade { len: 0, skip: 0, ..self }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Join {
+    pub crossfade: bool,
+    pub asymmetric: bool,
+}
+
+impl Join {
+    pub const DEFAULT: Join = Join { crossfade: true, asymmetric: true };
 }
 
 #[derive(Clone)]
@@ -24,8 +39,8 @@ pub struct Clip {
     pub volume: Envelope,
     pub pan: Envelope,
     pub z: u64,
-    pub crossfade: bool,
-    pub asymmetric: bool,
+    pub head: Join,
+    pub tail: Join,
 }
 
 impl Clip {
@@ -40,19 +55,52 @@ impl Clip {
             offset: 0,
             len,
             at,
-            fade_in: Fade::NONE,
-            fade_out: Fade::NONE,
+            fade_in: Fade::CLIP,
+            fade_out: Fade::CLIP,
             gain: 1.0,
             volume: Envelope::default(),
             pan: Envelope::default(),
             z: 0,
-            crossfade: true,
-            asymmetric: false,
+            head: Join::DEFAULT,
+            tail: Join::DEFAULT,
         }
     }
 
     pub fn end(&self) -> u64 {
         self.at + self.len
+    }
+
+    pub fn fade(&self, edge: Edge) -> Fade {
+        match edge {
+            Edge::Start => self.fade_in,
+            Edge::End => self.fade_out,
+        }
+    }
+
+    pub fn fade_mut(&mut self, edge: Edge) -> &mut Fade {
+        match edge {
+            Edge::Start => &mut self.fade_in,
+            Edge::End => &mut self.fade_out,
+        }
+    }
+
+    pub fn join(&self, edge: Edge) -> Join {
+        match edge {
+            Edge::Start => self.head,
+            Edge::End => self.tail,
+        }
+    }
+
+    pub fn join_mut(&mut self, edge: Edge) -> &mut Join {
+        match edge {
+            Edge::Start => &mut self.head,
+            Edge::End => &mut self.tail,
+        }
+    }
+
+    pub fn set_crossfade(&mut self, crossfade: bool) {
+        self.head.crossfade = crossfade;
+        self.tail.crossfade = crossfade;
     }
 }
 

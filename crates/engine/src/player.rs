@@ -978,7 +978,7 @@ fn same_clip(a: &Clip, b: &Clip) -> bool {
     };
     source
         && (a.offset, a.len, a.at, a.fade_in, a.fade_out, a.gain) == (b.offset, b.len, b.at, b.fade_in, b.fade_out, b.gain)
-        && (a.z, a.crossfade, a.asymmetric) == (b.z, b.crossfade, b.asymmetric)
+        && (a.z, a.head, a.tail) == (b.z, b.head, b.tail)
         && a.volume == b.volume
         && a.pan == b.pan
 }

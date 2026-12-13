@@ -116,7 +116,7 @@ fn a_moved_or_added_clip_goes_in_front_and_takes_the_crossfade_choice() {
 
     assert_eq!(index, 0);
     let moved = &s.tracks[1].clips[1];
-    assert_eq!((moved.at, moved.z, moved.crossfade), (7, 0, false));
+    assert_eq!((moved.at, moved.z, moved.head.crossfade, moved.tail.crossfade), (7, 0, false, false));
     assert_eq!(s.tracks[1].clips[0].z, 1);
     assert_eq!(s.add_clip(0, Clip::silence(0, 0)), None);
     assert_eq!(s.add_clip(9, clip(&a, 0, 1, 0)), None);
@@ -132,7 +132,7 @@ fn restack_brings_a_clip_to_the_front_or_sends_it_to_the_back() {
     let z = |s: &Session| s.tracks[0].clips.iter().map(|c| c.z).collect::<Vec<_>>();
 
     assert!(s.restack(0, 0, true));
-    assert_eq!(z(&s), [2, 0, 1]);
+    assert_eq!(z(&s), [3, 1, 2]);
     assert!(!s.restack(0, 0, true));
     assert!(s.restack(0, 0, false));
     assert_eq!(z(&s), [0, 1, 2]);
@@ -390,6 +390,7 @@ fn shapes(s: &Session) -> (FadeShape, FadeShape) {
 #[test]
 fn a_symmetric_crossfade_shapes_both_curves_from_either_side() {
     let mut s = crossfaded();
+    s.set_asymmetric(0, 1, Edge::Start, false);
 
     s.set_fade_shape(0, 0, Edge::End, FadeShape::SCurve);
     assert_eq!(shapes(&s), (FadeShape::SCurve, FadeShape::SCurve));
@@ -400,14 +401,15 @@ fn a_symmetric_crossfade_shapes_both_curves_from_either_side() {
 }
 
 #[test]
-fn an_asymmetric_crossfade_shapes_one_curve_and_the_flag_lives_on_the_later_clip() {
+fn a_crossfade_starts_asymmetric_and_its_symmetry_lives_on_the_front_clips_facing_edge() {
     let mut s = crossfaded();
+    assert!(s.tracks[0].crossfades()[0].asymmetric);
 
-    s.set_asymmetric(0, 0, Edge::End, true);
-    assert!(s.tracks[0].clips[1].asymmetric);
     s.set_fade_shape(0, 0, Edge::End, FadeShape::SCurve);
     assert_eq!(shapes(&s), (FadeShape::SCurve, FadeShape::Linear));
-    s.set_asymmetric(0, 1, Edge::Start, false);
+    s.set_asymmetric(0, 0, Edge::End, false);
+    assert!(!s.tracks[0].clips[1].head.asymmetric);
+    assert_eq!(shapes(&s), (FadeShape::Linear, FadeShape::Linear));
     s.set_fade_shape(0, 1, Edge::Start, FadeShape::Logarithmic);
     assert_eq!(shapes(&s), (FadeShape::Logarithmic, FadeShape::Logarithmic));
 }
@@ -418,8 +420,8 @@ fn shaping_an_edge_without_a_crossfade_changes_only_that_edge() {
     let mut s = session(vec![vec![clip(&a, 0, 4, 0), clip(&a, 0, 4, 4)]]);
 
     s.set_fade_shape(0, 0, Edge::End, FadeShape::SCurve);
-    s.set_asymmetric(0, 0, Edge::End, true);
+    s.set_asymmetric(0, 0, Edge::End, false);
 
     assert_eq!(shapes(&s), (FadeShape::SCurve, FadeShape::Linear));
-    assert!(!s.tracks[0].clips[1].asymmetric);
+    assert!(s.tracks[0].clips[1].head.asymmetric);
 }

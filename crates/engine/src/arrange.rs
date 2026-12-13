@@ -14,6 +14,15 @@ impl Edge {
             Edge::End => Edge::Start,
         }
     }
+
+    pub const BOTH: [Edge; 2] = [Edge::Start, Edge::End];
+
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Edge::Start => 0,
+            Edge::End => 1,
+        }
+    }
 }
 
 impl Session {
@@ -44,7 +53,9 @@ impl Session {
             return clip;
         }
         let lifted = self.tracks[track].clips.remove(clip);
-        self.add_clip(to_track, Clip { at, crossfade, ..lifted }).unwrap_or(clip)
+        let mut moved = Clip { at, ..lifted };
+        moved.set_crossfade(crossfade);
+        self.add_clip(to_track, moved).unwrap_or(clip)
     }
 
     pub fn trim_clip(&mut self, track: usize, clip: usize, edge: Edge, frame: u64) -> usize {
@@ -62,7 +73,7 @@ impl Session {
                 c.offset = (c.offset + start).saturating_sub(c.at);
                 c.len = end - start;
                 c.at = start;
-                c.fade_in = Fade { len: 0, skip: 0, ..c.fade_in };
+                c.fade_in = c.fade_in.emptied();
             }
             Edge::End => {
                 let hi = source_frames.map_or(u64::MAX, |n| c.at + n - c.offset);
@@ -71,7 +82,7 @@ impl Session {
                     return clip;
                 }
                 c.len = end - c.at;
-                c.fade_out = Fade { len: 0, skip: 0, ..c.fade_out };
+                c.fade_out = c.fade_out.emptied();
             }
         }
         let trimmed = t.clips.remove(clip);
@@ -112,43 +123,45 @@ impl Session {
         if clip >= t.clips.len() {
             return false;
         }
-        let mut order = t.front_order();
-        order.retain(|&i| i != clip);
+        let others = t.clips.iter().enumerate().filter(|&(i, _)| i != clip).map(|(_, c)| c.z);
+        let z = t.clips[clip].z;
         if to_front {
-            order.push(clip);
+            let Some(top) = others.max().filter(|&top| top >= z) else { return false };
+            t.clips[clip].z = top + 1;
         } else {
-            order.insert(0, clip);
+            let Some(bottom) = others.min().filter(|&bottom| bottom <= z) else { return false };
+            if bottom == 0 {
+                for c in &mut t.clips {
+                    c.z += 1;
+                }
+                t.clips[clip].z = 0;
+            } else {
+                t.clips[clip].z = bottom - 1;
+            }
         }
-        let before: Vec<u64> = t.clips.iter().map(|c| c.z).collect();
-        for (z, i) in order.into_iter().enumerate() {
-            t.clips[i].z = z as u64;
-        }
-        t.clips.iter().map(|c| c.z).ne(before)
+        true
     }
 
     pub fn set_fade_shape(&mut self, track: usize, clip: usize, edge: Edge, shape: FadeShape) {
         let Some(t) = self.tracks.get_mut(track) else { return };
-        let Some(c) = t.clips.get(clip) else { return };
-        let partner = t.partner(clip, edge);
-        let later = match edge {
-            Edge::Start => Some(c),
-            Edge::End => partner.map(|p| &t.clips[p]),
-        };
-        let linked = partner.filter(|_| later.is_some_and(|l| !l.asymmetric));
-        fade_mut(&mut t.clips[clip], edge).shape = shape;
-        if let Some(p) = linked {
-            fade_mut(&mut t.clips[p], edge.facing()).shape = shape;
+        if clip >= t.clips.len() {
+            return;
+        }
+        let linked = t.crossfade(clip, edge).filter(|x| !x.asymmetric);
+        t.clips[clip].fade_mut(edge).shape = shape;
+        if let Some(x) = linked {
+            t.clips[x.other(clip)].fade_mut(edge.facing()).shape = shape;
         }
     }
 
     pub fn set_asymmetric(&mut self, track: usize, clip: usize, edge: Edge, asymmetric: bool) {
         let Some(t) = self.tracks.get_mut(track) else { return };
-        let later = match edge {
-            Edge::Start => Some(clip),
-            Edge::End => t.partner(clip, edge),
-        };
-        if let Some(c) = later.and_then(|l| t.clips.get_mut(l)) {
-            c.asymmetric = asymmetric;
+        let Some(x) = t.crossfade(clip, edge) else { return };
+        let front_edge = x.front_edge();
+        t.clips[x.front].join_mut(front_edge).asymmetric = asymmetric;
+        if !asymmetric {
+            let back = x.other(x.front);
+            t.clips[back].fade_mut(front_edge.facing()).shape = t.clips[x.front].fade(front_edge).shape;
         }
     }
 
@@ -159,13 +172,6 @@ impl Session {
             Edge::Start => c.fade_in = fade,
             Edge::End => c.fade_out = fade,
         }
-    }
-}
-
-fn fade_mut(clip: &mut Clip, edge: Edge) -> &mut Fade {
-    match edge {
-        Edge::Start => &mut clip.fade_in,
-        Edge::End => &mut clip.fade_out,
     }
 }
 
