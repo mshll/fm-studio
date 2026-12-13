@@ -720,7 +720,8 @@ impl Multi {
                     Part::End => landed = Some((track, next.trim_clip(track, clip, Edge::End, to))),
                     Part::FadeIn | Part::FadeOut => {
                         let edge = if part == Part::FadeIn { Edge::Start } else { Edge::End };
-                        let current = if edge == Edge::Start { original.fade_in } else { original.fade_out };
+                        let shown = base.tracks[track].fades(clip).unwrap_or((original.fade_in, original.fade_out));
+                        let current = if edge == Edge::Start { shown.0 } else { shown.1 };
                         let crossfaded = base.tracks[track].crossfade(clip, edge).is_some();
                         let (shape, now) = fade_shape(dy, shaped, current.shape);
                         shaped = now;

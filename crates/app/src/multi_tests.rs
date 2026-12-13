@@ -2597,7 +2597,7 @@ fn heard_only_through_a_ramp_in_front(track: &Track, overlaps: &fm_studio_engine
 }
 
 #[test]
-fn every_fade_handle_a_press_reaches_shapes_the_render_and_every_edge_that_shapes_it_has_one() {
+fn every_fade_handle_a_press_reaches_shapes_the_render_and_every_edge_seen_outside_a_front_ramp_has_one() {
     let lane_h = 120.0;
     for seed in 0..300u64 {
         let mut rng = seed;
@@ -2669,4 +2669,21 @@ fn every_fade_handle_a_press_reaches_shapes_the_render_and_every_edge_that_shape
             }
         }
     }
+}
+
+#[test]
+fn a_flat_drag_on_a_symmetric_crossfades_back_handle_keeps_the_shape_the_render_plays() {
+    let mut next = session(1);
+    next.add_clip(0, Clip { fade_out: Fade { shape: FadeShape::Linear, ..Fade::CLIP }, ..clip(level(0.2, 100), 100) });
+    next.add_clip(0, Clip { head: Join { crossfade: true, asymmetric: false }, ..clip(level(0.8, 100), 150) });
+    let mut m = multi(next);
+    let before = render_bits(m.session().expect("session"));
+
+    let x = m.viewport.x_of(150.0);
+    m.press_lane(0, Some((0, Part::FadeOut)), x, 5.0);
+    m.drag_lane(x + 20.0, 20.0, 0.0, true);
+    m.release_lane(false);
+
+    assert_eq!(render_bits(m.session().expect("session")), before);
+    assert_eq!(fades(&m)[1].0.shape, FadeShape::SCurve);
 }
