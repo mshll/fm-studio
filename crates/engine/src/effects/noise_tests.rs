@@ -1,5 +1,6 @@
 use super::*;
 use crate::effects::apply;
+use crate::render_all;
 use crate::{AudioData, Peaks};
 use std::f64::consts::TAU as TAU64;
 

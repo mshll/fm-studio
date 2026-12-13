@@ -1,4 +1,5 @@
 use super::*;
+use crate::render_all;
 use crate::{AudioData, Document};
 
 fn stereo(frames: usize) -> Session {

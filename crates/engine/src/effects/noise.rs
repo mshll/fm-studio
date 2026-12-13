@@ -1,5 +1,6 @@
 use super::{Effect, Live, Planar};
-use crate::{EffectSettings, Session, Span, db_to_gain, render_all};
+use crate::mix::Mixdown;
+use crate::{EffectSettings, Session, Span, db_to_gain};
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use std::f32::consts::TAU;
@@ -29,6 +30,7 @@ impl NoisePrint {
             return None;
         }
         let channels = session.channels.max(1);
+        let mix = Mixdown::new(session);
         let forward = RealFftPlanner::<f32>::new().plan_fft_forward(SIZE);
         let window = hann();
         let mut scratch = forward.make_scratch_vec();
@@ -37,7 +39,7 @@ impl NoisePrint {
         let mut frames = vec![vec![0.0; SIZE]; channels];
         let mut interleaved = vec![0.0; SIZE * channels];
         let mut sums = vec![vec![0.0f64; BINS]; channels];
-        render_all(session, span.start, &mut interleaved, channels);
+        mix.render_all(span.start, &mut interleaved, channels);
         for (c, frame) in frames.iter_mut().enumerate() {
             frame.iter_mut().enumerate().for_each(|(i, v)| *v = interleaved[i * channels + c]);
         }
@@ -53,7 +55,7 @@ impl NoisePrint {
             if pos + HOP as u64 > end {
                 break;
             }
-            render_all(session, pos, &mut interleaved[..HOP * channels], channels);
+            mix.render_all(pos, &mut interleaved[..HOP * channels], channels);
             for (c, frame) in frames.iter_mut().enumerate() {
                 frame.copy_within(HOP.., 0);
                 frame[SIZE - HOP..].iter_mut().enumerate().for_each(|(i, v)| *v = interleaved[i * channels + c]);

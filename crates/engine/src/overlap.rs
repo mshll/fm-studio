@@ -102,20 +102,6 @@ impl Side {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Factor {
-    Gain(Ramp),
-    Reveal([Option<Side>; 2]),
-}
-
-pub(crate) fn weight(factors: &[Factor], t: u64) -> f32 {
-    let w = factors.iter().fold(1.0, |w, f| match f {
-        Factor::Gain(ramp) => w * ramp.gain(t),
-        Factor::Reveal(sides) => w * (1.0 - sides.iter().flatten().fold(1.0, |a, s| a * s.opacity(t))),
-    });
-    w as f32
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Heard {
     pub clip: usize,
@@ -123,7 +109,7 @@ pub(crate) struct Heard {
     pub fade_out: Fade,
     pub from: u64,
     pub to: u64,
-    pub weight: Vec<Factor>,
+    pub weight: Vec<f32>,
 }
 
 struct Run {
@@ -150,15 +136,24 @@ impl Run {
     }
 }
 
-struct Layout {
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) struct Layout {
     runs: Vec<Run>,
     run_of: Vec<Option<usize>>,
     sides: Vec<[Option<Side>; 2]>,
     backs: Vec<[Option<usize>; 2]>,
+    own: Vec<(Fade, Fade)>,
+    reach: Vec<u64>,
 }
 
 impl Layout {
-    fn of(clips: &[Clip]) -> Layout {
+    pub(crate) fn of(clips: &[Clip]) -> Layout {
+        #[cfg(test)]
+        BUILT.with(|b| b.set(b.get() + 1));
         let mut runs: Vec<Run> = Vec::new();
         let mut run_of = vec![None; clips.len()];
         let mut open: HashMap<(usize, u64, u64, u64), usize> = HashMap::new();
@@ -179,38 +174,68 @@ impl Layout {
             run_of[i] = Some(r);
             open.insert((ptr, c.end(), c.offset + c.len, c.z), r);
         }
-        let mut layout = Layout { sides: vec![[None; 2]; runs.len()], backs: vec![[None; 2]; runs.len()], runs, run_of };
-        for f in 0..layout.runs.len() {
-            for edge in Edge::BOTH {
-                layout.side(clips, f, edge);
-            }
+        let reach = clips.iter().scan(0, |max, c| {
+            *max = (*max).max(c.end());
+            Some(*max)
+        });
+        let mut layout = Layout {
+            sides: vec![[None; 2]; runs.len()],
+            backs: vec![[None; 2]; runs.len()],
+            own: Vec::new(),
+            reach: reach.collect(),
+            runs,
+            run_of,
+        };
+        for (f, edge, partner) in layout.partners(clips) {
+            layout.side(clips, f, edge, partner);
         }
+        layout.own = (0..clips.len()).map(|i| layout.own_fades(clips, i)).collect();
         layout
     }
 
-    fn behind(&self, f: usize, edge: Edge) -> impl Iterator<Item = usize> + '_ {
-        let front = &self.runs[f];
-        self.runs.iter().enumerate().filter_map(move |(b, run)| {
-            let partial = match edge {
-                Edge::Start => run.at < front.at && front.at < run.end && run.end < front.end,
-                Edge::End => front.at < run.at && run.at < front.end && front.end < run.end,
+    fn partners(&self, clips: &[Clip]) -> Vec<(usize, Edge, usize)> {
+        let mut queries: Vec<(u64, usize, Edge)> = Vec::new();
+        for (f, run) in self.runs.iter().enumerate() {
+            for edge in Edge::BOTH {
+                if clips[run.edge(edge)].join(edge).crossfade {
+                    queries.push((if edge == Edge::Start { run.at } else { run.end }, f, edge));
+                }
+            }
+        }
+        queries.sort_unstable_by_key(|&(x, f, edge)| (x, f, edge.index()));
+        let mut order: Vec<usize> = (0..self.runs.len()).collect();
+        order.sort_unstable_by_key(|&r| self.runs[r].at);
+        let (mut next, mut active) = (0, Vec::new());
+        let mut found = Vec::new();
+        for (x, f, edge) in queries {
+            while next < order.len() && self.runs[order[next]].at < x {
+                active.push(order[next]);
+                next += 1;
+            }
+            active.retain(|&b| self.runs[b].end > x);
+            let front = &self.runs[f];
+            let behind = active.iter().copied().filter(|&b| {
+                let run = &self.runs[b];
+                let partial = match edge {
+                    Edge::Start => run.end < front.end,
+                    Edge::End => front.at < run.at,
+                };
+                partial && run.rank < front.rank
+            });
+            let partner = match edge {
+                Edge::Start => behind.max_by_key(|&b| (self.runs[b].end, self.runs[b].rank)),
+                Edge::End => behind.min_by_key(|&b| (self.runs[b].at, Reverse(self.runs[b].rank))),
             };
-            (partial && run.rank < front.rank).then_some(b)
-        })
+            if let Some(partner) = partner {
+                found.push((f, edge, partner));
+            }
+        }
+        found
     }
 
-    fn side(&mut self, clips: &[Clip], f: usize, edge: Edge) {
+    fn side(&mut self, clips: &[Clip], f: usize, edge: Edge, partner: usize) {
         let piece = &clips[self.runs[f].edge(edge)];
         let join = piece.join(edge);
-        if !join.crossfade {
-            return;
-        }
-        let behind: Vec<usize> = self.behind(f, edge).collect();
-        let partner = match edge {
-            Edge::Start => behind.iter().copied().max_by_key(|&b| (self.runs[b].end, self.runs[b].rank)),
-            Edge::End => behind.iter().copied().min_by_key(|&b| (self.runs[b].at, Reverse(self.runs[b].rank))),
-        };
-        let Some(partner) = partner else { return };
         let (front, back) = (&self.runs[f], &self.runs[partner]);
         let (from, to) = match edge {
             Edge::Start => (front.at, back.end),
@@ -221,15 +246,13 @@ impl Layout {
         let facing = clips[back.edge(edge.facing())].fade(edge.facing()).shape;
         let reveal = join.asymmetric.then_some(Ramp { shape: facing, rising: !rising, ..ramp });
         self.sides[f][edge.index()] = Some(Side { ramp, reveal, partner });
-        for b in behind {
-            let overlap = |g: usize| match edge {
-                Edge::Start => self.runs[b].end - self.runs[g].at,
-                Edge::End => self.runs[g].end - self.runs[b].at,
-            };
-            let current = self.backs[b][edge.facing().index()];
-            if current.is_none_or(|g| (overlap(g), self.runs[g].rank) < (overlap(f), self.runs[f].rank)) {
-                self.backs[b][edge.facing().index()] = Some(f);
-            }
+        let rank = |g: usize| (to - from, self.runs[g].rank);
+        let current = self.backs[partner][edge.facing().index()];
+        if current.is_none_or(|g| {
+            let side = self.sides[g][edge.index()].expect("a crossfading front edge");
+            (side.ramp.len, self.runs[g].rank) < rank(f)
+        }) {
+            self.backs[partner][edge.facing().index()] = Some(f);
         }
     }
 
@@ -237,10 +260,15 @@ impl Layout {
         self.sides[r][edge.index()].is_some() || self.backs[r][edge.index()].is_some()
     }
 
-    fn own(&self, clips: &[Clip], i: usize) -> (Fade, Fade) {
+    fn own_fades(&self, clips: &[Clip], i: usize) -> (Fade, Fade) {
         let c = &clips[i];
         let Some(r) = self.run_of[i] else { return (c.fade_in, c.fade_out) };
-        let pick = |edge: Edge| if self.crossed(r, edge) { c.fade(edge).emptied() } else { c.fade(edge) };
+        let run = &self.runs[r];
+        let reaches = |edge: Edge| match edge {
+            Edge::Start => c.at.saturating_sub(c.fade_in.skip) <= run.at,
+            Edge::End => c.end().saturating_add(c.fade_out.skip) >= run.end,
+        };
+        let pick = |edge: Edge| if self.crossed(r, edge) && reaches(edge) { c.fade(edge).emptied() } else { c.fade(edge) };
         (pick(Edge::Start), pick(Edge::End))
     }
 
@@ -275,59 +303,66 @@ impl Layout {
 
     fn shown(&self, clips: &[Clip], i: usize) -> (Fade, Fade) {
         let c = &clips[i];
-        let Some(r) = self.run_of[i] else { return (c.fade_in, c.fade_out) };
+        let (fade_in, fade_out) = self.own[i];
+        let Some(r) = self.run_of[i] else { return (fade_in, fade_out) };
         let run = &self.runs[r];
-        let (fade_in, fade_out) = self.own(clips, i);
         let shown = |edge: Edge, own: Fade| {
             if run.edge(edge) != i {
                 return own;
             }
             let len = match (self.sides[r][edge.index()], self.backs[r][edge.index()]) {
                 (Some(side), _) => side.ramp.len,
-                (None, Some(f)) => match edge {
-                    Edge::Start => self.runs[f].end - run.at,
-                    Edge::End => run.end - self.runs[f].at,
-                },
+                (None, Some(f)) => self.sides[f][edge.facing().index()].map_or(0, |s| s.ramp.len),
                 (None, None) => return own,
             };
             Fade { len: len.min(c.len), ..own }
         };
         (shown(Edge::Start, fade_in), shown(Edge::End, fade_out))
     }
-}
 
-fn near(clips: &[Clip], from: u64, to: u64) -> impl Iterator<Item = usize> + '_ {
-    let upper = clips.partition_point(|c| c.at < to);
-    (0..upper).filter(move |&i| clips[i].end() > from)
-}
-
-pub(crate) fn heard(clips: &[Clip], start: u64, end: u64) -> Vec<Heard> {
-    let layout = Layout::of(clips);
-    let near: Vec<usize> = near(clips, start, end).filter(|&i| layout.run_of[i].is_some()).collect();
-    let mut cuts: Vec<u64> =
-        near.iter().flat_map(|&i| [clips[i].at, clips[i].end()]).filter(|&x| x > start && x < end).chain([start, end]).collect();
-    cuts.sort_unstable();
-    cuts.dedup();
-    let mut heard = Vec::new();
-    for w in cuts.windows(2) {
-        let (from, to) = (w[0], w[1]);
-        let mut covering: Vec<(usize, usize)> =
-            near.iter().filter(|&&i| clips[i].at <= from && clips[i].end() >= to).filter_map(|&i| Some((i, layout.run_of[i]?))).collect();
-        covering.sort_by_key(|&(_, r)| Reverse(layout.runs[r].rank));
-        let mut reveals: Vec<Factor> = Vec::new();
-        for (i, r) in covering {
-            let sides = layout.sides[r].map(|s| s.filter(|s| s.ramp.from <= from && to <= s.ramp.end()));
-            let mut weight: Vec<Factor> = sides.iter().flatten().map(|s| Factor::Gain(s.ramp)).collect();
-            weight.extend_from_slice(&reveals);
-            let (fade_in, fade_out) = layout.own(clips, i);
-            heard.push(Heard { clip: i, fade_in, fade_out, from, to, weight });
-            if sides.iter().all(Option::is_none) {
-                break;
+    pub(crate) fn heard(&self, clips: &[Clip], start: u64, end: u64) -> Vec<Heard> {
+        let lower = self.reach.partition_point(|&r| r <= start);
+        let upper = clips.partition_point(|c| c.at < end);
+        let near: Vec<usize> = (lower..upper.max(lower)).filter(|&i| clips[i].end() > start && self.run_of[i].is_some()).collect();
+        let mut cuts: Vec<u64> =
+            near.iter().flat_map(|&i| [clips[i].at, clips[i].end()]).filter(|&x| x > start && x < end).chain([start, end]).collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut heard = Vec::new();
+        for w in cuts.windows(2) {
+            let (from, to) = (w[0], w[1]);
+            let mut covering: Vec<(usize, usize)> =
+                near.iter().filter(|&&i| clips[i].at <= from && clips[i].end() >= to).filter_map(|&i| Some((i, self.run_of[i]?))).collect();
+            covering.sort_by_key(|&(_, r)| Reverse(self.runs[r].rank));
+            let mut layers: Vec<(usize, [Option<Side>; 2])> = Vec::new();
+            for (i, r) in covering {
+                let sides = self.sides[r].map(|s| s.filter(|s| s.ramp.from <= from && to <= s.ramp.end()));
+                layers.push((i, sides));
+                if sides.iter().all(Option::is_none) {
+                    break;
+                }
             }
-            reveals.push(Factor::Reveal(sides));
+            let mut weights = vec![Vec::new(); layers.len()];
+            if layers.len() > 1 || layers.iter().any(|(_, sides)| sides.iter().any(Option::is_some)) {
+                for w in &mut weights {
+                    w.reserve_exact((to - from) as usize);
+                }
+                for t in from..to {
+                    let mut shown = 1.0f64;
+                    for ((_, sides), w) in layers.iter().zip(&mut weights) {
+                        let gain = sides.iter().flatten().fold(1.0, |g, s| g * s.ramp.gain(t));
+                        w.push((gain * shown) as f32);
+                        shown *= 1.0 - sides.iter().flatten().fold(1.0, |a, s| a * s.opacity(t));
+                    }
+                }
+            }
+            for ((i, _), weight) in layers.into_iter().zip(weights) {
+                let (fade_in, fade_out) = self.own[i];
+                heard.push(Heard { clip: i, fade_in, fade_out, from, to, weight });
+            }
         }
+        heard
     }
-    heard
 }
 
 #[cfg(test)]

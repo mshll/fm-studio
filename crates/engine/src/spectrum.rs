@@ -1,4 +1,5 @@
-use crate::{Session, render_all};
+use crate::Session;
+use crate::mix::Mixdown;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 use std::collections::{BTreeSet, HashMap};
@@ -141,8 +142,8 @@ impl Worker {
         }
     }
 
-    fn column(&mut self, session: &Session, bands: &[Band], hop: u64, j: u64, out: &mut [u8]) {
-        let channels = session.channels;
+    fn column(&mut self, mix: &Mixdown, bands: &[Band], hop: u64, j: u64, out: &mut [u8]) {
+        let channels = mix.channels();
         let centres: Vec<u64> = if hop <= FFT_SIZE as u64 {
             vec![j * hop + hop / 2]
         } else {
@@ -154,7 +155,7 @@ impl Worker {
             let start = centre as i64 - (FFT_SIZE / 2) as i64;
             let skip = (start.min(0).unsigned_abs() as usize * channels).min(self.interleaved.len());
             self.interleaved[..skip].fill(0.0);
-            render_all(session, start.max(0) as u64, &mut self.interleaved[skip..], channels);
+            mix.render_all(start.max(0) as u64, &mut self.interleaved[skip..], channels);
             for (c, peak) in self.peak.as_chunks_mut::<SPECTRUM_ROWS>().0.iter_mut().enumerate() {
                 for (f, v) in self.frame.iter_mut().zip(self.interleaved.iter().skip(c).step_by(channels)) {
                     *f = *v;
@@ -273,6 +274,8 @@ impl Spectrogram {
         let units = Mutex::new(units);
         let hop = 1u64 << level;
         let bands = &self.bands;
+        let mix = Mixdown::new(session);
+        let mix = &mix;
         std::thread::scope(|s| {
             for _ in 0..workers {
                 s.spawn(|| {
@@ -283,7 +286,7 @@ impl Spectrogram {
                             if j >= total {
                                 break;
                             }
-                            worker.column(session, bands, hop, j, col);
+                            worker.column(mix, bands, hop, j, col);
                         }
                     }
                 });

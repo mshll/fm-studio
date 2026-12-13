@@ -54,7 +54,8 @@ pub(crate) use volume::normalize_cancellable;
 pub use volume::{Amplify, NormalizeTarget, normalize, peak_db};
 
 use crate::chain::cancelled;
-use crate::{Clip, EffectSettings, PeakBuilder, Peaks, SampleWriter, Session, Span, Track, render_all};
+use crate::mix::Mixdown;
+use crate::{Clip, EffectSettings, PeakBuilder, Peaks, SampleWriter, Session, Span, Track};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -210,6 +211,7 @@ pub fn reverse_cancellable(session: &Session, span: Span, cancel: &AtomicBool) -
         return Ok((session.clone(), span));
     }
     let channels = session.channels.max(1);
+    let mix = Mixdown::new(session);
     let mut sink = Sink::new(session.rate, channels)?;
     let mut interleaved = vec![0.0; BLOCK * channels];
     let mut reversed = vec![0.0; BLOCK * channels];
@@ -221,7 +223,7 @@ pub fn reverse_cancellable(session: &Session, span: Span, cancel: &AtomicBool) -
         let n = (end - span.start).min(BLOCK as u64) as usize;
         end -= n as u64;
         let block = &mut interleaved[..n * channels];
-        render_all(session, end, block, channels);
+        mix.render_all(end, block, channels);
         for (dst, src) in reversed.chunks_exact_mut(channels).zip(block.chunks_exact(channels).rev()) {
             dst.copy_from_slice(src);
         }
@@ -246,6 +248,7 @@ fn replace(session: &Session, span: Span, peaks: Peaks) -> Session {
 
 fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64, cancel: &AtomicBool) -> io::Result<Peaks> {
     let channels = session.channels.max(1);
+    let mix = Mixdown::new(session);
     let len = span.len();
     effect.prepare(session.rate, channels, len, BLOCK);
     let latency = effect.latency();
@@ -260,7 +263,7 @@ fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64, canc
             return Err(cancelled());
         }
         let n = (span.start - at).min(BLOCK as u64) as usize;
-        render_all(session, at, &mut interleaved[..n * channels], channels);
+        mix.render_all(at, &mut interleaved[..n * channels], channels);
         block.set_frames(n);
         block.deinterleave(&interleaved, n);
         effect.process(0, &mut block);
@@ -274,7 +277,7 @@ fn run(session: &Session, span: Span, effect: &mut dyn Effect, frames: u64, canc
         }
         let n = (total - pos).min(BLOCK as u64) as usize;
         let live = len.saturating_sub(pos).min(n as u64) as usize;
-        render_all(session, span.start + pos, &mut interleaved[..live * channels], channels);
+        mix.render_all(span.start + pos, &mut interleaved[..live * channels], channels);
         block.set_frames(n);
         block.deinterleave(&interleaved, live);
         effect.process(pos, &mut block);

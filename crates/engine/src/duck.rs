@@ -1,4 +1,5 @@
 use crate::mix::layer_panned;
+use crate::overlap::Layout;
 use crate::{Clip, Envelope, Point, Session, Span, Track, db_to_gain, max_envelope_gain};
 
 const WINDOW_MS: f32 = 10.0;
@@ -48,15 +49,18 @@ pub fn duck_regions(session: &Session, voice: usize, duck: &Duck) -> Vec<Span> {
 
 fn energy(track: &Track, channels: usize, window: u64, end: u64) -> Vec<f64> {
     let mut energy = vec![0.0f64; end.div_ceil(window) as usize];
-    let mut block = vec![0.0; BLOCK * channels];
+    let frames = (BLOCK as u64 / window).max(1) * window;
+    let mut block = vec![0.0; frames as usize * channels];
+    let layout = Layout::of(&track.clips);
     let mut pos = 0;
     while pos < end {
-        let n = (end - pos).min(BLOCK as u64) as usize;
+        let n = (end - pos).min(frames) as usize;
         let out = &mut block[..n * channels];
-        layer_panned(track, pos, out, channels, channels, channels >= 2);
-        for (k, frame) in out.chunks_exact(channels).enumerate() {
-            let sum: f32 = frame.iter().map(|v| v * v).sum();
-            energy[((pos + k as u64) / window) as usize] += f64::from(sum);
+        layer_panned(track, &layout, pos, out, channels, channels, channels >= 2);
+        let first = (pos / window) as usize;
+        for (w, chunk) in out.chunks(window as usize * channels).enumerate() {
+            energy[first + w] =
+                chunk.chunks_exact(channels).fold(0.0, |acc, frame| acc + f64::from(frame.iter().map(|v| v * v).sum::<f32>()));
         }
         pos += n as u64;
     }

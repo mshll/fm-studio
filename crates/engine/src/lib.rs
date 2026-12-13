@@ -55,7 +55,7 @@ pub use factory_presets::{FactoryPreset, FactoryRack, factory_presets, factory_r
 pub use fade::{FadeShape, crossfade_gain, db_to_gain, fade_in_gain, fade_out_gain, gain_to_db};
 pub use host::{AudioHost, set_driver_marker};
 pub use markers::{markers_path, read_markers, write_markers};
-pub use mix::{Renderer, render, render_all};
+pub use mix::{Mixdown, Renderer, render, render_all};
 pub use overlap::{Crossfade, Overlaps};
 pub use peaks::{Peak, PeakBuilder, Peaks};
 pub use player::{CallbackStats, Output, Player, PlayerError, PluginEvent, Pull};

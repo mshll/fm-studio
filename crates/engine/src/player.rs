@@ -1,5 +1,6 @@
 use crate::marker::marked;
 use crate::mix::{self, Mixer, Routing};
+use crate::overlap::Layout;
 use crate::plugin;
 use crate::rack::{self, Fitted, Racks, SharedPlugin, SlotState};
 use crate::record::Latency;
@@ -440,6 +441,7 @@ fn pop(ring: &mut rtrb::Consumer<f32>, owed: &mut usize, layer: &mut [f32]) -> b
 
 struct Source {
     session: Arc<Session>,
+    layouts: Vec<Layout>,
     next: u64,
     rings: Vec<rtrb::Producer<f32>>,
     bounds: Bounds,
@@ -447,8 +449,8 @@ struct Source {
 
 impl Source {
     fn render_block(&mut self, buf: &mut [f32], channels: usize) {
-        for (track, ring) in self.session.tracks.iter().zip(&mut self.rings) {
-            layer_within(track, self.next, buf, channels, self.bounds, self.session.channels >= 2);
+        for ((track, layout), ring) in self.session.tracks.iter().zip(&self.layouts).zip(&mut self.rings) {
+            layer_within(track, layout, self.next, buf, channels, self.bounds, self.session.channels >= 2);
             if let Ok(chunk) = ring.write_chunk_uninit(buf.len()) {
                 chunk.fill_from_iter(buf.iter().copied());
             }
@@ -462,15 +464,15 @@ impl Source {
     }
 }
 
-fn layer_within(track: &Track, mut at: u64, buf: &mut [f32], channels: usize, bounds: Bounds, pan: bool) {
+fn layer_within(track: &Track, layout: &Layout, mut at: u64, buf: &mut [f32], channels: usize, bounds: Bounds, pan: bool) {
     let mut rest = buf;
     while !rest.is_empty() {
         if !bounds.looping {
-            mix::layer_panned(track, at, rest, channels, channels.min(2), pan);
+            mix::layer_panned(track, layout, at, rest, channels, channels.min(2), pan);
             return;
         }
         let (head, tail) = rest.split_at_mut(bounds.run(at, rest.len() / channels) * channels);
-        mix::layer_panned(track, at, head, channels, channels.min(2), pan);
+        mix::layer_panned(track, layout, at, head, channels, channels.min(2), pan);
         rest = tail;
         at = bounds.span.start;
     }
@@ -536,7 +538,8 @@ impl Streamer {
         let prime = PRIME_FRAMES.max(demand).saturating_add(latency).div_ceil(BLOCK);
         let capacity = (2 * prime).max(RING_BLOCKS) * BLOCK * channels;
         let (rings, mut consumers): (Vec<_>, Vec<_>) = session.tracks.iter().map(|_| rtrb::RingBuffer::new(capacity)).unzip();
-        let mut source = Source { session, next: from, rings, bounds };
+        let layouts = mix::layouts(&session);
+        let mut source = Source { session, layouts, next: from, rings, bounds };
         for _ in 0..prime {
             source.render_block(buf, channels);
         }
@@ -546,13 +549,14 @@ impl Streamer {
             .session
             .tracks
             .iter()
+            .zip(&source.layouts)
             .zip(consumers.iter_mut().zip(owed.iter_mut()))
-            .map(|(track, (ring, owed))| {
+            .map(|((track, layout), (ring, owed))| {
                 let mut lead = preroll;
                 move |layer: &mut [f32]| {
                     let ahead = layer.len().min(usize::try_from(lead).unwrap_or(usize::MAX).saturating_mul(channels));
                     let (head, tail) = layer.split_at_mut(ahead);
-                    layer_within(track, from - lead, head, channels, Bounds::WHOLE, pan);
+                    layer_within(track, layout, from - lead, head, channels, Bounds::WHOLE, pan);
                     lead -= (ahead / channels) as u64;
                     tail.is_empty() || pop(ring, owed, tail)
                 }

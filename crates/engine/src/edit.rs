@@ -1,4 +1,5 @@
 use crate::mix::layer;
+use crate::overlap::Layout;
 use crate::{Clip, Fade, PeakBuilder, Peaks, Resampler, SampleWriter, Session, Span, Track};
 use std::fmt;
 use std::io;
@@ -37,6 +38,7 @@ impl Clipboard {
 
 fn render_resampled(clips: &[Clip], from: u32, to: u32, channels: usize, len: u64) -> io::Result<Peaks> {
     let track = Track { clips: clips.to_vec(), ..Track::new("") };
+    let layout = Layout::of(&track.clips);
     let mut resampler = Resampler::new(from, to, channels)?;
     let mut writer = SampleWriter::new(to, channels)?;
     let mut builder = PeakBuilder::new(channels);
@@ -45,7 +47,7 @@ fn render_resampled(clips: &[Clip], from: u32, to: u32, channels: usize, len: u6
     let mut pos = 0;
     while pos < len {
         let n = (len - pos).min(BLOCK as u64) as usize * channels;
-        layer(&track, pos, &mut block[..n], channels, channels);
+        layer(&track, &layout, pos, &mut block[..n], channels, channels);
         out.clear();
         resampler.process(&block[..n], &mut out);
         writer.write_interleaved(&out)?;

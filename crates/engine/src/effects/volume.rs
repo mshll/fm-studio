@@ -1,6 +1,7 @@
 use super::{Effect, Live, Planar, target};
 use crate::chain::cancelled;
-use crate::{EffectSettings, Session, Span, db_to_gain, gain_to_db, render_all};
+use crate::mix::Mixdown;
+use crate::{EffectSettings, Session, Span, db_to_gain, gain_to_db};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -79,6 +80,7 @@ fn peak(session: &Session, span: Span, cancel: &AtomicBool) -> io::Result<f32> {
 pub(super) fn blocks(session: &Session, span: Span, cancel: &AtomicBool, mut f: impl FnMut(&[f32])) -> io::Result<()> {
     let span = target(session, span);
     let channels = session.channels.max(1);
+    let mix = Mixdown::new(session);
     let mut buf = vec![0.0; BLOCK * channels];
     let mut pos = span.start;
     while pos < span.end {
@@ -87,7 +89,7 @@ pub(super) fn blocks(session: &Session, span: Span, cancel: &AtomicBool, mut f: 
         }
         let n = (span.end - pos).min(BLOCK as u64) as usize;
         let block = &mut buf[..n * channels];
-        render_all(session, pos, block, channels);
+        mix.render_all(pos, block, channels);
         f(block);
         pos += n as u64;
     }
