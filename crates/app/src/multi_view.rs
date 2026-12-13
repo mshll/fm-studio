@@ -114,10 +114,31 @@ struct Wanted {
 
 pub fn lane_handles(track: &Track, overlaps: &Overlaps, v: &Viewport) -> Vec<LaneHandle> {
     let order: Vec<usize> = track.front_order().into_iter().rev().filter(|&i| track.clips[i].source.is_some()).collect();
+    let mut rank = vec![usize::MAX; track.clips.len()];
+    for (r, &i) in order.iter().enumerate() {
+        rank[i] = r;
+    }
     let span = |i: usize| (v.x_of(track.clips[i].at as f64), v.x_of(track.clips[i].end() as f64));
-    let rank_of = |i: usize| order.iter().position(|&j| j == i);
+    let mut over: Vec<Vec<usize>> = vec![Vec::new(); track.clips.len()];
+    let mut by_at: Vec<usize> = order.clone();
+    by_at.sort_unstable_by_key(|&i| track.clips[i].at);
+    let mut active: Vec<usize> = Vec::new();
+    for &i in &by_at {
+        let at = track.clips[i].at;
+        active.retain(|&j| track.clips[j].end() > at);
+        for &j in &active {
+            over[i].push(j);
+            over[j].push(i);
+        }
+        active.push(i);
+    }
+    let mut edges: Vec<[Vec<(usize, u64)>; 2]> = vec![[Vec::new(), Vec::new()]; track.clips.len()];
+    for x in overlaps.crossfades() {
+        edges[x.into][0].push((x.front, x.span.end));
+        edges[x.out][1].push((x.front, x.span.start));
+    }
     let place = |clip: usize, edge: Edge, drawer: usize, natural: f32, taken: &[LaneHandle]| {
-        let rank = rank_of(drawer)?;
+        let below = rank.get(drawer).copied().filter(|&r| r != usize::MAX)?;
         let (x0, x1) = span(clip);
         let start = edge == Edge::Start;
         let mut x = natural;
@@ -127,7 +148,7 @@ pub fn lane_handles(track: &Track, overlaps: &Overlaps, v: &Viewport) -> Vec<Lan
             }
             let at = x;
             let hides = |(j0, j1): (f32, f32)| if start { at > j0 && at <= j1 } else { at >= j0 && at < j1 };
-            if let Some((j0, j1)) = order[..rank].iter().map(|&j| span(j)).find(|&j| hides(j)) {
+            if let Some((j0, j1)) = over[clip].iter().chain([&clip]).filter(|&&j| rank[j] < below).map(|&j| span(j)).find(|&j| hides(j)) {
                 x = if start { j0 } else { j1 };
             } else if taken.iter().any(|t| t.drawer == drawer && t.edge == edge && (t.x - at).abs() < HANDLE) {
                 x += if start { -(HANDLE + 2.0 * HANDLE_SLOP) } else { HANDLE + 2.0 * HANDLE_SLOP };
@@ -143,13 +164,9 @@ pub fn lane_handles(track: &Track, overlaps: &Overlaps, v: &Viewport) -> Vec<Lan
         let half = HANDLE / 2.0;
         let clamp = |x: f32| if x1 - x0 < HANDLE { (x0 + x1) / 2.0 } else { x.clamp(x0 + half, x1 - half) };
         for (edge, own) in [(Edge::Start, a), (Edge::End, b)] {
-            let mut candidates: Vec<(usize, f32)> = overlaps
-                .crossfades()
-                .iter()
-                .filter(|x| if edge == Edge::Start { x.into == clip } else { x.out == clip })
-                .map(|x| (x.front, clamp(v.x_of(if edge == Edge::Start { x.span.end } else { x.span.start } as f64))))
-                .collect();
-            candidates.sort_by_key(|&(drawer, _)| rank_of(drawer));
+            let mut candidates: Vec<(usize, f32)> =
+                edges[clip][usize::from(edge == Edge::End)].iter().map(|&(front, frame)| (front, clamp(v.x_of(frame as f64)))).collect();
+            candidates.sort_by_key(|&(drawer, _)| rank[drawer]);
             if candidates.is_empty() {
                 candidates.push((clip, own));
             }
@@ -161,12 +178,14 @@ pub fn lane_handles(track: &Track, overlaps: &Overlaps, v: &Viewport) -> Vec<Lan
     };
     wanted.sort_by_key(|w| !settled(w));
     let mut found: Vec<LaneHandle> = Vec::new();
+    let mut by_drawer: Vec<Vec<LaneHandle>> = vec![Vec::new(); track.clips.len()];
     for Wanted { clip, edge, candidates } in wanted {
-        if let Some(h) = candidates.into_iter().find_map(|(drawer, natural)| place(clip, edge, drawer, natural, &found)) {
+        if let Some(h) = candidates.into_iter().find_map(|(drawer, natural)| place(clip, edge, drawer, natural, &by_drawer[drawer])) {
+            by_drawer[h.drawer].push(h);
             found.push(h);
         }
     }
-    found.sort_by_key(|h| rank_of(h.drawer));
+    found.sort_by_key(|h| rank[h.drawer]);
     found
 }
 
