@@ -1,4 +1,5 @@
 use super::*;
+use crate::render_all;
 use crate::{AudioData, Document, Peaks, apply, loudness};
 use std::f64::consts::TAU;
 use std::sync::Arc;

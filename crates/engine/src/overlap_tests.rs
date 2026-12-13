@@ -315,3 +315,92 @@ fn layered_clips_render_bit_identically_in_any_block_size_and_after_any_split() 
         assert_eq!(bits(&rendered(&split, frames as usize)), want, "seed {seed} after splits");
     }
 }
+
+fn one_hot(clips: &[(u64, u64)], heard: usize) -> Session {
+    let mut s = Session::empty(48_000, 1);
+    let t = s.add_track("t");
+    for (k, &(at, len)) in clips.iter().enumerate() {
+        s.add_clip(t, Clip::whole(steady(if k == heard { 1.0 } else { 0.0 }, len as usize), at));
+    }
+    s
+}
+
+#[test]
+fn a_users_fade_inside_a_split_clip_plays_while_the_clip_crossfades_at_its_start() {
+    let mut s = layered(&[(1.0, 0, 150), (2.0, 100, 200)]);
+    s.split_at(200, Some((0, 1)));
+    let second = s.tracks[0].clips.iter().position(|c| c.at == 200).expect("second piece");
+    s.tracks[0].clips[second].fade_in = Fade { len: 20, shape: FadeShape::Linear, skip: 0 };
+
+    assert_eq!(s.tracks[0].crossfades().len(), 1);
+    let out = rendered(&s, 300);
+    let want: Vec<f32> = (0..20).map(|k| 2.0 * crate::fade_in_gain(FadeShape::Linear, k, 20)).collect();
+    assert_near(&out[200..220], &want);
+    assert_eq!(&out[220..], [2.0; 80]);
+}
+
+#[test]
+fn a_crossfades_own_fade_stays_dropped_on_every_piece_it_reaches_after_a_split() {
+    let mut s = layered(&[(1.0, 0, 150), (2.0, 100, 200)]);
+    s.tracks[0].clips[1].fade_in = Fade { len: 120, shape: FadeShape::Linear, skip: 0 };
+    let whole = bits(&rendered(&s, 300));
+
+    s.split_at(160, Some((0, 1)));
+
+    assert_eq!(bits(&rendered(&s, 300)), whole);
+}
+
+#[test]
+fn a_clip_inside_another_reports_no_crossfade_past_its_end_and_plays_its_own_fade_out() {
+    let clips = [(0, 300), (100, 100), (150, 250)];
+    let mut s = one_hot(&clips, 1);
+    s.tracks[0].clips[1].fade_out = Fade { len: 30, shape: FadeShape::Linear, skip: 0 };
+
+    let track = &s.tracks[0];
+    assert_eq!(track.crossfades().iter().map(|x| (x.out, x.into, x.span)).collect::<Vec<_>>(), [(0, 2, Span { start: 150, end: 300 })]);
+    assert_eq!(track.crossfade(1, Edge::End), None);
+    assert_eq!(track.fades(1).map(|f| f.1), Some(Fade { len: 30, shape: FadeShape::Linear, skip: 0 }));
+    let out = rendered(&s, 400);
+    for t in 150..200 {
+        let under = crossfade_gain(FadeShape::SCurve, t - 150, 150, false) as f32;
+        let own = if t < 170 { 1.0 } else { crate::fade_out_gain(FadeShape::Linear, t - 170, 30) };
+        assert!((out[t as usize] - under * own).abs() <= 1e-6, "frame {t}: {} vs {}", out[t as usize], under * own);
+    }
+    assert_eq!(&out[200..], [0.0; 200]);
+}
+
+#[test]
+fn every_reported_crossfade_edge_shapes_the_render_and_a_covered_clip_keeps_its_own_edge() {
+    let base = || {
+        let mut s = layered(&[(0.5, 0, 1000), (1.0, 300, 200), (0.25, 400, 1000)]);
+        s.tracks[0].clips[1].fade_out = Fade { len: 50, shape: FadeShape::Linear, skip: 0 };
+        s
+    };
+    let s = base();
+    let track = &s.tracks[0];
+    assert_eq!(track.crossfades().iter().map(|x| (x.out, x.into, x.span)).collect::<Vec<_>>(), [(0, 2, Span { start: 400, end: 1000 })]);
+    assert_eq!(track.crossfade(1, Edge::End), None);
+    let before = bits(&rendered(&s, 1400));
+    for (clip, edge) in [(0, Edge::End), (2, Edge::Start), (1, Edge::End)] {
+        let mut changed = base();
+        changed.tracks[0].clips[clip].fade_mut(edge).shape = FadeShape::Logarithmic;
+        assert_ne!(bits(&rendered(&changed, 1400)), before, "clip {clip} {edge:?}");
+    }
+}
+
+#[test]
+fn a_render_builds_each_tracks_layout_once_whatever_its_length() {
+    let mut s = layered(&[(1.0, 0, 30_000), (2.0, 20_000, 30_000)]);
+    s.add_track("u");
+    let built = || BUILT.with(std::cell::Cell::get);
+
+    let before = built();
+    let mut renderer = crate::Renderer::new(&s, 0, 1).expect("renderer");
+    let mut out = vec![0.0; 50_000];
+    renderer.render(&mut out);
+    assert_eq!(built() - before, 2);
+
+    let before = built();
+    crate::duck_regions(&s, 0, &crate::Duck::default());
+    assert_eq!(built() - before, 1);
+}

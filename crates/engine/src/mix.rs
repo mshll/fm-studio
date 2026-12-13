@@ -1,4 +1,4 @@
-use crate::overlap::{self, Factor, Heard};
+use crate::overlap::{Heard, Layout};
 use crate::rack::{BusLane, Fitted, Lag, LiveRack, Racks, plugin_width};
 use crate::session::fade_gain;
 use crate::{
@@ -101,14 +101,14 @@ pub(crate) fn routing(session: &Session) -> Routing {
     Routing { tracks: tracks.collect(), sends: sends.collect(), buses: buses.collect() }
 }
 
-pub(crate) fn layer(track: &Track, start: u64, out: &mut [f32], channels: usize, used: usize) {
-    layer_panned(track, start, out, channels, used, used >= 2);
+pub(crate) fn layer(track: &Track, layout: &Layout, start: u64, out: &mut [f32], channels: usize, used: usize) {
+    layer_panned(track, layout, start, out, channels, used, used >= 2);
 }
 
-pub(crate) fn layer_panned(track: &Track, start: u64, out: &mut [f32], channels: usize, used: usize, stereo: bool) {
+pub(crate) fn layer_panned(track: &Track, layout: &Layout, start: u64, out: &mut [f32], channels: usize, used: usize, stereo: bool) {
     out.fill(0.0);
     let end = start + (out.len() / channels) as u64;
-    for heard in overlap::heard(&track.clips, start, end) {
+    for heard in layout.heard(&track.clips, start, end) {
         let clip = &track.clips[heard.clip];
         if clip.source.is_some() {
             layer_clip(clip, &heard, start, out, (channels, used), stereo);
@@ -138,7 +138,8 @@ fn layer_clip(clip: &Clip, heard: &Heard, start: u64, out: &mut [f32], (channels
             clip.pan.fill(pos, &mut pan[..n], 0.0);
             &pan[..n]
         });
-        add_clip(clip, fades, start, t..t + n as u64, out, (channels, used), Envelopes { volume, pan, weight: &heard.weight });
+        let weight = heard.weight.get((t - from) as usize..).unwrap_or_default();
+        add_clip(clip, fades, start, t..t + n as u64, out, (channels, used), Envelopes { volume, pan, weight });
         t += n as u64;
     }
 }
@@ -147,7 +148,7 @@ fn layer_clip(clip: &Clip, heard: &Heard, start: u64, out: &mut [f32], (channels
 struct Envelopes<'a> {
     volume: Option<&'a [f32]>,
     pan: Option<&'a [f32]>,
-    weight: &'a [Factor],
+    weight: &'a [f32],
 }
 
 fn add_clip(
@@ -169,8 +170,8 @@ fn add_clip(
         let src = (clip.offset + i) as usize;
         let dst = (t - start) as usize * channels;
         let mut gain = if faded { fade_gain(fade_in, fade_out, clip.len, i) * clip.gain } else { clip.gain };
-        if !weight.is_empty() {
-            gain *= overlap::weight(weight, t);
+        if let Some(w) = weight.get(k) {
+            gain *= w;
         }
         if let Some(volume) = volume {
             gain *= volume[k].clamp(0.0, max);
@@ -203,22 +204,50 @@ pub(crate) fn apply_master(out: &mut [f32], channels: usize, used: usize, master
 }
 
 pub fn render(session: &Session, start: u64, out: &mut [f32], channels: usize) {
-    mix(session, start, out, channels, channels.min(2));
+    Mixdown::new(session).render(start, out, channels);
 }
 
 pub fn render_all(session: &Session, start: u64, out: &mut [f32], channels: usize) {
-    mix(session, start, out, channels, channels);
+    Mixdown::new(session).render_all(start, out, channels);
 }
 
-fn mix(session: &Session, start: u64, out: &mut [f32], channels: usize, used: usize) {
-    out.fill(0.0);
-    let mut buf = vec![0.0; out.len()];
-    let stereo = session.channels >= 2;
-    for (track, gains) in session.tracks.iter().zip(routing(session).tracks).filter(|(_, g)| g.audible) {
-        layer_panned(track, start, &mut buf, channels, used, stereo);
-        add_layer(&buf, out, channels, used, gains);
+pub(crate) fn layouts(session: &Session) -> Vec<Layout> {
+    session.tracks.iter().map(|t| Layout::of(&t.clips)).collect()
+}
+
+pub struct Mixdown<'a> {
+    session: &'a Session,
+    layouts: Vec<Layout>,
+}
+
+impl<'a> Mixdown<'a> {
+    pub fn new(session: &'a Session) -> Mixdown<'a> {
+        Mixdown { session, layouts: layouts(session) }
     }
-    apply_master(out, channels, used, session.master);
+
+    pub(crate) fn channels(&self) -> usize {
+        self.session.channels
+    }
+
+    pub fn render(&self, start: u64, out: &mut [f32], channels: usize) {
+        self.mix(start, out, channels, channels.min(2));
+    }
+
+    pub fn render_all(&self, start: u64, out: &mut [f32], channels: usize) {
+        self.mix(start, out, channels, channels);
+    }
+
+    fn mix(&self, start: u64, out: &mut [f32], channels: usize, used: usize) {
+        let session = self.session;
+        out.fill(0.0);
+        let mut buf = vec![0.0; out.len()];
+        let stereo = session.channels >= 2;
+        for ((track, layout), gains) in session.tracks.iter().zip(&self.layouts).zip(routing(session).tracks).filter(|(_, g)| g.audible) {
+            layer_panned(track, layout, start, &mut buf, channels, used, stereo);
+            add_layer(&buf, out, channels, used, gains);
+        }
+        apply_master(out, channels, used, session.master);
+    }
 }
 
 pub(crate) struct Mixer {
@@ -400,6 +429,7 @@ fn mix_buses(buses: &mut [BusLane], direct: &mut Lag, routing: &Routing, out: &m
 
 pub struct Renderer {
     session: Session,
+    layouts: Vec<Layout>,
     routing: Routing,
     positions: Vec<u64>,
     mixer: Mixer,
@@ -413,26 +443,28 @@ impl Renderer {
         let preroll = session.preroll_frames().min(start);
         let mut renderer = Renderer {
             session: session.clone(),
+            layouts: layouts(session),
             routing: routing(session),
             positions: vec![start - preroll; session.tracks.len()],
             mixer: Mixer::new(racks, channels, channels, RENDER_BLOCK),
             channels,
         };
-        let Renderer { session, routing, positions, mixer, .. } = &mut renderer;
+        let Renderer { session, layouts, routing, positions, mixer, .. } = &mut renderer;
         let stereo = session.channels >= 2;
         let mut pulls: Vec<_> = session
             .tracks
             .iter()
+            .zip(layouts.iter())
             .zip(positions.iter_mut())
-            .map(|(track, position)| move |out: &mut [f32]| pull(track, position, out, channels, stereo))
+            .map(|((track, layout), position)| move |out: &mut [f32]| pull(track, layout, position, out, channels, stereo))
             .collect();
         mixer.warm_up(&mut pulls, routing, usize::try_from(preroll).unwrap_or(usize::MAX));
         Ok(renderer)
     }
 
     pub fn render(&mut self, out: &mut [f32]) {
-        let Renderer { session, routing, positions, mixer, channels } = self;
-        let mut pull = puller(session, positions, *channels);
+        let Renderer { session, layouts, routing, positions, mixer, channels } = self;
+        let mut pull = puller(session, layouts, positions, *channels);
         for chunk in out.chunks_mut(RENDER_BLOCK * *channels) {
             mixer.render(session.tracks.len(), &mut pull, routing, session.master, chunk);
         }
@@ -483,13 +515,18 @@ fn offline_plugin(slot: &Slot, rate: u32, width: usize) -> Result<Option<Box<dyn
     Ok(Some(Box::new(Fitted::new(processor, width, RENDER_BLOCK))))
 }
 
-fn puller<'a>(session: &'a Session, positions: &'a mut [u64], channels: usize) -> impl FnMut(usize, &mut [f32]) -> bool + 'a {
+fn puller<'a>(
+    session: &'a Session,
+    layouts: &'a [Layout],
+    positions: &'a mut [u64],
+    channels: usize,
+) -> impl FnMut(usize, &mut [f32]) -> bool + 'a {
     let stereo = session.channels >= 2;
-    move |t, out| pull(&session.tracks[t], &mut positions[t], out, channels, stereo)
+    move |t, out| pull(&session.tracks[t], &layouts[t], &mut positions[t], out, channels, stereo)
 }
 
-fn pull(track: &Track, position: &mut u64, out: &mut [f32], channels: usize, stereo: bool) -> bool {
-    layer_panned(track, *position, out, channels, channels, stereo);
+fn pull(track: &Track, layout: &Layout, position: &mut u64, out: &mut [f32], channels: usize, stereo: bool) -> bool {
+    layer_panned(track, layout, *position, out, channels, channels, stereo);
     *position += (out.len() / channels) as u64;
     true
 }
