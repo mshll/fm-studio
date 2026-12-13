@@ -310,12 +310,15 @@ impl Layout {
             if run.edge(edge) != i {
                 return own;
             }
-            let len = match (self.sides[r][edge.index()], self.backs[r][edge.index()]) {
-                (Some(side), _) => side.ramp.len,
-                (None, Some(f)) => self.sides[f][edge.facing().index()].map_or(0, |s| s.ramp.len),
+            let (len, shape) = match (self.sides[r][edge.index()], self.backs[r][edge.index()]) {
+                (Some(side), _) => (side.ramp.len, own.shape),
+                (None, Some(f)) => match self.sides[f][edge.facing().index()] {
+                    Some(side) => (side.ramp.len, if side.reveal.is_some() { own.shape } else { side.ramp.shape }),
+                    None => return own,
+                },
                 (None, None) => return own,
             };
-            Fade { len: len.min(c.len), ..own }
+            Fade { len: len.min(c.len), shape, ..own }
         };
         (shown(Edge::Start, fade_in), shown(Edge::End, fade_out))
     }
