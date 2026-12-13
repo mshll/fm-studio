@@ -41,7 +41,7 @@ fn the_top_corners_hold_the_fade_handles() {
 fn a_fade_handle_sits_at_the_end_of_its_fade() {
     let t = track(50, 20);
 
-    assert_eq!(handles(&t, 0, &viewport()), [150.0, 280.0]);
+    assert_eq!(handles(&t.overlaps(), &t, 0, &viewport()), [150.0, 280.0]);
     assert_eq!(hit(&t, &viewport(), 150.0, 5.0, LANE_H), Some((0, Part::FadeIn)));
     assert_eq!(hit(&t, &viewport(), 104.0, 5.0, LANE_H), Some((0, Part::Start)));
 }
@@ -154,7 +154,7 @@ fn a_fade_handle_sits_where_the_visible_curve_ends() {
     let mut t = track(0, 0);
     t.clips[0].fade_in = fade(80, 30);
     t.clips[0].fade_out = fade(500, 400);
-    assert_eq!(handles(&t, 0, &viewport()), [150.0, 200.0]);
+    assert_eq!(handles(&t.overlaps(), &t, 0, &viewport()), [150.0, 200.0]);
 }
 
 fn mixing_runtime() -> rune::Runtime<State> {
@@ -986,7 +986,9 @@ fn layered(crossfade: bool) -> Track {
     let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.0; 200]]))));
     let mut t = Track::new("Voice");
     t.clips.push(Clip::whole(source.clone(), 100));
-    t.clips.push(Clip { z: 1, crossfade, ..Clip::whole(source, 250) });
+    let mut front = Clip { z: 1, ..Clip::whole(source, 250) };
+    front.set_crossfade(crossfade);
+    t.clips.push(front);
     t
 }
 
@@ -1002,8 +1004,8 @@ fn the_front_clip_takes_presses_where_clips_overlap() {
 fn both_crossfade_handles_stay_reachable_over_the_overlap() {
     let t = layered(true);
 
-    assert_eq!(handles(&t, 0, &viewport())[1], 250.0);
-    assert_eq!(handles(&t, 1, &viewport())[0], 300.0);
+    assert_eq!(handles(&t.overlaps(), &t, 0, &viewport())[1], 250.0);
+    assert_eq!(handles(&t.overlaps(), &t, 1, &viewport())[0], 300.0);
     assert_eq!(hit(&t, &viewport(), 300.0, 5.0, LANE_H), Some((1, Part::FadeIn)));
     assert_eq!(hit(&t, &viewport(), 250.0, 5.0, LANE_H), Some((0, Part::FadeOut)));
 }
@@ -1012,13 +1014,49 @@ fn both_crossfade_handles_stay_reachable_over_the_overlap() {
 fn the_front_clip_draws_the_back_clips_curve_and_audio_over_the_crossfade() {
     let t = layered(true);
     let order = t.front_order();
-    let layers = Layers { order: &order, crossfades: t.crossfades(), highlighted: None };
+    let layers = Layers { order: &order, overlaps: t.overlaps(), highlighted: None };
 
     let front = partners(&t, (0, 1), &viewport(), &layers);
     let below = under(&t, 1, &layers);
 
-    assert_eq!(front.iter().map(|p| (p.at, p.fade.len, p.edge, p.handle)).collect::<Vec<_>>(), [(100, 50, Edge::End, 250.0)]);
+    let span = Span { start: 250, end: 300 };
+    assert_eq!(front.iter().map(|p| (p.span, p.front_rising, p.complement, p.handle)).collect::<Vec<_>>(), [(span, true, false, 250.0)]);
     assert_eq!(below.iter().map(|u| (u.at, u.from, u.to)).collect::<Vec<_>>(), [(100, 250, 300)]);
     assert!(partners(&t, (0, 0), &viewport(), &layers).is_empty());
     assert!(under(&t, 0, &layers).is_empty());
+}
+
+#[test]
+fn a_covered_clips_handle_inside_the_front_clips_body_takes_no_press() {
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.0; 200]]))));
+    let mut t = Track::new("Voice");
+    let mut back = Clip::whole(source.clone(), 100);
+    back.fade_in = Fade { len: 80, shape: FadeShape::Linear, skip: 0 };
+    t.clips.push(back);
+    t.clips.push(Clip { z: 1, len: 100, ..Clip::whole(source, 150) });
+
+    assert_eq!(handles(&t.overlaps(), &t, 0, &viewport())[0], 180.0);
+    assert_eq!(hit(&t, &viewport(), 180.0, 5.0, LANE_H), Some((1, Part::Body)));
+    assert_eq!(hit(&t, &viewport(), 104.0, 5.0, LANE_H), Some((0, Part::Start)));
+}
+
+#[test]
+fn clips_draw_from_the_back_to_the_front() {
+    let mut s = State::new();
+    s.audio = crate::app::AudioMode::Simulated;
+    let mut session = Session::empty(48_000, 2);
+    let source = Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.0; 96_000]]))));
+    let mut track = Track::new("Voice");
+    for (at, z) in [(0, 2), (1_000, 0), (2_000, 1)] {
+        track.clips.push(Clip { z, ..Clip::whole(source.clone(), at) });
+    }
+    session.tracks.push(track);
+    s.multi.set_session(session, None);
+    s.set_mode(Mode::Multitrack);
+    let mut rt = rune::Runtime::new(s, crate::view::view, (1280.0, 760.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0);
+
+    let drawn: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key.filter(|k| k.starts_with("clip-0-"))).collect();
+    assert_eq!(drawn, ["clip-0-1", "clip-0-2", "clip-0-0"]);
 }
