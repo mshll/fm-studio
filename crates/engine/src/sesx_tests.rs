@@ -1184,3 +1184,26 @@ fn a_zero_length_imported_fade_keeps_its_shape_for_a_later_crossfade() {
     assert_eq!((x.front, x.span), (0, Span { start: 200, end: 300 }));
     assert_eq!(session.tracks[0].clips[0].fade_out, faded(0, FadeShape::SCurve));
 }
+
+#[test]
+fn a_front_clip_audition_crossfaded_with_a_clip_beneath_another_covers_both_and_keeps_every_fade() {
+    let dir = Dir::new("pair-under");
+    let a = dir.wav("a.wav", 48_000, &[wave(1000, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    let mut first = C::new(0, 0, 300, 0);
+    first.fade_out = (50, "cosine");
+    let mut mid = C::new(0, 100, 400, 0);
+    mid.z = 1;
+    let mut front = C::new(0, 250, 700, 0);
+    front.z = 2;
+    front.fade_in = (50, "cosine");
+    t.clips = vec![first, mid, front];
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![t], vec![(0, slash(&a), None)]).xml())).unwrap();
+
+    let track = &imported.session.tracks[0];
+    assert_eq!(track.crossfades(), []);
+    let at = |frame| track.clips.iter().find(|c| c.at == frame).expect("clip");
+    assert_eq!(at(0).fade_out, faded(50, FadeShape::SCurve));
+    assert_eq!(at(250).fade_in, faded(50, FadeShape::SCurve));
+}
