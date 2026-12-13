@@ -51,21 +51,17 @@ pub fn hit(track: &Track, v: &Viewport, x: f32, y: f32, lane_h: f32) -> Option<(
         x >= x0 && x <= x1
     };
     if !track_height::is_strip(lane_h) && y <= PAD + HANDLE + HANDLE_SLOP {
-        let overlaps = track.overlaps();
         let near = |h: f32| (x - h).abs() <= HANDLE / 2.0 + HANDLE_SLOP;
-        let covers = |j: usize, h: f32| {
-            let (x0, x1) = span(j);
-            h > x0 && h < x1
-        };
-        for (rank, &i) in order.iter().enumerate().filter(|&(_, &i)| within(i)) {
-            let [a, b] = handles(&overlaps, track, i, v);
-            for (edge, h, part) in [(Edge::Start, a, Part::FadeIn), (Edge::End, b, Part::FadeOut)] {
-                let drawn_by = overlaps.crossfade(i, edge).map(|x| x.front);
-                let hidden = order[..rank].iter().any(|&j| Some(j) != drawn_by && covers(j, h));
-                if near(h) && !hidden {
-                    return Some((i, part));
-                }
-            }
+        let reachable: Vec<LaneHandle> =
+            lane_handles(track, &track.overlaps(), v).into_iter().filter(|h| within(h.drawer) && near(h.x)).collect();
+        let drawer = reachable.first().map(|h| h.drawer);
+        let side = |h: &LaneHandle| (h.edge == Edge::Start) != (x < h.x);
+        let found = reachable
+            .iter()
+            .filter(|h| Some(h.drawer) == drawer)
+            .min_by(|a, b| (x - a.x).abs().total_cmp(&(x - b.x).abs()).then(side(a).cmp(&side(b))));
+        if let Some(h) = found {
+            return Some((h.clip, if h.edge == Edge::Start { Part::FadeIn } else { Part::FadeOut }));
         }
     }
     let i = order.into_iter().find(|&i| within(i))?;
@@ -100,6 +96,78 @@ pub fn target(track: &Track, v: &Viewport, x: f32, y: f32, lane_h: f32, stereo: 
         (Some(h), _) => Target::Envelope(h),
         (None, _) => Target::Clip(clip),
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LaneHandle {
+    pub clip: usize,
+    pub edge: Edge,
+    pub x: f32,
+    pub drawer: usize,
+}
+
+struct Wanted {
+    clip: usize,
+    edge: Edge,
+    candidates: Vec<(usize, f32)>,
+}
+
+pub fn lane_handles(track: &Track, overlaps: &Overlaps, v: &Viewport) -> Vec<LaneHandle> {
+    let order: Vec<usize> = track.front_order().into_iter().rev().filter(|&i| track.clips[i].source.is_some()).collect();
+    let span = |i: usize| (v.x_of(track.clips[i].at as f64), v.x_of(track.clips[i].end() as f64));
+    let rank_of = |i: usize| order.iter().position(|&j| j == i);
+    let place = |clip: usize, edge: Edge, drawer: usize, natural: f32, taken: &[LaneHandle]| {
+        let rank = rank_of(drawer)?;
+        let (x0, x1) = span(clip);
+        let start = edge == Edge::Start;
+        let mut x = natural;
+        loop {
+            if (start && x <= x0) || (!start && x >= x1) {
+                return None;
+            }
+            let at = x;
+            let hides = |(j0, j1): (f32, f32)| if start { at > j0 && at <= j1 } else { at >= j0 && at < j1 };
+            if let Some((j0, j1)) = order[..rank].iter().map(|&j| span(j)).find(|&j| hides(j)) {
+                x = if start { j0 } else { j1 };
+            } else if taken.iter().any(|t| t.drawer == drawer && t.edge == edge && (t.x - at).abs() < HANDLE) {
+                x += if start { -(HANDLE + 2.0 * HANDLE_SLOP) } else { HANDLE + 2.0 * HANDLE_SLOP };
+            } else {
+                return Some(LaneHandle { clip, edge, x, drawer });
+            }
+        }
+    };
+    let mut wanted: Vec<Wanted> = Vec::new();
+    for &clip in &order {
+        let [a, b] = handles(overlaps, track, clip, v);
+        let (x0, x1) = span(clip);
+        let half = HANDLE / 2.0;
+        let clamp = |x: f32| if x1 - x0 < HANDLE { (x0 + x1) / 2.0 } else { x.clamp(x0 + half, x1 - half) };
+        for (edge, own) in [(Edge::Start, a), (Edge::End, b)] {
+            let mut candidates: Vec<(usize, f32)> = overlaps
+                .crossfades()
+                .iter()
+                .filter(|x| if edge == Edge::Start { x.into == clip } else { x.out == clip })
+                .map(|x| (x.front, clamp(v.x_of(if edge == Edge::Start { x.span.end } else { x.span.start } as f64))))
+                .collect();
+            candidates.sort_by_key(|&(drawer, _)| rank_of(drawer));
+            if candidates.is_empty() {
+                candidates.push((clip, own));
+            }
+            wanted.push(Wanted { clip, edge, candidates });
+        }
+    }
+    let settled = |w: &Wanted| {
+        w.candidates.first().is_some_and(|&(drawer, natural)| place(w.clip, w.edge, drawer, natural, &[]).is_some_and(|h| h.x == natural))
+    };
+    wanted.sort_by_key(|w| !settled(w));
+    let mut found: Vec<LaneHandle> = Vec::new();
+    for Wanted { clip, edge, candidates } in wanted {
+        if let Some(h) = candidates.into_iter().find_map(|(drawer, natural)| place(clip, edge, drawer, natural, &found)) {
+            found.push(h);
+        }
+    }
+    found.sort_by_key(|h| rank_of(h.drawer));
+    found
 }
 
 pub fn handles(overlaps: &Overlaps, track: &Track, clip: usize, v: &Viewport) -> [f32; 2] {
@@ -620,7 +688,9 @@ fn lane(s: &State, t: usize, track: &Track, stereo: bool, size: Lane) -> El {
         .on_wheel(wheel)
         .on_drop_files(move |s: &mut State, paths: &[PathBuf], _: &mut Tx| multi::add_files_to(s, paths.to_vec(), Some(t)));
     let order = track.front_order();
-    let layers = Layers { order: &order, overlaps: track.overlaps(), highlighted: m.highlighted() };
+    let overlaps = track.overlaps();
+    let handles = lane_handles(track, &overlaps, v);
+    let layers = Layers { order: &order, overlaps, handles, highlighted: m.highlighted() };
     for &c in &order {
         let marks = Marks {
             stereo,
@@ -683,6 +753,7 @@ struct Marks {
 struct Layers<'a> {
     order: &'a [usize],
     overlaps: Overlaps,
+    handles: Vec<LaneHandle>,
     highlighted: Option<(usize, usize)>,
 }
 
@@ -707,8 +778,6 @@ struct Partner {
     shape: FadeShape,
     front_rising: bool,
     complement: bool,
-    handle: f32,
-    selected: bool,
 }
 
 impl Partner {
@@ -721,9 +790,9 @@ impl Partner {
         }
     }
 
-    fn key(&self) -> (u64, u64, u8, bool, bool, u32, bool) {
+    fn key(&self) -> (u64, u64, u8, bool, bool) {
         let s = self.span;
-        (s.start, s.end, self.shape as u8, self.front_rising, self.complement, self.handle.to_bits(), self.selected)
+        (s.start, s.end, self.shape as u8, self.front_rising, self.complement)
     }
 }
 
@@ -741,7 +810,7 @@ fn under(track: &Track, clip: usize, layers: &Layers) -> Vec<Under> {
         .collect()
 }
 
-fn partners(track: &Track, (t, clip): (usize, usize), v: &Viewport, layers: &Layers) -> Vec<Partner> {
+fn partners(track: &Track, clip: usize, layers: &Layers) -> Vec<Partner> {
     layers
         .overlaps
         .crossfades()
@@ -750,17 +819,9 @@ fn partners(track: &Track, (t, clip): (usize, usize), v: &Viewport, layers: &Lay
         .map(|x| {
             let back = x.other(clip);
             let edge = x.front_edge();
-            let [a, b] = handles(&layers.overlaps, track, back, v);
             let complement = !x.asymmetric;
             let shape = if complement { track.clips[clip].fade(edge).shape } else { track.clips[back].fade(edge.facing()).shape };
-            Partner {
-                span: x.span,
-                shape,
-                front_rising: edge == Edge::Start,
-                complement,
-                handle: if edge == Edge::Start { b } else { a },
-                selected: layers.highlighted == Some((t, back)),
-            }
+            Partner { span: x.span, shape, front_rising: edge == Edge::Start, complement }
         })
         .collect()
 }
@@ -768,6 +829,7 @@ fn partners(track: &Track, (t, clip): (usize, usize), v: &Viewport, layers: &Lay
 struct ClipView {
     under: Vec<Under>,
     partners: Vec<Partner>,
+    handles: Vec<(f32, bool)>,
     volume: Envelope,
     pan: Envelope,
     marks: Marks,
@@ -810,7 +872,9 @@ fn clip_el((t, c): (usize, usize), track: &Track, v: &Viewport, layers: &Layers,
     let selected = layers.highlighted == Some((t, c));
     let (fade_in, fade_out) = layers.overlaps.fades(c).unwrap_or((clip.fade_in, clip.fade_out));
     let under = under(track, c, layers);
-    let partners = partners(track, (t, c), v, layers);
+    let partners = partners(track, c, layers);
+    let drawn: Vec<(f32, bool)> =
+        layers.handles.iter().filter(|h| h.drawer == c).map(|h| (h.x, layers.highlighted == Some((t, h.clip)))).collect();
     let left = x0.max(-theme::RADIUS_SM);
     let right = x1.min(v.width + theme::RADIUS_SM);
     let w = (right - left).max(1.0);
@@ -828,12 +892,13 @@ fn clip_el((t, c): (usize, usize), track: &Track, v: &Viewport, layers: &Layers,
         (envelope_key(&clip.volume), envelope_key(&clip.pan), marks),
         (lane.h.to_bits(), lane.collapsed),
         under.iter().map(|u| (Arc::as_ptr(&u.source) as usize, u.offset, u.at, u.gain.to_bits(), u.from, u.to)).collect::<Vec<_>>(),
-        partners.iter().map(Partner::key).collect::<Vec<_>>(),
+        (partners.iter().map(Partner::key).collect::<Vec<_>>(), drawn.iter().map(|&(x, on)| (x.to_bits(), on)).collect::<Vec<_>>()),
     );
     let name = clip_name(clip, track);
     let view = ClipView {
         under,
         partners,
+        handles: drawn,
         volume: clip.volume.clone(),
         pan: clip.pan.clone(),
         marks,
@@ -948,11 +1013,8 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
             })
             .collect();
         s = s.stroke(curve, step, line);
-        let x = p.handle - c.left;
-        s = s.rect([x - HANDLE / 2.0, 0.0, HANDLE, HANDLE], if p.selected { theme::INK } else { theme::INK_DIM });
     }
 
-    let handle = if c.selected { theme::INK } else { theme::INK_DIM };
     let clip = Clip {
         source: None,
         offset: c.offset,
@@ -964,9 +1026,9 @@ fn clip_shape(c: &ClipView, [w, h]: [f32; 2], scale: f32) -> Shape {
         pan: c.pan.clone(),
         ..Clip::silence(0, 0)
     };
-    for x in handle_xs(c.at, c.len, (c.fade_in, c.fade_out), v) {
+    for &(x, selected) in &c.handles {
         let x = x - c.left;
-        s = s.rect([x - HANDLE / 2.0, 0.0, HANDLE, HANDLE], handle);
+        s = s.rect([x - HANDLE / 2.0, 0.0, HANDLE, HANDLE], if selected { theme::INK } else { theme::INK_DIM });
     }
     envelope_edit::lines(c.marks.stereo).iter().rev().fold(s, |s, &line| envelope_shape(s, &clip, line, c, scale))
 }

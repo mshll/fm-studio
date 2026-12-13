@@ -1014,15 +1014,19 @@ fn both_crossfade_handles_stay_reachable_over_the_overlap() {
 fn the_front_clip_draws_the_back_clips_curve_and_audio_over_the_crossfade() {
     let t = layered(true);
     let order = t.front_order();
-    let layers = Layers { order: &order, overlaps: t.overlaps(), highlighted: None };
+    let overlaps = t.overlaps();
+    let handles = lane_handles(&t, &overlaps, &viewport());
+    let layers = Layers { order: &order, overlaps, handles, highlighted: None };
 
-    let front = partners(&t, (0, 1), &viewport(), &layers);
+    let front = partners(&t, 1, &layers);
     let below = under(&t, 1, &layers);
 
     let span = Span { start: 250, end: 300 };
-    assert_eq!(front.iter().map(|p| (p.span, p.front_rising, p.complement, p.handle)).collect::<Vec<_>>(), [(span, true, false, 250.0)]);
+    assert_eq!(front.iter().map(|p| (p.span, p.front_rising, p.complement)).collect::<Vec<_>>(), [(span, true, false)]);
+    let drawn = layers.handles.iter().filter(|h| h.drawer == 1).map(|h| (h.clip, h.edge, h.x)).collect::<Vec<_>>();
+    assert!(drawn.contains(&(0, Edge::End, 250.0)) && drawn.contains(&(1, Edge::Start, 300.0)), "{drawn:?}");
     assert_eq!(below.iter().map(|u| (u.at, u.from, u.to)).collect::<Vec<_>>(), [(100, 250, 300)]);
-    assert!(partners(&t, (0, 0), &viewport(), &layers).is_empty());
+    assert!(partners(&t, 0, &layers).is_empty());
     assert!(under(&t, 0, &layers).is_empty());
 }
 
