@@ -1064,3 +1064,17 @@ fn clips_draw_from_the_back_to_the_front() {
     let drawn: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key.filter(|k| k.starts_with("clip-0-"))).collect();
     assert_eq!(drawn, ["clip-0-1", "clip-0-2", "clip-0-0"]);
 }
+
+#[test]
+fn a_press_on_a_crossfade_handle_drawn_over_a_clip_inside_the_back_one_edits_the_back_clip() {
+    let peaks = |frames: usize| Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(48_000, vec![vec![0.5; frames]]))));
+    let mut t = Track::new("t");
+    let mut e = Clip::whole(peaks(200), 300);
+    e.fade_out = Fade { len: 50, shape: FadeShape::Linear, skip: 0 };
+    t.clips = vec![Clip { z: 0, ..Clip::whole(peaks(1000), 0) }, Clip { z: 1, ..e }, Clip { z: 2, ..Clip::whole(peaks(1000), 400) }];
+    let v = Viewport { start: 0.0, frames_per_point: 1.0, width: 2000.0 };
+
+    assert_eq!(hit(&t, &v, 400.0, 5.0, LANE_H), Some((0, Part::FadeOut)));
+    let handles = lane_handles(&t, &t.overlaps(), &v);
+    assert!(handles.iter().all(|h| (h.clip, h.edge) != (1, Edge::End)), "{handles:?}");
+}
