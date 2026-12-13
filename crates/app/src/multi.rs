@@ -600,7 +600,7 @@ impl Multi {
         true
     }
 
-    pub fn nudge_clip(&mut self, right: bool, crossfade: bool) -> bool {
+    pub fn nudge_clip(&mut self, right: bool) -> bool {
         let Some((t, c)) = self.selected else { return false };
         let Some(mut next) = self.edited() else { return false };
         let Some(clip) = next.tracks.get(t).and_then(|t| t.clips.get(c)) else { return false };
@@ -609,7 +609,7 @@ impl Multi {
         if to == clip.at {
             return false;
         }
-        let moved = next.move_clip(t, c, t, to, crossfade);
+        let moved = next.nudge_clip(t, c, to);
         self.commit(next);
         self.selected = Some((t, moved));
         true
@@ -1942,7 +1942,7 @@ pub fn split_all(s: &mut State) {
 }
 
 pub fn nudge_clip(s: &mut State, right: bool) -> bool {
-    let moved = editable(s) && s.multi.duck.is_none() && s.multi.nudge_clip(right, s.settings.auto_crossfade);
+    let moved = editable(s) && s.multi.duck.is_none() && s.multi.nudge_clip(right);
     if moved {
         sync_player(s);
     }

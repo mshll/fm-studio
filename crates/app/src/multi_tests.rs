@@ -572,9 +572,9 @@ fn nudge_moves_the_selected_clip_one_point_in_its_own_undo_step() {
     let mut m = two_clips();
     m.selected = Some((0, 0));
 
-    assert!(m.nudge_clip(false, true));
-    assert!(m.nudge_clip(true, true));
-    assert!(m.nudge_clip(true, true));
+    assert!(m.nudge_clip(false));
+    assert!(m.nudge_clip(true));
+    assert!(m.nudge_clip(true));
 
     assert_eq!(audio(&m, 0), vec![(130, 100), (250, 100)]);
     assert_eq!(m.selected, Some((0, 0)));
@@ -587,23 +587,23 @@ fn nudge_runs_over_the_next_clip_into_a_crossfade_and_stops_at_the_session_start
     let mut m = two_clips();
     m.selected = Some((0, 0));
     for _ in 0..5 {
-        assert!(m.nudge_clip(true, true));
+        assert!(m.nudge_clip(true));
     }
     assert_eq!(audio(&m, 0), vec![(250, 100), (250, 100)]);
-    m.nudge_clip(false, true);
+    m.nudge_clip(false);
     assert_eq!(audio(&m, 0), vec![(220, 100), (250, 100)]);
     let crossfades = m.session().map(|s| s.tracks[0].crossfades().into_iter().map(|x| (x.span.start, x.span.end)).collect::<Vec<_>>());
     assert_eq!(crossfades, Some(vec![(250, 320)]));
 
     m.selected = Some((0, 1));
     for _ in 0..4 {
-        m.nudge_clip(false, true);
+        m.nudge_clip(false);
     }
     assert_eq!(audio(&m, 0), vec![(130, 100), (220, 100)]);
 
     m.selected = Some((0, 0));
     for _ in 0..8 {
-        m.nudge_clip(false, true);
+        m.nudge_clip(false);
     }
     assert_eq!(audio(&m, 0), vec![(0, 100), (220, 100)]);
 }
@@ -617,7 +617,7 @@ fn nudge_passes_over_silence_left_by_a_take() {
     let take = m.session().and_then(|s| s.tracks[0].clips.iter().position(|c| c.source.is_some()));
     m.selected = take.map(|c| (0, c));
 
-    assert!(m.nudge_clip(false, true), "{clips:?}");
+    assert!(m.nudge_clip(false), "{clips:?}");
 
     assert_eq!(audio(&m, 0), vec![(20, 100)]);
 }
@@ -625,7 +625,7 @@ fn nudge_passes_over_silence_left_by_a_take() {
 #[test]
 fn nudge_without_a_selected_clip_does_nothing() {
     let mut m = two_clips();
-    assert!(!m.nudge_clip(true, true));
+    assert!(!m.nudge_clip(true));
     assert!(!m.can_undo());
 }
 
@@ -2458,11 +2458,15 @@ fn turning_automatic_crossfades_off_makes_the_next_move_cover_instead() {
     assert!(!s.settings.auto_crossfade);
     assert!(!clip_menu(&s).find("auto-crossfade").is_some_and(|i| i.is_checked()));
 
-    assert!(nudge_clip(&mut s, true));
+    let x = s.multi.viewport.x_of(200.0);
+    s.multi.press_lane(0, Some((1, Part::Body)), x, 20.0);
+    s.multi.drag_lane(x + 10.0, 10.0, 0.0, s.settings.auto_crossfade);
+    s.multi.release_lane(false);
 
     let track = s.multi.session().map(|x| x.tracks[0].clone()).expect("session");
-    assert!(track.crossfades().is_empty());
-    assert_eq!(track.clips.iter().map(|c| (c.at, c.z)).collect::<Vec<_>>(), [(100, 0), (151, 1)]);
+    let at = track.clips[1].at;
+    assert!(at > 150 && track.crossfades().is_empty(), "{at}");
+    assert_eq!(track.clips.iter().map(|c| c.z).collect::<Vec<_>>(), [0, 1]);
 }
 
 fn crossfaded_multi(asymmetric: bool) -> Multi {
@@ -2523,4 +2527,146 @@ fn dragging_the_back_clips_handle_of_an_asymmetric_crossfade_reshapes_only_that_
     assert_eq!(crossfade_spans(&m), [(150, 200)]);
     let after = fades(&m);
     assert_eq!((after[0].1.shape, after[1].0.shape), (FadeShape::Linear, FadeShape::SCurve));
+}
+
+fn level(value: f32, frames: usize) -> Arc<Peaks> {
+    Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(NEW_RATE, vec![vec![value; frames]]))))
+}
+
+fn render_bits(s: &Session) -> Vec<u32> {
+    let mut out = vec![0.0; s.frames() as usize * s.channels];
+    fm_studio_engine::render_all(s, 0, &mut out, s.channels);
+    out.iter().map(|v| v.to_bits()).collect()
+}
+
+fn lcg(seed: &mut u64) -> u64 {
+    *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+    *seed >> 33
+}
+
+#[test]
+fn nudging_a_covered_clip_over_another_and_back_keeps_its_stacking_and_the_render() {
+    let mut next = session(1);
+    next.add_clip(0, clip(level(0.2, 300), 0));
+    next.add_clip(0, clip(level(0.4, 300), 200));
+    next.add_clip(0, clip(level(0.8, 200), 400));
+    next.restack(0, 2, false);
+    let mut m = multi(next);
+    m.viewport.frames_per_point = 10.0;
+    m.selected = Some((0, 2));
+    let before = m.session().map(|s| (s.tracks[0].clone(), render_bits(s))).expect("session");
+
+    for _ in 0..30 {
+        assert!(m.nudge_clip(true));
+    }
+    let moved = m.selected.and_then(|(_, c)| m.session().map(|s| s.tracks[0].clips[c].clone())).expect("moved clip");
+    assert_eq!((moved.at, moved.z, moved.head, moved.tail), (700, before.0.clips[2].z, before.0.clips[2].head, before.0.clips[2].tail));
+    for _ in 0..30 {
+        assert!(m.nudge_clip(false));
+    }
+
+    let after = m.session().map(|s| (s.tracks[0].clips.iter().map(|c| (c.at, c.z)).collect::<Vec<_>>(), render_bits(s))).expect("session");
+    assert_eq!(after.0, before.0.clips.iter().map(|c| (c.at, c.z)).collect::<Vec<_>>());
+    assert_eq!(after.1, before.1);
+}
+
+fn covered(track: &Track, front_of: usize, (from, to): (u64, u64)) -> bool {
+    let z = track.clips[front_of].z;
+    let mut front: Vec<(u64, u64)> = track.clips.iter().filter(|o| o.z > z && o.source.is_some()).map(|o| (o.at, o.end())).collect();
+    front.sort_unstable();
+    let mut reach = from;
+    for (at, end) in front {
+        if at <= reach && end > reach {
+            reach = end;
+        }
+    }
+    reach >= to
+}
+
+fn heard_only_through_a_ramp_in_front(track: &Track, overlaps: &fm_studio_engine::Overlaps, clip: usize, edge: Edge) -> bool {
+    let crossfades: Vec<_> =
+        overlaps.crossfades().iter().filter(|x| if edge == Edge::Start { x.into == clip } else { x.out == clip }).copied().collect();
+    if crossfades.is_empty() {
+        let c = &track.clips[clip];
+        let (fade_in, fade_out) = overlaps.fades(clip).expect("fades");
+        let region =
+            if edge == Edge::Start { (c.at, c.at + visible(fade_in, c.len)) } else { (c.end() - visible(fade_out, c.len), c.end()) };
+        return covered(track, clip, region);
+    }
+    crossfades.iter().all(|x| covered(track, x.front, (x.span.start, x.span.end)))
+}
+
+#[test]
+fn every_fade_handle_a_press_reaches_shapes_the_render_and_every_edge_that_shapes_it_has_one() {
+    let lane_h = 120.0;
+    for seed in 0..300u64 {
+        let mut rng = seed;
+        let mut s = shell();
+        let mut next = session(1);
+        let count = 3 + lcg(&mut rng) % 3;
+        for k in 0..count {
+            let at = 100 * (lcg(&mut rng) % 10);
+            let len = 100 * (2 + lcg(&mut rng) % 6);
+            let mut c = clip(level(0.1 + 0.17 * k as f32, len as usize), at);
+            for edge in [Edge::Start, Edge::End] {
+                if lcg(&mut rng).is_multiple_of(3) {
+                    *c.fade_mut(edge) = Fade { len: 40, shape: FadeShape::Linear, skip: 0 };
+                }
+                c.join_mut(edge).asymmetric = lcg(&mut rng).is_multiple_of(2);
+            }
+            next.add_clip(0, c);
+        }
+        replace_session(&mut s, next, None);
+        s.multi.viewport = Viewport { start: 0.0, frames_per_point: 4.0, width: 2000.0 };
+        let track = s.multi.session().map(|x| x.tracks[0].clone()).expect("session");
+        let v = s.multi.viewport.clone();
+        let overlaps = track.overlaps();
+        let mut reached = std::collections::BTreeSet::new();
+        for h in crate::multi_view::lane_handles(&track, &overlaps, &v) {
+            let (fade_in, fade_out) = overlaps.fades(h.clip).expect("fades");
+            if visible(if h.edge == Edge::Start { fade_in } else { fade_out }, track.clips[h.clip].len) == 0 {
+                continue;
+            }
+            let part = if h.edge == Edge::Start { Part::FadeIn } else { Part::FadeOut };
+            let pressed =
+                (-12..=12).any(|k| crate::multi_view::hit(&track, &v, h.x + k as f32 * 0.5, 2.0 + 4.0, lane_h) == Some((h.clip, part)));
+            assert!(
+                pressed,
+                "seed {seed}: {h:?} takes no press: {:?} {:?} {:?}",
+                (-12..=12).map(|k| crate::multi_view::hit(&track, &v, h.x + k as f32 * 0.5, 2.0 + 4.0, lane_h)).collect::<Vec<_>>(),
+                track.clips.iter().map(|c| (c.at, c.len, c.z, c.fade_in.len, c.fade_out.len)).collect::<Vec<_>>(),
+                crate::multi_view::lane_handles(&track, &overlaps, &v)
+            );
+            reached.insert((h.clip, h.edge == Edge::Start));
+        }
+        for i in 0..track.clips.len() {
+            let Some((fade_in, fade_out)) = overlaps.fades(i) else { continue };
+            for (start, fade, id) in [(true, fade_in, "fade-in"), (false, fade_out, "fade-out")] {
+                let edge = if start { Edge::Start } else { Edge::End };
+                if visible(fade, track.clips[i].len) == 0 || heard_only_through_a_ramp_in_front(&track, &overlaps, i, edge) {
+                    continue;
+                }
+                s.multi.selected = Some((0, i));
+                let before = render_bits(s.multi.session().expect("session"));
+                let shape = if fade.shape == FadeShape::Linear { "cosine" } else { "linear" };
+                clip_command(&mut s, &format!("{id}-{shape}"));
+                let after = render_bits(s.multi.session().expect("session"));
+                if s.multi.session().is_some_and(|x| {
+                    x.tracks[0]
+                        .clips
+                        .iter()
+                        .zip(&track.clips)
+                        .any(|(a, b)| a.fade(Edge::Start) != b.fade(Edge::Start) || a.fade(Edge::End) != b.fade(Edge::End))
+                }) {
+                    s.multi.undo();
+                }
+                assert_eq!(
+                    after != before,
+                    reached.contains(&(i, start)),
+                    "seed {seed}, clip {i}, {id}: {:?}",
+                    track.clips.iter().map(|c| (c.at, c.len, c.z)).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
 }
