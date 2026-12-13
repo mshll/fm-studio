@@ -1,5 +1,5 @@
 use super::*;
-use crate::{AudioData, EffectKind, ImportNote, RackTarget, render_all};
+use crate::{AudioData, EffectKind, ImportNote, Join, RackTarget, render_all};
 use std::path::Component;
 
 struct Dir(tempfile::TempDir);
@@ -102,15 +102,15 @@ fn round_trip_keeps_overlapping_clips_their_stacking_and_crossfades() {
     let mut s = Session::multitrack(48_000, 1);
     s.add_track("Vox");
     s.add_clip(0, clip(&a, 0, 300, 0));
-    s.add_clip(0, Clip { crossfade: false, ..clip(&a, 0, 100, 50) });
-    s.add_clip(0, Clip { asymmetric: true, ..clip(&a, 0, 300, 250) });
+    s.add_clip(0, Clip { tail: Join { crossfade: false, asymmetric: true }, ..clip(&a, 0, 100, 50) });
+    s.add_clip(0, Clip { head: Join { crossfade: true, asymmetric: false }, ..clip(&a, 0, 300, 250) });
     s.restack(0, 0, true);
     let path = dir.0.path().join("layered.fmsession");
 
     save_session(&s, &path).unwrap();
     let loaded = load_session(&path).unwrap();
 
-    let stacking = |s: &Session| s.tracks[0].clips.iter().map(|c| (c.at, c.z, c.crossfade, c.asymmetric)).collect::<Vec<_>>();
+    let stacking = |s: &Session| s.tracks[0].clips.iter().map(|c| (c.at, c.z, c.head, c.tail)).collect::<Vec<_>>();
     assert_eq!(stacking(&loaded), stacking(&s));
     assert_eq!(loaded.tracks[0].crossfades(), s.tracks[0].crossfades());
     assert_eq!(loaded.tracks[0].crossfades().len(), 1);
@@ -192,8 +192,9 @@ fn json_follows_the_version_6_shape() {
     assert_eq!(v["tracks"][0]["clips"][0]["source"], 0);
     assert_eq!(v["tracks"][0]["clips"][0]["fade_in"], serde_json::json!({"len": 0, "shape": "linear", "skip": 0}));
     assert_eq!(v["tracks"][0]["clips"][0]["fade_out"], serde_json::json!({"len": 4, "shape": "s_curve", "skip": 0}));
-    let stacking = ["z", "crossfade", "asymmetric"].map(|k| v["tracks"][0]["clips"][0][k].clone());
-    assert_eq!(stacking, [serde_json::json!(0), serde_json::json!(true), serde_json::json!(false)]);
+    let stacking = ["z", "head", "tail"].map(|k| v["tracks"][0]["clips"][0][k].clone());
+    let join = serde_json::json!({"crossfade": true, "asymmetric": true});
+    assert_eq!(stacking, [serde_json::json!(0), join.clone(), join]);
     let absent = |o: &serde_json::Value, keys: &[&str]| keys.iter().all(|k| o.get(k).is_none());
     assert!(absent(&v, &["pan_law", "min_length", "master_rack", "markers", "master_height", "master_collapsed"]));
     assert!(absent(&v["tracks"][0], &["rack", "height", "collapsed"]));
@@ -385,7 +386,7 @@ fn clips_that_cannot_render_are_a_parse_error() {
     };
     let clip = |source: &str, offset: u64, len: u64, at: u64| {
         format!(
-            r#"{{"source":{source},"offset":{offset},"len":{len},"at":{at},"fade_in":{{"len":0,"shape":"linear","skip":0}},"fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0,"z":0,"crossfade":true,"asymmetric":false}}"#
+            r#"{{"source":{source},"offset":{offset},"len":{len},"at":{at},"fade_in":{{"len":0,"shape":"linear","skip":0}},"fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0,"z":0,"head":{{"crossfade":true,"asymmetric":true}},"tail":{{"crossfade":true,"asymmetric":true}}}}"#
         )
     };
     let path = dir.0.path().join("s.fmsession");
@@ -430,7 +431,7 @@ fn a_clip_ending_past_2_pow_40_frames_is_a_parse_error() {
         format!(
             r#"{{"format":"fm-studio-session","version":6,"rate":48000,"channels":1,"bit_depth":32,"master_db":0.0,"sources":[],
             "tracks":[{{"name":"t","gain_db":0.0,"pan":0.0,"mute":false,"solo":false,"armed":false,
-            "clips":[{{"source":null,"offset":0,"len":10,"at":{at},"fade_in":{{"len":0,"shape":"linear","skip":0}},"fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0,"z":0,"crossfade":true,"asymmetric":false}}]}}]}}"#
+            "clips":[{{"source":null,"offset":0,"len":10,"at":{at},"fade_in":{{"len":0,"shape":"linear","skip":0}},"fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0,"z":0,"head":{{"crossfade":true,"asymmetric":true}},"tail":{{"crossfade":true,"asymmetric":true}}}}]}}]}}"#
         )
     };
 
@@ -619,7 +620,7 @@ fn racks_envelopes_and_markers_round_trip() {
     assert_eq!(v["markers"][1], serde_json::json!({"id": 1, "name": "Intro", "at": 30, "len": 0}));
 }
 
-fn v5(tracks: &str, rest: &str) -> String {
+fn v6(tracks: &str, rest: &str) -> String {
     format!(
         r#"{{"format":"fm-studio-session","version":6,"rate":48000,"channels":2,"bit_depth":32,"master_db":0.0,"sources":[],
         "tracks":[{tracks}]{rest}}}"#
@@ -630,7 +631,7 @@ fn track_json(extra: &str, volume: &str) -> String {
     format!(
         r#"{{"name":"t","gain_db":0.0,"pan":0.0,"mute":false,"solo":false,"armed":false{extra},
         "clips":[{{"source":null,"offset":0,"len":10,"at":0,"fade_in":{{"len":0,"shape":"linear","skip":0}},
-        "fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0,"volume":[{volume}],"z":0,"crossfade":true,"asymmetric":false}}]}}"#
+        "fade_out":{{"len":0,"shape":"linear","skip":0}},"gain_db":0.0,"volume":[{volume}],"z":0,"head":{{"crossfade":true,"asymmetric":true}},"tail":{{"crossfade":true,"asymmetric":true}}}}]}}"#
     )
 }
 
@@ -639,7 +640,7 @@ const AMP: &str = r#"{"kind":"amplify","values":[0.0],"choice":0,"bands_on":[tru
 #[test]
 fn a_hand_written_file_loads() {
     let rack = format!(r#","rack":[{{"id":4,"effect":{AMP},"bypass":false}}]"#);
-    let body = v5(&track_json(&rack, r#"{"pos":0,"value":0.5},{"pos":9,"value":1.0}"#), r#","markers":[]"#);
+    let body = v6(&track_json(&rack, r#"{"pos":0,"value":0.5},{"pos":9,"value":1.0}"#), r#","markers":[]"#);
 
     assert!(!parse_error("hand-written-ok", &body));
 }
@@ -656,19 +657,19 @@ fn damaged_fields_are_parse_errors() {
     let master = format!(r#","master_rack":[{}]"#, slot(3, "0.0", ""));
     let twins = r#","markers":[{"id":1,"name":"a","at":0,"len":0},{"id":1,"name":"b","at":5,"len":0}]"#;
     let cases = [
-        ("unsorted", v5(&track_json("", r#"{"pos":5,"value":1.0},{"pos":4,"value":1.0}"#), "")),
-        ("same-pos", v5(&track_json("", r#"{"pos":5,"value":1.0},{"pos":5,"value":0.5}"#), "")),
-        ("infinite", v5(&track_json("", r#"{"pos":5,"value":1e39}"#), "")),
-        ("slot-ids", v5(&track_json(&rack(&[slot(1, "0.0", ""), slot(1, "0.0", "")]), ""), "")),
-        ("slot-ids-master", v5(&track_json(&rack(&[slot(3, "0.0", "")]), ""), &master)),
-        ("effect-value", v5(&track_json(&rack(&[slot(1, "1e39", "")]), ""), "")),
-        ("print", v5(&track_json(&rack(&[slot(1, "0.0", r#","print":{"rate":48000,"power":[[1.0,2.0]]}"#)]), ""), "")),
-        ("marker-far", v5(&plain, r#","markers":[{"id":1,"name":"a","at":1099511627776,"len":1}]"#)),
-        ("marker-ids", v5(&plain, twins)),
-        ("version-0", v5(&plain, "").replace(r#""version":6"#, r#""version":0"#)),
-        ("slot-id-huge", v5(&track_json(&rack(&[slot(9_007_199_254_740_993, "0.0", "")]), ""), "")),
-        ("marker-id-huge", v5(&plain, r#","markers":[{"id":9007199254740993,"name":"a","at":0,"len":0}]"#)),
-        ("slot-counter-huge", v5(&plain, r#","last_slot_id":9007199254740993"#)),
+        ("unsorted", v6(&track_json("", r#"{"pos":5,"value":1.0},{"pos":4,"value":1.0}"#), "")),
+        ("same-pos", v6(&track_json("", r#"{"pos":5,"value":1.0},{"pos":5,"value":0.5}"#), "")),
+        ("infinite", v6(&track_json("", r#"{"pos":5,"value":1e39}"#), "")),
+        ("slot-ids", v6(&track_json(&rack(&[slot(1, "0.0", ""), slot(1, "0.0", "")]), ""), "")),
+        ("slot-ids-master", v6(&track_json(&rack(&[slot(3, "0.0", "")]), ""), &master)),
+        ("effect-value", v6(&track_json(&rack(&[slot(1, "1e39", "")]), ""), "")),
+        ("print", v6(&track_json(&rack(&[slot(1, "0.0", r#","print":{"rate":48000,"power":[[1.0,2.0]]}"#)]), ""), "")),
+        ("marker-far", v6(&plain, r#","markers":[{"id":1,"name":"a","at":1099511627776,"len":1}]"#)),
+        ("marker-ids", v6(&plain, twins)),
+        ("version-0", v6(&plain, "").replace(r#""version":6"#, r#""version":0"#)),
+        ("slot-id-huge", v6(&track_json(&rack(&[slot(9_007_199_254_740_993, "0.0", "")]), ""), "")),
+        ("marker-id-huge", v6(&plain, r#","markers":[{"id":9007199254740993,"name":"a","at":0,"len":0}]"#)),
+        ("slot-counter-huge", v6(&plain, r#","last_slot_id":9007199254740993"#)),
     ];
     for (name, body) in cases {
         assert!(parse_error(name, &body), "{name} loaded");
@@ -680,7 +681,7 @@ fn ids_up_to_2_pow_53_load() {
     let rack = format!(r#","rack":[{{"id":9007199254740992,"effect":{AMP},"bypass":false}}]"#);
     let rest = r#","markers":[{"id":9007199254740992,"name":"a","at":0,"len":0}],"last_slot_id":9007199254740992"#;
 
-    assert!(!parse_error("ids-2-pow-53", &v5(&track_json(&rack, ""), rest)));
+    assert!(!parse_error("ids-2-pow-53", &v6(&track_json(&rack, ""), rest)));
 }
 
 #[test]
@@ -689,7 +690,7 @@ fn ids_issued_after_an_id_of_2_pow_53_still_load() {
     let rack = format!(r#","rack":[{{"id":9007199254740992,"effect":{AMP},"bypass":false}}]"#);
     let rest = r#","markers":[{"id":9007199254740992,"name":"a","at":0,"len":0}]"#;
     let path = dir.0.path().join("s.fmsession");
-    std::fs::write(&path, v5(&track_json(&rack, ""), rest)).unwrap();
+    std::fs::write(&path, v6(&track_json(&rack, ""), rest)).unwrap();
     let mut s = load_session(&path).unwrap();
 
     let slot = s.insert_slot(RackTarget::Master, 0, EffectSettings::of(EffectKind::Amplify), None);
@@ -792,7 +793,7 @@ fn damaged_plugin_slots_are_parse_errors() {
     };
     let slot = |kind: &str, plugin: &str| {
         let rack = format!(r#","rack":[{{"id":1,"effect":{},"bypass":false{plugin}}}]"#, effect(kind));
-        v5(&track_json(&rack, ""), "")
+        v6(&track_json(&rack, ""), "")
     };
     assert!(!parse_error("plugin-ok", &slot("plugin", &plugin("vst3", "AP8H"))));
     assert!(!parse_error("imported-ok", &slot("imported", IMPORTED)));
@@ -876,9 +877,9 @@ fn a_send_or_output_to_a_missing_bus_is_a_parse_error() {
     let output = r#","output":2"#;
     let bus = r#","buses":[{"name":"b","gain_db":0.0,"pan":0.0,"mute":false}]"#;
 
-    assert!(parse_error("missing-send", &v5(&track_json(send, ""), "")));
-    assert!(parse_error("missing-output", &v5(&track_json(output, ""), bus)));
-    assert!(!parse_error("present-send", &v5(&track_json(send, ""), bus)));
+    assert!(parse_error("missing-send", &v6(&track_json(send, ""), "")));
+    assert!(parse_error("missing-output", &v6(&track_json(output, ""), bus)));
+    assert!(!parse_error("present-send", &v6(&track_json(send, ""), bus)));
 }
 
 #[test]
@@ -950,12 +951,12 @@ fn a_height_that_is_not_positive_or_not_finite_is_a_parse_error() {
         load_session(&path).err().map(|e| e.to_string())
     };
     let bus = |px: &str| format!(r#","buses":[{{"name":"Reverb","gain_db":0.0,"pan":0.0,"mute":false,"height":{px}}}]"#);
-    let track = |px: &str| v5(&track_json(&format!(r#","height":{px}"#), ""), "").replacen(r#""name":"t""#, r#""name":"Voice""#, 1);
+    let track = |px: &str| v6(&track_json(&format!(r#","height":{px}"#), ""), "").replacen(r#""name":"t""#, r#""name":"Voice""#, 1);
 
     for px in ["0", "0.0", "-5", "1e39"] {
         assert_eq!(damaged(&track(px)).as_deref(), Some("the session file is damaged: \"Voice\" has an invalid height"), "{px}");
-        assert_eq!(damaged(&v5("", &bus(px))).as_deref(), Some("the session file is damaged: \"Reverb\" has an invalid height"));
-        let master = v5("", &format!(r#","master_height":{px}"#));
+        assert_eq!(damaged(&v6("", &bus(px))).as_deref(), Some("the session file is damaged: \"Reverb\" has an invalid height"));
+        let master = v6("", &format!(r#","master_height":{px}"#));
         assert_eq!(damaged(&master).as_deref(), Some("the session file is damaged: the master has an invalid height"));
     }
     assert_eq!(damaged(&track("0.5")), None);
@@ -966,7 +967,7 @@ fn a_file_without_heights_loads_every_row_at_its_default() {
     let dir = Dir::new("no-heights");
     let path = dir.0.path().join("s.fmsession");
     let bus = r#","buses":[{"name":"b","gain_db":0.0,"pan":0.0,"mute":false}]"#;
-    std::fs::write(&path, v5(&track_json("", ""), bus)).unwrap();
+    std::fs::write(&path, v6(&track_json("", ""), bus)).unwrap();
 
     let loaded = load_session(&path).unwrap();
 

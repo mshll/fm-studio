@@ -141,7 +141,7 @@ struct C {
     head: i64,
     tail: i64,
     auto: bool,
-    link: &'static str,
+    links: (&'static str, &'static str),
 }
 
 impl C {
@@ -162,15 +162,15 @@ impl C {
             head: -1,
             tail: -1,
             auto: true,
-            link: "linkedAsymmetric",
+            links: ("linkedAsymmetric", "linkedAsymmetric"),
         }
     }
 
     fn xml(&self) -> String {
         let len = self.end - self.start;
-        let (id, head, tail, auto, link) = (self.id, self.head, self.tail, self.auto, self.link);
+        let (id, head, tail, auto, (link_in, link_out)) = (self.id, self.head, self.tail, self.auto, self.links);
         format!(
-            r#"<audioClip clipAutoCrossfade="{auto}" crossFadeHeadClipID="{head}" crossFadeTailClipID="{tail}" endPoint="{}" fileID="{}" hue="-1" id="{id}" lockedInTime="false" looped="false" name="Clip" offline="false" select="false" sourceInPoint="{}" sourceOutPoint="{}" startPoint="{}" zOrder="{}">{}{}{}<fadeIn crossFadeLinkType="{link}" endPoint="{}" shape="19" startPoint="0" type="{}"/><fadeOut crossFadeLinkType="{link}" endPoint="{len}" shape="-48" startPoint="{}" type="{}"/><editParameter parameterIndex="0" slotIndex="4294967280"/><channelMap><channel index="0" sourceIndex="0"/></channelMap></audioClip>"#,
+            r#"<audioClip clipAutoCrossfade="{auto}" crossFadeHeadClipID="{head}" crossFadeTailClipID="{tail}" endPoint="{}" fileID="{}" hue="-1" id="{id}" lockedInTime="false" looped="false" name="Clip" offline="false" select="false" sourceInPoint="{}" sourceOutPoint="{}" startPoint="{}" zOrder="{}">{}{}{}<fadeIn crossFadeLinkType="{link_in}" endPoint="{}" shape="19" startPoint="0" type="{}"/><fadeOut crossFadeLinkType="{link_out}" endPoint="{len}" shape="-48" startPoint="{}" type="{}"/><editParameter parameterIndex="0" slotIndex="4294967280"/><channelMap><channel index="0" sourceIndex="0"/></channelMap></audioClip>"#,
             self.end,
             self.file,
             self.source_in,
@@ -315,7 +315,7 @@ fn a_multitrack_session_maps_every_field_and_renders_the_same() {
     assert_eq!(spans(&got.tracks[0]), vec![(100, 300, 50), (500, 200, 0)]);
     let host = &got.tracks[0].clips;
     assert_eq!((host[0].fade_in, host[0].fade_out), (faded(40, FadeShape::SCurve), faded(30, FadeShape::Logarithmic)));
-    assert_eq!((host[1].fade_in, host[1].fade_out), (faded(20, FadeShape::Linear), Fade::NONE));
+    assert_eq!((host[1].fade_in, host[1].fade_out), (faded(20, FadeShape::Linear), faded(0, FadeShape::SCurve)));
     assert_eq!((host[0].gain, host[1].gain), (1.5, 1.0));
     assert_eq!(spans(&got.tracks[1]), vec![(0, 300, 100)]);
     assert_eq!(spans(&got.tracks[2]), vec![(200, 400, 300)]);
@@ -438,7 +438,7 @@ fn a_crossfade_chain_stays_on_its_track_and_crossfades_over_each_overlap() {
     let mut second = C::new(0, 250, 600, 0);
     second.fade_in = (50, "lin");
     second.fade_out = (40, "log");
-    second.link = "linkedSymmetric";
+    second.links = ("linkedSymmetric", "linkedSymmetric");
     let mut third = C::new(0, 560, 900, 0);
     third.fade_in = (40, "cosine");
     t.clips = vec![first, second, third];
@@ -452,12 +452,14 @@ fn a_crossfade_chain_stays_on_its_track_and_crossfades_over_each_overlap() {
     assert_eq!(spans(track), vec![(0, 300, 0), (250, 350, 0), (560, 340, 0)]);
     let spans: Vec<Span> = track.crossfades().iter().map(|x| x.span).collect();
     assert_eq!(spans, [Span { start: 250, end: 300 }, Span { start: 560, end: 600 }]);
-    let edges: Vec<(Fade, Fade, bool)> = track.clips.iter().map(|c| (c.fade_in, c.fade_out, c.asymmetric)).collect();
-    let log = |len| faded(len, FadeShape::Logarithmic);
+    let edges: Vec<(Fade, Fade, bool, bool)> =
+        track.clips.iter().map(|c| (c.fade_in, c.fade_out, c.head.asymmetric, c.tail.asymmetric)).collect();
+    let (log, cosine) = (|len| faded(len, FadeShape::Logarithmic), |len| faded(len, FadeShape::SCurve));
     assert_eq!(
         edges,
-        [(log(20), log(0), true), (faded(0, FadeShape::Linear), log(0), false), (faded(0, FadeShape::SCurve), Fade::NONE, true),]
+        [(log(20), log(0), true, true), (faded(0, FadeShape::Linear), log(0), false, false), (cosine(0), cosine(0), true, true)]
     );
+    assert_eq!(track.crossfades().iter().map(|x| x.asymmetric).collect::<Vec<_>>(), [false, true]);
     assert_eq!(track.fades(1).map(|f| (f.0.len, f.1.len)), Some((50, 40)));
 }
 
@@ -503,8 +505,9 @@ fn an_overlap_without_a_crossfade_keeps_both_clips_with_the_higher_z_order_in_fr
     assert_eq!(spans(&tracks[0]), vec![(0, 400, 0), (200, 400, 0)]);
     assert_eq!(spans(&tracks[1]), vec![(0, 400, 0), (200, 400, 0)]);
     assert!(tracks.iter().all(|t| t.crossfades().is_empty()));
-    let front: Vec<Vec<(u64, bool)>> = tracks.iter().map(|t| t.clips.iter().map(|c| (c.z, c.crossfade)).collect()).collect();
-    assert_eq!(front, [vec![(0, true), (1, false)], vec![(1, false), (0, true)]]);
+    let front: Vec<Vec<(u64, bool, bool)>> =
+        tracks.iter().map(|t| t.clips.iter().map(|c| (c.z, c.head.crossfade, c.tail.crossfade)).collect()).collect();
+    assert_eq!(front, [vec![(0, true, true), (1, false, true)], vec![(1, true, false), (0, true, true)]]);
 }
 
 #[test]
@@ -1139,4 +1142,45 @@ fn a_clip_past_the_session_length_extends_it() {
     let session = import_sesx(&dir.sesx(&s.xml())).unwrap().session;
 
     assert_eq!((session.min_length, session.length()), (250, 400));
+}
+
+#[test]
+fn a_front_clip_crossfades_only_the_neighbour_audition_crossfaded_and_keeps_its_other_fade() {
+    let dir = Dir::new("per-pair");
+    let a = dir.wav("a.wav", 48_000, &[wave(1000, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    let mut first = C::new(0, 0, 300, 0);
+    first.fade_out = (50, "cosine");
+    let mut middle = C::new(0, 250, 550, 0);
+    middle.z = 1;
+    middle.fade_in = (50, "lin");
+    middle.fade_out = (30, "log");
+    let last = C::new(0, 500, 800, 0);
+    t.clips = vec![first, middle, last];
+
+    let imported = import_sesx(&dir.sesx(&S::new(vec![t], vec![(0, slash(&a), None)]).xml())).unwrap();
+
+    let track = &imported.session.tracks[0];
+    let middle = track.clips.iter().position(|c| c.at == 250).expect("middle clip");
+    assert_eq!(track.crossfades().iter().map(|x| (x.front, x.span)).collect::<Vec<_>>(), [(middle, Span { start: 250, end: 300 })]);
+    let clip = &track.clips[middle];
+    assert_eq!((clip.head.crossfade, clip.tail.crossfade), (true, false));
+    assert_eq!((clip.fade_in, clip.fade_out), (faded(0, FadeShape::Linear), faded(30, FadeShape::Logarithmic)));
+}
+
+#[test]
+fn a_zero_length_imported_fade_keeps_its_shape_for_a_later_crossfade() {
+    let dir = Dir::new("zero-fade");
+    let a = dir.wav("a.wav", 48_000, &[wave(1000, 0.05)]);
+    let mut t = T::new(10001, "Track 1");
+    t.clips = vec![C::new(0, 0, 300, 0)];
+
+    let mut session = import_sesx(&dir.sesx(&S::new(vec![t], vec![(0, slash(&a), None)]).xml())).unwrap().session;
+    let source = session.tracks[0].clips[0].source.clone().expect("source");
+    session.add_clip(0, Clip { fade_in: Fade::NONE, ..Clip::whole(source, 200) });
+    session.restack(0, 0, true);
+
+    let x = session.tracks[0].crossfades()[0];
+    assert_eq!((x.front, x.span), (0, Span { start: 200, end: 300 }));
+    assert_eq!(session.tracks[0].clips[0].fade_out, faded(0, FadeShape::SCurve));
 }

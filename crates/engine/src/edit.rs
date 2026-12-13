@@ -211,15 +211,15 @@ pub(crate) fn pieces(clips: &[Clip], from: u64, to: u64) -> impl Iterator<Item =
             volume: c.volume.clone(),
             pan: c.pan.clone(),
             z: c.z,
-            crossfade: c.crossfade,
-            asymmetric: c.asymmetric,
+            head: c.head,
+            tail: c.tail,
         })
     })
 }
 
 fn skipped(fade: Fade, frames: u64) -> Fade {
     let skip = fade.skip + frames;
-    if skip < fade.len { Fade { skip, ..fade } } else { Fade::NONE }
+    if skip < fade.len { Fade { skip, ..fade } } else { fade.emptied() }
 }
 
 pub(crate) fn pad(clips: &mut Vec<Clip>, to: u64) {

@@ -10,14 +10,22 @@ pub enum FadeShape {
 }
 
 impl FadeShape {
-    fn gain(self, x: f64) -> f32 {
-        let g = match self {
+    fn curve(self, x: f64) -> f64 {
+        match self {
             FadeShape::Linear => x,
             FadeShape::Logarithmic => (1.0 + 9.0 * x).log10(),
             FadeShape::SCurve => (1.0 - (std::f64::consts::PI * x).cos()) / 2.0,
-        };
-        g as f32
+        }
     }
+
+    fn gain(self, x: f64) -> f32 {
+        self.curve(x) as f32
+    }
+}
+
+pub fn crossfade_gain(shape: FadeShape, i: u64, n: u64, rising: bool) -> f64 {
+    let x = (i + 1) as f64 / (n + 1) as f64;
+    shape.curve(if rising { x } else { 1.0 - x })
 }
 
 fn position(i: u64, n: u64, single: f64) -> f64 {

@@ -81,7 +81,9 @@ fn layered() -> Session {
     s.add_clip(a, Clip::whole(source(vec![tone(100, 211)]), 2_600));
     let b = s.add_track("b");
     s.add_clip(b, Clip::whole(source(vec![tone(4_000, 997)]), 0));
-    s.add_clip(b, Clip { crossfade: false, ..Clip::whole(source(vec![tone(1_000, 6_007)]), 1_500) });
+    let mut covering = Clip::whole(source(vec![tone(1_000, 6_007)]), 1_500);
+    covering.set_crossfade(false);
+    s.add_clip(b, covering);
     s.tracks[b].pan = 0.4;
     s
 }
@@ -350,7 +352,7 @@ fn restacking_or_turning_off_a_crossfade_while_playing_refills() {
     let mut sent_back = Session::clone(&session);
     sent_back.restack(0, 2, false);
     let mut hard = Session::clone(&sent_back);
-    hard.tracks[0].clips[1].crossfade = false;
+    hard.tracks[0].clips[1].set_crossfade(false);
 
     for (next, at) in [(sent_back, 2_412), (hard, 2_924)] {
         let next = Arc::new(next);

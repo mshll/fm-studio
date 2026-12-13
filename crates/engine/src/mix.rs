@@ -1,4 +1,4 @@
-use crate::overlap::{self, Heard};
+use crate::overlap::{self, Factor, Heard};
 use crate::rack::{BusLane, Fitted, Lag, LiveRack, Racks, plugin_width};
 use crate::session::fade_gain;
 use crate::{
@@ -120,7 +120,7 @@ fn layer_clip(clip: &Clip, heard: &Heard, start: u64, out: &mut [f32], (channels
     let fades = (heard.fade_in, heard.fade_out);
     let (from, to) = (heard.from, heard.to);
     if clip.volume.is_empty() && (clip.pan.is_empty() || !stereo) {
-        add_clip(clip, fades, start, from..to, out, (channels, used), Envelopes::default());
+        add_clip(clip, fades, start, from..to, out, (channels, used), Envelopes { weight: &heard.weight, ..Envelopes::default() });
         return;
     }
     let mut volume = [1.0; ENVELOPE_CHUNK];
@@ -138,7 +138,7 @@ fn layer_clip(clip: &Clip, heard: &Heard, start: u64, out: &mut [f32], (channels
             clip.pan.fill(pos, &mut pan[..n], 0.0);
             &pan[..n]
         });
-        add_clip(clip, fades, start, t..t + n as u64, out, (channels, used), Envelopes { volume, pan });
+        add_clip(clip, fades, start, t..t + n as u64, out, (channels, used), Envelopes { volume, pan, weight: &heard.weight });
         t += n as u64;
     }
 }
@@ -147,6 +147,7 @@ fn layer_clip(clip: &Clip, heard: &Heard, start: u64, out: &mut [f32], (channels
 struct Envelopes<'a> {
     volume: Option<&'a [f32]>,
     pan: Option<&'a [f32]>,
+    weight: &'a [Factor],
 }
 
 fn add_clip(
@@ -156,7 +157,7 @@ fn add_clip(
     frames: Range<u64>,
     out: &mut [f32],
     (channels, used): (usize, usize),
-    Envelopes { volume, pan }: Envelopes,
+    Envelopes { volume, pan, weight }: Envelopes,
 ) {
     let Some(source) = &clip.source else { return };
     let data = source.data();
@@ -168,6 +169,9 @@ fn add_clip(
         let src = (clip.offset + i) as usize;
         let dst = (t - start) as usize * channels;
         let mut gain = if faded { fade_gain(fade_in, fade_out, clip.len, i) * clip.gain } else { clip.gain };
+        if !weight.is_empty() {
+            gain *= overlap::weight(weight, t);
+        }
         if let Some(volume) = volume {
             gain *= volume[k].clamp(0.0, max);
         }

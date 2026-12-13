@@ -2,8 +2,8 @@ use crate::rack::{RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_DB};
 use crate::session_file::{BIT_DEPTHS, MAX_FRAMES, MAX_RATE};
 use crate::sesx_effects::{RackEntry, SlotImport, Unmapped, entry, mapped_effect, named_preset, param};
 use crate::{
-    Bus, BusSend, Clip, EffectSettings, Fade, FadeShape, Height, Peaks, RackTarget, Route, Session, SessionError, Slot, Track, gain_to_db,
-    load,
+    Bus, BusSend, Clip, Edge, EffectSettings, Fade, FadeShape, Height, Join, Peaks, RackTarget, Route, Session, SessionError, Slot, Track,
+    gain_to_db, load,
 };
 use roxmltree::{Document, Node, ParsingOptions};
 use std::fmt;
@@ -470,18 +470,22 @@ fn audio_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>
             unsupported(notes, "Looped clip", name);
         }
         let at = frames(c, "startPoint");
-        let fade_in = child(c, "fadeIn");
-        let asymmetric = fade_in.and_then(|f| f.attribute("crossFadeLinkType")).is_some_and(|l| l.contains("Asymmetric"));
+        let (fade_in, fade_out) = (child(c, "fadeIn"), child(c, "fadeOut"));
+        let crossfade = c.attribute("clipAutoCrossfade") != Some("false");
+        let join = |fade: Option<Node>| Join {
+            crossfade,
+            asymmetric: fade.and_then(|f| f.attribute("crossFadeLinkType")).is_none_or(|l| l.contains("Asymmetric")),
+        };
         let clip = Clip {
             source: None,
             offset: frames(c, "sourceInPoint"),
             len: frames(c, "endPoint").saturating_sub(at),
             at,
             fade_in: fade(fade_in, name, notes),
-            fade_out: fade(child(c, "fadeOut"), name, notes),
+            fade_out: fade(fade_out, name, notes),
             gain: clip_mix.gain,
-            crossfade: c.attribute("clipAutoCrossfade") != Some("false"),
-            asymmetric,
+            head: join(fade_in),
+            tail: join(fade_out),
             ..Clip::silence(0, 0)
         };
         let z = c.attribute("zOrder").and_then(|z| z.parse().ok()).unwrap_or(0);
@@ -496,11 +500,8 @@ fn audio_track(t: Node, name: &str, routes: &Routes, notes: &mut Vec<ImportNote>
 }
 
 fn fade(node: Option<Node>, place: &str, notes: &mut Vec<ImportNote>) -> Fade {
-    let Some(node) = node else { return Fade::NONE };
+    let Some(node) = node else { return Fade::CLIP };
     let len = frames(node, "endPoint").saturating_sub(frames(node, "startPoint"));
-    if len == 0 {
-        return Fade::NONE;
-    }
     let shape = match node.attribute("type").unwrap_or_default() {
         "cosine" => FadeShape::SCurve,
         "log" => FadeShape::Logarithmic,
@@ -510,10 +511,7 @@ fn fade(node: Option<Node>, place: &str, notes: &mut Vec<ImportNote>) -> Fade {
             FadeShape::Linear
         }
     };
-    let mut fade = Fade::NONE;
-    fade.len = len;
-    fade.shape = shape;
-    fade
+    Fade { len, shape, skip: 0 }
 }
 
 fn native(path: &str) -> PathBuf {
@@ -586,32 +584,35 @@ fn partial(a: &Clip, b: &Clip) -> bool {
 
 fn stack(session: &mut Session, track: usize, mut clips: Vec<Placed>) {
     clips.sort_by_key(|p| p.z);
-    let mut front: Vec<Option<bool>> = vec![None; clips.len()];
-    let mut faded = vec![[false; 2]; clips.len()];
+    let mut joins: Vec<[Option<bool>; 2]> = vec![[None; 2]; clips.len()];
     for i in 0..clips.len() {
         for j in i + 1..clips.len() {
             let (out, into) = if clips[i].clip.at <= clips[j].clip.at { (i, j) } else { (j, i) };
             if !partial(&clips[out].clip, &clips[into].clip) {
                 continue;
             }
-            let crossfaded = crossfaded(&clips[out], &clips[into]);
-            front[j] = Some(front[j].unwrap_or(false) || crossfaded);
-            if crossfaded {
-                faded[out][1] = true;
-                faded[into][0] = true;
-            }
+            let facing = if j == into { Edge::Start } else { Edge::End };
+            let slot = &mut joins[j][facing.index()];
+            *slot = Some(slot.unwrap_or(false) || crossfaded(&clips[out], &clips[into]));
         }
     }
-    for ((placed, front), [head, tail]) in clips.into_iter().zip(front).zip(faded) {
+    for (placed, flags) in clips.into_iter().zip(joins) {
         let mut clip = placed.clip;
-        clip.crossfade = front.unwrap_or(clip.crossfade);
-        if head {
-            clip.fade_in = Fade { len: 0, ..clip.fade_in };
-        }
-        if tail {
-            clip.fade_out = Fade { len: 0, ..clip.fade_out };
+        for edge in Edge::BOTH {
+            if let Some(crossfade) = flags[edge.index()] {
+                clip.join_mut(edge).crossfade = crossfade;
+            }
         }
         session.add_clip(track, clip);
+    }
+    let Some(t) = session.tracks.get_mut(track) else { return };
+    let overlaps = t.overlaps();
+    for (i, clip) in t.clips.iter_mut().enumerate() {
+        for edge in Edge::BOTH {
+            if overlaps.crossfade(i, edge).is_some() {
+                *clip.fade_mut(edge) = clip.fade(edge).emptied();
+            }
+        }
     }
 }
 

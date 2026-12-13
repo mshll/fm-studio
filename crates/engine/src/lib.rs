@@ -52,11 +52,11 @@ pub use effects::{
 pub use envelope::{Envelope, MAX_ENVELOPE_DB, Point, max_envelope_gain};
 pub use export::{DEFAULT_CEILING_DBTP, ExportError, ExportFormat, ExportSettings, LoudnessPreset, LoudnessTarget, Mp3Mode, export};
 pub use factory_presets::{FactoryPreset, FactoryRack, factory_presets, factory_rack_presets};
-pub use fade::{FadeShape, db_to_gain, fade_in_gain, fade_out_gain, gain_to_db};
+pub use fade::{FadeShape, crossfade_gain, db_to_gain, fade_in_gain, fade_out_gain, gain_to_db};
 pub use host::{AudioHost, set_driver_marker};
 pub use markers::{markers_path, read_markers, write_markers};
 pub use mix::{Renderer, render, render_all};
-pub use overlap::Crossfade;
+pub use overlap::{Crossfade, Overlaps};
 pub use peaks::{Peak, PeakBuilder, Peaks};
 pub use player::{CallbackStats, Output, Player, PlayerError, PluginEvent, Pull};
 pub use plugin::{
@@ -67,7 +67,7 @@ pub use rack::{ImportedEffect, PluginSlot, RACK_OUTPUT_MAX_DB, RACK_OUTPUT_MIN_D
 pub use rack_preset::{read_rack_preset, write_rack_preset};
 pub use record::{Input, InputInfo, Push, RecordError, Recorder, input_devices};
 pub use resample::{Resampler, resample};
-pub use session::{Bus, BusSend, Clip, Fade, Height, Marker, PanLaw, Route, Session, Track};
+pub use session::{Bus, BusSend, Clip, Fade, Height, Join, Marker, PanLaw, Route, Session, Track};
 pub use session_file::{Opened, SessionError, load_session, load_session_with_notes, save_session, write_session};
 pub use sesx::{ImportNote, Imported, import_sesx};
 pub use span::Span;
