@@ -721,10 +721,11 @@ impl Multi {
                     Part::FadeIn | Part::FadeOut => {
                         let edge = if part == Part::FadeIn { Edge::Start } else { Edge::End };
                         let current = if edge == Edge::Start { original.fade_in } else { original.fade_out };
+                        let crossfaded = base.tracks[track].crossfade(clip, edge).is_some();
                         let (shape, now) = fade_shape(dy, shaped, current.shape);
                         shaped = now;
-                        if base.tracks[track].partner(clip, edge).is_some() {
-                            next.set_fade_shape(track, clip, edge, shape);
+                        if crossfaded {
+                            next.set_fade_shape(track, clip, edge, crossfade_shape(shape));
                         } else {
                             next.set_fade(track, clip, edge, Fade { len: fade_len(original, edge, to), shape, skip: 0 });
                         }
@@ -1445,7 +1446,7 @@ pub fn place_take(
     };
     let Some(clip) = shifted(Clip::whole(take, at), latency_frames(latency_ms, rate)) else { return Err(TOO_SHORT.into()) };
     for t in tracks {
-        session.add_clip(t, Clip { crossfade, ..clip.clone() });
+        session.add_clip(t, crossfading(clip.clone(), crossfade));
     }
     Ok(true)
 }
@@ -1510,7 +1511,7 @@ fn same_clip(a: &Clip, b: &Clip) -> bool {
         && a.fade_in == b.fade_in
         && a.fade_out == b.fade_out
         && a.gain == b.gain
-        && (a.z, a.crossfade, a.asymmetric) == (b.z, b.crossfade, b.asymmetric)
+        && (a.z, a.head, a.tail) == (b.z, b.head, b.tail)
 }
 
 fn held_at(track: &Track, clip: usize, part: Part) -> Option<u64> {
@@ -1556,6 +1557,18 @@ pub fn fade_len(clip: &Clip, edge: Edge, frame: u64) -> u64 {
         Edge::End => clip.end().saturating_sub(frame),
     }
     .min(clip.len)
+}
+
+fn crossfading(mut clip: Clip, crossfade: bool) -> Clip {
+    clip.set_crossfade(crossfade);
+    clip
+}
+
+pub fn crossfade_shape(shape: FadeShape) -> FadeShape {
+    match shape {
+        FadeShape::Logarithmic => FadeShape::Linear,
+        other => other,
+    }
 }
 
 pub fn fade_shape(dy: f32, shaped: bool, current: FadeShape) -> (FadeShape, bool) {
@@ -1708,7 +1721,7 @@ fn arrange(session: &mut Session, at: u64, track: Option<usize>, files: Vec<(Str
                 continue;
             }
         }
-        let clip = Clip { crossfade, ..Clip::whole(peaks, next_at) };
+        let clip = crossfading(Clip::whole(peaks, next_at), crossfade);
         match track.filter(|&t| t < session.tracks.len()) {
             Some(t) => {
                 next_at = clip.end();
@@ -1939,14 +1952,13 @@ pub fn nudge_clip(s: &mut State, right: bool) -> bool {
 pub fn clip_menu(s: &State) -> PopupMenu {
     let on = editable(s) && s.multi.duck.is_none();
     let found = s.multi.selected.filter(|_| on).and_then(|(t, c)| Some((s.multi.session()?.tracks.get(t)?, c)));
+    let overlaps = found.map(|(track, _)| track.overlaps());
     let fades = |edge: Edge, id: &str| {
-        let state = found.and_then(|(track, c)| {
-            let (fade_in, fade_out) = track.fades(c)?;
+        let state = found.zip(overlaps.as_ref()).and_then(|((track, c), overlaps)| {
+            let (fade_in, fade_out) = overlaps.fades(c)?;
             let fade = if edge == Edge::Start { fade_in } else { fade_out };
-            let partner = track.partner(c, edge);
-            let later = if edge == Edge::Start { Some(c) } else { partner };
-            let asymmetric = later.is_some_and(|l| track.clips[l].asymmetric);
-            Some((fade.shape, visible(fade, track.clips[c].len) > 0, partner.is_some(), asymmetric))
+            let crossfade = overlaps.crossfade(c, edge);
+            Some((fade.shape, visible(fade, track.clips[c].len) > 0, crossfade.is_some(), crossfade.is_some_and(|x| x.asymmetric)))
         });
         let (shape, faded, crossfaded, asymmetric) = state.unwrap_or((FadeShape::Linear, false, false, false));
         let item = |suffix: &str, label: &str, checked: bool, enabled: bool| {

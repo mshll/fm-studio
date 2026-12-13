@@ -2,7 +2,7 @@ use super::*;
 use crate::keys::VerticalZoom;
 use crate::multi::envelope_edit::{Hit, Line, y_of};
 use fm_studio_engine::Height;
-use fm_studio_engine::{AudioData, ImportedEffect, Track, load_session};
+use fm_studio_engine::{AudioData, ImportedEffect, Join, Track, load_session};
 
 fn peaks(rate: u32, frames: usize) -> Arc<Peaks> {
     Arc::new(Peaks::build(Arc::new(AudioData::from_vecs(rate, vec![vec![0.5; frames]]))))
@@ -2403,35 +2403,37 @@ fn the_clip_menu_offers_crossfade_symmetry_only_on_a_crossfaded_edge_and_stackin
     let on = |id: &str| menu.find(id).is_some_and(|i| i.is_enabled());
     let checked = |id: &str| menu.find(id).is_some_and(|i| i.is_checked());
 
-    assert!(on("fade-in-symmetric") && checked("fade-in-symmetric") && on("fade-in-asymmetric"));
+    assert!(on("fade-in-symmetric") && on("fade-in-asymmetric") && checked("fade-in-asymmetric") && !checked("fade-in-symmetric"));
     assert!(!on("fade-out-symmetric") && !on("fade-out-linear"));
-    assert!(on("fade-in-linear") && checked("fade-in-linear") && !checked("fade-in-cosine"));
+    assert!(on("fade-in-cosine") && checked("fade-in-cosine") && !checked("fade-in-linear"));
     assert!(checked("auto-crossfade"));
     assert!(!on("front") && on("back"));
 }
 
 #[test]
-fn a_symmetric_crossfade_shapes_both_clips_and_an_asymmetric_one_only_the_picked_side() {
+fn an_asymmetric_crossfade_shapes_only_the_picked_side_and_a_symmetric_one_shapes_both() {
     let mut s = crossfaded();
+    let (cosine, linear) = (FadeShape::SCurve, FadeShape::Linear);
 
-    clip_command(&mut s, "fade-in-cosine");
-    assert_eq!(shapes(&s), [(FadeShape::Linear, FadeShape::SCurve), (FadeShape::SCurve, FadeShape::Linear)]);
-
-    clip_command(&mut s, "fade-in-asymmetric");
     clip_command(&mut s, "fade-in-linear");
-    assert_eq!(shapes(&s), [(FadeShape::Linear, FadeShape::SCurve), (FadeShape::Linear, FadeShape::Linear)]);
-    assert!(clip_menu(&s).find("fade-in-asymmetric").is_some_and(|i| i.is_checked()));
+    assert_eq!(shapes(&s), [(cosine, cosine), (linear, cosine)]);
+
+    clip_command(&mut s, "fade-in-symmetric");
+    assert_eq!(shapes(&s), [(cosine, linear), (linear, cosine)]);
+    clip_command(&mut s, "fade-in-cosine");
+    assert_eq!(shapes(&s), [(cosine, cosine), (cosine, cosine)]);
+    assert!(clip_menu(&s).find("fade-in-symmetric").is_some_and(|i| i.is_checked()));
 
     s.multi.undo();
-    assert_eq!(shapes(&s), [(FadeShape::Linear, FadeShape::SCurve), (FadeShape::SCurve, FadeShape::Linear)]);
+    assert_eq!(shapes(&s), [(cosine, linear), (linear, cosine)]);
 }
 
 #[test]
 fn restacking_moves_which_clip_covers_the_overlap() {
     let mut s = shell();
     let mut next = session(1);
-    next.add_clip(0, Clip { crossfade: false, ..clip(peaks(NEW_RATE, 100), 100) });
-    next.add_clip(0, Clip { crossfade: false, ..clip(peaks(NEW_RATE, 100), 150) });
+    next.add_clip(0, crossfading(clip(peaks(NEW_RATE, 100), 100), false));
+    next.add_clip(0, crossfading(clip(peaks(NEW_RATE, 100), 150), false));
     replace_session(&mut s, next, None);
     s.multi.selected = Some((0, 1));
 
@@ -2466,14 +2468,14 @@ fn turning_automatic_crossfades_off_makes_the_next_move_cover_instead() {
 fn crossfaded_multi(asymmetric: bool) -> Multi {
     let mut s = session(1);
     s.add_clip(0, clip(peaks(NEW_RATE, 100), 100));
-    s.add_clip(0, Clip { asymmetric, ..clip(peaks(NEW_RATE, 100), 150) });
+    s.add_clip(0, Clip { head: Join { crossfade: true, asymmetric }, ..clip(peaks(NEW_RATE, 100), 150) });
     multi(s)
 }
 
 fn drag_handle(m: &mut Multi, clip: usize, part: Part, at: u64) {
     let x = m.viewport.x_of(at as f64);
     m.press_lane(0, Some((clip, part)), x, 5.0);
-    m.drag_lane(x - 30.0, -30.0, SHAPE_DY + 1.0, true);
+    m.drag_lane(x - 30.0, -30.0, -SHAPE_DY - 1.0, true);
     m.release_lane(false);
 }
 
@@ -2494,7 +2496,7 @@ fn dragging_a_crossfade_handle_reshapes_both_sides_in_one_undo_step_and_keeps_it
 
     assert_eq!(crossfade_spans(&m), [(150, 200)]);
     let after = fades(&m);
-    assert_eq!((after[0].1.shape, after[1].0.shape), (FadeShape::SCurve, FadeShape::SCurve));
+    assert_eq!((after[0].1.shape, after[1].0.shape), (FadeShape::Linear, FadeShape::Linear));
     assert_eq!((after[0].1.len, after[1].0.len), (before[0].1.len, before[1].0.len));
     m.undo();
     assert_eq!(fades(&m), before);
@@ -2508,5 +2510,5 @@ fn dragging_the_back_clips_handle_of_an_asymmetric_crossfade_reshapes_only_that_
 
     assert_eq!(crossfade_spans(&m), [(150, 200)]);
     let after = fades(&m);
-    assert_eq!((after[0].1.shape, after[1].0.shape), (FadeShape::SCurve, FadeShape::Linear));
+    assert_eq!((after[0].1.shape, after[1].0.shape), (FadeShape::Linear, FadeShape::SCurve));
 }

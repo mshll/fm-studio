@@ -442,11 +442,13 @@ fn multitrack_crossfades(s: &mut State) {
     for (t, (name, back, back_len, front, at, front_len)) in lanes.into_iter().enumerate() {
         session.tracks.push(Track::new(name));
         let (Some(back), Some(front)) = (generate(back, back_len, 2), generate(front, front_len, 2)) else { continue };
-        session.add_clip(t, clip(&back, 0.5, 0.0, 0.0));
-        let inside = t == 2;
-        session.add_clip(t, Clip { crossfade: !inside, ..clip(&front, at, 0.0, 0.0) });
+        session.add_clip(t, Clip::whole(back, frames(0.5)));
+        let mut front = Clip::whole(front, frames(at));
+        front.set_crossfade(t != 2);
+        session.add_clip(t, front);
     }
-    session.set_fade_shape(1, 1, Edge::Start, FadeShape::SCurve);
+    session.set_asymmetric(0, 1, Edge::Start, false);
+    session.set_fade_shape(0, 1, Edge::Start, FadeShape::Linear);
     s.multi.set_session(session, None);
     s.set_mode(Mode::Multitrack);
     s.multi.selected = Some((0, 1));
