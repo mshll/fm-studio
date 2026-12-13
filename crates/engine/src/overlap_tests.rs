@@ -404,3 +404,14 @@ fn a_render_builds_each_tracks_layout_once_whatever_its_length() {
     crate::duck_regions(&s, 0, &crate::Duck::default());
     assert_eq!(built() - before, 1);
 }
+
+#[test]
+fn a_symmetric_crossfade_reports_the_front_clips_shape_on_both_edges() {
+    let mut s = layered(&[(1.0, 0, 10), (2.0, 6, 10)]);
+    s.tracks[0].clips[0].fade_out.shape = FadeShape::Linear;
+    s.tracks[0].clips[1].head.asymmetric = false;
+
+    assert_eq!(s.tracks[0].fades(0).map(|f| f.1), Some(Fade { len: 4, shape: FadeShape::SCurve, skip: 0 }));
+    s.tracks[0].clips[1].head.asymmetric = true;
+    assert_eq!(s.tracks[0].fades(0).map(|f| f.1), Some(Fade { len: 4, shape: FadeShape::Linear, skip: 0 }));
+}
